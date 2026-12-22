@@ -84,7 +84,7 @@ const TALL = [
     { x: 227, y: 664 },
 ];
 const held = [
-    ['Account', 'maya@example.org'],
+    ['Account', 'maya.lindqvist@example.org'],
     ['Family', 'Lindqvist, 2 people'],
     ['Stored, roughly', '3.7 MB of 2 GB'],
     ['Shared with', '1 account, 1 link'],

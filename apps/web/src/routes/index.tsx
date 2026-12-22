@@ -462,7 +462,7 @@ function LandingPage() {
                                     What the apps do
                                 </TextLink>
                             </div>
-                            <div className="flex h-78 justify-center gap-4 overflow-hidden pt-2 sm:gap-7 lg:h-[460px]">
+                            <div className="flex h-78 justify-center max-[360px]:h-68 gap-4 overflow-hidden pt-2 sm:gap-7 lg:h-[460px]">
                                 {phones.map((platform) => (
                                     <PhoneShot
                                         key={platform}

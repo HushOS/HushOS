@@ -316,11 +316,23 @@
     }
 }
 .hc .id-navy {
+    background: var(--card);
     border: 1px solid var(--foreground);
 }
 @media (prefers-contrast: more) {
     .id-navy {
+        background: var(--card);
         border: 1px solid var(--foreground);
+    }
+}
+
+/* The lease's strips are one sheet: no edge round each. */
+.hc .id-navy.lease-strip {
+    border: 0;
+}
+@media (prefers-contrast: more) {
+    .id-navy.lease-strip {
+        border: 0;
     }
 }
 

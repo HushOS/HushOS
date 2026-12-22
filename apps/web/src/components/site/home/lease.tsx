@@ -70,7 +70,7 @@ function LockedLease() {
                 <div
                     key={strip}
                     className={cn(
-                        'id-navy absolute inset-x-0 text-[#dfe5fa]',
+                        'lease-strip id-navy absolute inset-x-0',
                         play === 'waiting' && 'opacity-0',
                         play === 'playing' && 'covered',
                     )}
@@ -165,7 +165,7 @@ export function OneLease() {
                         >
                             <figure
                                 aria-hidden="true"
-                                className="relative mb-6.5 w-fit max-sm:mb-0"
+                                className="relative mb-6.5 w-fit max-sm:mb-0 max-sm:self-start"
                             >
                                 {figure}
                             </figure>
