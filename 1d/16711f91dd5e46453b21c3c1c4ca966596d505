@@ -1,0 +1,16 @@
+.github/try/undo.py
+  h_f7ba60a6997566 6-7
+.github/workflows/try.yml
+  h_f7ba60a6997566 29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1d16711f91dd5e46453b21c3c1c4ca966596d505",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
