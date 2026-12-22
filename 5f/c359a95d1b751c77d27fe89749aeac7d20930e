@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_419069c6af310d 582-583,586,609-610,613-614,1425,1443-1444
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_9c0b6678d3f8aa 223,226,282,292-296,298,302,308-314,316,325-331,338,345-346,348,351-353,361,368-376,398,400-401,403-407,422,456,469,499,524-525,534,541,562,566
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_facfc7d7e23fdd 698-699,701,727
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_9147659af8638e 899-995
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_154a69f8fd19ba 2416-2448
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_420b0820f2b339 562,581-586
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_5ae14191be0fe2 107,109-110,296-297,310,313,315-316,318,323,325-328,330-335,342-343,1256-1257,1306,1311
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_7f1f846f4ef32d 455-456,530,577,593-597,1150,1153,1156,1164-1165,1168,1170,1176
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_a074701e66e9ac 257,260,277
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRemoval.swift
+  s_4677cab5ae2f49::t_fe78ea0c5a4b74 19-21,80-125,136,192-193,195-199,224,241,255-258,260,270,278-283,285,287,299-313,326-333,387,395,421,465,468-469
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRemovalTests.swift
+  s_4677cab5ae2f49::t_747ab73bcf42bd 14-20,69-75,237-261,654-788
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/RoleChangesTests.swift
+  s_4677cab5ae2f49::t_a7f9177fb54717 34-56
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_cfbc41f77960fb 296,301,303-305,307
+apps/web/src/lib/families/see-shares.test.ts
+  s_4677cab5ae2f49::t_16f5d2a19838b0 33,36,121-130
+apps/web/src/lib/families/see-shares.ts
+  s_4677cab5ae2f49::t_ffdad7b149c574 33-34,51-52
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_cd29e2edc67142 663,666,711
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_2f49771f2c2970 167-168,170-174
+apps/web/src/lib/groups/removal.test.ts
+  s_4677cab5ae2f49::t_2f51abedfc59de 179-231
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_ac4c6c802345fb 6-13,93-95,121,303-306,329-332,340,355-361
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_e843cbf2b7d1e5 189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5fc359a95d1b751c77d27fe89749aeac7d20930e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
