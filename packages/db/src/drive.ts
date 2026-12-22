@@ -41,6 +41,7 @@ import {
     keepKey,
     keepName,
     maySaveFrom,
+    NO_JIT,
     withReplaced,
 } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
@@ -4585,12 +4586,15 @@ export const MAX_MADE_ITEMS = 25_000;
  * parent leaves out what is in the Trash on its own, so that is looked for once, in the workspace's
  * Trash. `offset 0`, with table scans off for this one query, holds each node's children and versions
  * to a look-up in their index: left to the planner, whose counts are from before the files were made,
- * ten thousand of them read every node there is once each.
+ * ten thousand of them read every node there is once each. Nor is the query compiled first (`jit`): with
+ * counts from just after they were made the planner expects fifty times the rows there are, and
+ * compiling took longer than the look.
  */
 async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string, Made>) {
     if (!made.size) return new Set<string>();
     const asked = [...made].map(([id, { count }]) => `${id}:${count}`).join(',');
     await tx.execute(sql`set local enable_seqscan = off`);
+    await tx.execute(NO_JIT);
     const { rows } = await tx.execute<{
         root: string;
         id: string;
@@ -4633,6 +4637,7 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
             limit r.said + 1
         ) m
     `);
+    await tx.execute(sql`set local jit to default`);
     await tx.execute(sql`set local enable_seqscan to default`);
     const found = new Map([...made].map(([id, { key }]) => [id, nothingMade(key)]));
     const touched = new Set<string>();
