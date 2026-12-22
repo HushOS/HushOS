@@ -6,6 +6,10 @@ apps/web/src/components/site/family/beside.tsx
   s_4677cab5ae2f49::t_16e58c4a5c2833 65-69
 apps/web/src/routes/family-cloud-storage/route.tsx
   s_4677cab5ae2f49::t_9c385af76c9f13 223
+apps/web/src/components/site/home/line.tsx
+  s_4677cab5ae2f49::t_a1fd8ce117d163 17-21,67,73
+apps/web/src/routes/index.tsx
+  s_4677cab5ae2f49::t_b544c90c546e6d 175,244
 ---
 {
   "schema_version": "authorship/3.0.0",
