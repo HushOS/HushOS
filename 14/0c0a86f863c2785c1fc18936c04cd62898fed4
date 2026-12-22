@@ -1,0 +1,37 @@
+docs/families-shared-pool.md
+  s_4677cab5ae2f49::t_1264733148c74d 67,77,93,229-230
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_507d402b1f42fd 1238,1362,1387,1595,1602,1644
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_fe42d897bea0fd 559,1155,1159
+packages/auth/src/server.deletion.test.ts
+  s_4677cab5ae2f49::t_a6c644240ea304 417
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_183dcacf1a06c2 286,293,556,811-814,820,1020,1052,1749,1982,1988,1993,2020,2068,2092,2096,2100,2106,2233
+packages/billing/src/groups.ts
+  s_4677cab5ae2f49::t_f9c07a118001a6 1446,1659,2055,2061,2067,2073,2079,2104-2105,2108-2109,2111,2113,2116-2117,2120-2121,2126-2127,2206,2233,2259,2262,2265-2266,2306,2308-2309,2349,2450-2452,2513,2668,3037,3081,3084,3091,3178,3181,3206,3240,3251,3353,3408,3414,3418,3434,3437,3449,3502
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_3f5c9fb83a3fa8 2168,2183,2275,4410,4443,4472,5438,5681,5698,5791,5892,5928,6011,6034,6060,6081,7681,7773,7828,8879,8894,8962,8989,9203,9504,9529,9584,10085,11967
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_1edea1523343de 240,286,292,298,465,778,879,924,943
+packages/groups/src/server.billing.test.ts
+  s_4677cab5ae2f49::t_f8d42c85fa7a15 799,967,981,992,1032,1068,1233,1245
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_cf9ee9bc552a33 110,136,156,182,860,872,889,896,922,928,934,940,947,959,1189,1862,2106,2178,2181-2184,2186-2188,2248,2354,2404-2405,2427,2481,2505,2663,2703
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "140c0a86f863c2785c1fc18936c04cd62898fed4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
