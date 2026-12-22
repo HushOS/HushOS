@@ -4,7 +4,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
-import android.os.Build
 import android.os.CancellationSignal
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,10 +51,8 @@ internal object ScreenLock {
             val cancel = CancellationSignal()
             waiting.invokeOnCancellation { cancel.cancel() }
             try {
-                BiometricPrompt.Builder(context).setTitle(title).apply {
-                    if (Build.VERSION.SDK_INT >= 30) setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
-                    else @Suppress("DEPRECATION") setDeviceCredentialAllowed(true)
-                }.build().authenticate(cancel, context.mainExecutor, answered)
+                BiometricPrompt.Builder(context).setTitle(title)
+                    .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL).build().authenticate(cancel, context.mainExecutor, answered)
             } catch (error: RuntimeException) {
                 android.util.Log.w("HushOS", "the phone's check could not be shown: ${error.javaClass.name}")
                 if (waiting.isActive) waiting.resume(ScreenLockAnswer.UNAVAILABLE)

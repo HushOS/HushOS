@@ -43,33 +43,29 @@ class ViewerPagesTest {
 
     @Test
     fun onlyWhatTheViewerShowsInTheListsOwnOrder() {
-        val viewing = ViewerPages.of(listed[4], listed, sdk = 34)!!
+        val viewing = ViewerPages.of(listed[4], listed)!!
         assertEquals(listOf("zebra.jpg", "scan.pdf", "apple.PNG", "IMG_0042"), viewing.pages.map { it.name })
         // It opens on the file tapped, not the first of the folder.
         assertEquals("apple.PNG", viewing.pages[viewing.start].name)
     }
 
     @Test
-    fun pdfsOnlyWhereTheyCanBeDrawnFromMemory() {
-        // memfd_create is Android 11's: before it a PDF opens in another app, and the pages skip it.
-        val old = ViewerPages.of(listed[1], listed, sdk = 29)!!
-        assertEquals(listOf("zebra.jpg", "apple.PNG", "IMG_0042"), old.pages.map { it.name })
-        assertNull(ViewerPages.of(listed[3], listed, sdk = 29))
-        assertEquals(ViewerPages.Kind.PDF, ViewerPages.kindOf(file("Report.PDF"), sdk = 30))
+    fun aPdfIsKnownByItsNameWhateverItsCase() {
+        assertEquals(ViewerPages.Kind.PDF, ViewerPages.kindOf(file("Report.PDF")))
     }
 
     @Test
     fun anythingElseOpensAsBefore() {
-        assertNull(ViewerPages.of(listed[2], listed, sdk = 34))
-        assertNull(ViewerPages.of(listed[5], listed, sdk = 34))
-        assertNull(ViewerPages.of(listed[0], listed, sdk = 34))
+        assertNull(ViewerPages.of(listed[2], listed))
+        assertNull(ViewerPages.of(listed[5], listed))
+        assertNull(ViewerPages.of(listed[0], listed))
     }
 
     @Test
     fun aFileNotInTheListPagesNowhere() {
         // A link straight to a file: just that file, never the first of some other list.
         val alone = file("view.jpg", id = "elsewhere")
-        val viewing = ViewerPages.of(alone, listed, sdk = 34)!!
+        val viewing = ViewerPages.of(alone, listed)!!
         assertEquals(listOf("view.jpg"), viewing.pages.map { it.name })
         assertEquals(0, viewing.start)
     }
@@ -79,7 +75,7 @@ class ViewerPagesTest {
         // Someone's share can hold a node whose id is the same as one of this account's: the tapped one opens.
         val mine = file("a.jpg", id = "same", workspace = "mine")
         val theirs = file("b.jpg", id = "same", workspace = "THEIRS")
-        val viewing = ViewerPages.of(file("b.jpg", id = "same", workspace = "theirs"), listOf(mine, theirs), sdk = 34)!!
+        val viewing = ViewerPages.of(file("b.jpg", id = "same", workspace = "theirs"), listOf(mine, theirs))!!
         assertEquals(1, viewing.start)
         assertEquals("b.jpg", viewing.pages[viewing.start].name)
     }
@@ -125,7 +121,7 @@ class ViewerPagesTest {
 
     @Test
     fun aFamilysClearMatchesPagesByWorkspaceNeverByIdAlone() {
-        val viewing = ViewerPages.of(inFolder("a.jpg", id = "n1", workspace = "mine"), listOf(inFolder("a.jpg", id = "n1", workspace = "mine")), sdk = 34)!!
+        val viewing = ViewerPages.of(inFolder("a.jpg", id = "n1", workspace = "mine"), listOf(inFolder("a.jpg", id = "n1", workspace = "mine")))!!
         // The family's workspace holds a node with the same id: this account's own picture stays open.
         assertFalse(ViewerPages.inWorkspaces(viewing, setOf("family-ws")))
         assertTrue(ViewerPages.inWorkspaces(viewing, setOf("MINE")))

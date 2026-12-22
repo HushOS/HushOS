@@ -17,7 +17,7 @@ import com.hushos.app.data.drive.Unreachable
  */
 data class Problem(val title: String, val body: String, val way: Way? = null, val alone: String = body) {
     /* What the alert's button does, when it isn't only OK. */
-    enum class Way { UPDATE, BROWSER }
+    enum class Way { UPDATE }
 }
 
 object Problems {
@@ -25,7 +25,6 @@ object Problems {
     const val SERVER = "Something went wrong. Try again in a moment."
     /* The server no longer serves this version (426): as on iPhone (AppUpdate). The person stays signed in. */
     const val UPDATE = "Update HushOS to keep using it."
-    const val TOO_OLD = "Newer versions need Android 11. Use HushOS in your browser instead."
     const val ROOM = "Not enough storage. Free up space to upload it."
     /* The server's own words for a 409 `rotating` (packages/drive/src/server.ts), as the web says them. */
     const val KEY_CHANGE = "This folder is being updated. Try again in a moment."
@@ -33,7 +32,7 @@ object Problems {
     fun of(error: Throwable): Problem {
         val raw = error.message?.takeIf { it.isNotBlank() }
         return when {
-            refusedAsOld(error) -> outdated()
+            refusedAsOld(error) -> OUTDATED
             offline(error) || error is java.io.IOException -> Problem("You’re offline", OFFLINE)
             error is NotAuthenticated -> Problem("You’ve been signed out", "Sign in again to carry on.")
             // Account calls fail with the app's own sentence (a sign-in refused, a reply missing a field).
@@ -79,17 +78,14 @@ object Problems {
         else -> false
     }
 
-    /* Newer versions than this one need Android 11 (docs/phone-lock-design.md): on Android 10 the store has nothing to offer, and the web still works. */
-    fun outdated(sdk: Int = android.os.Build.VERSION.SDK_INT): Problem =
-        if (sdk < 30) Problem("This phone is too old", TOO_OLD, Problem.Way.BROWSER) else Problem("Update HushOS", UPDATE, Problem.Way.UPDATE)
+    val OUTDATED = Problem("Update HushOS", UPDATE, Problem.Way.UPDATE)
 
     fun updatePage(installer: String?): String =
         if (installer == "com.android.vending") "https://play.google.com/store/apps/details?id=com.hushos.app" else "https://github.com/HushOS/HushOS/releases/latest"
 
-    /* The app that installed this one, as the system tells it: null when nothing did (adb), and before Android 11, which gets no update. */
+    /* The app that installed this one, as the system tells it: null when nothing did (adb). */
     fun installer(context: android.content.Context): String? =
-        if (android.os.Build.VERSION.SDK_INT < 30) null
-        else runCatching { context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName }.getOrNull()
+        runCatching { context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName }.getOrNull()
 
     private val GONE = Problem("It’s no longer here", "It was moved, deleted, or isn’t shared with you any more.")
     private val GENERIC = Problem("That didn’t work", "Try again, or sign out and back in.")

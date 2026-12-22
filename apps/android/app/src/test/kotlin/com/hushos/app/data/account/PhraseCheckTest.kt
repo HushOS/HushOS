@@ -180,7 +180,7 @@ class PhraseCheckTest {
     }
 
     /*
-     * Some phones ask for the passcode on a page of its own (Android 10 does): the app is off the screen meanwhile. Were
+     * Some phones ask for the passcode on a page of its own: the app is off the screen meanwhile. Were
      * that leaving to end the check, the right passcode would open nothing, every time.
      */
     @Test

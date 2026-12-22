@@ -1,7 +1,6 @@
 package com.hushos.app.ui.viewers
 
 import android.graphics.ImageDecoder
-import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -87,7 +86,7 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 /*
- * Images (and PDFs, on Android 11 and later) open in the app, a page each, swiped between in the order the list they
+ * Images and PDFs open in the app, a page each, swiped between in the order the list they
  * were opened from shows them: the folder's sort, a search's hits, Recent. Each page's bytes are read into memory with
  * the tool reader (or from the copy kept on this phone) while it shows; nothing decrypted is written to a file. Open with
  * is the one way a copy leaves, as it always has. The web's viewer and iOS's FileViewer page the same way; the swipe
@@ -129,15 +128,12 @@ class ViewerRefused(message: String) : Exception(message)
 object ViewerPages {
     enum class Kind { IMAGE, PDF }
 
-    /* PdfRenderer reads the bytes through an anonymous memory file (memfd_create), which is Android 11's. */
-    const val PDF_SDK = 30
-
     /* What the viewer shows `item` as: an image ImageDecoder takes (One PDF's list), a PDF, or nothing (it opens elsewhere). */
-    fun kindOf(item: Opened, sdk: Int = Build.VERSION.SDK_INT): Kind? {
+    fun kindOf(item: Opened): Kind? {
         if (item.isFolder) return null
         if (ImagesPdf.takes(item)) return Kind.IMAGE
         val pdf = item.metadata.mime?.lowercase() == "application/pdf" || item.name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
-        return if (pdf && sdk >= PDF_SDK) Kind.PDF else null
+        return if (pdf) Kind.PDF else null
     }
 
     /* The same row: one node of one workspace (a share's ids are the sharer's, so an id alone could be another's). */
@@ -226,9 +222,9 @@ object ViewerPages {
      * `opened`. Null when `opened` itself isn't one (it opens in another app, as before). A list that doesn't hold it (a
      * link straight to the file) pages nowhere.
      */
-    fun of(opened: Opened, among: List<Opened>, sdk: Int = Build.VERSION.SDK_INT): Viewing? {
-        if (kindOf(opened, sdk) == null) return null
-        val pages = among.filter { kindOf(it, sdk) != null }
+    fun of(opened: Opened, among: List<Opened>): Viewing? {
+        if (kindOf(opened) == null) return null
+        val pages = among.filter { kindOf(it) != null }
         val start = pages.indexOfFirst { same(it, opened) }
         return if (start < 0) Viewing(listOf(opened), 0) else Viewing(pages, start)
     }
@@ -479,7 +475,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
             try {
                 withContext(Dispatchers.Default) {
                     made = when (kind) {
-                        ViewerPages.Kind.PDF -> if (Build.VERSION.SDK_INT >= ViewerPages.PDF_SDK) PdfDocumentHolder.open(bytes)?.let { PageShown.Pdf(it) } else null
+                        ViewerPages.Kind.PDF -> PdfDocumentHolder.open(bytes)?.let { PageShown.Pdf(it) }
                         else -> (if (ViewerPages.mayAnimate(bytes)) animation(bytes) else null) ?: picture(bytes)?.let { PageShown.Picture(it) }
                     } ?: PageShown.Undecodable
                 }

@@ -33,7 +33,7 @@ private object Passed : PhrasePass
  * - The app leaving the screen ends all of it (`Foreground`): the words go, an answer under way opens nothing, a typed
  *   password is forgotten, and coming back asks.
  * - One leaving while the phone's check is up is the check's own: some phones ask for the passcode on a page over which
- *   the app is off the screen (Android 10 does). What it answers counts for the stay it returns to, if that comes at once.
+ *   the app is off the screen. What it answers counts for the stay it returns to, if that comes at once.
  *   It gives nobody anything: a yes still means someone passed just now, and leaving for real ends the check with a no.
  *
  * It protects the screen, not the key: the phone still holds what opens the words. Main thread only.

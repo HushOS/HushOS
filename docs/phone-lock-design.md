@@ -481,38 +481,17 @@ Second is leaving the iPhone's Files app in PR 8, which can be left out for good
 
 ### Dropping Android 10
 
-`minSdk` goes to 30 **with PR 3, as a small PR of its own merged just before it**, so both are in the same release. A phone on Android 10 keeps for good the last version it can install, and a fault found in it later can never be fixed there. So that version should be one that doesn't touch how the sign-in is read or how files are stored, which PRs 3, 5 and 7 do.
+**Done, in the release after 1.16.0:** `minSdk` is 30, and 1.16.0 is the last version for Android 10. It went in as a small PR of its own just before PR 3. A phone on Android 10 keeps for good the last version it can install, and a fault found in it later can never be fixed there. So that version should be one that doesn't touch how the sign-in is read or how files are stored, which PRs 3, 5 and 7 do.
 
 **What a phone on Android 10 sees.**
 
 - The version it has keeps working, and Play offers it no newer one. It can't be installed from Play on a new Android 10 phone, since our release holds one bundle (`apps/android/scripts/play-publish.sh` 178). The APK on that GitHub release still installs.
 - hushos.com in the phone's browser goes on working.
 - **Does the server refuse the old version?** Not for its age, unless whoever runs the server sets `DRIVE_CLIENT_MINIMUMS` (`packages/drive/src/protocol.ts` 285-306). The setting is optional and empty by default. What hushos.com has set was not looked at.
-- If a minimum is set above it, every Drive and family request gets a 426, while sign-in still works, since only those routes check (`apps/web/src/lib/api/drive.server.ts` 304, `groups.server.ts` 69). The person then sees **"That didn't work. Try again. If it keeps happening, sign out and back in."** (`data/platform/Problems.kt` 47, 61). That is wrong advice: nothing they do on the phone helps, and signing out removes the files kept there.
+- If a minimum is set above it, every Drive and family request gets a 426, while sign-in still works, since only those routes check (`apps/web/src/lib/api/drive.server.ts` 304, `groups.server.ts` 69). What 1.16.0 says then is below.
 - A new format shows "Update HushOS … Update the app to open it." (`data/drive/NodeCache.kt` 196), which can't be done on Android 10 either.
-- **So the last version for Android 10 needs one change first**, a PR of its own: a 426 says to update, with a button to the store; on Android 10 it says that newer versions need Android 11, with a button to the browser. It has to be in the release **before** the one with `minSdk` 30, or it never reaches the phones it is for.
+- **So 1.16.0 says it first:** a 426 says to update, with a button to the store; on Android 10 it says that newer versions need Android 11, with a button to the browser. Later versions no longer hold those words, since they never run there.
 - **Files waiting to upload** on such a phone can then never be sent by it. Whoever raises the minimum should know that, and `docs/self-hosting.md` says it.
-
-**What it lets us delete.**
-
-- `data/transfers/ImageConvert.kt` 185-193: the older way to write WebP.
-- `data/transfers/PdfPages.kt` 90-91 and 248, `data/transfers/ArchiveWords.kt` 34-35, `ui/viewers/ArchiveScreen.kt` 439, 568-569 and 615, `ui/viewers/ImageViewer.kt` 132: PDFs that couldn't be shown before Android 11, and the sentences saying so.
-- The skipped tests for it: `PdfPagesDeviceTest.kt` 59 and 87 in `src/androidTest`.
-- The recovery phrase check's older call (`setDeviceCredentialAllowed`), from PR 1.
-- Nothing in the app-switcher cover: Android 11 and 12 still need its older half.
-
-**What says "Android 10" or 29.**
-
-| Where                                                       | What                                                         |
-| ----------------------------------------------------------- | ------------------------------------------------------------ |
-| `apps/web/src/components/site/app-links-page.tsx` 28        | "for Android 10 and later", on the page that offers the apps |
-| `apps/web/src/content/blog/phone-apps.mdx` 58               | the same, in the post                                        |
-| `apps/android/app/build.gradle.kts` 108, `core/…` 12        | `minSdk`                                                     |
-| `apps/android/AGENTS.md` 3, 384, 845                        | minSdk 29, and PDFs "on Android 11 and later"                |
-| `docs/release/signing.md` 70, `docs/two-step-design.md` 507 | minSdk 29, "the app's minimum of 10"                         |
-| `data/drive/Shared.kt` 46, `ui/viewers/ImageViewer.kt` 90   | comments                                                     |
-
-The store listing (`docs/release/store-listing.md`), the comparison pages, the README and the self-hosting guide name no Android version. Play shows the minimum by itself. Listings on other sites were not checked.
 
 **At the release:** the bundle check stops on a changed `minSdk`, on purpose. Run it again with `-f accept-device-change=true` (`docs/release/google-play-ci.md` 30).
 

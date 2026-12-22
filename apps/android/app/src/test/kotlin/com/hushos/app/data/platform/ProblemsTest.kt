@@ -44,13 +44,11 @@ class ProblemsTest {
             Problems.say(com.hushos.app.data.drive.NotCaughtUp(ApiError(503, "Service unavailable")), "This didn’t finish."))
     }
 
-    /* Fails if a version the server no longer serves is told to sign out and back in, or a phone that can't update is sent to the store. */
+    /* Fails if a version the server no longer serves is told to sign out and back in. */
     @Test
     fun aVersionNoLongerServedIsToldWhatHelps() {
         val refused = ApiError(426, "Update android to version 9.0.0 or later to keep using Drive.", "unsupported")
-        assertEquals(Problems.outdated(), Problems.of(refused))
-        assertEquals(Problem("Update HushOS", Problems.UPDATE, Problem.Way.UPDATE), Problems.outdated(sdk = 30))
-        assertEquals(Problem("This phone is too old", Problems.TOO_OLD, Problem.Way.BROWSER), Problems.outdated(sdk = 29))
+        assertEquals(Problem("Update HushOS", Problems.UPDATE, Problem.Way.UPDATE), Problems.of(refused))
         // Under a transfer that stopped for it.
         assertFalse(Problems.say(refused, "The transfer failed.") == "The transfer failed.")
     }
@@ -65,14 +63,14 @@ class ProblemsTest {
         val body = """{"message":"Update HushOS to keep using it.","code":"unsupported"}"""
         val read = com.hushos.app.data.families.GroupsApiError.refusal(426, body, read = true)
         for (met in listOf(com.hushos.app.data.drive.NotCaughtUp(ApiError(426, "Update.")), read, com.hushos.app.data.drive.NotCaughtUp(read))) {
-            assertEquals("$met", Problems.outdated(), Problems.of(met))
+            assertEquals("$met", Problems.OUTDATED, Problems.of(met))
             assertEquals("$met", false, Problems.offline(met))
         }
         // A family's member list, then its folder's own listing, which is the drive's.
-        for (met in listOf(read, ApiError(426, "Update."))) assertEquals("$met", Problems.outdated().body, com.hushos.app.data.families.FamilyWords.error(met))
+        for (met in listOf(read, ApiError(426, "Update."))) assertEquals("$met", Problems.UPDATE, com.hushos.app.data.families.FamilyWords.error(met))
         val write = com.hushos.app.data.families.GroupsApiError.refusal(426, body)
         assertEquals("Update HushOS to do this.", com.hushos.app.data.families.FamilyWords.error(write))
-        assertFalse(Problems.of(write) == Problems.outdated())
+        assertFalse(Problems.of(write) == Problems.OUTDATED)
     }
 
     /* Play can't update a copy signed with another key, and a phone may have been given one by anything else. */

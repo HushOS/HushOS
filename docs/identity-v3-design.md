@@ -482,7 +482,7 @@ So **the server must refuse old apps before the first version 3 identity exists*
 
 - **The sign-in and contacts routes don't check it.** They must, or an old app asks for Maya's keys there.
 - **It is a setting.** A self-hosted server that updates and doesn't set it would have it off. The lowest version that knows version 3 has to be in the code.
-- **A phone that can't update** (Android 10, once it is dropped) is out of HushOS for good. Those people have the web. They should be told in the app, by name of the version, while it still works, and not on the day.
+- **A phone that can't update** (Android 10, whose last version is 1.16.0) is out of HushOS for good. Those people have the web. They should be told in the app, by name of the version, while it still works, and not on the day.
 
 ### Order
 

@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
-import android.os.Build
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.vault.Opened
@@ -182,14 +181,8 @@ object ImageConvert {
             }
         }
         ImageFormat.PNG -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-        ImageFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            bitmap.compress(if (lossless) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY,
-                if (lossless) 100 else QUALITY, out)
-        } else {
-            // Android 10: quality 100 is lossless, anything less lossy.
-            @Suppress("DEPRECATION")
-            bitmap.compress(Bitmap.CompressFormat.WEBP, if (lossless) 100 else QUALITY, out)
-        }
+        ImageFormat.WEBP -> bitmap.compress(if (lossless) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY,
+            if (lossless) 100 else QUALITY, out)
     }
 
     /* A JPEG holds no transparency: drawn on white, in the image's own colour space. */
