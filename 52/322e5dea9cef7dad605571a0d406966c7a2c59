@@ -1,0 +1,35 @@
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_5b33d77dbddf98 587
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_81b3a93901880f 304,387-389,394-403
+packages/db/src/drive.moves.test.ts
+  s_4677cab5ae2f49::t_7c3f33d0db32bd 955,998
+packages/db/src/drive.rekeyed.test.ts
+  s_4677cab5ae2f49::t_1f1a5f9305d068 773-775,782-789
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_71ec60369f012d 62,1037-1041,1043,1047-1048,1053-1139,1141-1153,1155-1170,1519,2671,2964-2969,3753,4458
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_2cbe0cc9f1a6ae 2,30,32,698,706-707,751-752,779-780,853-869,1100-1106,1112-1120,1137-1138,1154,1191-1202,1230-1231,1240,1245,1255-1261
+packages/db/src/signatures.ts
+  s_4677cab5ae2f49::t_3ddc551829cd72 33-35
+packages/db/src/signed-forms.test.ts
+  s_4677cab5ae2f49::t_21d954ecc6ecdb 1-259
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_79f822cb03ea3b 357,360-367
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "52322e5dea9cef7dad605571a0d406966c7a2c59",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
