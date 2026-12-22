@@ -487,6 +487,19 @@ export async function registerAccount(
     return { email, phrase };
 }
 
+/* The recovery phrase's page, which asks for the account's password before it shows the words. */
+export async function openPhrase(page: Page, password = PASSWORD) {
+    await page.goto('/app/recovery-key', { waitUntil: 'networkidle' });
+    const dialog = page.getByRole('dialog', { name: 'Show recovery phrase' });
+    await expect(dialog).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole('list', { name: 'Recovery phrase' })).toHaveCount(0);
+    await dialog.getByLabel('Password', { exact: true }).fill(password);
+    await dialog.getByRole('button', { name: 'Show phrase', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Recovery phrase' })).toBeVisible({
+        timeout: 60_000,
+    });
+}
+
 /*
  * On the recovery kit page: note the words, say they are written down, then pick
  * the three asked for back out of them, as a person with the words in hand would.

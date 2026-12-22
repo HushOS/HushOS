@@ -7,6 +7,7 @@ import {
     mailSubjects,
     newContext,
     newPage,
+    openPhrase,
     PASSWORD,
     registerAccount,
     signupCode,
@@ -101,11 +102,19 @@ test('one tab from the email to the first file: code, one password, download, in
     await next.click();
     await landedOnHome(page);
     // Kept as saved: the phrase's own page no longer asks whether it is.
-    await page.goto('/app/recovery-key', { waitUntil: 'networkidle' });
-    await expect(page.getByRole('list', { name: 'Recovery phrase' })).toBeVisible({
-        timeout: 60_000,
-    });
+    await openPhrase(page);
     await expect(page.getByRole('button', { name: 'I’ve saved it' })).toHaveCount(0);
+    // The words were shown at once only because they had just been made. The same address, opened
+    // by whoever sits at this browser, asks for the password; a wrong one and Cancel show nothing.
+    await page.goto('/setup/recovery-key?reason=signup', { waitUntil: 'networkidle' });
+    const dialog = page.getByRole('dialog', { name: 'Show recovery phrase' });
+    await dialog.getByLabel('Password', { exact: true }).fill('not the password');
+    await dialog.getByRole('button', { name: 'Show phrase', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toContainText('That password isn’t right');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Show recovery phrase' })).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Recovery phrase' })).toHaveCount(0);
     // The link in the email went with the code.
     const other = await newPage(browser);
     const link = new URL(await verificationLink(email, '/register/complete'));

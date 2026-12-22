@@ -1,5 +1,4 @@
 import type { SessionUser } from '@hushos/auth/protocol';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { cn } from 'cn';
 import {
@@ -10,8 +9,9 @@ import {
     PrinterIcon,
     QrCodeIcon,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { ShowPhraseDialog } from '@/components/account/show-phrase-dialog';
 import { AuthLayout, AuthNote } from '@/components/auth/auth-layout';
 import { LogoBadge } from '@/components/marks/brand';
 import { Cover } from '@/components/site/cover';
@@ -38,42 +38,150 @@ import { phraseShownOnItsPage } from '@/lib/account/new-phrase';
 /* What brought someone to their new words: sign-up's last step, or a key replaced in settings. */
 export type RecoveryReason = 'signup' | 'master-key' | 'recovery-key';
 
+type Backup = Awaited<ReturnType<typeof authClient.recoveryBackup>>;
+/* What a page about the phrase shows. `closed`: no words; the unlock form or the password asked for. */
+type View =
+    | { is: 'opening' }
+    | {
+          is: 'closed';
+          /* Asked for without a press. Not after a lock, nor over a new phrase being made. */
+          atOnce: boolean;
+          /* Why the words didn't come. */
+          problem: string;
+          /* This page's own unlock has been tried for the words: they are asked for as usual now. */
+          tried: boolean;
+      }
+    | { is: 'shown'; backup: Backup; asked: boolean };
+
 /*
- * The phrase is a query: one attempt per account, credential and lock, asked
- * again after an unlock rather than counted, and never kept once the view
- * showing it is gone. A lock changes the key, so the phrase goes with it.
+ * The phrase for a page that shows it. Words made in this tab a moment ago come by themselves
+ * (`justMadeBackup`); any others only from `open`, with the account's password, every time the page
+ * is opened. They live in the page alone: gone with it, and with every lock of this browser, a
+ * sign-out or the page being left for another site included, so that Back doesn't show them to
+ * whoever presses it.
  */
 export function useRecoveryBackup(user: SessionUser) {
     const lockRevision = useAuthView((state) => state.lockRevision);
-    const unlockedUserId = useAuthView((state) => state.unlockedUserId);
-    const key = ['auth', 'recovery-backup', user.id, user.credentialVersion, lockRevision];
-    const query = useQuery({
-        queryKey: key,
-        queryFn: () =>
-            authClient
-                .restore(user, { validated: true })
-                .then(() => authClient.recoveryBackup(user))
-                .then((backup) => {
-                    // When this is the phrase a rotation left to be shown (lib/account/new-phrase.ts),
-                    // it is on its own page now. When it is the one from before, that copy stays.
-                    phraseShownOnItsPage(backup.phrase);
-                    return backup;
-                }),
-        staleTime: Infinity,
-        gcTime: 0,
-        retry: false,
-    });
+    const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
+    const [view, setView] = useState<View>({ is: 'opening' });
+    // The mark of this page's own unlock, for its unlock form.
+    const [unlocker] = useState(() => ({}));
+    // Moved on by every lock: words asked for before it are never shown, however late they come.
+    const turn = useRef(0);
+    useEffect(
+        () =>
+            authClient.beforeLock(() => {
+                turn.current += 1;
+                setView({ is: 'closed', atOnce: false, problem: '', tried: false });
+            }),
+        [],
+    );
+    function show(backup: Backup, asked: boolean) {
+        // When this is the phrase a rotation left to be shown (lib/account/new-phrase.ts),
+        // it is on its own page now. When it is the one from before, that copy stays.
+        phraseShownOnItsPage(backup.phrase);
+        setView({ is: 'shown', backup, asked });
+    }
+    async function open(password: string) {
+        const mine = turn.current;
+        const backup = await authClient.recoveryBackup(user, password);
+        if (mine === turn.current) show(backup, true);
+    }
+    function close(problem: unknown, tried: boolean) {
+        setView((now) => ({
+            is: 'closed',
+            // A lock since the page was opened keeps it from pressing.
+            atOnce: now.is !== 'closed' || now.atOnce,
+            problem: problem ? authError(problem) : '',
+            tried,
+        }));
+    }
+    useEffect(
+        () => {
+            const mine = ++turn.current;
+            void (async () => {
+                let made: Backup | null = null;
+                let problem: unknown;
+                try {
+                    await authClient.restore(user, { validated: true });
+                    made = await authClient.justMadeBackup(user);
+                } catch (error) {
+                    problem = error;
+                }
+                if (mine !== turn.current) return;
+                if (made) show(made, false);
+                else close(problem, authClient.openedHere(unlocker));
+            })();
+            return () => void (turn.current += 1);
+        },
+        // Looked for again only for another account or credential.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [user.id, user.credentialVersion],
+    );
+    const closed = view.is === 'closed' ? view : null;
+    const shown = view.is === 'shown' ? view : null;
+    // Unlocking takes the password too: it isn't asked for twice, so the page's own unlock form
+    // stays until that password has brought the words, or hasn't. Unlocked from somewhere else,
+    // the page asks for the password alone: a wrong one there locks nothing.
+    const unlocking = !unlocked || (!closed?.tried && authClient.openedHere(unlocker));
     return {
-        key,
-        query,
         lockRevision,
-        unlocked: unlockedUserId === user.id,
-        backup: query.data ?? null,
-        loadError: query.error ? authError(query.error) : '',
+        unlocked,
+        backup: shown?.backup ?? null,
+        /* These words are here because the password was typed on this page. */
+        asked: shown?.asked ?? false,
+        /* What the page shows while there are no words: the unlock form, the password, or a wait. */
+        asks: closed && (unlocking ? ('unlock' as const) : ('password' as const)),
+        atOnce: closed?.atOnce ?? false,
+        problem: closed?.problem ?? '',
+        open,
+        unlocker,
+        /* With the password that has just unlocked this page, unless it was locked again since. */
+        openUnlocked: async (password: string) => {
+            if (!authClient.openedHere(unlocker)) return;
+            const mine = turn.current;
+            try {
+                await open(password);
+            } catch (error) {
+                if (mine !== turn.current) return;
+                // Changed in between: the new one is asked for as usual. Anything else is said.
+                const { wrongPassword } = error as { wrongPassword?: boolean };
+                close(wrongPassword ? null : error, true);
+            }
+        },
+        /* The server has them as saved now. */
+        saved: () =>
+            setView((now) =>
+                now.is === 'shown' ? { ...now, backup: { ...now.backup, confirmed: true } } : now,
+            ),
     };
 }
 
-type Backup = NonNullable<ReturnType<typeof useRecoveryBackup>['backup']>;
+/* Where the words will be: the password is asked for at once, and by this button after a Cancel. */
+export function AskForPhrase({
+    atOnce,
+    open,
+    problem,
+}: {
+    atOnce: boolean;
+    open: (password: string) => Promise<void>;
+    problem: string;
+}) {
+    const [asking, setAsking] = useState(atOnce || problem !== '');
+    return (
+        <>
+            <Button variant="outline" className="w-fit" onClick={() => setAsking(true)}>
+                Show recovery phrase
+            </Button>
+            <ShowPhraseDialog
+                open={asking}
+                onOpenChange={setAsking}
+                onPassword={open}
+                problem={problem}
+            />
+        </>
+    );
+}
 
 /* The kit as a text file, downloaded. */
 export function downloadKit(user: SessionUser, backup: Backup) {
@@ -83,12 +191,27 @@ export function downloadKit(user: SessionUser, backup: Backup) {
 }
 
 /* The 24 words, numbered, in the order they must be typed. */
-export function PhraseGrid({ phrase, fit = false }: { phrase: string; fit?: boolean }) {
+export function PhraseGrid({
+    phrase,
+    fit = false,
+    asked = false,
+}: {
+    phrase: string;
+    fit?: boolean;
+    /* They follow the password dialog, which took the focus with it: it goes on to them. */
+    asked?: boolean;
+}) {
+    const list = useRef<HTMLOListElement>(null);
+    useEffect(() => {
+        if (asked) list.current?.focus({ preventScroll: true });
+    }, [asked]);
     return (
         <ol
+            ref={list}
+            tabIndex={-1}
             aria-label="Recovery phrase"
             className={cn(
-                'grid grid-cols-2 gap-1.5 print:grid-cols-4',
+                'grid grid-cols-2 gap-1.5 outline-none print:grid-cols-4',
                 // As many columns as the longest word fits in, where the window's width doesn't say.
                 fit
                     ? 'sm:grid-cols-[repeat(auto-fill,minmax(8.75rem,1fr))]'
@@ -121,14 +244,18 @@ export function RecoveryPhrase({
     reason?: RecoveryReason;
 }) {
     const router = useRouter();
-    const queryClient = useQueryClient();
-    const unlockedUserId = useAuthView((state) => state.unlockedUserId);
     const {
-        key: backupKey,
-        query: backupQuery,
         lockRevision,
+        unlocked,
         backup,
-        loadError,
+        asks,
+        asked,
+        atOnce,
+        open,
+        openUnlocked,
+        unlocker,
+        problem,
+        saved: nowSaved,
     } = useRecoveryBackup(user);
     const [error, setError] = useState('');
     // How the words were kept, for this unlock only: as a kit, or by hand, which is checked. A
@@ -178,9 +305,10 @@ export function RecoveryPhrase({
         setPending(true);
         setError('');
         try {
-            if (!backup.confirmed)
+            if (!backup.confirmed) {
                 await authClient.confirmRecoveryBackup(backup.recovery.recoveryVersion);
-            queryClient.removeQueries({ queryKey: backupKey });
+                nowSaved();
+            }
             cue('ready');
             // A sign-up or sign-in that started on a link or an app page goes back there now.
             await router.navigate({ href: returnTarget(), replace: true });
@@ -191,7 +319,7 @@ export function RecoveryPhrase({
             setPending(false);
         }
     }
-    const ready = backup && unlockedUserId === user.id;
+    const ready = backup && unlocked;
     const confirmed = backup?.confirmed ?? false;
     const fresh = reason === 'master-key' || reason === 'recovery-key';
     if (checking && ready)
@@ -222,7 +350,7 @@ export function RecoveryPhrase({
                         </AuthNote>
                     )}
                     {error && <AuthNote tone="danger">{error}</AuthNote>}
-                    <PhraseGrid phrase={backup.phrase} />
+                    <PhraseGrid phrase={backup.phrase} asked={asked} />
                     <KitSheet email={user.email} phrase={backup.phrase} />
                     <div className="flex flex-col gap-3">
                         <div className="flex flex-wrap gap-2">
@@ -286,19 +414,20 @@ export function RecoveryPhrase({
                         </div>
                     ) : null}
                 </div>
-            ) : !backup && (error || loadError) && unlockedUserId !== user.id ? (
+            ) : asks === 'unlock' ? (
                 <div className="flex flex-col gap-3">
                     <p className="text-sm font-semibold">Unlock to see your recovery phrase.</p>
                     <UnlockDevice
                         user={user}
-                        onUnlocked={() => {
+                        owner={unlocker}
+                        onUnlocked={(password) => {
                             setError('');
-                            void backupQuery.refetch();
+                            return openUnlocked(password);
                         }}
                     />
                 </div>
-            ) : error || loadError ? (
-                <AuthNote tone="danger">{error || loadError}</AuthNote>
+            ) : asks === 'password' ? (
+                <AskForPhrase atOnce={atOnce} open={open} problem={problem} />
             ) : (
                 <output className="flex items-center gap-2.5 text-sm text-muted-foreground">
                     <Spinner />

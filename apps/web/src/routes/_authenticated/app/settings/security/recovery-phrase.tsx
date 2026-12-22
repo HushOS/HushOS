@@ -1,11 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { useQueryClient } from '@tanstack/react-query';
 import { CopyIcon, DownloadIcon, PrinterIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NewKeyDialog } from '@/components/account/account-dialogs';
 import { Spinner } from '@/components/shared/motion';
 import { SettingsUp } from '@/components/account/settings-up';
 import {
+    AskForPhrase,
     downloadKit,
     KitSheet,
     PhraseGrid,
@@ -28,14 +28,24 @@ export const Route = createFileRoute('/_authenticated/app/settings/security/reco
 });
 
 /*
- * The recovery phrase, to look at again: the 24 words, a kit to download or
- * print, and making a new phrase when the old one may have been seen. Printing
- * prints the words and nothing else on the page.
+ * The recovery phrase, to look at again: the account's password, every time, then the
+ * 24 words, a kit to download or print, and making a new phrase when the old one may have
+ * been seen. Printing prints the words and nothing else on the page.
  */
 function RecoveryKeyPage() {
     const { user } = Route.useRouteContext();
-    const queryClient = useQueryClient();
-    const { key, query, unlocked, backup, loadError } = useRecoveryBackup(user);
+    const {
+        unlocked,
+        backup,
+        asks,
+        asked,
+        atOnce,
+        open,
+        openUnlocked,
+        unlocker,
+        problem,
+        saved: nowSaved,
+    } = useRecoveryBackup(user);
     const [copied, setCopied] = useState(false);
     const [error, setError] = useState('');
     const [making, setMaking] = useState(false);
@@ -66,7 +76,7 @@ function RecoveryKeyPage() {
         try {
             await authClient.confirmRecoveryBackup(backup.recovery.recoveryVersion);
             cue('ready');
-            await queryClient.invalidateQueries({ queryKey: key });
+            nowSaved();
         } catch (cause) {
             cue('error');
             setError(authError(cause));
@@ -89,7 +99,7 @@ function RecoveryKeyPage() {
                 </p>
                 {backup && unlocked ? (
                     <>
-                        <PhraseGrid phrase={backup.phrase} fit />
+                        <PhraseGrid phrase={backup.phrase} fit asked={asked} />
                         <KitSheet email={user.email} phrase={backup.phrase} />
                         {error && (
                             <p role="alert" className="text-sm text-destructive">
@@ -134,34 +144,34 @@ function RecoveryKeyPage() {
                                 </Button>
                             </div>
                         )}
-                        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-rule pt-5">
-                            <div className="flex flex-col gap-0.5">
-                                <span className="text-[15px] font-semibold">
-                                    Lost your kit, or think someone saw it?
-                                </span>
-                                <span className="text-sm text-muted-foreground">
-                                    The old one stops working.
-                                </span>
-                            </div>
-                            <Button variant="outline" onClick={() => setMaking(true)}>
-                                Make a new phrase
-                            </Button>
-                        </div>
                     </>
-                ) : !unlocked && (loadError || !query.isPending) ? (
+                ) : asks === 'unlock' ? (
                     <div className="flex max-w-md flex-col gap-3">
                         <p className="text-sm font-semibold">Unlock to see your recovery phrase.</p>
-                        <UnlockDevice user={user} onUnlocked={() => void query.refetch()} />
+                        <UnlockDevice user={user} owner={unlocker} onUnlocked={openUnlocked} />
                     </div>
-                ) : loadError ? (
-                    <p role="alert" className="text-sm text-destructive">
-                        {loadError}
-                    </p>
+                ) : asks === 'password' ? (
+                    <AskForPhrase atOnce={atOnce} open={open} problem={problem} />
                 ) : (
                     <output className="flex items-center gap-2 text-sm text-muted-foreground">
                         <Spinner />
                         Opening your recovery phrase
                     </output>
+                )}
+                {unlocked && (
+                    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-rule pt-5">
+                        <div className="flex flex-col gap-0.5">
+                            <span className="text-[15px] font-semibold">
+                                Lost your kit, or think someone saw it?
+                            </span>
+                            <span className="text-sm text-muted-foreground">
+                                The old one stops working.
+                            </span>
+                        </div>
+                        <Button variant="outline" onClick={() => setMaking(true)}>
+                            Make a new phrase
+                        </Button>
+                    </div>
                 )}
             </div>
             <NewKeyDialog

@@ -317,6 +317,8 @@ describe('a sign-in that stops at its second step', () => {
         expect(locks()).toBe(0);
         expect(client.isAuthenticating()).toBe(true);
         expect(await client.answerStep({ kind: 'totp', code: '123456' })).toEqual(user);
+        // And it is that form's unlock, the step answered: a page tells its own from another's.
+        expect([client.openedHere(mine), client.openedHere(other)]).toEqual([true, false]);
 
         // A sign-in still on its way to the server, when the other form closes: its step is
         // installed for the form that asked.

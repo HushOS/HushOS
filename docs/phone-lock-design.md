@@ -346,7 +346,7 @@ Today one tap shows the 24 words to anyone holding the unlocked phone (`App/Acco
 - Right after sign-up, or after making a new phrase, it doesn't ask: the person has just proved who they are, and has to save the words. That holds only on that screen, while HushOS is in front. Words shown again because they were never checked, at a later start, ask like any others.
 - New words with no session behind them are only in the phone's memory. They are never withheld for want of a passcode: that would lose the account.
 - With App lock off this protects the screen, not the key. It stops the friend who borrowed the phone, not someone taking the phone's storage apart.
-- The web shows the phrase in an unlocked browser too. Asking for the password there is the same idea and should follow.
+- The web asks for the account's password, every time, and only for that with two-step sign-in on. Words made in that tab a moment ago are shown at once, until they are saved or the tab locks or reloads. The password is proved with the server (`POST /api/auth/recovery-key`), since a check that never finishes there counts as a wrong password and warns the account's owner.
 
 ## 7. Android's retired storage library
 

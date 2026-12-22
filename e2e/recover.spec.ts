@@ -5,6 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
     hydrated,
     newContext,
+    openPhrase,
     PASSWORD,
     registerAccount,
     saveKit,
@@ -62,10 +63,7 @@ test.beforeAll(async ({ browser }) => {
     test.setTimeout(300_000);
     page = await (await newContext(browser)).newPage();
     ({ email } = await registerAccount(page));
-    await page.goto('/app/recovery-key', { waitUntil: 'networkidle' });
-    await expect(page.getByRole('list', { name: 'Recovery phrase' })).toBeVisible({
-        timeout: 60_000,
-    });
+    await openPhrase(page);
     oldWords = await wordsOn(page);
     const [download] = await Promise.all([
         page.waitForEvent('download'),

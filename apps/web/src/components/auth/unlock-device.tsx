@@ -22,12 +22,16 @@ export function UnlockDevice({
     user,
     onUnlocked,
     onCancel,
+    owner: given,
     className,
 }: {
     user: { email: string };
-    onUnlocked?: () => void | Promise<void>;
+    /* `password`: what was just typed, for a page that would ask for it again at once. */
+    onUnlocked?: (password: string) => void | Promise<void>;
     /* In a dialog: Cancel beside Unlock. */
     onCancel?: () => void;
+    /* A page's mark for the sign-ins this form starts, for one that asks which form unlocked it. */
+    owner?: object;
     className?: string;
 }) {
     const [pending, setPending] = useState(false);
@@ -40,7 +44,7 @@ export function UnlockDevice({
     // This form's own mark on the sign-ins it starts. The form is mounted in more than one
     // place at once (the locked page, and the Unlock dialog behind its button): one of them
     // going away lets go of its own waiting sign-in, never the other's.
-    const [owner] = useState(() => ({}));
+    const [owner] = useState(() => given ?? {});
     useEffect(() => () => authClient.cancelStep(owner), [owner]);
     const form = useForm({
         defaultValues: { password: '' },
@@ -58,10 +62,10 @@ export function UnlockDevice({
                     owner,
                 });
                 cue('success');
-                // Kept, and busy, while what unlocking opens takes over; emptied after,
-                // in case this form stays on screen.
-                await onUnlocked?.();
+                // Emptied before what unlocking opens takes over, which can take a while: this
+                // form stays on screen, busy, and a lock meanwhile would leave the password in it.
                 form.reset();
+                await onUnlocked?.(value.password);
             } catch (error) {
                 if (error instanceof TwoStepRequired) {
                     setOfferNewDevice(false);
@@ -90,9 +94,10 @@ export function UnlockDevice({
                             owner={owner}
                             size={onCancel ? 'default' : 'lg'}
                             onSignedIn={async () => {
-                                await onUnlocked?.();
-                                setStep(null);
+                                const { password } = form.state.values;
                                 form.reset();
+                                await onUnlocked?.(password);
+                                setStep(null);
                             }}
                             onOver={(reason) => {
                                 setStep(null);

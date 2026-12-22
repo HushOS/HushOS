@@ -82,6 +82,7 @@ export const authApi: AuthApi = {
     recoverStart: (input) => unwrap(api().recover.start.post(input)),
     recoverFinish: (input) => unwrap(api().recover.finish.post(input)),
     recoveryBackup: () => unwrap(api()['recovery-key'].get()),
+    openRecoveryBackup: (proof) => unwrap(api()['recovery-key'].post(proof)),
     confirmRecoveryBackup: (recoveryVersion) =>
         unwrap(api()['recovery-key'].confirm.post({ recoveryVersion })),
     storage: () => unwrap(api().storage.get()),

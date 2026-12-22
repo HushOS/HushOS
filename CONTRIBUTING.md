@@ -553,7 +553,7 @@ How the web app holds them:
 
 - Zustand persists only the encrypted device bundle and the lock revision.
 - The worker holds the unlocked root key in memory.
-- The recovery screen receives the phrase only to display or export it, and clears it on lock.
+- The recovery screen receives the phrase only to display or export it, after the account's password unless the words were just made in that tab, and clears it on lock.
 - JavaScript cannot guarantee zeroisation of immutable strings or GC copies.
 
 See the [auth protocol](docs/opaque-auth-design.md) for native-client boundaries and wire formats.

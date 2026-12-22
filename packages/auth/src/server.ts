@@ -148,8 +148,8 @@ async function limitPasswordAttempts(key: string) {
 }
 
 /*
- * A signed-in session proving the password again (removing devices, a security change,
- * deleting the account) is limited per session first, so another session on the account,
+ * A signed-in session proving the password again (removing devices, showing the recovery
+ * phrase, a security change, deleting the account) is limited per session first, so another session on the account,
  * an intruder's, can spend only its own ten and never starve the owner's; the account's
  * ceiling of thirty only bounds guessing across sessions, which needs the password to open.
  * Starts that never finish are counted: a wrong password fails on the device, so the server
@@ -1839,6 +1839,19 @@ export async function getRecoveryBackup(sessionToken: string | null) {
     const key = await authRepository.getRecoveryKey(user.id);
     if (!key) throw new AuthError('This account does not have a recovery key.', 409);
     return { userId: user.id, recovery: encodeRecovery(key), confirmed: key.confirmedAt !== null };
+}
+/*
+ * The recovery key for showing its phrase, to a session that proves the password again. The proof
+ * is finished here and not only in the browser: a start that never finishes counts as a wrong
+ * password (`limitBoundAttempts`), so an owner looking at their words would be warned of themselves.
+ */
+export async function openRecoveryBackup(sessionToken: string | null, proof: DeviceRemovalProof) {
+    const { user, token } = await requireSession(
+        sessionToken,
+        'Sign in to view your recovery key.',
+    );
+    await checkDeviceRemoval(user, token, proof);
+    return getRecoveryBackup(sessionToken);
 }
 export async function confirmRecoveryBackup(sessionToken: string | null, recoveryVersion: number) {
     const { user } = await requireSession(sessionToken, 'Sign in to confirm your recovery key.');

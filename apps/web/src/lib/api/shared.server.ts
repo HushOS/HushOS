@@ -872,7 +872,10 @@ export const guards = new Elysia({ name: 'hushos-api-guards' }).use(requestConte
     },
 });
 
-/* The second half of the password exchange removing devices asks for (POST /auth/devices/reauth). */
+/*
+ * The second half of the password exchange that removing devices and showing the phrase ask for
+ * (POST /auth/devices/reauth).
+ */
 export const deviceRemovalSchema = t.Object({
     attemptToken: tokenSchema,
     finishLoginRequest: opaqueMessage,
