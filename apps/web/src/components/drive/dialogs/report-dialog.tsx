@@ -97,7 +97,7 @@ function ReportForm({
                 type: 'success',
                 title: result.duplicate ? 'Already reported' : 'Report sent',
                 description: result.duplicate
-                    ? 'You already reported this. There’s nothing more to do.'
+                    ? 'There’s nothing more to do.'
                     : 'Thank you. The people who run this HushOS will look at it.',
             });
             onDone();
