@@ -47,8 +47,8 @@ struct FileViewer: View {
     @State private var readAsText: String?
     /* The file on screen, once a loaded listing of its folder showed it: only then can that listing say it's gone. */
     @State private var seenListed: NodeRef?
-    /* The file on screen, once what is shared with this account held it, and whether a copy is kept here: only then can an answer end it. */
-    @State private var seenShared: (ref: NodeRef, kept: Bool)?
+    /* The file on screen, once a share held it: that share, and whether a copy is kept here. Only that share's end ends it. */
+    @State private var seenShared: (ref: NodeRef, share: NodeRef, kept: Bool)?
     @State private var shareEnded = false
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
@@ -241,9 +241,9 @@ struct FileViewer: View {
             let item = current
             let through = await store.throughShare(item)
             guard !Task.isCancelled else { return }
-            if through {
-                seenShared = (item.ref, Offline.isKept(store.keptID(item)))
-            } else if let seen = seenShared, seen.ref == item.ref {
+            if let through {
+                seenShared = (item.ref, through, Offline.isKept(store.keptID(item)))
+            } else if let seen = seenShared, seen.ref == item.ref, !store.stillShared(seen.share) {
                 // What was kept is told of as it is removed (DriveStore.dropUnshared).
                 if !seen.kept { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
                 shareEnded = true

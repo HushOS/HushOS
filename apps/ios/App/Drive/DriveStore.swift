@@ -1206,10 +1206,18 @@ final class DriveStore {
         return look
     }
 
-    /* Whether `item` is what one of the shares just listed names, or in it. */
-    func throughShare(_ item: Opened) async -> Bool {
-        !(await vault.within(Set(mounts.map(\.place)), [item.ref])).isEmpty
+    /*
+     * The share, of those just listed, that names `item` or holds it. Nil is no word that it ended: a folder above it may
+     * not be held here just now (its keys are changing). `stillShared` asks that of the share that held it.
+     */
+    func throughShare(_ item: Opened) async -> NodeRef? {
+        for share in mounts.map(\.place) {
+            if await !vault.within([share], [item.ref]).isEmpty { return share }
+        }
+        return nil
     }
+
+    func stillShared(_ share: NodeRef) -> Bool { mounts.contains { $0.place == share } }
 
     /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
     struct SharesLook {
