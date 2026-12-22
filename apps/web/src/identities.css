@@ -155,6 +155,17 @@
         --id-rule: light-dark(#ead3c6, var(--rule));
     }
 
+    /* The family table: cream under an orange band. */
+    :is(:root:not(.hc) [data-identity='family'], :root:not(.hc):has([data-identity='family'])) {
+        --id-ground: light-dark(#fff4e8, var(--ground));
+        --id-raised: light-dark(#ffffff, var(--surface));
+        --id-ink: light-dark(#241a10, var(--ink));
+        --id-ink-muted: light-dark(#6a5642, var(--ink-muted));
+        --id-quiet: light-dark(#fbe6d0, color-mix(in oklab, var(--ink) 7%, var(--surface)));
+        --id-rule: light-dark(#eed3b8, var(--rule));
+        --id-open: light-dark(#9a4300, #ffb35c);
+    }
+
     /* Scoreboard: cool aqua, two sides of one table. */
     :is(:root:not(.hc) [data-identity='compare'], :root:not(.hc):has([data-identity='compare'])) {
         --id-ground: light-dark(#e9f5f7, var(--ground));
@@ -179,6 +190,49 @@
         --primary-hover: light-dark(#e4e9fb, #bcc7f8);
         --primary-foreground: light-dark(#2c428e, #121833);
         --ring: light-dark(#ffffff, #eef1fc);
+    }
+}
+
+/* The family page's opening. Its card keeps the page's own colours. */
+@media not (prefers-contrast: more) {
+    :root:not(.hc) [data-identity='family'] .id-band {
+        background: light-dark(#ffa037, #3a2208);
+        color: light-dark(#17130c, #ffe3c2);
+    }
+}
+
+/* A seat: it fills from the bottom, after those before it (--wait, seats.tsx). */
+.seat::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--primary);
+    transform: scaleY(0);
+    transform-origin: bottom;
+}
+.seat[data-taken]::before {
+    transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .seat {
+        transition: color 120ms ease-out var(--wait);
+    }
+    .seat::before {
+        transition: transform 220ms var(--ease-out-expo) var(--wait);
+    }
+}
+@media (forced-colors: active) {
+    .seat {
+        border: 1px solid ButtonText;
+    }
+    .seat[data-taken] {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
+    }
+    .seat::before {
+        content: none;
     }
 }
 

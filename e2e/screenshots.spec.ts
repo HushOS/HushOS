@@ -417,16 +417,25 @@ async function makeFamily(maya: Page, jonas: Page, jonasEmail: string) {
 
     await familyItem(maya).click();
     await expect(maya).toHaveURL(/\/app\/family\/folders$/);
-    await maya.getByRole('button', { name: 'New family folder' }).click();
-    const folder = maya.getByRole('dialog', { name: 'New family folder' });
-    await folder.getByLabel('Name').fill('Household');
-    await folder.getByRole('button', { name: 'Create folder' }).click();
-    await expect(folder).toHaveCount(0, { timeout: 90_000 });
-    await expect(maya.locator('[data-area="Household"]')).toHaveAttribute(
-        'data-area-write',
-        'writable',
-        { timeout: 90_000 },
-    );
+    for (const name of [
+        'Household',
+        'School',
+        'Vaccination cards',
+        'Lisbon 2026',
+        'Car',
+        'Summer house',
+    ]) {
+        await maya.getByRole('button', { name: 'New family folder' }).click();
+        const folder = maya.getByRole('dialog', { name: 'New family folder' });
+        await folder.getByLabel('Name').fill(name);
+        await folder.getByRole('button', { name: 'Create folder' }).click();
+        await expect(folder).toHaveCount(0, { timeout: 90_000 });
+        await expect(maya.locator(`[data-area="${name}"]`)).toHaveAttribute(
+            'data-area-write',
+            'writable',
+            { timeout: 90_000 },
+        );
+    }
     await familyFolder(maya, 'Household');
     await upload(maya, [files.insurance, files.utilities, files.meals], 'Meal plan.md');
     await familyFolder(maya, 'Family');

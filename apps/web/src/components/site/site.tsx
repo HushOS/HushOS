@@ -29,7 +29,8 @@ export type Identity =
     | 'roadmap'
     | 'offer'
     | 'invite'
-    | 'compare';
+    | 'compare'
+    | 'family';
 
 /* A public page's outermost element: the full-height column, in its identity's colours. */
 export function SitePage({ identity, children }: { identity?: Identity; children: ReactNode }) {

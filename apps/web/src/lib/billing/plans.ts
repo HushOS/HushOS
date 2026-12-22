@@ -214,6 +214,8 @@ export function yearlyFamilies(families: readonly FamilyPlan[]) {
         });
 }
 
+export type YearlyFamily = ReturnType<typeof yearlyFamilies>[number];
+
 /* The pricing page's title: up to the largest space sold, or only what is free where nothing is. */
 export function pricingTitle({
     plans,
