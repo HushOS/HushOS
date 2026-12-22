@@ -404,16 +404,6 @@
     }
 }
 
-/* A character of a scrambled word: same width as it settles, so nothing reflows. */
-.scramble-glyph {
-    display: inline-block;
-    white-space: pre;
-}
-.scramble-glyph[data-locked] {
-    text-align: center;
-    opacity: 0.6;
-}
-
 /* ── Blog ─────────────────────────────────────────────────────────────── */
 
 /* Small things in mono: dates, authors, the index's column heads. */
