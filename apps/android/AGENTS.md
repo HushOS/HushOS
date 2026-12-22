@@ -207,7 +207,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 
 ### A version no longer served
 
-- A 426 (this version is below the server's minimum) is `Problems.outdated`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
+- A 426 (this version is below the server's minimum) is `Problems.OUTDATED`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
 - An upload that stopped for it keeps its file and its Retry.
 
 ### Items that don't open
