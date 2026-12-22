@@ -131,8 +131,10 @@ import {
 import {
     createRecovery,
     openRecovery,
+    readPhrase,
     readRecoveryPhrase,
     signRecoveryReset,
+    type PhraseReading,
     type RecoveryEnvelope,
 } from './account/recovery';
 import { rememberAccountKey, restoreAccountKey, type RememberedAccount } from './account/device';
@@ -230,6 +232,8 @@ type BaseRequests = {
      * answers that sign-in's second step (docs/two-step-design.md 5).
      */
     recoveredPhrase: Record<string, never>;
+    /* A phrase being typed, word by word, against the list (`readPhrase`). Touches nothing held here. */
+    phraseRead: { words: string[] };
     registerFinish: { registrationResponse: string; userId: string; profileVersion: number };
     loginStart: { password: string };
     loginFinish: { loginResponse: string; profileVersion: number };
@@ -1069,6 +1073,7 @@ type BaseResults = {
         signature: string;
     };
     recoveredPhrase: { phrase: string };
+    phraseRead: PhraseReading;
     remember: RememberedAccount;
     restore: { userId: string };
     registerStart: { registrationRequest: string };
@@ -2494,6 +2499,8 @@ export function createCryptoSession() {
                 if (!phrase) throw new RefusedError('There is no new recovery phrase to show.');
                 return { phrase };
             }
+            case 'phraseRead':
+                return readPhrase(message.input.words);
             case 'loginStart': {
                 clearState();
                 password = normalizePassword(message.input.password);

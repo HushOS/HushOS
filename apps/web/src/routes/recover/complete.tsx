@@ -20,16 +20,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { getRecoveryEnrollment } from '@/lib/auth/auth';
 import { authClient } from '@/lib/auth/auth-client';
 import { useTypedEarly } from '@/lib/auth/typed-early';
+import { useTypedPhrase } from '@/lib/auth/typed-phrase';
 import { authError, newPasswordError } from '@/lib/platform/form';
 import { whenPageLeaves } from '@/lib/account/new-phrase';
 import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
-import {
-    isPlainWord,
-    lineFromKit,
-    phraseFromKit,
-    WORDS,
-    wordsOf,
-} from '@/lib/account/recovery-kit';
+import { lineFromKit, phraseFromKit, WORDS, wordsOf } from '@/lib/account/recovery-kit';
 import { cue } from '@/lib/platform/sounds';
 
 export const Route = createFileRoute('/recover/complete')({
@@ -84,7 +79,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
             locked();
         };
     }, [made]);
-    const count = wordsOf(typed).length;
+    const phrase = useTypedPhrase(typed);
     const words = mode === 'kit' ? (kit?.words ?? null) : wordsOf(typed);
     const ready = mode === 'kit' ? kit !== null : true;
 
@@ -114,7 +109,10 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
         }
         setNotKit(false);
         const found = phraseFromKit(text);
-        if (!found) return correct(line);
+        // The list says at once whether these can be a phrase; with no answer, the reset says it.
+        const reading = found && (await authClient.readPhrase(found).catch(() => null));
+        if (mine !== choice.current) return;
+        if (!found || reading?.valid === false) return correct(line);
         cue('success', { volume: 0.4 });
         setKit({ file: file.name, words: found });
     }
@@ -128,30 +126,26 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
         if (box.type === 'file') choose(box);
     });
 
-    const damaged = mode === 'typing' ? wordsOf(typed).findIndex((word) => !isPlainWord(word)) : -1;
-    // Known as soon as it is there, so said at once; a missing word waits for the button.
-    const wrongWord =
-        damaged >= 0 && count === WORDS
-            ? `Word ${damaged + 1}, “${wordsOf(typed)[damaged]}”, isn’t a recovery word.`
-            : '';
     const errors = {
-        typed:
-            wrongWord ||
-            (mode === 'typing' && count !== WORDS
-                ? `${count < WORDS ? `${WORDS - count} ${WORDS - count === 1 ? 'word' : 'words'} missing.` : 'Too many words.'} Type all ${WORDS} in order.`
-                : ''),
         password: newPasswordError(password),
         confirm: confirm === password ? '' : 'The passwords don’t match.',
     };
 
-    const typedError = tried ? errors.typed : wrongWord;
+    // A wrong word is known as soon as it is there, so said at once; a missing one waits for the button.
+    const typedError = tried ? phrase.refusal : phrase.problem;
 
     async function submit() {
         setTried(true);
-        if (!words || errors.typed || errors.password || errors.confirm) return;
+        if (!words || errors.password || errors.confirm) return;
+        if (mode === 'typing' && phrase.refusal) return;
         setPending(true);
         setError('');
         try {
+            // Pressed before the worker had read the words.
+            if (mode === 'typing' && !phrase.valid && (await phrase.refuse())) {
+                setPending(false);
+                return;
+            }
             const reset = await authClient.recover(enrollment, password, words.join(' '));
             cue('success');
             router.options.context.queryClient.clear();
@@ -326,12 +320,10 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 <span
                                     className={cn(
                                         'text-[13px] tabular-nums',
-                                        count === WORDS && !wrongWord
-                                            ? 'text-success'
-                                            : 'text-muted-foreground',
+                                        phrase.valid ? 'text-success' : 'text-muted-foreground',
                                     )}
                                 >
-                                    {count} of {WORDS} words
+                                    {phrase.known} of {WORDS} words
                                 </span>
                             </div>
                             <Textarea
@@ -348,6 +340,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 aria-invalid={Boolean(typedError)}
                                 aria-describedby={`${id}-words-note`}
                                 className="min-h-24 font-mono text-[15px]"
+                                {...phrase.box}
                             />
                             <p
                                 id={`${id}-words-note`}

@@ -1,6 +1,6 @@
 import { CryptoError } from '../primitives/errors';
 import sodium from 'libsodium-wrappers';
-import { entropyToMnemonic, mnemonicToEntropy } from '@scure/bip39';
+import { entropyToMnemonic, mnemonicToEntropy, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { encryptKey, decryptKey } from '../primitives/aead';
 import { encode, decode } from '../primitives/keys';
@@ -163,6 +163,33 @@ export async function readRecoveryPhrase(
         key.fill(0);
         secret?.fill(0);
     }
+}
+/*
+ * What the list says of a phrase as it is typed, by place alone: the words themselves are never in
+ * the answer. The core's twin is `recovery_phrase_read`.
+ */
+export type PhraseReading = {
+    words: {
+        /* One of the 2048 recovery words. */
+        known: boolean;
+        /* A longer recovery word starts with it: typed so far, it may yet become one. */
+        begins: boolean;
+    }[];
+    /*
+     * These are 24 recovery words whose checksum holds. False with every word known means that one
+     * was swapped for another or is out of place. Says nothing about whose phrase it is.
+     */
+    valid: boolean;
+};
+export function readPhrase(typed: readonly string[]): PhraseReading {
+    const plain = typed.map((word) => word.toLowerCase().normalize('NFKD'));
+    return {
+        words: plain.map((word) => ({
+            known: wordlist.includes(word),
+            begins: wordlist.some((listed) => listed !== word && listed.startsWith(word)),
+        })),
+        valid: plain.length === 24 && validateMnemonic(plain.join(' '), wordlist),
+    };
 }
 export async function openRecovery(phrase: string, userId: string, envelope: RecoveryEnvelope) {
     checkEnvelope(envelope);

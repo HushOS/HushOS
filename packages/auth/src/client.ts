@@ -1433,6 +1433,11 @@ export function createAuthClient(
         saveSettingsKey: (input: Parameters<AuthApi['saveSettingsKey']>[0]) =>
             api.saveSettingsKey(input),
         /*
+         * A recovery phrase as it is typed, checked against the list by the worker, which answers
+         * by place. Also while a sign-in waits at its second step, where the phrase is an answer.
+         */
+        readPhrase: (words: string[]) => own('phraseRead', { words }),
+        /*
          * Resets the password with the recovery phrase. A reset replaces the phrase: the old
          * one stops working the moment the server accepts the reset, so the new one is taken
          * out of the worker first and comes back with the result whatever follows. `user` is

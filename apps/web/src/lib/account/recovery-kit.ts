@@ -13,7 +13,7 @@ export const WORDS = 24;
 export const wordsOf = (text: string) =>
     text.toLowerCase().normalize('NFKD').split(/\s+/).filter(Boolean);
 
-/* A recovery word is letters only; the list itself is in the worker, which checks each at the reset. */
+/* A recovery word is letters only; the list itself is in the worker (`useTypedPhrase`). */
 export const isPlainWord = (word: string) => /^[a-z]+$/.test(word);
 
 /*

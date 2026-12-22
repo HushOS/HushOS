@@ -10,7 +10,8 @@ import { Way, WayList } from '@/components/auth/way-list';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { preloadPasskeys } from '@/lib/auth/passkeys';
-import { phraseWords, stepNote, type StepDraft, type StepUp } from '@/lib/auth/two-step';
+import { stepNote, type StepDraft, type StepUp } from '@/lib/auth/two-step';
+import { useTypedPhrase } from '@/lib/auth/typed-phrase';
 
 /*
  * What a person answers a second step with (docs/two-step-design.md 4, 12): their passkey or
@@ -152,6 +153,10 @@ export function StepFields({
     // A refusal, or a way taken away, puts the list back too: the field it shows is the news.
     // Noticed while rendering (React's "adjusting state when a prop changes"), not in an effect.
     const [seen, setSeen] = useState({ refocus, method });
+    const phrase = useTypedPhrase(method === 'phrase' ? draft.phrase : '');
+    // The misspelt word first, once sent too: "not a valid phrase" says less. The server's own
+    // refusal is of 24 good words, where there is no such word to name.
+    const wrong = (method === 'phrase' && phrase.problem) || error;
     if (seen.refocus !== refocus || seen.method !== method) {
         setSeen({ refocus, method });
         setChoosing(false);
@@ -222,7 +227,6 @@ export function StepFields({
     // device have no field, and need a word of their own only in a dialog.
     const typed = method === 'backup' || method === 'phrase';
     const quiet = screen ? 'sr-only' : 'text-[13px] font-semibold';
-    const count = phraseWords(draft.phrase).length;
     const asking = method === 'device' && ask && (
         <DeviceAsk
             key={ask.token}
@@ -249,10 +253,10 @@ export function StepFields({
                         <span
                             className={cn(
                                 'ml-auto text-[13px] tabular-nums',
-                                count === 24 ? 'text-success' : 'text-muted-foreground',
+                                phrase.valid ? 'text-success' : 'text-muted-foreground',
                             )}
                         >
-                            {count} of 24 words
+                            {phrase.known} of 24 words
                         </span>
                     )}
                 </div>
@@ -303,8 +307,9 @@ export function StepFields({
                     autoComplete="off"
                     value={draft.phrase}
                     readOnly={disabled}
-                    aria-invalid={Boolean(error)}
-                    aria-describedby={error ? describedBy : undefined}
+                    aria-invalid={Boolean(wrong)}
+                    aria-describedby={wrong ? describedBy : undefined}
+                    {...phrase.box}
                     onChange={(event) => onChange({ ...draft, method, phrase: event.target.value })}
                     // Monospaced at the same size at every width.
                     className="min-h-24 font-mono text-[15px] sm:text-[15px]"
@@ -312,9 +317,9 @@ export function StepFields({
                 />
             )}
             {/* The code's own field says what was wrong with it. */}
-            {method !== 'totp' && error && (
+            {method !== 'totp' && wrong && (
                 <p id={describedBy} role="alert" className="text-[13px] text-destructive">
-                    {error}
+                    {wrong}
                 </p>
             )}
         </div>
