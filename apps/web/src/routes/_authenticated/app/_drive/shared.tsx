@@ -638,7 +638,7 @@ function ByMe() {
                             {stopping?.kind === 'link'
                                 ? 'It stops working for everyone who has it.'
                                 : stopping
-                                  ? `${stopping.share.grantee.name} can’t open it in HushOS any more. Copies they downloaded stay with them.`
+                                  ? 'They can’t open it any more. Copies they saved stay with them.'
                                   : ''}
                         </AlertDialogDescription>
                     </AlertDialogHeader>

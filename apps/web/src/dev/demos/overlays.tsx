@@ -114,7 +114,7 @@ export function DialogDemo() {
                         <AlertDialogHeader>
                             <AlertDialogTitle>Turn off this link?</AlertDialogTitle>
                             <AlertDialogDescription>
-                                Anyone who has it can’t open “Lisbon 2026” any more.
+                                It stops working for everyone who has it.
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
