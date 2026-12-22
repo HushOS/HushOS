@@ -122,7 +122,7 @@ public enum ManageWords {
         case (.refused(let words), _): return words
         case (.stale, .admit(let userId)?): return "\(name(userId) ?? "Someone waiting to join") wasn’t let in earlier. Let them in again."
         // A role change another change overtook: nothing of it was made (Android #276's words, the web's `stale`).
-        case (.stale, .member?): return "\(family) changed while you were working on it. Try again."
+        case (.stale, .member?), (.stale, .remove?): return "\(family) changed while you were working on it. Try again."
         // A new folder kept here that another manager's change overtook: it wasn't made (Android's words).
         case (.stale, .areas?): return ManageWords.folderNotMade(family)
         default: return nil
@@ -405,7 +405,7 @@ extension FamilySync {
      * that is let go of came to is kept to be said before its entry is deleted (`keptEnds`), so it
      * is said even when whoever asked has stopped waiting (a page left mid-resend, a relaunch).
      * `handed` hears what a handover the resume finished came to, after the turn is let go of: it
-     * may sync.
+     * may sync. Last, removals that stopped part way go on (`continueRemovals`).
      */
     public func resumeOutbox(_ groupId: String, names: [String: String] = [:],
                              handed: (@Sendable (String, RoleEnd) async -> Void)? = nil) async throws -> [String: CallEnd] {
@@ -424,6 +424,9 @@ extension FamilySync {
                 // Grants a full call left owed and its fill didn't send (no answer, a kill between): this phone has no
                 // due pass, so they go at the next open.
                 if !out.values.contains(.wiped), let end = try await self.fillDueGrants(groupId) { out["wiped"] = end }
+                if !out.values.contains(.wiped) {
+                    for (id, end) in try await self.continueRemovals(groupId, names: names) { out[id] = end }
+                }
             } catch let error as GroupsAPIError where error.isNotMember {
                 _ = await self.removedInTurn(groupId)
                 out["wiped"] = .wiped
@@ -449,18 +452,33 @@ extension FamilySync {
         var entry = kept
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
         // first, then its entry goes: a crash in between says it once (one per outbox id), and a relaunch loses nothing.
-        func drop(_ end: CallEnd, _ route: ChainRoute?) async throws {
+        // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalGoesOn, or another change
+        // landing first while the removal's own turn waits on it), which makes it again and says how it ended itself.
+        func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false) async throws {
             // A call that landed changed the family: a pass's folder listing from before it is asked for again.
             if end == .landed {
                 landings &+= 1
                 try await landedKept(groupId, outboxId: outboxId)
             }
-            if saysLater, let unsaid = FamilyRecords.UnsaidEnd(outboxId: outboxId, end: end, route: route) {
-                try records.keepUnsaid(userId: userId, groupId: groupId, unsaid)
+            var unsaid = FamilyRecords.UnsaidEnd(outboxId: outboxId, end: end, route: route)
+            let removal = try records.removal(userId: userId, groupId: groupId, outboxId: outboxId, route: route)
+            var ended: KeptRemoval?
+            if let removal {
+                // Its removal ends with it: the call that removes them, one refused, or one lost unopened.
+                let over = switch (route, end) {
+                case (nil, _): true
+                case (.remove?, _), (_, .refused): !goesOn
+                default: false
+                }
+                if over { ended = removal } else { unsaid = nil }
             }
+            if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
+            // Before the entry goes, so nothing removes them again behind that word.
+            if let ended { try records.dropRemoval(userId: userId, groupId: groupId, of: ended.userId) }
             try handoverHears(end, groupId: groupId, outboxId: outboxId, route: route)
             try records.outboxDelete(userId: userId, groupId: groupId, outboxId: outboxId)
         }
+        refusals[groupId] = nil
         while true {
             // The settings first, every attempt: a pin changed or dropped on another device decides what is sent.
             do {
@@ -473,7 +491,7 @@ extension FamilySync {
                 // one of anyone else, or that doesn't open, is left alone (Codex #285 round 5), never said as kept for them.
                 if let only {
                     guard let opened = try? ledger.outboxOpen(groupId: groupId, outboxId: outboxId, userId: userId, entry: entry),
-                          Self.route(of: opened) == only else { return .other }
+                          Self.same(Self.route(of: opened), only) else { return .other }
                 }
                 return .pending(Self.transient(error) ? FamilyWords.noAnswer : FamilyWords.error(error))
             }
@@ -490,7 +508,7 @@ extension FamilySync {
             switch opened {
             case .send(_, let r, _), .hold(_, let r, _), .landed(_, let r), .superseded(_, let r): route = r
             }
-            if let only, route != only { return .other }
+            if let only, !Self.same(route, only) { return .other }
             switch opened {
             case .hold(_, let held, let reason):
                 guard reason == .otherKeys else { return .pending(ManageWords.keptOnDevice) }
@@ -509,7 +527,7 @@ extension FamilySync {
                 // Landed before (an answer lost): whatever it left owed goes now, as after a send.
                 return try await fillDueGrants(groupId) ?? .landed
             case .superseded:
-                try await drop(.stale, route)
+                try await drop(.stale, route, goesOn: !saysLater)
                 return .stale
             case .send(_, _, let body):
                 if case .admit(let person) = route, let confirmed = try records.confirmedRoles(userId: userId, groupId: groupId, person: person),
@@ -544,7 +562,7 @@ extension FamilySync {
                     let words = ManageWords.call(answer, family: familyName(groupId))
                     if fixes > Self.fixesPerCall { return .pending(words) }
                     do {
-                        switch try await rebuildKept(groupId, outboxId: outboxId, entry: entry, body: body, answer: answer, words: words) {
+                        switch try await rebuildKept(groupId, route: route, outboxId: outboxId, entry: entry, body: body, answer: answer, words: words) {
                         case .kept(let again): entry = again
                         case .unsent(let words): return .pending(words)
                         }
@@ -556,33 +574,40 @@ extension FamilySync {
                     if fixes > Self.fixesPerCall { return .pending(ManageWords.grantsDue) }
                     if let end = try await sendGrants(groupId, answer) { return end }
                 case .stale:
-                    try await drop(.stale, route)
+                    try await drop(.stale, route, goesOn: !saysLater)
                     await syncInTurn(groupId)
                     return .stale
                 case .membershipMoved where answer.code == "left-due":
                     // Someone left and isn't marked left yet: this manager's device does that now, and the change is made again
                     // over it by whoever asked for it, as over any other change that landed first.
-                    try await drop(.stale, route)
+                    try await drop(.stale, route, goesOn: true)
                     // Being done already: this is the marking itself, overtaken by one more leaving, or a call kept from before.
                     // Nobody waiting for this call's answer: what it came to is kept to be said, and the due work after the next
                     // check, or the change being staged now, finishes the leaving and says its own refusal.
+                    // A removal marks them itself, and only then goes on.
+                    if case .remove = route { return .stale }
                     if saysLater || finishing.contains(groupId) { return .stale }
                     switch try await finishDepartures(groupId) {
                     case nil: return .stale
                     case .wiped?: return .wiped
-                    // This call is gone, so neither is said as kept.
-                    case .pending(let words)?, .refused(let words)?: return .refused(words)
+                    // This call is gone, so neither is said as kept; a removal it was a step of waits for the leaving.
+                    case .pending(let words)?:
+                        refusals[groupId] = .notYet
+                        return .refused(words)
+                    case .refused(let words)?: return .refused(words)
                     default: return .stale
                     }
                 case .membershipMoved:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
                     try await drop(end, route)
                     await syncInTurn(groupId)
+                    refusals[groupId] = .answered(answer)
                     return end
                 case .refused:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
-                    try await drop(end, route)
+                    try await drop(end, route, goesOn: Self.removalGoesOn(answer.code))
                     if answer.code == "forbidden" { await syncInTurn(groupId) }
+                    refusals[groupId] = .answered(answer)
                     return end
                 case .wiped:
                     _ = await removedInTurn(groupId)
@@ -608,9 +633,20 @@ extension FamilySync {
     @discardableResult
     func syncInTurn(_ groupId: String) async -> FamilyState? {
         guard let summary = summaries[groupId] else { return nil }
+        return await revisedInTurn(summary).state
+    }
+
+    /* The same with why it failed, when it did. */
+    func revisedInTurn(_ summary: GroupSummary) async -> Revised {
         let revised = await revisedRun(summary)
-        if FamilyReleases.letsGo(revised.state) { releases.post(groupId, revised) }
-        return revised.state
+        if FamilyReleases.letsGo(revised.state) { releases.post(summary.id, revised) }
+        return revised
+    }
+
+    /* Whether two routes are the same call's: a removal is its person's, whatever plans it ends. */
+    static func same(_ route: ChainRoute, _ other: ChainRoute) -> Bool {
+        if case .remove(let a, _) = route, case .remove(let b, _) = other { return a.lowercased() == b.lowercased() }
+        return route == other
     }
 
     /*
@@ -889,6 +925,12 @@ extension FamilySync {
             if end == .wiped { return .wiped }
         }
         if try !records.outboxList(userId: userId, groupId: groupId).isEmpty { return .waiting }
+        refusals[groupId] = nil
+        // Refused with nothing definite said: a removal waits for the next open, never ends by it.
+        func notYet(_ words: String) -> Staged {
+            refusals[groupId] = .notYet
+            return .refused(words)
+        }
         var openedKey = false
         for _ in 0 ..< 4 {
             let state = await syncInTurn(groupId)
@@ -900,8 +942,8 @@ extension FamilySync {
             guard case .accepted(let view)? = state else {
                 switch state {
                 case .wiped?: return .wiped
-                case .failed(let words)?: return .refused(words)
-                default: return .refused(ManageWords.couldntCheck(summary.name))
+                case .failed(let words)?: return notYet(words)
+                default: return notYet(ManageWords.couldntCheck(summary.name))
                 }
             }
             // The head, this account's pins and the members' keys, asked for together: none needs another's answer,
@@ -909,7 +951,7 @@ extension FamilySync {
             async let pinRead = vault.familyPin(groupId)
             async let identitiesRead = fetchIdentities(groupId)
             let head = try await api.head(groupId)
-            guard let version = head.version, let revision = head.revision else { return .refused("Something went wrong. Try again in a moment.") }
+            guard let version = head.version, let revision = head.revision else { return notYet("Something went wrong. Try again in a moment.") }
             // A change landed between the sync and the head read: synced again before anything is signed.
             if version != view.rosterVersion { continue }
             _ = try await pinRead
@@ -943,12 +985,12 @@ extension FamilySync {
             case .syncFirst, .openFoldersFirst:
                 continue
             case .openKeyFirst:
-                if openedKey { return .refused(ManageWords.noSeal) }
+                if openedKey { return notYet(ManageWords.noSeal) }
                 openedKey = true
-                if let words = try await openGroupKey(groupId, identities: identities) { return .refused(words) }
+                if let words = try await openGroupKey(groupId, identities: identities) { return notYet(words) }
             }
         }
-        return .refused(ManageWords.keepsChanging(summary.name))
+        return notYet(ManageWords.keepsChanging(summary.name))
     }
 
     /* One kept call let go of whose end is still to be said: `outboxId` is what `dropKeptEnds` lets go of once it is. */
@@ -957,7 +999,7 @@ extension FamilySync {
         public let outboxId: String
         public let route: ChainRoute?
         public let end: CallEnd
-        /* A key change that landed with a folder's document started again empty: the words to say. */
+        /* Said in these words, whatever its call came to: a folder's document started again empty, or how a removal ended. */
         public var cleared: String?
     }
 
@@ -969,7 +1011,7 @@ extension FamilySync {
     public func keptEnds() throws -> [KeptEnd] {
         try records.unsaidList(userId: userId).compactMap { kept in
             kept.end.said.map {
-                KeptEnd(groupId: kept.groupId, outboxId: kept.end.outboxId, route: $0.route, end: $0.end, cleared: kept.end.kind == "cleared" ? kept.end.words : nil)
+                KeptEnd(groupId: kept.groupId, outboxId: kept.end.outboxId, route: $0.route, end: $0.end, cleared: ["cleared", "said"].contains(kept.end.kind) ? kept.end.words : nil)
             }
         }
     }
@@ -1105,16 +1147,13 @@ public struct NoticeQueue: Sendable, Equatable {
 /*
  * Whose role change runs on the family page (one at a time), as the session's: a change begun
  * before a reset (sign-out, another account, the same account's session adopted in place) never
- * leaves the next session's menus disabled, and its late end never clears the next one's.
+ * leaves the next session's menus disabled, and its late end never clears the next one's, nor a later change of the same person's.
  */
 public struct RoleChanges: Sendable, Equatable {
-    public struct Token: Sendable, Equatable {
-        let generation: UInt64
-        let member: String
-    }
+    public struct Token: Sendable, Equatable { let number: UInt64 }
 
     public private(set) var busy: String?
-    private var generation: UInt64 = 0
+    private var began: UInt64 = 0
 
     public init() {}
 
@@ -1122,18 +1161,19 @@ public struct RoleChanges: Sendable, Equatable {
     public mutating func begin(_ member: String) -> Token? {
         guard busy == nil else { return nil }
         busy = member.lowercased()
-        return Token(generation: generation, member: member.lowercased())
+        began &+= 1
+        return Token(number: began)
     }
 
-    /* The change `token` began ended: only its own session's, only its own. */
+    /* The change `token` began ended: only its own. */
     public mutating func end(_ token: Token) {
-        if token.generation == generation, busy == token.member { busy = nil }
+        if token.number == began { busy = nil }
     }
 
     /* The session ended or was replaced: nothing runs any more as far as the page goes. */
     public mutating func reset() {
         busy = nil
-        generation &+= 1
+        began &+= 1
     }
 }
 

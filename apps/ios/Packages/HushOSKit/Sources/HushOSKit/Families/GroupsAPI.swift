@@ -116,6 +116,12 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         public let grants: [Owed]?
         public let markLeft: [String]?
         public var rotations: [String]? = nil
+        /* Whose changes are paused while they are removed, and by whom: told to managers. */
+        public struct Hold: Codable, Sendable, Equatable {
+            public let userId: String
+            public let heldBy: String?
+        }
+        public var holds: [Hold]? = nil
     }
     /* The member list's version as the server has it now. */
     public struct Head: Codable, Sendable, Equatable {

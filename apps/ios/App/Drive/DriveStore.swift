@@ -469,6 +469,8 @@ final class DriveStore {
     var manageNotices = NoticeQueue()
     /* A role change or the handover asked for (RoleConfirm), and the member whose change runs. */
     var roleAsk: RoleAsk?
+    /* Remove from family, asked for someone, running or done (RemoveMemberSheet). */
+    var removing: RemovalSheet?
     /* Let them in asked for someone waiting (its dialog), and a tapped notice's ask waiting for the family's list. */
     var lettingIn: LetInAsk?
     var letInOpening: LetInOpening?

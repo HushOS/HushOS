@@ -56,7 +56,7 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - No answer at all (`FamilySync.unanswered`, `AuthError.unreachable` included) leaves things as they were.
 - A family folder row the server serves differently from what this process opened is opened through the ledger again (`Vault.open`), so a walk's re-key reaches the ledger's lineage.
 - New family folder ([the rules](../../../docs/families-clients.md#new-family-folder)): `FamilySync.createFolder` in `Families/FamilyFolders.swift`. A manager's row at the end of Family folders opens `NewFamilyFolderSheet`, laid out as Drive's New folder prompt (title in the bar, Cancel and Create beside it) but kept open, Create a spinner, while the call is signed and sent. The name is trimmed in the app and checked by the core (`checkName`) before anything is read. Once staged, a failure is `.pending`; a kept one another manager's change overtakes is `FamilyRecords.UnsaidEnd` kind `areas` (`ManageWords.folderNotMade`).
-- Delete family folder is `FamilySync.deleteFolder`, and Replace keys `FamilySync.replaceKeys`. Removing a member is still the web's and Android's. Marking someone who left is here too: [What someone's leaving leaves due](#what-someones-leaving-leaves-due).
+- Delete family folder is `FamilySync.deleteFolder`, and Replace keys `FamilySync.replaceKeys`. Remove from family is [below](#remove-from-family), and so is marking someone who left: [What someone's leaving leaves due](#what-someones-leaving-leaves-due).
 
 ## Writes in family folders
 
@@ -253,7 +253,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - A call whose folder moved (`OutboxStep.rebuild`) is built again as on [Android](../../android/docs/families.md#rebuilds-and-rechecks): `rebuildKept` and `finishRecheck` in FamilyRebuild.swift, over its own entry and under the same id.
 - What goes with a build is in the entry's own file, written in one go (`KeptCall`); a call with nothing beside its entry is kept as the bare entry:
     - the documents to read once more before it is sent (`recheck`);
-    - those it carries on empty, said once it lands (`UnsaidEnd` kind `cleared`, `KeptEnd.cleared`, `DriveStore.sayKeptEnds`);
+    - those it carries on empty, said once it lands (`UnsaidEnd` kind `cleared`, `KeptEnd.cleared`, `DriveStore.sayKeptEnds`), beside whatever else the call came to;
     - this phone's marks of the folders' lists of shares, kept once it lands.
 - Tests: `FamilyRebuildTests`.
 - What a full call left owed is `fillDueGrants`, best effort (`GroupDetail.due`); a not-member from routes 3, 6 or 22 lets go of the family (`.wiped`). `resumeOutbox` fills `due.grants` at every open too, so a fill that got no answer (or a kill between the landing and it) finishes then. Test: `FullCallTests`.
@@ -288,6 +288,25 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - Once something landed, the family is read again. For 30 seconds (`dueRest`) after a landing or a refusal, checks leave what the server still says is due. A previous key that can't be put again is that folder's alone: what landed before it is still told.
 - Tests: `FamilyDueTests`.
 
+## Remove from family
+
+`Families/FamilyRemoval.swift`, the web's `removal.ts` and Android's `FamilyRemoval.kt`. All of it, `FamilySync.removeMember`, is one turn of the family.
+
+1. `KeptRemoval` is written before anything is asked (`FamilyRecords.keepRemoval`, `<user>_<group>.removals` in the outbox folder, wiped with the family). It holds the membership the manager confirmed: the member list version of their entry (`FamilyMember.since`), its roles and keys. Any other membership is `NotConfirmed`, at every read and in the build over the very list it signs: `moved` while they are still in the family, `changed` once they aren't.
+2. A removal of them kept unanswered is sent first (`sendKept(only: .remove)`, matched by person, whatever plans it names). Found landed, the family is read before anything is said: let in again since, they are removed only by a press on their entry as it is now.
+3. `removalPreview`: plans it would end that nobody confirmed end the turn as `endsLapsed`, which hands the removal back to go on with (`carried`). `payer` is `failed` in the server's words.
+4. `demoteFirst` takes `members` from them (`callFor(.take)`). What that leaves is written with the removal before it is signed (`demoted`), so a landing nobody heard is still the one confirmed.
+5. The pause (route 27), again before each walk and each look at the folders. `held` names whoever paused this manager only when route 3's `due.holds` names exactly one.
+6. A key change running in a folder is finished by `walkToFinish`: on a wait it walks again with `endUnvouched`, ending what the folder's list can't vouch for and leaving the list and its marks alone. A kept call rebuilt after `rotating` uses it too.
+7. Up to three rounds: whoever left is marked left (`finishDepartures`), `seeShares` runs under a fresh pause, and `removal_body` is signed with every live folder's new keys (`liveRotations`). `Looked.changed` goes round again; `Looked.unknown` (no answer from route 3, or the lists read past the pause, `while:`) keeps no mark and goes on, as on the web and Android.
+
+- **What stops with no answer, on a "not yet", or while a call of it is unresolved is `pending`**, which the sheet says, and goes on at the end of `resumeOutbox` (`continueRemovals`) when the family's page is opened, once no call is kept. How it ended is kept to be said (`UnsaidEnd` kind `said`) before the removal is let go of.
+- **Any other failure is `failed` and lets go of the removal** (`removeKept`), so after "Try again" only a new press removes anyone. One going on by itself was said to be kept: a family it can't check (`unsure`) or a lost session leaves it for the next opening. `removalStopped` gives the sheet's words for a turn that threw.
+- Every call a removal signs is noted with it (`outboxId`) before it is kept. In `sendKept`, the end of its own call, a refusal of its first step, or a call lost unopened lets go of the removal before the entry goes. `left-due` and `busy` don't (`removalGoesOn`): they end the call, and the removal makes it again. Nor does `stale` in the removal's own turn. A kept removal rebuilt over a moved folder pauses them again first.
+- `FamilySync.refusals` says why the last `refused` of a family came: the server's answer, or nothing definite, which is `pending`.
+- The screen is `RemoveMemberSheet` over `DriveStore.removing`, its phases the kit's `RemovalRun`, whose `ended` lets go of `RoleChanges` before anything is offered: a member's menu offers it to managers, or says why the only organizer can't be removed (`RemovalWords.blocker`). `RoleChanges` keeps the members' menus off meanwhile. No notice shows over the sheet; they wait for it to close.
+- Tests: `FamilyRemovalTests` (stub routes 19, 27 and the preview in `FamilyManageStub.swift`).
+
 ## Sharing from family folders
 
 [The rules](../../../docs/families-clients.md#sharing-from-family-folders) are shared. Files: `HushOSKit/Families/FamilyShares.swift`, `FamilyPolicies.swift`, `App/Families/FamilySharing.swift`.
@@ -301,7 +320,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - A list written out of turn ([the shared rules](../../../docs/families-clients.md#a-list-written-out-of-turn)): `FamilySharesList.checked` repairs it (`Vault.repairList` over `familySharesRepair`, at most `FamilySharesList.repairs` a read) in every list update, `checkedMark` and `settleList` (before Replace keys reads the folder). A walk's batch goes through `standingCarry`; while the list waits the walk ends as `WalkStopped.listWaits` or `.listWaitsHere` (`waiting`), said with the key change on the family page and tried again in two minutes with no attempt counted; `rekeyFamilyItem` answers `.busy`, and `backgroundPass` ends as done. The repair reads the managers' list as `FamilyLiveShares`, whole or not at all, never the display's `FamilySharesListing`. What a repair left off is kept in `FamilySharesPending` (`tellEnding`); `FamilySharesEnding.notice` only says there is some, and `DriveStore.sayEnding` says it once its family is shown, in `FamilySharingWords.ending`.
 - A marks file that doesn't read is never taken for none, except the number's own file: unreadable, it is no number. Replace keys hands an unreadable mark on as one the core can't judge by (`markForCall`), so the shares end and the new keys land. Nor are the removals owed: a repair signs nothing while their file doesn't read (`FamilySharesPending.owed`).
 - Both are written only while the vault's session stands (`Vault.sharesMarks`/`sharesPending`, `CopySession.whileOpen`).
-- `FamilySync.seeShares` runs at the end of `rekeyDueItems`. Who has left unmarked is `departing`: route 3's `due.markLeft`, or someone the member list still says is in the family whom route 3 no longer lists as active, held to route 3's `head.version`. This app removes nobody (the web and Android do, and read the lists under the removal's hold). Whoever left is marked left before the lists are read (below).
+- `FamilySync.seeShares` runs at the end of `rekeyDueItems`. Who has left unmarked is `departing`: route 3's `due.markLeft`, or someone the member list still says is in the family whom route 3 no longer lists as active, held to route 3's `head.version`. A removal reads the lists itself, under its pause, and goes round again from a fresh sync when they or the family moved under it (`Looked.changed`). Whoever left is marked left before the lists are read (above).
 - What a check asks for (`DriveStore.startRekeys`) runs one pass per family at a time through `FamilyPasses`: asked for while one runs, only the latest is kept and runs once after it, and a session that ended starts neither. Tests: `FamilyPassesTests`.
 - New keys for an item: `Vault.rekeyFamilyItem`, then `walkFamilyFolder`, which starts at a file through its folder. The top folder is `.top`, another change `.busy`. What is due is `FamilySync.rekeyDueItems`, after every family check and in the background pass; an item's change still named is `FamilyArea.itemWalkTarget`.
 - A top folder left due gets Replace keys (`FamilySync.replaceKeys`, FamilyReplaceKeys.swift: route 29's root, an epoch drawn through the family's write gate, the folder's documents and the shares' records in an `AreaRotation`, the core's `area_rotation_body` staged and sent on route 24); the walk from the new top follows as any key change's. One kept for the same folder goes first, and its landing is the change made.
@@ -343,7 +362,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 
 - A settings read that doesn't answer is `pending` only for the caller's own kept call. `sendKept(only:)` reads whose it is from the entry; anyone else's, or one that doesn't open, is `other`.
 - Answers land only in the session they began in (`familyAnswer`). A pending or refused end reads the family again.
-- The change in progress and the open asks are per session. `resetFamilies` clears `roleAsk`, `lettingIn` and `letInOpening` and resets `RoleChanges`, whose generation keeps the old session's late `end` from freeing the new one's.
+- The change in progress and the open asks are per session. `resetFamilies` clears `roleAsk`, `removing`, `lettingIn` and `letInOpening` and resets `RoleChanges`, whose generation keeps the old session's late `end` from freeing the new one's.
 - Tests: `FamilyRolesTests` (stub route 18 and `creatorSetsRoles` in `FamilyManageStub.swift`).
 
 ## Families in the Files app

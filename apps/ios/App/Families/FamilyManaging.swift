@@ -99,6 +99,17 @@ struct RoleAsk: Identifiable, Equatable {
     var id: String { "\(groupId)|\(member.userId.lowercased())|\(kind)" }
 }
 
+/* Remove from family on screen: who, their entry as the page showed it (all the removal is held to), and how far it is. */
+struct RemovalSheet: Identifiable, Equatable {
+    let groupId: String
+    let member: FamilyMemberRef
+    let confirmed: FamilyMember
+    var run = RemovalRun()
+    var id: String { "\(groupId)|\(member.userId.lowercased())" }
+    var phase: RemovalRun.Phase { run.phase }
+    var running: Bool { run.running }
+}
+
 struct CancelInvitationAsk: Identifiable, Equatable {
     let groupId: String
     let invitation: FamilyInvitation
@@ -269,6 +280,68 @@ extension DriveStore {
         case .refused(let words), .waiting(let words): notify("Couldn’t change that. \(words)")
         case .wiped: break
         }
+    }
+
+    // MARK: Remove from family
+
+    func askRemove(_ sheet: RemovalSheet) {
+        guard roleChanges.busy == nil, removing?.running != true else { return }
+        removing = sheet
+    }
+
+    /* Closed, never while it runs. What a call it sent has still to say is said now: nothing shows over the sheet. */
+    func dismissRemove() {
+        guard let sheet = removing, !sheet.running else { return }
+        removing = nil
+        if sheet.phase == .asking { return }
+        guard let session = beginSession() else { return }
+        Task { await sayKeptEnds(session) }
+    }
+
+    /*
+     * The removal, as the session's own work: each step shown as it starts, plans it would end asked about first, and what it
+     * came to stays on the sheet until closed. `demote` takes managing the family from them first.
+     */
+    func removeMember(demote: Bool, endsLapsed: [String] = [], carried: KeptRemoval? = nil) {
+        guard let sheet = removing, !sheet.running, roleChanges.busy == nil,
+              let summary = familyList?.first(where: { $0.id == sheet.groupId }), let session = beginSession(),
+              let token = roleChanges.begin(sheet.member.userId) else { return }
+        _ = managedLoads.begin(sheet.groupId)
+        removing?.run.begin(demote: demote)
+        let who = HushOS.firstName(sheet.member.name)
+        Task {
+            // Ended below, before the sheet offers what comes next; here for a session replaced meanwhile.
+            defer { roleChanges.end(token) }
+            var end = RemovalEnd.failed("Something went wrong. Try again in a moment.")
+            var lost: Error?
+            do {
+                let answer = try await familyAnswer(session) { sync in
+                    try await sync.removeMember(summary, sheet.confirmed, first: who, demoteFirst: demote, endsLapsed: endsLapsed, carried: carried) { step in
+                        Task { @MainActor in self.removalReached(step, of: sheet.id, session: session) }
+                    }
+                }
+                if case .answered(let answered) = answer { end = answered }
+            } catch {
+                if endsSession(error) { lost = error }
+                end = .failed(FamilyWords.error(error))
+                let stopped = try? await familyAnswer(session) { await $0.removalStopped(summary.id, userId: sheet.member.userId, family: summary.name, error) }
+                if case .answered(let said)? = stopped { end = said }
+            }
+            guard current(session) else { return }
+            removing?.run.ended(end, who: who, family: summary.name, token, in: &roleChanges)
+            // The session is asked about then, and may well stand: the sheet was let go of first.
+            if let lost {
+                report(lost)
+                return
+            }
+            // Read again whatever refresh is under way: one from before the sheet's last press never stands for what this one did.
+            if end == .wiped { await refreshFamilies(force: true, session: session) } else { await readAgain(summary, session: session) }
+        }
+    }
+
+    private func removalReached(_ step: RemovalStep, of id: RemovalSheet.ID, session: Session) {
+        guard current(session), removing?.id == id else { return }
+        removing?.run.reached(step)
     }
 
     /* A resume's end, the session's: the family checked again after a call landed or was overtaken; a failure said. */
@@ -1078,13 +1151,13 @@ struct FamilyManageDialogs: ViewModifier {
                 .environment(store)
             }
             .alert(store.manageNotices.shown?.text ?? "",
-                   isPresented: Binding(get: { shown && store.manageNotices.shown?.untilRead == true }, set: { if !$0 { store.manageNotices.dismiss() } })) {
+                   isPresented: Binding(get: { shown && store.removing == nil && store.manageNotices.shown?.untilRead == true }, set: { if !$0 { store.manageNotices.dismiss() } })) {
                 Button("OK", role: .cancel) {}
             }
     }
 }
 
-/* A manager's role dialogs on the family page: RoleConfirm. */
+/* A manager's dialogs about someone on the family page: RoleConfirm, and Remove from family. */
 struct FamilyRoleDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
@@ -1132,5 +1205,133 @@ struct FamilyRoleDialogs: ViewModifier {
             } message: { ask in
                 Text(Self.roleBody(ask, family: familyName))
             }
+            .sheet(isPresented: Binding(get: { shown && store.removing?.groupId == groupId }, set: { if !$0 { store.dismissRemove() } })) {
+                if let sheet = store.removing { RemoveMemberSheet(sheet: sheet, family: familyName).environment(store) }
+            }
+    }
+}
+
+/*
+ * Remove {first} from {family}? (the web's RemoveDialog): what it takes away, once more for the plans it ends, then its steps
+ * and what it came to. Its state is the store's, and nothing here closes it while it runs.
+ */
+struct RemoveMemberSheet: View {
+    @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let sheet: RemovalSheet
+    let family: String
+
+    private var who: String { firstName(sheet.member.name) }
+
+    var body: some View {
+        VStack(spacing: Alpine.Space.s3) {
+            // The words scroll and the buttons stay: at the largest text a short sheet would cut what is being confirmed.
+            ScrollView {
+                VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+                    Text(title).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
+                    if case .askingPlans(let line, _, _) = sheet.phase {
+                        Text(line).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+                    } else {
+                        Text("\(who) loses the family folders straight away.").font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+                    }
+                    if case .running(let step) = sheet.phase { steps(at: step) }
+                    switch sheet.phase {
+                    case .done(let end): outcome(end)
+                    case .failed(let words): Text(words).font(Theme.Text.callout).foregroundStyle(Alpine.danger)
+                    default: EmptyView()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, Alpine.Space.s2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            VStack(spacing: Alpine.Space.s2) { buttons }.fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Alpine.Space.s4)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .interactiveDismissDisabled(sheet.running)
+    }
+
+    private var title: String {
+        switch sheet.phase {
+        case .asking: "Remove \(who) from \(family)?"
+        case .askingPlans: "Remove \(who) and end the plan?"
+        default: "Remove \(who)"
+        }
+    }
+
+    private func steps(at step: RemovalStep) -> some View {
+        var steps: [(step: RemovalStep, label: String)] = [(.hold, "Pausing \(who)’s changes"), (.remove, "Removing \(who)")]
+        if sheet.run.finished { steps.insert((.finish, "Finishing an earlier key change"), at: 1) }
+        if sheet.run.demote { steps.insert((.demote, "Stopping \(who) managing the family"), at: 0) }
+        let at = steps.firstIndex { $0.step == step } ?? 0
+        return VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+            ForEach(Array(steps.enumerated()), id: \.element.step) { index, row in
+                HStack(spacing: Alpine.Space.s2) {
+                    Group {
+                        if index < at { Image(systemName: "checkmark").foregroundStyle(Alpine.primary) }
+                        else if index == at { ProgressView().controlSize(.small) }
+                        else { Color.clear }
+                    }
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
+                    Text(row.label).font(Theme.Text.callout).foregroundStyle(index <= at ? Alpine.ink : Alpine.inkMuted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(index < at ? "Done" : index == at ? "In progress" : "")
+            }
+        }
+    }
+
+    /* Whether they manage the family and paused this manager first: the way on is to stop them managing it. */
+    private var heldByThem: Bool {
+        if case .done(.held(let by?, true)) = sheet.phase { by.lowercased() == sheet.member.userId.lowercased() } else { false }
+    }
+
+    @ViewBuilder private func outcome(_ end: RemovalEnd) -> some View {
+        let (words, refused) = switch end {
+        case .removed: (RemovalWords.removed(who, from: family), false)
+        case .held where heldByThem: (RemovalWords.heldByThem(who, family: family), false)
+        case .held(let by, _):
+            // Nobody else is named on a guess.
+            (RemovalWords.held(by: by.flatMap { $0.lowercased() == sheet.member.userId.lowercased() ? nil : store.memberNames(sheet.groupId)[$0.lowercased()] },
+                               who: who, family: family), false)
+        case .changed: (RemovalWords.gone(who, from: family), false)
+        case .moved: (RemovalWords.moved(family), false)
+        case .pending(let words): (words, false)
+        case .failed(let words): (words, true)
+        case .wiped: (RemovalWords.wiped(family), false)
+        case .endsLapsed: ("", false)
+        }
+        Text(words).font(Theme.Text.callout).foregroundStyle(refused ? Alpine.danger : Alpine.ink)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        switch sheet.phase {
+        case .asking:
+            action("Remove from family") { store.removeMember(demote: false) }
+            close("Cancel")
+        case .askingPlans(_, let ids, let carried):
+            action("Remove and end the plan") { store.removeMember(demote: sheet.run.demote, endsLapsed: ids, carried: carried) }
+            close("Cancel")
+        case .running:
+            close("Close")
+        case .failed:
+            Button { store.removeMember(demote: sheet.run.demote) } label: { Text("Try again").frame(maxWidth: .infinity) }.buttonStyle(PrimaryCapsuleStyle())
+            close("Close")
+        case .done(let end):
+            if heldByThem { action("Stop managing, then remove") { store.removeMember(demote: true) } }
+            close(end == .removed ? "Done" : "Close")
+        }
+    }
+
+    private func action(_ label: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) { Text(label).frame(maxWidth: .infinity) }.buttonStyle(DangerCapsuleStyle())
+    }
+
+    private func close(_ label: String) -> some View {
+        Button { store.dismissRemove() } label: { Text(label).frame(maxWidth: .infinity) }
+            .buttonStyle(SecondaryCapsuleStyle())
+            .disabled(sheet.running)
     }
 }

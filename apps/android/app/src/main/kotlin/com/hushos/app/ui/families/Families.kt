@@ -923,7 +923,7 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
     val alpine = Alpine.colors
     when (end) {
         is com.hushos.app.data.families.RemovalEnd.Removed ->
-            Text("$who is no longer in $family. You can close this.")
+            Text("$who is no longer in $family.")
         is com.hushos.app.data.families.RemovalEnd.Held -> {
             val by = end.heldBy
             // Named only as route 3 names them; nobody is blamed on a guess.

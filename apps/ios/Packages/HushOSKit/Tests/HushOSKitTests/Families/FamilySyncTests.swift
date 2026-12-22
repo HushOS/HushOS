@@ -1544,7 +1544,11 @@ final class FamilyServer: @unchecked Sendable {
     }
 
     private func wire(_ signed: SignedGroupStatement, version: Int) -> [String: Any] {
-        ["version": version, "statement": base64urlEncode(bytes: signed.statement),
+        Self.wire(signed).merging(["version": version]) { $1 }
+    }
+
+    private static func wire(_ signed: SignedGroupStatement) -> [String: Any] {
+        ["statement": base64urlEncode(bytes: signed.statement),
          "signature": ["ed25519": base64urlEncode(bytes: signed.signature.ed25519), "mlDsa": base64urlEncode(bytes: signed.signature.mlDsa)],
          "signerSignature": base64urlEncode(bytes: signed.signerSignature)]
     }
@@ -1653,7 +1657,7 @@ final class FamilyServer: @unchecked Sendable {
             onRosters?()
             let answer: (Int, Any) = lock.withLock {
                 let rosters = chain.enumerated().filter { ignoringAfter || $0.offset + 1 > after }.map { wire($0.element, version: $0.offset + 1) }
-                return (200, ["rosters": rosters, "successions": [Any](),
+                return (200, ["rosters": rosters, "successions": manage.successions.map(Self.wire),
                               "firstKeys": ["ed25519PublicKey": (try? f.firstKeys.ed25519PublicKey) ?? "", "mlDsaPublicKey": (try? f.firstKeys.mlDsaPublicKey) ?? ""],
                               "signerKeys": (try? f.signerKeys) ?? [:], "head": ["version": chain.count, "digest": ""], "next": NSNull()])
             }
@@ -1676,7 +1680,8 @@ final class FamilyServer: @unchecked Sendable {
             if lock.withLock({ detailFails }) { return (503, ["message": "HushOS is temporarily unavailable."]) }
             return (200, ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
                           "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
-                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }]])
+                          "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations },
+                                  "holds": lock.withLock { manage.holds }]])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
