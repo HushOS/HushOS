@@ -668,7 +668,8 @@ extension Vault {
         // under that: the one this device held, or the one served.
         func adoptServedKey(from row: NodeView) {
             let parentId = row.id.lowercased()
-            guard row.workspaceId.lowercased() == ws.lowercased(), nodeKeys[ref(parentId)] == nil || (epochs[parentId] ?? 0) < row.keyEpoch,
+            guard row.workspaceId.lowercased() == ws.lowercased(), (try? row.checkEnvelopeSuite()) != nil,
+                  nodeKeys[ref(parentId)] == nil || (epochs[parentId] ?? 0) < row.keyEpoch,
                   let under = parentKey(row.parentId, at: row.parentKeyEpoch),
                   let envelope = try? base64urlDecode(value: row.keyEnvelope),
                   let key = try? nodeOpen(

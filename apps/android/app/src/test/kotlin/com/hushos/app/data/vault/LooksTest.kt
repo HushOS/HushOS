@@ -191,6 +191,49 @@ class LooksTest {
     }
 
     /*
+     * A folder that another device gave its new key is in a later format, whose bytes happen to open as this one's: what is in it
+     * waits for an app that reads it. Fails if a key is taken from a row this app can't read.
+     */
+    @Test
+    fun whatIsInAFolderInALaterFormatWaits() {
+        server.startRun(a, server.node(a).keyEpoch + 100)
+        server.rekeyedElsewhere(a, a)
+        server.node(a).envelopeSuite = 2
+        server.touch(a)
+        val before = server.node(f).keyEpoch
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!))
+        fresh.loadWorkspace()
+        assertFalse(runCatching { fresh.finishRunning(a) }.getOrDefault(false))
+        assertEquals(before, server.node(f).keyEpoch)
+        assertTrue(server.running(a))
+    }
+
+    /*
+     * The same of a folder further up, that this phone held from before: the folder below it has had new keys since, and they are not
+     * looked for past it. Fails if they are taken through it.
+     */
+    @Test
+    fun whatIsBelowAFolderInALaterFormatWaitsToo() {
+        val sub = server.folder(a, "Sub")
+        val inSub = server.file(sub, "s.txt", ByteArray(40))
+        for (folder in listOf(server.root, a, sub)) vault.listChildren(folder)
+        val item = vault.item(inSub)!!
+        val target = server.node(sub).keyEpoch + 100
+        server.startRun(sub, target)
+        server.finishedElsewhere(sub)
+        server.node(sub).metadataEnvelope = noise(300)
+        server.node(sub).metadataUnopened = true
+        server.touch(sub)
+        server.node(a).envelopeSuite = 2
+        server.touch(a)
+        server.epochsPast(target)
+        assertThrows(Exception::class.java) { vault.rotate(item) }
+        assertEquals(target, server.node(inSub).keyEpoch)
+        assertFalse(server.node(inSub).frozen)
+        assertTrue(server.running(inSub))
+    }
+
+    /*
      * The change's own item opens for nobody, on a phone that knows it only as owed: set aside in one turn, the change is found
      * ended in the next, and is said to have set it aside. Fails if it is said to have its new keys.
      */

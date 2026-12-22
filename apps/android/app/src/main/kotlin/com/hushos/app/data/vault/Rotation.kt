@@ -410,7 +410,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
         val parentId = row.id
         val held = keyOf(parentId)
         val heldEpoch = epochs[parentId]
-        if (row.workspaceId != ws || (held != null && (heldEpoch ?: 0uL) >= row.keyEpoch)) return
+        if (row.workspaceId != ws || row.envelopeSuite != ENVELOPE_SUITE || (held != null && (heldEpoch ?: 0uL) >= row.keyEpoch)) return
         val under = parentKey(row.parentId, row.parentKeyEpoch) ?: return
         val key = trying { nodeOpen(keyContext(row), under, base64urlDecode(row.keyEnvelope)) } ?: return
         if (held != null && heldEpoch != null) {

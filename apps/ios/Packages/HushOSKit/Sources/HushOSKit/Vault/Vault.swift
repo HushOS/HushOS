@@ -1040,7 +1040,7 @@ public actor Vault {
 
     /*
      * The same for a key change, which needs the folders' keys and not their names: the rows, the outermost first, whether or not
-     * each opened whole.
+     * each opened whole, down to the first in a later format: what is below it takes no key from here.
      */
     func openWalkChain(_ folderId: String, in workspaceId: String) async throws -> [NodeView] {
         let page = try await api.children(of: folderId, workspaceId: workspaceId, after: nil)
@@ -1049,7 +1049,7 @@ public actor Vault {
             try openChain(chain)
             remember(chain)
         } catch where Damage.explains(error) {}
-        return page.ancestors + [page.folder]
+        return Array((page.ancestors + [page.folder]).prefix { (try? $0.checkEnvelopeSuite()) != nil })
     }
 
     /*

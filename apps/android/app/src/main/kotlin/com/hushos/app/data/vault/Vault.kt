@@ -2512,14 +2512,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * The same for a key change, which needs the folders' keys and not their names: the rows, whether or not each opened whole,
-     * the outermost first. None where the catalogue already holds the folder open.
+     * the outermost first, down to the first in a later format: what is below it takes no key from here. None where the
+     * catalogue already holds the folder open.
      */
     internal fun openWalkChain(folderId: String, ws: String): List<NodeView> {
         if (ws.equals(workspaceId, ignoreCase = true) && catalogueState == CatalogueState.READY && nodes.row(ws, folderId) != null && nodes.key(ws, folderId) != null) return emptyList()
         val page = api.children(folderId, ws, null)
         if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
         try { openFolder(page, ws) } catch (_: ItemUnreadable) {}
-        return page.ancestors + page.folder
+        return (page.ancestors + page.folder).takeWhile { it.envelopeSuite == ENVELOPE_SUITE }
     }
 
     /*

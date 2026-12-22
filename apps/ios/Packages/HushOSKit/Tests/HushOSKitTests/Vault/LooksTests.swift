@@ -158,6 +158,52 @@ extension OnFakeDrive {
         }
 
         /*
+         * A folder that another device gave its new key is in a later format, whose bytes happen to open as this one's: what is in it
+         * waits for an app that reads it. Fails if a key is taken from a row this app can't read.
+         */
+        @Test func whatIsInAFolderInALaterFormatWaits() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let before = try #require(server.nodes[server.a])
+            try server.locked {
+                server.startedElsewhere(server.a)
+                try server.rekeyedElsewhere(server.a, parentEpoch: 1)
+            }
+            try server.mark(server.a) {
+                $0.envelopeSuite = 2
+                ($0.prevKeyEnvelope, $0.prevKeyEpoch, $0.prevParentKeyEpoch) = (before.keyEnvelope, before.keyEpoch, before.parentKeyEpoch)
+            }
+            let inside = server.nodes[server.f]
+            let fresh = try await kept.phone(server, b.folder)
+            _ = await fresh.rotationsOwed.add(server.a, in: server.workspace, quietly: true)
+            if case .done = await fresh.changeKeys(of: await fresh.root(of: server.a, in: server.workspace)) { Issue.record("the change was finished") }
+            #expect(server.nodes[server.f] == inside && !server.running.isEmpty)
+        }
+
+        /*
+         * The same of a folder further up, that this phone held from before: the folder below it has had new keys since, and they are
+         * not looked for past it. Fails if they are taken through it.
+         */
+        @Test func whatIsBelowAFolderInALaterFormatWaitsToo() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.movedBy(server.session.userId, server.b, to: server.a)
+            b.shelf.keys = [:]
+            for folder in [server.root, server.a, server.b] { _ = try await b.vault.listChildren(of: folder) }
+            let item = try #require(await b.vault.item(server.g))
+            try server.locked {
+                server.startedElsewhere(server.b)
+                try server.finishedElsewhere(server.b)
+            }
+            try server.nameless(server.b)
+            try server.mark(server.b) { $0.metadataUnopened = true }
+            try server.mark(server.a) { $0.envelopeSuite = 2 }
+            let inside = server.nodes[server.g]
+            await #expect(throws: (any Error).self) { _ = try await b.vault.rotate(item) }
+            #expect(server.nodes[server.g] == inside && inside?.frozen != true && !server.running.isEmpty)
+        }
+
+        /*
          * The change's own item opens for nobody, on a phone that knows it only as owed: set aside in one turn, the change is found
          * ended in the next, and is said to have set it aside. Fails if it is said to have its new keys.
          */
