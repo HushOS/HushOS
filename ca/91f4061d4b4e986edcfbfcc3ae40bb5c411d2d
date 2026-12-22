@@ -1,0 +1,27 @@
+crates/hushos-core/fixtures/pin-cases.json
+  s_4677cab5ae2f49::t_b10dea05a4736c 2,1139-1434
+crates/hushos-core/tests/pin_cases.rs
+  s_4677cab5ae2f49::t_32d245d591b1af 128-145
+packages/crypto/scripts/pin-cases.ts
+  s_4677cab5ae2f49::t_7f05403592cc21 10-11,420-485,542,549
+packages/crypto/src/trust/pins.test.ts
+  s_4677cab5ae2f49::t_affe2d67abcc81 379
+packages/drive/src/pin-cases.test.ts
+  s_4677cab5ae2f49::t_9fe244c3d77816 5,45-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ca91f4061d4b4e986edcfbfcc3ae40bb5c411d2d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
