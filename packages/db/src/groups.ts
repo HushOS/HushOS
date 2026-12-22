@@ -1052,6 +1052,7 @@ async function applyRotation(tx: Tx, groupId: string, uploader: string, rotation
             byRoster: true,
         },
         rotation.root,
+        false, // a folder, which no link brings
     );
     // The root changed since the rotator read it: re-read, re-seal, resend.
     if (outcome === 'stale') refuse({ status: 'root-moved' });

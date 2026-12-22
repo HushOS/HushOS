@@ -306,17 +306,29 @@ class WritesShownTest {
 
     /*
      * A folder is made in Elsewhere before Elsewhere's first listing: it is drawn at once over the loading rows, and stays
-     * when the listing lands. Fails if a folder made in a folder not listed yet is drawn nowhere until a later listing.
+     * when the listing lands. The write lists the folder itself, after a pull held here until the row was looked at. Fails if
+     * a folder made in a folder not listed yet is drawn nowhere until a later listing.
      */
     @Test
     fun aFolderMadeWhileItsFolderLoadsIsDrawnOverTheLoadingRows() {
         assertFalse(model.state.value.folders.containsKey(elsewhere))
-        model.createFolder("Plans", elsewhere)
-        eventually("drawn over the loading rows") { model.state.value.aheadOfFirst(elsewhere).map { it.name } == listOf("Plans") }
-        assertEquals(emptyList<String>(), pending(elsewhere))
-        model.refresh(elsewhere)
-        eventually("in its listing") { "Plans" in names(elsewhere) }
-        assertEquals(emptyList<String>(), model.state.value.aheadOfFirst(elsewhere).map { it.name })
+        val sent = AtomicBoolean(false)
+        val held = CountDownLatch(1)
+        server.beforeAnswer = { method, path ->
+            if (method == "POST" && path == "drive/folders") sent.set(true)
+            else if (sent.get() && path.endsWith("/changes")) held.await(30, TimeUnit.SECONDS)
+        }
+        try {
+            val write = model.createFolder("Plans", elsewhere)
+            eventually("drawn over the loading rows") { model.state.value.aheadOfFirst(elsewhere).map { it.name } == listOf("Plans") }
+            assertEquals(emptyList<String>(), pending(elsewhere))
+            held.countDown()
+            eventually("the write is over") { write.isCompleted }
+            assertEquals("in its listing", listOf("Plans"), names(elsewhere))
+            assertEquals(emptyList<String>(), model.state.value.aheadOfFirst(elsewhere).map { it.name })
+        } finally {
+            held.countDown()
+        }
     }
 
     /*

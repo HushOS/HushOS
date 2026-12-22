@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import type { GroupSubscriptionSnapshot } from './billing';
+import type { Forms } from '../test/signed';
 import type { MoveOf } from './drive';
 
 /*
@@ -145,39 +146,43 @@ async function begin(
     bytes: bigint,
     moveOf?: MoveOf,
     parent = into.root,
+    forms?: Forms,
 ) {
     const epoch = (await drive.allocateKeyEpochs(into.workspaceId, 1))!.from;
     const objectId = randomUUID();
     const nodeId = randomUUID();
     const versionId = randomUUID();
-    const result = await signed.beginUpload({
-        workspaceId: into.workspaceId,
-        userId,
-        node: {
-            existing: false,
-            id: nodeId,
-            parentId: parent.id,
-            envelopes: {
-                keyEpoch: epoch,
-                parentKeyEpoch: parent.epoch,
-                keyEnvelope: randomBytes(72),
-                metadataEnvelope: randomBytes(100),
+    const result = await signed.beginUpload(
+        {
+            workspaceId: into.workspaceId,
+            userId,
+            node: {
+                existing: false,
+                id: nodeId,
+                parentId: parent.id,
+                envelopes: {
+                    keyEpoch: epoch,
+                    parentKeyEpoch: parent.epoch,
+                    keyEnvelope: randomBytes(72),
+                    metadataEnvelope: randomBytes(100),
+                },
             },
+            version: { id: versionId, contentKeyEnvelope: randomBytes(72) },
+            object: {
+                id: objectId,
+                objectKey: `ws/${into.workspaceId}/${objectId}`,
+                contentSuite: 2,
+                chunkSize: 8 * 1024 * 1024,
+                chunkCount: 1,
+                contentNonce: randomBytes(16),
+                ciphertextSize: bytes,
+            },
+            multipartId: `mp-${objectId}`,
+            expiresAt: new Date(Date.now() + DAY),
+            ...(moveOf && { moveOf }),
         },
-        version: { id: versionId, contentKeyEnvelope: randomBytes(72) },
-        object: {
-            id: objectId,
-            objectKey: `ws/${into.workspaceId}/${objectId}`,
-            contentSuite: 2,
-            chunkSize: 8 * 1024 * 1024,
-            chunkCount: 1,
-            contentNonce: randomBytes(16),
-            ciphertextSize: bytes,
-        },
-        multipartId: `mp-${objectId}`,
-        expiresAt: new Date(Date.now() + DAY),
-        ...(moveOf && { moveOf }),
-    });
+        forms,
+    );
     return { result, nodeId, versionId, objectId };
 }
 
@@ -192,8 +197,9 @@ async function stored(
     into: Place,
     bytes: bigint,
     parent?: { id: string; epoch: number },
+    forms?: Forms,
 ) {
-    const made = await begin(userId, into, bytes, undefined, parent);
+    const made = await begin(userId, into, bytes, undefined, parent, forms);
     if (made.result.status !== 'ok') throw new Error(`beginUpload ${made.result.status}`);
     expect((await complete(into.workspaceId, made.result.uploadId, bytes)).status).toBe(
         'published',
@@ -946,10 +952,16 @@ describe('a move whose source changed between the listing and the begin', () => 
 
 describe('a move finished by attach or by the expiry job', () => {
     /* A move whose completion met an epoch race, as finishCompleting leaves it: conflicted. */
-    async function conflictedMove() {
+    async function conflictedMove(sentThroughLink?: Forms) {
         const { ana, groupId, area } = await family(4n * GIB);
-        const file = await stored(ana.userId, ana, 300n * MIB);
-        const moved = await begin(ana.userId, area, 300n * MIB, moveOf(file));
+        const forms = sentThroughLink;
+        const file = await stored(ana.userId, ana, 300n * MIB, undefined, forms);
+        if (sentThroughLink)
+            await db
+                .update(fileVersions)
+                .set({ writerLink: randomUUID() })
+                .where(eq(fileVersions.id, file.versionId));
+        const moved = await begin(ana.userId, area, 300n * MIB, moveOf(file), undefined, forms);
         if (moved.result.status !== 'ok') throw new Error(moved.result.status);
         const uploadId = moved.result.uploadId;
         expect((await drive.startCompleting(area.workspaceId, uploadId)).status).toBe('ok');
@@ -957,20 +969,25 @@ describe('a move finished by attach or by the expiry job', () => {
             .update(driveUploads)
             .set({ status: 'conflicted' })
             .where(eq(driveUploads.id, uploadId));
-        const sibling = async () =>
-            signed.attachUpload(area.workspaceId, uploadId, {
-                userId: ana.userId,
-                contentKeyEnvelope: randomBytes(72),
-                mode: 'sibling',
-                node: {
-                    id: randomUUID(),
-                    parentId: area.root.id,
-                    keyEpoch: (await drive.allocateKeyEpochs(area.workspaceId, 1))!.from,
-                    parentKeyEpoch: area.root.epoch,
-                    keyEnvelope: randomBytes(72),
-                    metadataEnvelope: randomBytes(100),
+        const sibling = async (as = forms) =>
+            signed.attachUpload(
+                area.workspaceId,
+                uploadId,
+                {
+                    userId: ana.userId,
+                    contentKeyEnvelope: randomBytes(72),
+                    mode: 'sibling',
+                    node: {
+                        id: randomUUID(),
+                        parentId: area.root.id,
+                        keyEpoch: (await drive.allocateKeyEpochs(area.workspaceId, 1))!.from,
+                        parentKeyEpoch: area.root.epoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: randomBytes(100),
+                    },
                 },
-            });
+                as,
+            );
         return { ana, groupId, area, file, sibling };
     }
 
@@ -982,6 +999,19 @@ describe('a move finished by attach or by the expiry job', () => {
         expect(await own(ana.workspaceId)).toEqual({ used: 0n, reserved: 0n });
         expect(await own(area.workspaceId)).toEqual({ used: 300n * MIB, reserved: 0n });
         expect(await exactUsage(groupId)).toEqual(before);
+    });
+
+    test('one a stranger sent through a link isn’t signed as the mover’s own writing, attached or not', async () => {
+        const saved = { name: 'saved', version: 'saved' } as const;
+        const { ana, area, file, sibling } = await conflictedMove(saved);
+        for (const claims of [{ name: 'ordinary' }, { version: 'ordinary' }] as const) {
+            const forms = { ...saved, ...claims };
+            const begun = await begin(ana.userId, area, MIB, moveOf(file), undefined, forms);
+            expect(begun.result).toEqual({ status: 'bad-signature' });
+            expect(await sibling(forms)).toEqual({ status: 'bad-signature' });
+        }
+        expect((await node(file.nodeId))?.purgedAt).toBeNull();
+        expect((await sibling()).status).toBe('published');
     });
 
     test('attached after the source changed, it is stale and leaves the source', async () => {

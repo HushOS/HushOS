@@ -5,6 +5,9 @@ import type { NodeRow, VersionRow, rotationsRepository } from '@hushos/db';
 import type * as drive from '@hushos/drive/server';
 import type * as groups from '@hushos/groups/server';
 import {
+    deletedWaitingResponse,
+    takenInResponse,
+    waitingFilesResponse,
     abortedUploadResponse,
     beginUploadResponse,
     begunUploadsResponse,
@@ -1741,6 +1744,9 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/nodes/:id/add-links': addLinksResponse,
     'PATCH /api/drive/add-links/:id': addLinkResponse,
     'DELETE /api/drive/add-links/:id': revokedResponse,
+    'GET /api/drive/add-links/waiting': waitingFilesResponse,
+    'POST /api/drive/add-links/waiting/take-in': takenInResponse,
+    'DELETE /api/drive/add-links/:id/waiting/:fileId': deletedWaitingResponse,
     'GET /api/drive/capabilities': capabilitiesResponse,
     'GET /api/drive/links/versions/:versionId/url': linkDownloadUrlResponse,
     'POST /api/drive/links/versions/urls': objectUrlsResponse,
