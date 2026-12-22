@@ -23,9 +23,15 @@ import {
     type SignedRecord,
 } from '../src/drive/signed-records';
 import { encode } from '../src/primitives/keys';
-import { mlDsa87Keypair } from '../src/primitives/pq-v3';
-import { signBatch, type BatchProof, type Writer } from '../src/primitives/signature-batch';
+import { mlDsa87Keypair, mlDsa87Sign } from '../src/primitives/pq-v3';
+import {
+    batchStatement,
+    signBatch,
+    type BatchProof,
+    type Writer,
+} from '../src/primitives/signature-batch';
 import { metadataStatements, signStatement, versionStatements } from '../src/primitives/signatures';
+import { IDENTITY_V3_SIGNATURE_CONTEXT } from '../src/primitives/signatures-v3';
 
 /*
  * What a reader makes of records signed in version 2, and of a stored chunk, for both twins:
@@ -371,6 +377,48 @@ record(
     written('sam'),
     other,
     sam,
+    'bad-signature',
+    'bad-signature',
+);
+
+/*
+ * What no app signs, by somebody who has the keys: put together here by hand, because the code under test
+ * refuses to. Each would hold if a reader left out its one check.
+ */
+const sha256 = async (...parts: Uint8Array[]) =>
+    new Uint8Array(await crypto.subtle.digest('SHA-256', Buffer.concat(parts)));
+const text = (message: Uint8Array) => new TextDecoder().decode(message);
+const leaf = async (index: number, message: Uint8Array) =>
+    sha256(Uint8Array.of(0, index >> 8, index & 0xff), await sha256(message));
+async function inBatchOf(count: number, index: number, path: Uint8Array) {
+    const at = await leaf(index, await recordStatement(name, written('sam')));
+    const signed = JSON.parse(text(batchStatement(keys.sam.writer, 1, at))) as unknown[];
+    signed[3] = count;
+    signed[4] = encode(path.length ? await sha256(Uint8Array.of(1), path, at) : at);
+    const message = new TextEncoder().encode(JSON.stringify(signed));
+    const signature = mlDsa87Sign(message, keys.sam.mlDsaSecretKey, IDENTITY_V3_SIGNATURE_CONTEXT);
+    return { ...good, proof: { signature, count, index, path } };
+}
+for (const [title, halves] of [
+    ['the last record in a batch of 257', await inBatchOf(257, 256, bytes(32, 5))],
+    ['a second record in a batch of one', await inBatchOf(1, 1, bytes(0, 0))],
+] as const)
+    record(title, name, written('sam'), halves, sam, 'verified', 'bad-signature');
+const short: KeptOrigin = { ...kept, signature: bytes(63, 3) };
+const [whole64, whole63] = await Promise.all([kept, short].map((of) => sha256(of.signature)));
+const lockedCut = new TextEncoder().encode(
+    text(await recordStatement(name, lockedBy('maya'))).replace(encode(whole64!), encode(whole63!)),
+);
+const cutBatch = await signBatch([lockedCut], keys.maya.writer, keys.maya.mlDsaSecretKey);
+record(
+    'locked again, with a first signature a byte short',
+    name,
+    { form: 'rekeyed', writer: keys.maya.writer, origin: short },
+    {
+        signature: await signStatement(lockedCut, keys.maya.signingKey),
+        proof: { ...cutBatch.places[0]!, signature: cutBatch.signature },
+    },
+    maya,
     'bad-signature',
     'bad-signature',
 );
