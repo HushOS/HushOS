@@ -51,6 +51,7 @@ One sealed document of the person's own drive, kind `backup` (`docs/drive-design
 - **The server makes a share's id, and the yes is saved before the share.** Until then `sharing` names the device that is making it, and only that device goes by it: to any other, a new share to the same person may be somebody else's, so it asks. The device names the share in `seen` as soon as it has the id, and `sharing` goes. One that was left out is named later by the same device (`seen` of a `go`, saved with the next write).
 - Ten minutes after the record was last written, `sharing` goes, and the yes with it if it names no share (`tidy`). This only tidies. That `age` is the server's word (the row's `updatedAt` against the same answer's `Date`) and belongs to the row that was read, so a write made again on a newer row doesn't drop what was just saved there.
 - `undone` counts every take-back, also of a yes that isn't there: that is a no, and a yes that waited offline must not land after it. A yes carries what its question was shown on (`asked`): the record's id and that count. If either is another by now it doesn't stand, and the question is worked out again. The id is there because a new record counts from 0.
+- **`moved` follows a folder to another id.** Moving a folder between My files and a family sends its files again, into a new folder. The app that did it writes `moved`, and every device that backed up to the old one backs up to the new one. The old folder's yeses don't go along, since its shares and links ended. The app names everyone who can open the new place and saves a yes for each in the same write, after `moved`: one that comes before it, or that names the old place, doesn't stand.
 - A device that goes, a folder no device backs up to any more and a yes whose share never came aren't counted. None of them can bring an old yes back: a folder goes only when no device has it, so none is left with a question about it, and a yes to a folder nothing backs up to doesn't stand.
 
 ## Reading
@@ -79,6 +80,8 @@ The library can't see these to it by itself.
 - **Adding a folder others can open is a question of its own.** The app names everyone who can open it and saves the folder and a yes for each of them in one write, also where another device backs up there already. `agreed` is said once for a record, so without this the device would go by that folder's older yeses unasked. The folder counts as chosen once the server took the write.
 - **A write's `mark` is kept only once the server took the write,** never after `stale`. A write with nothing to send gives its mark at once.
 - **A device that said it would share and didn't** drops its own `sharing` when its dialog closes: `seen` with no shares. Shares named before stay. A browser backs nothing up, so it says no such thing: it writes the yes with the share's id once the share is there (`packages/drive/src/backup.ts`).
+
+- **A device goes by its entry in the record,** also when another app changed it (`moved`), and never puts the old folder back. `device` writes the whole entry, so it is written only when the person changes something there, on the record as it is then.
 
 ## The file
 

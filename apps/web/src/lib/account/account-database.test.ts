@@ -118,6 +118,17 @@ const stores: [string, (name: string) => () => Promise<unknown>][] = [
         },
     ],
     [
+        'where the account stands with a family',
+        (name) => {
+            const store = createIndexedDbGroupStore(name, session);
+            return () =>
+                store.putState(ME, GROUP, async () => {
+                    await seal();
+                    return { folders: [], envelope: 'sealed' };
+                });
+        },
+    ],
+    [
         'the families',
         (name) => {
             const h = harness({ store: createIndexedDbGroupStore(name, session) });
@@ -189,7 +200,7 @@ describe.each(stores)('%s, once someone else has signed in', (_, make) => {
     });
 });
 
-describe.each(stores.slice(0, 3))(
+describe.each(stores.slice(0, 4))(
     '%s, when the browser closes the connection by itself',
     (_, make) => {
         test('a write it caught waiting for the worker is kept all the same', async () => {

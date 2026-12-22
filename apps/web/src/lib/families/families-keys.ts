@@ -1,4 +1,5 @@
 import { familyChecked } from '@/lib/families/family-index-state';
+import { failedSync, type FailedSync } from '@/lib/groups/refused';
 import type { SyncResult } from '@/lib/groups/sync';
 
 /*
@@ -12,9 +13,10 @@ import type { SyncResult } from '@/lib/groups/sync';
 export const familiesSyncAllKey = (userId: string) => ['families', userId, 'sync-all'] as const;
 
 /* `groupId` is null for a pass that failed before it asked about any family: no family was checked. */
-type Failed = { status: 'failed'; error: string };
 type Listener = (
-    ...checked: [groupId: string, result: SyncResult | Failed] | [groupId: null, result: Failed]
+    ...checked:
+        | [groupId: string, result: SyncResult | FailedSync]
+        | [groupId: null, result: FailedSync]
 ) => void;
 const listeners = new Set<Listener>();
 export function onFamilySynced(listener: Listener) {
@@ -28,7 +30,8 @@ const announced = new Map<string, number>();
 export const checksAnnounced = (): ReadonlyMap<string, number> => new Map(announced);
 export function familySynced(...checked: Parameters<Listener>) {
     if (checked[0] !== null) announced.set(checked[0], (announced.get(checked[0]) ?? 0) + 1);
-    familyChecked(checked[0], checked[1].status);
+    const refused = checked[1].status === 'failed' && checked[1].refused;
+    familyChecked(checked[0], refused ? 'refused' : checked[1].status);
     for (const listener of listeners) listener(...checked);
 }
 /*
@@ -39,10 +42,7 @@ export async function checkingFamily<T>(groupId: string | null, check: () => Pro
     try {
         return await check();
     } catch (error) {
-        const failed: Failed = {
-            status: 'failed',
-            error: error instanceof Error ? error.message : 'Please try again.',
-        };
+        const failed = failedSync(error);
         if (groupId === null) familySynced(null, failed);
         else familySynced(groupId, failed);
         throw error;

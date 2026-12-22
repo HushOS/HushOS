@@ -77,6 +77,9 @@ function harness(
         repairs?: { live: FamilyLive[]; kept: string[] };
         /* The answer for the list's document, in place of the one stored. */
         answer?: unknown;
+        /* What else the server answers, and a list the check refuses. */
+        more?: object;
+        refuse?: boolean;
     } = {},
 ) {
     // The server's document: version and the entries sealed in it (the "envelope" is the list).
@@ -104,6 +107,15 @@ function harness(
                     workspaceKeyVersion: 1,
                     version: input.version,
                 };
+            case 'driveOpenNodes':
+                return {
+                    nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
+                        id,
+                        metadata: { name: id },
+                    })),
+                };
+            case 'driveVerify':
+                return { nodes: [] };
             case 'familySharesRepair':
                 return {
                     document: {
@@ -117,6 +129,7 @@ function harness(
             case 'familySharesCheck': {
                 const document = input.document as { entries: Entry[] } | null;
                 if (toRepair) throw new Error(UNLINKED_LIST);
+                if (options.refuse) throw new Error('forged');
                 return {
                     list: document
                         ? { listVersion: 1, entries: document.entries, digest: 'x' }
@@ -197,6 +210,7 @@ function harness(
             if (nodeId === 'top') throw new DriveApiError('top', 'forbidden', 403);
             throw new DriveApiError('busy', 'conflict', 409);
         },
+        ...options.more,
     } as unknown as DriveApi;
     const familyShares: FamilySharing = {
         rosters: async () => [],
@@ -240,6 +254,27 @@ describe('a link the managers’ list ends a second time', () => {
         expect(ended.listed).toBe(true);
         expect(h.stored().digests).toEqual([OTHER.digest]);
         expect(h.calls).toContain(`startRotation:${N1}`);
+    });
+});
+
+describe('who can open a family’s folder', () => {
+    const top = { id: N1, parentId: null, workspaceId: WS, kind: 'folder', keyEpoch: 1 };
+    const listing = { children: async () => ({ folder: top, ancestors: [], children: [] }) };
+    const none = {
+        nodeShares: async () => ({ shares: [] }),
+        nodeLinks: async () => ({ links: [] }),
+    };
+
+    test('by the family’s own signed list, also when the server names nobody', async () => {
+        const h = harness({ mine: SHARE.entry, more: { ...listing, ...none } });
+        expect(await h.client.whoCanOpen({ id: N1, workspaceId: WS })).toEqual([
+            { kind: 'person', id: GRANTEE, email: null, shares: [] },
+        ]);
+    });
+
+    test('is not told by a list that doesn’t check out', async () => {
+        const h = harness({ more: { ...listing, ...none }, refuse: true });
+        await expect(h.client.whoCanOpen({ id: N1, workspaceId: WS })).rejects.toThrow('forged');
     });
 });
 

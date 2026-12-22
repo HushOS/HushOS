@@ -560,6 +560,7 @@ export async function familyServer() {
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: alice.identity, history: [] }),
             forgetFolders: async () => {},
+            forgetCopies: async () => {},
             rotations,
         };
     }
@@ -584,6 +585,7 @@ export async function familyServer() {
             now: () => new Date('2026-10-17T12:00:00.000Z'),
             identities: async () => ({ identity: who.identity, history: [] }),
             forgetFolders: async () => {},
+            forgetCopies: async () => {},
             rotations: null,
         };
     }

@@ -41,6 +41,7 @@ import {
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import type { TreeMirror } from './mirror';
+import { foldersOver, openersOf, type Noted, type Opener } from './openers';
 import {
     TAGS_DOCUMENT,
     assign,
@@ -6493,6 +6494,42 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return { above: page ? [...page.ancestors, page.folder].reverse() : [], mine };
     }
 
+    /* Who can open what arrives in a folder of one's own drive or a family's (openers.ts), asked for now. */
+    async function whoCanOpen(folder: Pick<DriveNode, 'id' | 'workspaceId'>): Promise<Opener[]> {
+        const ws = folder.workspaceId;
+        const page = await api.children(ws, folder.id);
+        const chain = await decorate([...page.ancestors, page.folder]);
+        const folders = foldersOver(folder.id, chain, ancestorsOf(folder.id));
+        // A folder that is above it on this device alone, and there no more, has none.
+        const unlessGone = <T>(asked: Promise<T[]>) =>
+            asked.catch((error: unknown) => {
+                if (error instanceof DriveApiError && error.status === 404) return [];
+                throw error;
+            });
+        return openersOf(folders, {
+            shares: (id) => unlessGone(api.nodeShares(ws, id).then(({ shares }) => shares)),
+            links: (id) => unlessGone(api.nodeLinks(ws, id).then(({ links }) => links)),
+            noted: () => notedShares(ws),
+        });
+    }
+    /* Whom the device's own sealed list has a drive's items shared with: the settings' ledger, or the family's. */
+    async function notedShares(ws: string): Promise<Noted[]> {
+        if (options.familyShares) {
+            const { checked, refused } = await readList(ws);
+            if (!checked) throw refused;
+            return checked.list?.entries ?? [];
+        }
+        if (!options.ledger || ws !== ownWorkspaceId())
+            throw new Error('Who can open this folder can’t be told.');
+        const { shares, links } = await options.ledger.read({ fresh: true });
+        return [
+            ...Object.entries(shares).flatMap(([nodeId, people]) =>
+                people.map((grantee) => ({ nodeId, grantee })),
+            ),
+            ...Object.entries(links).map(([id, nodeId]) => ({ nodeId, grantee: `link:${id}` })),
+        ];
+    }
+
     /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
     async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
         return (await api.versions(node.workspaceId, node.id)).versions;
@@ -7055,6 +7092,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         openShare,
         mySharing,
         sharingNow,
+        whoCanOpen,
         versionsNow,
         versionNow,
         openShared,

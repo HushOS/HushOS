@@ -91,6 +91,7 @@ fn change(value: &Value) -> BackupChange {
         "start" => BackupChange::Start { id: text(value, "id") },
         "device" => BackupChange::Device { name: text(value, "name"), to: places(&value["to"]) },
         "drop-device" => BackupChange::DropDevice { id: text(value, "id") },
+        "moved" => BackupChange::Moved { from: place(&value["from"]), to: place(&value["to"]) },
         "yes" => BackupChange::Yes {
             place: place(value),
             who: text(value, "who"),
@@ -204,6 +205,8 @@ fn a_change_that_names_nobody_is_a_mistake_of_the_app_s() {
         yes(&sam(), vec!["share".into()]),
         BackupChange::TakeBack { place: BackupPlace { folder: "Summer".into(), ..summer() }, who: sam() },
         BackupChange::DropDevice { id: "phone".into() },
+        BackupChange::Moved { from: summer(), to: BackupPlace { folder: "Summer".into(), ..summer() } },
+        BackupChange::Moved { from: BackupPlace { space: String::new(), ..summer() }, to: summer() },
         BackupChange::Told { family: PHONE.into(), add: vec!["Nora".into()], gone: vec![] },
     ] {
         let start = BackupChange::Start { id: PHONE.into() };

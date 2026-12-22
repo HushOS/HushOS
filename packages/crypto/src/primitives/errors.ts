@@ -14,6 +14,14 @@ export const wrongPassword = <E extends CryptoError>(error: E) =>
     Object.assign(error, { wrongPassword: true as const });
 
 /*
+ * Marks an error that refuses a family's member list as it was served: another history than this
+ * device checked, an older one, or one that doesn't verify. Marked where the list is judged, whatever
+ * the words, so nothing else that goes wrong there passes for one (a lock, a mark that can't be read).
+ */
+export const refusedChain = <E extends CryptoError>(error: E) =>
+    Object.assign(error, { refusedChain: true as const });
+
+/*
  * An envelope that fails its authentication under the key it should open with: damaged, or sealed
  * with another key, or bytes its key opens to nonsense. Trying again changes nothing, unlike a key not held yet or a format not read.
  */

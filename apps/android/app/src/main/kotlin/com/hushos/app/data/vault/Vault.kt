@@ -624,11 +624,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         const val OWN_DRIVE_EPOCH: ULong = 1uL
     }
 
+    /* Tests: each time the index of where rows sit is written. */
+    internal var indexWritten: (() -> Unit)? = null
+
     /* Written only while the account it is of is still on the phone, as the mirror is: a wipe deletes it after or not at all. */
     private fun saveIndex() {
         val json = JSONObject()
         for ((k, v) in parents) json.put(k, v)
         runCatching { Reservations.whileAccount(ledgerGeneration) { indexFile.writeText(json.toString()) } }
+        indexWritten?.invoke()
     }
 
     /* Ids no longer this device's to remember where they sit (a family folder forgotten): out of the index on disk too. */
@@ -2794,11 +2798,31 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (node.parentId == null || node.trashedAt != null || (!node.isFolder && node.currentVersion == null)) { latest.remove(node.id); continue }
             latest[node.id] = node
         }
+        // The index is one file, written whole: once for them all, not once a row.
+        rememberParents(latest.values.mapNotNull { node -> node.parentId?.takeIf { parents[node.id] != it }?.let { node.id to it } }.toMap())
+        /*
+         * What each folder holds, listed in this read: once, however many of its rows changed. A row held from before never
+         * stands in for it: the feed says nothing of what is in a folder put in the Trash, and its listing is refused.
+         */
+        val there = HashMap<String, Map<String, Opened>>()
         val items = ArrayList<Opened>()
         for (node in latest.values) {
-            node.parentId?.let { rememberParent(node.id, it) }
-            forget(node.workspaceId, node.id)
-            runCatching { resolve(node.id) }.onSuccess { items.add(it) }
+            // Its folder by the change itself, or by a row held here that is newer; never by the index, which a listing that was
+            // late may have set back meanwhile.
+            val folder = nodes.row(node.workspaceId, node.id)?.node?.takeIf { node.olderThan(it) }?.parentId ?: node.parentId ?: continue
+            val rows = there[folder] ?: try {
+                list(folder, view.workspaceId, fresh = true).rows.associateBy { it.id }
+            } catch (_: Unreachable) {
+                // No answer: its next row asks again.
+                continue
+            } catch (_: Exception) {
+                emptyMap()
+            }.also { there[folder] = it }
+            // A row held from before that the listing couldn't replace is not what changed.
+            val row = rows[node.id]?.takeIf { !it.node.olderThan(node) } ?: continue
+            if (row.node.trashedAt != null || (!row.isFolder && row.node.currentVersion == null)) continue
+            if (row.node.changeSeq == node.changeSeq && row.node.currentVersion?.id != node.currentVersion?.id) continue
+            items.add(row)
         }
         return Recents(items, limit, keep) { nodes.find(it)?.node?.parentId ?: parents[it] }
     }
