@@ -44,6 +44,12 @@ open class NotFound(message: String, val said: Boolean = false) : Exception(mess
     /* True as the server's own answer; any other 404 is none, and throws as one that didn't come. What is kept goes only on this. */
     fun answered(): Boolean = said || throw Unreachable()
 }
+/*
+ * The server's own refusal of a drive asked for: this account no longer has it, or it is gone. Its two routes, the workspace
+ * and the feed, say so with a 404 `not-found` alone. A 403 there is about the session (a second step that is due), and no
+ * answer, a proxy's page, an error of the server's and an app too old for it say nothing of the drive either.
+ */
+fun refusesDrive(error: Throwable): Boolean = error is NotFound && error.said
 /* A share or link this person may end that is ended already (404 `ended`): an earlier end landed and its answer was lost. */
 class AlreadyEnded(message: String) : NotFound(message)
 /* An old share whose person has a newer one for the same item (409 `conflict`): nothing ended, said in the server's words. */

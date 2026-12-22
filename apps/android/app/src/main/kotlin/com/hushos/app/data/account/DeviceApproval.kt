@@ -211,7 +211,15 @@ class DeviceAsk private constructor(
      * out alone. Blocking.
      */
     @Synchronized
-    fun poll(): State {
+    fun poll(): State = look(null)
+
+    /*
+     * `late`: the server's refusal of a reveal that came too late, when this is the look after it.
+     * The request moved on between the look and the reveal: the other device pressed Deny, a newer
+     * request replaced it, or an earlier reveal whose answer was lost landed first. Where it stands
+     * now is the answer; the refusal itself is said only when the request is still open.
+     */
+    private fun look(late: Exception?): State {
         val reply = wire.send("GET", "/api/auth/approvals/$requestId", null, token)
         return when (val read = approvalStatusReplyRead(reply.code, reply.text)) {
             ApprovalStatusReply.Lost -> throw Unanswered()
@@ -222,8 +230,9 @@ class DeviceAsk private constructor(
                 ApprovalState.OPENED, ApprovalState.REVEALED, ApprovalState.APPROVED -> {
                     // The core reads none of these without the other device's value.
                     val approverKey = read.approverKey ?: throw Unanswered()
+                    if (read.state == ApprovalState.OPENED && late != null) throw late
                     val shown = if (turnsOn) null else code ?: deviceStepCode(step, approverKey, nonce).also { code = it }
-                    if (read.state == ApprovalState.OPENED) reveal()
+                    if (read.state == ApprovalState.OPENED) reveal()?.let { return look(it) }
                     when {
                         read.state == ApprovalState.APPROVED -> State.Approved
                         // The code is the approving device's to draw and show: this phone has none.
@@ -235,16 +244,21 @@ class DeviceAsk private constructor(
         }
     }
 
-    /* Once: marked before the request goes, so a second look never sends another; unmarked only when nothing says the server took it. */
-    private fun reveal() {
-        if (revealed) return
+    /* Once: marked before the request goes, so a second look never sends another; unmarked only when nothing says the server took it.
+     * Answers the server's refusal when the request had moved on (409), for one more look (`look`). */
+    private fun reveal(): Exception? {
+        if (revealed) return null
         revealed = true
         try {
             val reply = wire.send("POST", "/api/auth/approvals/$requestId/reveal", approvalRevealJson(token, step.deviceSigningKey, nonce), null)
             when (val read = approvalAckReplyRead(reply.code, reply.text)) {
-                is ApprovalAckReply.Done -> return
-                // `device-mismatch` ended the request; any refusal here is the server's last word on this reveal.
-                is ApprovalAckReply.Refused -> throw wire.refused(reply, read.refusal, read.message)
+                is ApprovalAckReply.Done -> return null
+                is ApprovalAckReply.Refused -> {
+                    val refused = wire.refused(reply, read.refusal, read.message)
+                    if (reply.status == 409) return refused
+                    // `device-mismatch` ended the request; any refusal here is the server's last word on this reveal.
+                    throw refused
+                }
                 ApprovalAckReply.Lost -> throw Unanswered()
             }
         } catch (refusal: StepRefused) {

@@ -291,7 +291,7 @@ class TwoStepTest {
             "/api/auth/delete/start" to { Auth.deleteAccountAt(session, "old password here", null) },
             "/api/auth/devices/reauth" to { Auth.removeOtherDevicesAt(session, "old password here") },
             "/api/auth/two-step/reauth" to { TwoStep.newBackupCodes(session, "old password here", null) },
-            "/api/auth/two-step/reauth" to { TwoStep.removeMethod(session, "factor", "old password here", null) },
+            "/api/auth/two-step/reauth" to { TwoStep.removeMethod(session, "factor", "old password here", null, stepStays = true) },
             "/api/auth/two-step/reauth" to { TwoStep.startAuthenticator(session, "old password here") },
         )
         for ((path, change) in changes) {
@@ -709,6 +709,12 @@ class TwoStepTest {
         assertEquals(1, out.confirmed(Result.failure(java.io.IOException("connection reset")), AppSetup.ON).reread)
         // A refusal changed nothing: nothing is read again, and the step's own fields say why (no words for the form).
         assertEquals(TwoStepFlow(), out.failed(StepRefused(StepRefusal.WRONG, "That code didn’t work."), null))
+        // The only method left after all: the page says it turns the step off, also while it is sent again, until it is
+        // left; and the settings behind it, out of date, are read again.
+        val only = out.failed(StepRefused(StepRefusal.LAST_METHOD, "Only method."), "Only method.")
+        assertEquals(TwoStepFlow(error = "Only method.", onlyMethod = true, reread = 1), only)
+        assertTrue(only.started().onlyMethod)
+        assertFalse(only.cleared().onlyMethod)
         assertEquals("Two-step sign-in is off.", out.removed(on = false).finished)
         assertEquals("Authenticator app removed.", out.removed(on = true).finished)
         // A key removed while another way is left is said as a key; the account's last one, whatever it was, turned the step off.
@@ -878,7 +884,8 @@ class TwoStepTest {
         assertEquals(StepMethod.BACKUP, frozen.shown)
         val (_, limited) = frozen.failed(StepRefused(StepRefusal.LIMITED, "Too many."))
         assertEquals(listOf(StepMethod.PHRASE), limited.methods)
-        for (other in listOf(AuthFailure("The current password is not right."), StepRefused(StepRefusal.SETUP_REQUIRED, "Finish setting up your account first."), LostReply(StepWords.LOST_CHANGE))) {
+        for (other in listOf(AuthFailure("The current password is not right."), StepRefused(StepRefusal.SETUP_REQUIRED, "Finish setting up your account first."),
+            StepRefused(StepRefusal.LAST_METHOD, "This is your only method now."), LostReply(StepWords.LOST_CHANGE))) {
             val (next, same) = asked.failed(other)
             assertEquals(StepUp.Next.NOT_STEP, next)
             assertEquals(all, same.methods)

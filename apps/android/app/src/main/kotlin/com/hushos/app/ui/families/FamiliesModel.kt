@@ -1553,6 +1553,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* My files' Trash read again, for the session it was asked in. */
     suspend fun refreshOwnTrash(session: FamilySession, failed: (Throwable) -> Unit) {
         val listed = own(session, failed) { it.ownTrash() } ?: return
+        // The drive was refused while its Trash was read (Vault.dropDrive): nothing of it is drawn after that.
+        if (session.owner.ownWorkspaceId == null) return
         val place = com.hushos.app.ui.drive.TrashPlace.Mine
         model.updateState { st ->
             val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
