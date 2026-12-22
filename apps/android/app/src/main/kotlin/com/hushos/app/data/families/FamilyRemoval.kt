@@ -280,7 +280,13 @@ fun FamilySync.removeMember(summary: GroupSummary, userId: String, first: String
         // Plans confirmed after `ends-lapsed`: the same removal goes on with its bindings, only the confirmed plans new.
         val removal = carried?.takeIf { it.userId.equals(userId, ignoreCase = true) }?.copy(endsLapsed = endsLapsed, outboxId = null)
             ?: FamilyOutbox.Removal(userId.lowercase(), first, endsLapsed, demoteFirst, FamilyOutbox.Membership.of(confirmed))
-        removeKept(summary, removal, names, pressed = true, onStep)
+        try {
+            removeKept(summary, removal, names, pressed = true, onStep)
+        } catch (error: Exception) {
+            // Said as failed only where nothing of it is kept, or it would be made at a later open behind a "Try again".
+            if (error is kotlinx.coroutines.CancellationException || error is NotAuthenticated || (error is GroupsApiError && error.isNotMember) || !stillKept(summary.id, userId)) throw error
+            RemovalEnd.Pending(keptForLater(summary.name))
+        }
     }
 }
 
@@ -321,6 +327,13 @@ private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.R
     // Plans to confirm: handed back with the removal's bindings, for the confirmation to go on with.
     if (end is RemovalEnd.EndsLapsed) return end.copy(carried = turn.removal)
     return end
+}
+
+/* Whether their removal is kept for the next open. A record that can't be read now is not none: the next open may read it. */
+private fun FamilySync.stillKept(groupId: String, person: String): Boolean = try {
+    outbox.removals(userId, groupId).any { it.userId.equals(person, ignoreCase = true) }
+} catch (_: OutboxUnreadable) {
+    true
 }
 
 /* Whether a call of this removal is still kept on this phone: it may have landed, and is sent again. */

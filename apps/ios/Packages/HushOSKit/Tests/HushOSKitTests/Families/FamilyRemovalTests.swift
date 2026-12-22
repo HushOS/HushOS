@@ -91,6 +91,13 @@ extension OnFakeDrive {
             var now: Date { lock.withLock { Date().addingTimeInterval(by) } }
         }
 
+        private final class Kept: @unchecked Sendable {
+            private let lock = NSLock()
+            private var held: Data?
+            func take(from file: URL) { lock.withLock { held = try? Data(contentsOf: file) } }
+            var data: Data? { lock.withLock { held } }
+        }
+
         private final class Once: @unchecked Sendable {
             private let lock = NSLock()
             private var done = false
@@ -707,6 +714,38 @@ extension OnFakeDrive {
             defer { next.phone.done() }
             #expect(next.said.isEmpty && Self.raw(m).count == before)
             #expect(try await Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * The server refuses, and what was kept of the removal can't be read then, so it can't be let go of either: the sheet says
+         * it goes on, and it does at the next opening. Fails if a record nobody could read is taken for none, and she is removed
+         * behind a "Try again".
+         */
+        @Test func aRecordThatCantBeReadIsNeverSaidToBeGone() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let server = m.server
+            let file = m.phone.records.folder.appendingPathComponent("outbox/\(m.me.lowercased())_\(m.family.groupId).removals")
+            let kept = Kept()
+            server.lock.withLock {
+                server.manage.previewAnswer = (403, ["code": "forbidden", "message": "Only a manager can do that."])
+                server.manage.beforeAnswer = { _, path in
+                    guard path.hasSuffix("/remove-preview") else { return }
+                    kept.take(from: file)
+                    try? Data("not a record".utf8).write(to: file)
+                }
+            }
+            do {
+                Issue.record("\(try await Self.remove(m))")
+            } catch {
+                #expect(await m.phone.sync.removalStopped(m.family.groupId, userId: Self.grace(m), family: "Lindqvist family", error) == .pending(Self.later))
+            }
+            server.lock.withLock { server.manage.previewAnswer = nil; server.manage.beforeAnswer = nil }
+            // Readable again, with what it held.
+            try #require(kept.data).write(to: file)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."])
         }
 
         /*

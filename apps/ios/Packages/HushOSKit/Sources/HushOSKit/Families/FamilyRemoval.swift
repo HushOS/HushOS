@@ -305,9 +305,12 @@ extension FamilySync {
         }
     }
 
-    /* What the sheet says of a removal whose turn threw: that it goes on, if it is kept, or the failure. */
+    /*
+     * What the sheet says of a removal whose turn threw: the failure only where nothing of it is kept, or it would be made at a
+     * later opening behind a "Try again". A record that can't be read now is not none: the next opening may read it.
+     */
     public func removalStopped(_ groupId: String, userId person: String, family: String, _ error: Error) -> RemovalEnd {
-        let kept = (try? records.removals(userId: userId, groupId: groupId))?.contains { $0.userId == person.lowercased() } == true
+        let kept = (try? records.removals(userId: userId, groupId: groupId))?.contains { $0.userId == person.lowercased() } ?? true
         return kept ? .pending(RemovalWords.keptForLater(family)) : .failed(FamilyWords.error(error))
     }
 

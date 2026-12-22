@@ -944,6 +944,31 @@ class FamilyRemovalTest {
     }
 
     /*
+     * The server refuses, and what was kept of the removal can't be read then, so it can't be let go of either: it is said to go
+     * on, and does at the next open. Fails if it is said as failed and Grace is removed behind a "Try again".
+     */
+    @Test
+    fun aRecordThatCantBeReadIsNeverSaidToBeGone() {
+        val first = phone()
+        val served = server.extraRoutes
+        var held: Pair<java.io.File, String>? = null
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "remove-preview") {
+                val file = first.folder.walk().single { it.name.endsWith(".removals") }
+                held = file to file.readText()
+                file.writeText("not a record")
+                403 to JSONObject().put("code", "forbidden").put("message", "Only a manager can do that.")
+            } else served?.invoke(method, segments, query, body)
+        }
+        val end = remove(first)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        server.extraRoutes = served
+        // Readable again, with what it held.
+        held!!.let { (file, text) -> file.writeText(text) }
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(first).second)
+    }
+
+    /*
      * The family can't be checked for a moment just as the removal is about to be signed: nothing is in the outbox yet, and it
      * still waits and goes on at the next open. Fails if no answer there reads as a failure and the removal is let go of.
      */
