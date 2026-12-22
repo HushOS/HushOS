@@ -266,7 +266,7 @@ struct FileViewer: View {
             }
         } else if failed {
             EmptyStateView(title: "“\(current.name)” couldn’t be opened",
-                           message: store.offline ? "You’re offline. Files you keep on this phone open without a connection." : "Check your connection and try again.") {
+                           message: store.offline ? "You’re offline. Files kept on this phone still open." : "Check your connection and try again.") {
                 Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
             }
         } else {
@@ -545,7 +545,7 @@ enum Opener {
 
     private static func refused(_ item: Opened, _ error: Error, store: DriveStore) {
         if store.offline {
-            store.notify("You’re offline. Files you keep on this phone open without a connection.")
+            store.notify("You’re offline. Files kept on this phone still open.")
         } else if store.endsThisSession(error) {
             // The session alert says it. (A late 401 of a session no longer in use says nothing of the one in use.)
         } else if let words = ErrorWords.say(error, otherwise: "Try again.") {
