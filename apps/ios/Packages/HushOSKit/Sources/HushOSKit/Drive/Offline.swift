@@ -497,7 +497,8 @@ extension Vault {
     /* What is kept, as this process has it open: exactly the row of its own drive, never another's of the same id. */
     public func row(of kept: Offline.KeptID) -> Opened? {
         // The server refused the own drive: its tree answers for nothing, and what is kept opens by its own record.
-        if driveRefused, kept.groupId == nil, kept.workspaceId == nil || kept.workspaceId == self.workspace?.workspaceId.lowercased() { return nil }
+        // Opened from this device's copy, that drive is known only by its tree: the refusal took the copy itself.
+        if driveRefused, kept.groupId == nil, kept.workspaceId == nil || kept.workspaceId == (workspace?.workspaceId ?? feedClientWorkspace)?.lowercased() { return nil }
         // Kept before its drive was recorded: whichever row of that id is held.
         guard let workspace = kept.workspaceId else { return openedItem(kept.id) }
         return isFamilyWorkspace(workspace) == (kept.groupId != nil) ? item(NodeRef(workspaceId: workspace, nodeId: kept.id)) : nil
