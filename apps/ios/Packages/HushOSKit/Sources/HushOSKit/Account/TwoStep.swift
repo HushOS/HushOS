@@ -484,10 +484,6 @@ public struct StepDraft: Sendable, Equatable {
     /* 0 to 9 only: `isNumber` also takes digits of other scripts, which no authenticator shows. */
     public static func digit(_ character: Character) -> Bool { character.isASCII && character.isNumber }
 
-    public static func words(_ text: String) -> [String] {
-        text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-    }
-
     /* The method shown: the chosen one while it is still offered, else the first that is; nil when none is. */
     public func shown(among methods: [StepMethod]) -> StepMethod? { methods.contains(method) ? method : methods.first }
 
@@ -500,8 +496,11 @@ public struct StepDraft: Sendable, Equatable {
         case .backup:
             return backupCodeNormalize(typed: backup) != nil ? nil : "Enter one of your backup codes, 10 characters."
         case .phrase:
-            let count = Self.words(phrase).count
-            return count == 24 ? nil : "Enter all 24 words of your recovery phrase. \(count) so far."
+            // Read as the count beside the field reads it, and as the core does to sign it: a kit's numbers and commas are no words.
+            let typed = TypedPhrase(phrase)
+            if let wrong = typed.problem(typingAt: nil) { return wrong }
+            let count = typed.words.count
+            return count == Recovery.words ? nil : "Enter all 24 words of your recovery phrase. \(count) so far."
         case .webauthn:
             // Nothing is typed: the key is asked when the step is sent.
             return nil
@@ -521,7 +520,7 @@ public struct StepDraft: Sendable, Equatable {
         case .phrase:
             guard let signing = challenge.phrase else { throw AuthError.message(StepWords.cannotAnswer) }
             let signature = try twoStepPhraseSign(
-                phrase: Self.words(phrase).joined(separator: " "), wrappingSalt: signing.wrappingSalt, userId: signing.userId, stepToken: challenge.token
+                phrase: phrase, wrappingSalt: signing.wrappingSalt, userId: signing.userId, stepToken: challenge.token
             )
             return StepAnswer(token: challenge.token, proof: .phrase(signature: signature))
         case .webauthn:
@@ -566,6 +565,11 @@ public struct SignInStep: Sendable, Equatable {
     }
     /* The field's own complaint. */
     public private(set) var fieldError = ""
+    /* The same beside a field that hides what is typed, as the Mac's does: no word of the phrase is in it. */
+    public var hiddenFieldError: String {
+        guard shown == .phrase, !fieldError.isEmpty else { return fieldError }
+        return TypedPhrase(draft.phrase).problem(typingAt: nil, naming: false) ?? fieldError
+    }
     /* What the server, or a lost reply, said: above the field. */
     public private(set) var notice = ""
     /* The last reply was lost: the same answer goes again. Another device's approval that got no verdict is kept in the draft (`deviceApproved`). */
@@ -1330,12 +1334,16 @@ public struct StepUp: Sendable, Equatable {
         return error
     }
 
-    public mutating func typed() { error = "" }
+    public mutating func typed() {
+        error = ""
+        // Its complaint is about whole words, and the one being typed isn't yet (`TypedPhrase.problem(typingAt:)`).
+        if shown == .phrase { tried = false }
+    }
 
     public mutating func choose(_ method: StepMethod) {
         guard methods.contains(method) else { return }
         draft.method = method
-        error = ""
+        typed()
     }
 
     public mutating func take(_ next: StepChallenge?, keep: Bool = false, passkeys: Bool = false, device: Bool = true) {

@@ -206,9 +206,10 @@ public struct TypedPhrase: Equatable, Sendable {
     /* Where the words that aren't recovery words are. `cursor`: where someone is typing, nil when nobody is. */
     public func wrong(typingAt cursor: Int?) -> [NSRange] { wrongIndices(cursor).map { Self.range(reading.words[$0]) } }
 
-    /* What is wrong already, while typing; nil when nothing is. */
-    public func problem(typingAt cursor: Int?) -> String? {
+    /* What is wrong already, while typing; nil when nothing is. `naming` false: a wrong word by its place only, beside a box that hides the words. */
+    public func problem(typingAt cursor: Int?, naming: Bool = true) -> String? {
         let wrong = wrongIndices(cursor)
+        if wrong.count == 1, !naming { return "Word \(wrong[0] + 1) isn’t a recovery word." }
         if wrong.count == 1 { return "Word \(wrong[0] + 1), “\(Self.short(words[wrong[0]]))”, isn’t a recovery word." }
         if wrong.count > 1 { return "Words \(Self.numbers(wrong.map { $0 + 1 })) aren’t recovery words." }
         if reading.words.count > Recovery.words { return Self.tooMany }

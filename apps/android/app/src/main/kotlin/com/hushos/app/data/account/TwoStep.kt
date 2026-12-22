@@ -602,7 +602,10 @@ data class StepDraft(
             if (digits.length == 6 && digits.all { it in '0'..'9' }) null else "Enter the 6-digit code from your authenticator app."
         }
         StepMethod.BACKUP -> if (backupCodeNormalize(backup) != null) null else "Enter one of your backup codes, 10 characters."
-        StepMethod.PHRASE -> words(phrase).size.let { count -> if (count == 24) null else "Enter all 24 words of your recovery phrase. $count so far." }
+        // Read as the count beside the field reads it, and as the core does to sign it: a kit's numbers and commas are no words.
+        StepMethod.PHRASE -> TypedPhrase(phrase).let { typed ->
+            typed.problem(null) ?: typed.words.size.let { count -> if (count == RecoveryKitText.WORDS) null else "Enter all 24 words of your recovery phrase. $count so far." }
+        }
         StepMethod.WEBAUTHN -> null
         // Nothing is typed here either: there is an answer once the other device approved.
         StepMethod.DEVICE -> if (approved == null) StepWords.ASK_WAITING else null
@@ -628,7 +631,7 @@ data class StepDraft(
         StepMethod.BACKUP -> StepAnswer(challenge.token, StepProof.Backup(backup))
         StepMethod.PHRASE -> {
             val signing = challenge.phrase ?: throw AuthFailure(StepWords.CANNOT_ANSWER)
-            StepAnswer(challenge.token, StepProof.Phrase(twoStepPhraseSign(words(phrase).joinToString(" "), signing.wrappingSalt, signing.userId, challenge.token)))
+            StepAnswer(challenge.token, StepProof.Phrase(twoStepPhraseSign(phrase, signing.wrappingSalt, signing.userId, challenge.token)))
         }
         // Only the request approved for this very token: one made for an earlier step answers nothing.
         StepMethod.DEVICE -> approved?.takeIf { it.token == challenge.token }?.let { StepAnswer(challenge.token, StepProof.Device(it.requestId)) }
@@ -637,7 +640,6 @@ data class StepDraft(
 
     companion object {
         fun of(methods: List<StepMethod>) = StepDraft(methods.firstOrNull() ?: StepMethod.TOTP)
-        fun words(text: String): List<String> = text.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
 
         /* The core's own sentence for a phrase it refused (it writes these for people), without the type around it. */
         fun phraseRefused(error: CoreException): String =
@@ -673,7 +675,8 @@ data class StepUp(
     /* Whether another device approved a request for the step as it stands now. */
     val deviceApproved: Boolean get() = challenge != null && draft.approved?.token == challenge.token
 
-    fun typed(next: StepDraft) = copy(draft = next, error = "")
+    /* The phrase's complaint is about whole words, and the one being typed isn't yet (`TypedPhrase.problem`): it goes until the next press. */
+    fun typed(next: StepDraft) = copy(draft = next, error = "", tried = tried && next.shown(methods) != StepMethod.PHRASE)
 
     fun take(next: StepChallenge?, keep: Boolean = false): StepUp {
         val offered = next?.methods.orEmpty()

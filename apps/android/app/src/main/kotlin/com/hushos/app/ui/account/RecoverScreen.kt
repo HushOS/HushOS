@@ -106,6 +106,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.PasswordStrength
 import com.hushos.app.data.account.SignupRules
 import com.hushos.app.data.account.TypedPhrase
@@ -128,24 +129,24 @@ fun RecoverScreen(model: DriveViewModel, state: DriveState) {
     val inner = remember { mutableStateOf<(() -> Unit)?>(null) }
     // With the link used up, leaving is asked about first: there is no way back in without a new one.
     val spent = flow.step == DriveViewModel.RecoveryStep.KIT
-    // Keyed: a new link opened over the question starts another reset, which it isn't about.
-    var leaving by rememberSaveable(spent) { mutableStateOf(false) }
+    // The reset the question is about: another link's, opened over it or landing late, isn't left by its answer.
+    var leaving by retain { mutableStateOf<Auth.RecoveryEnrollment?>(null) }
     val back = {
         val step = inner.value
         when {
             step != null -> step()
-            spent -> leaving = !flow.pending
+            spent -> leaving = flow.enrollment.takeIf { !flow.pending }
             else -> model.recoveryBack()
         }
     }
     BackHandler(onBack = back)
-    if (leaving && spent) AlertDialog(
-        onDismissRequest = { leaving = false },
+    leaving?.takeIf { spent && it == flow.enrollment }?.let { asked -> AlertDialog(
+        onDismissRequest = { leaving = null },
         title = { Text("Leave the reset?") },
         text = { Text("You’ll need a new link.") },
-        confirmButton = { TextButton(onClick = { leaving = false; model.recoveryBack() }) { Text("Leave") } },
-        dismissButton = { TextButton(onClick = { leaving = false }) { Text("Stay") } },
-    )
+        confirmButton = { TextButton(onClick = { leaving = null; if (model.recovery?.enrollment == asked) model.recoveryBack() }) { Text("Leave") } },
+        dismissButton = { TextButton(onClick = { leaving = null }) { Text("Stay") } },
+    ) }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         DestinationBar("", onBack = back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),

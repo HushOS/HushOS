@@ -66,7 +66,8 @@ struct RecoveryView: View {
         }
         .alert("Leave the reset?", isPresented: $leaving) {
             Button("Stay", role: .cancel) {}
-            Button("Leave") { model.recoveryDone() }
+            // A reset begun meanwhile brings its new words back to this screen.
+            Button("Leave") { if !model.resetHolds { model.recoveryDone() } }
         } message: { Text("You’ll need a new link.") }
         .interactiveDismissDisabled()
         .onAppear { if email.isEmpty { email = model.recoveryEmail.isEmpty ? model.lastEmail : model.recoveryEmail } }
@@ -398,6 +399,8 @@ private struct RecoverKitStep: View {
         let phrase = typedPhrase?.words ?? words
         pending = true
         error = ""
+        // From the press, not from the request: leaving in between would close the screen over a reset still to go out.
+        model.resetBegins()
         Task {
             do {
                 done(try await model.recover(enrollment, password: password, phrase: phrase))

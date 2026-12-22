@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -69,11 +70,13 @@ import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
@@ -178,8 +181,14 @@ internal fun StepFields(
     if (focus && method != StepMethod.WEBAUTHN && method != StepMethod.DEVICE) LaunchedEffect(method) { runCatching { focusRequester.requestFocus() } }
     val go = KeyboardActions(onGo = { onGo?.invoke() })
     val phrase = remember(method, draft.phrase) { if (method == StepMethod.PHRASE) TypedPhrase(draft.phrase) else null }
-    // A word that isn't a recovery word is named first, while typing and once sent; the last one may still be on its way.
-    val wrong = phrase?.problem(draft.phrase.length) ?: problem
+    // The box's own cursor, in memory only as the draft is. Another text than it reported (another step's) starts at its end.
+    var words by remember { mutableStateOf(TextFieldValue(draft.phrase, TextRange(draft.phrase.length))) }
+    var inWords by remember { mutableStateOf(false) }
+    val shownWords = if (words.text == draft.phrase) words else TextFieldValue(draft.phrase, TextRange(draft.phrase.length))
+    // Where a word is being typed: a selection is not one.
+    val cursor = shownWords.selection.end.takeIf { inWords && shownWords.selection.collapsed }
+    // What the last press came to stands until something is typed; before one, a word that isn't a recovery word is named already.
+    val wrong = problem.ifEmpty { phrase?.problem(cursor).orEmpty() }
     val fieldNote: @Composable () -> Unit = {
         Column {
             phrase?.let { Text("${it.known} of 24 words", color = if (it.valid) alpine.success else alpine.inkMuted) }
@@ -214,10 +223,10 @@ internal fun StepFields(
                 keyboardActions = go, modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
             StepMethod.PHRASE -> OutlinedTextField(
-                value = draft.phrase, onValueChange = { typed -> onDraft(draft.copy(method = method, phrase = typed)) },
+                value = shownWords, onValueChange = { typed -> words = typed; if (typed.text != draft.phrase) onDraft(draft.copy(method = method, phrase = typed.text)) },
                 label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = wrong.isNotEmpty(), supportingText = fieldNote, textStyle = mono,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { inWords = it.isFocused },
             )
             // No field either: the other device's QR code, then the code to type there, and only what the server said beneath.
             StepMethod.DEVICE -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {

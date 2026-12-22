@@ -59,6 +59,8 @@ private struct OtherWays: View {
 struct StepField: View {
     let method: StepMethod
     @Binding var draft: StepDraft
+    /* Where a word of the phrase is being typed; nil while none is. */
+    @Binding var cursor: Int?
     var submit: (() -> Void)?
     @FocusState private var focused: Bool
     var focus = false
@@ -80,7 +82,7 @@ struct StepField: View {
             case .phrase:
                 // The field the recovery screens type the phrase in (PhraseEntry): no predictions, spelling, smart
                 // punctuation or Writing Tools, so the keyboard neither learns the words nor offers them elsewhere.
-                PhraseEntry(text: $draft.phrase).frame(minHeight: 112)
+                PhraseEntry(text: $draft.phrase, cursor: $cursor).frame(minHeight: 112)
             case .webauthn, .device:
                 // Nothing to type: the step's own button asks the key, or the other device.
                 EmptyView()
@@ -95,7 +97,10 @@ struct StepField: View {
         .accessibilityLabel(method.label)
         .onAppear { if focus { focused = true } }
         // Another method is another field: it takes the cursor once it is on screen, not in the update that makes it.
-        .onChange(of: method) { if focus { Task { @MainActor in focused = true } } }
+        .onChange(of: method) {
+            cursor = nil
+            if focus { Task { @MainActor in focused = true } }
+        }
     }
 }
 
@@ -104,17 +109,20 @@ private struct StepNote: View {
     let method: StepMethod
     let draft: StepDraft
     let problem: String
-    private var phrase: TypedPhrase { TypedPhrase(draft.phrase) }
+    var cursor: Int?
+    // A sentence about the phrase can name a word of it: blurred while the field is (StepField).
+    @State private var capture = ScreenCapture.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if method == .phrase {
+            let phrase = method == .phrase ? TypedPhrase(draft.phrase) : nil
+            if let phrase {
                 Text("\(phrase.known) of 24 words").monospacedDigit().foregroundStyle(phrase.valid ? Alpine.success : Alpine.inkMuted)
             }
             // The label and the field say what to type: nothing beneath but what was wrong with it.
-            // A word that isn't a recovery word is named first, while typing and once sent; the last one may still be on its way.
-            if method == .phrase, let wrong = phrase.problem(typingAt: draft.phrase.utf16.count) { Text(wrong).foregroundStyle(Alpine.danger) }
-            else if !problem.isEmpty { Text(problem).foregroundStyle(Alpine.danger) }
+            // What the last press came to stands until something is typed; before one, a word that isn't a recovery word is named already.
+            let wrong = problem.isEmpty ? phrase?.problem(typingAt: cursor) ?? "" : problem
+            if !wrong.isEmpty { Text(wrong).foregroundStyle(Alpine.danger).blur(radius: phrase != nil && capture.active ? 10 : 0) }
         }
         .font(Theme.Text.footnote)
     }
@@ -124,6 +132,7 @@ private struct StepNote: View {
 struct StepUpSections: View {
     @Bindable var step: StepUpModel
     var disabled = false
+    @State private var cursor: Int?
 
     var body: some View {
         if step.step.asked {
@@ -140,7 +149,7 @@ struct StepUpSections: View {
                             DeviceAskView(model: step.asking, inlineAgain: true) { step.askDevice() }.disabled(disabled).alpineRow()
                         }
                     } else {
-                        StepField(method: method, draft: Binding(get: { step.step.draft }, set: { step.step.draft = $0; step.step.typed() }))
+                        StepField(method: method, draft: Binding(get: { step.step.draft }, set: { step.step.draft = $0; step.step.typed() }), cursor: $cursor)
                             .disabled(disabled).alpineRow()
                     }
                     OtherWays(others: step.step.others) { step.choose($0) }
@@ -161,7 +170,7 @@ struct StepUpSections: View {
                         // Only what the server said of the request, or why it could not be made.
                         if !step.step.problem.isEmpty { Text(step.step.problem).foregroundStyle(Alpine.danger) }
                     } else if method != .webauthn {
-                        StepNote(method: method, draft: step.step.draft, problem: step.step.problem)
+                        StepNote(method: method, draft: step.step.draft, problem: step.step.problem, cursor: cursor)
                     }
                 }
             } else {
@@ -285,6 +294,7 @@ struct SignInStepView: View {
     @Environment(AppModel.self) private var model
     let pending: PendingSignIn
     @State private var step: SignInStep
+    @State private var cursor: Int?
     @State private var busy = false
     /* The request to another device, while that is the way on screen. */
     @State private var asking = DeviceAskModel()
@@ -336,7 +346,7 @@ struct SignInStepView: View {
                             } else {
                                 // A passkey or security key has no field: the button below asks it.
                                 if method != .webauthn {
-                                    StepField(method: method, draft: $step.draft, submit: { submit() }, focus: true)
+                                    StepField(method: method, draft: $step.draft, cursor: $cursor, submit: { submit() }, focus: true)
                                         .disabled(busy)
                                         .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
                                         .frame(minHeight: 52)
@@ -344,7 +354,7 @@ struct SignInStepView: View {
                                         .alpineCardEdge(RoundedRectangle(cornerRadius: 26, style: .continuous))
                                 }
                                 if method != .webauthn || !step.fieldError.isEmpty {
-                                    StepNote(method: method, draft: step.draft, problem: step.fieldError).padding(.horizontal, Alpine.Space.s4)
+                                    StepNote(method: method, draft: step.draft, problem: step.fieldError, cursor: cursor).padding(.horizontal, Alpine.Space.s4)
                                 }
                             }
                         }

@@ -787,6 +787,30 @@ class TwoStepTest {
         assertEquals(64, base64urlDecode(sent.getJSONObject("proof").getString("signature")).size)
     }
 
+    /* The two ways a kit is pasted: with its own numbers, as its file has them, and with commas. Refused, someone holding the right words is locked out. */
+    @Test
+    fun aPastedKitIsReadAsItsCountSaysAndSigned() {
+        val user = java.util.UUID.randomUUID().toString()
+        val made = recoveryCreate(user, randomBytes(32u), 1uL, 1uL)
+        val signing = StepPhrase(user, 1uL, made.envelope.wrappingSalt)
+        val words = made.phrase.split(" ")
+        val numbered = words.withIndex().joinToString("") { (at, word) -> "${at + 1}. $word" + if ((at + 1) % 4 == 0) "\n" else "   " }
+        for (pasted in listOf(numbered, words.joinToString(", "), words.joinToString(","))) {
+            val draft = StepDraft(StepMethod.PHRASE, phrase = pasted)
+            assertTrue(TypedPhrase(pasted).valid)
+            assertNull(pasted.take(12), draft.problem(StepMethod.PHRASE))
+            val signature = (draft.answer(challenge(phrase = signing), StepMethod.PHRASE).proof as StepProof.Phrase).signature
+            assertTrue(twoStepPhraseVerify(base64urlDecode(made.envelope.publicKey), user, stepTokenDigest(token), base64urlDecode(signature)))
+        }
+    }
+
+    @Test
+    fun aPhraseThatCannotBeOneIsRefusedByNameBeforeItIsSigned() {
+        assertEquals("Words 2 and 3 aren’t recovery words.", StepDraft(StepMethod.PHRASE, phrase = "1. abandon, 2. abilty, 3. winn").problem(StepMethod.PHRASE))
+        // 24 good words in an order no phrase has.
+        assertEquals("One word is wrong or out of order. Check them against your kit.", StepDraft(StepMethod.PHRASE, phrase = List(24) { "abandon" }.joinToString(" ")).problem(StepMethod.PHRASE))
+    }
+
     @Test
     fun aMistypedPhraseIsRefusedHereAndAPhraseWithNothingToSignWithIsNotSent() {
         val user = java.util.UUID.randomUUID().toString()
@@ -812,6 +836,17 @@ class TwoStepTest {
         assertEquals("Enter the 6-digit code from your authenticator app.", unready.problem)
         val ready = unready.typed(unready.draft.copy(totp = "123456")).proved()
         assertEquals(StepUp.Proof.Ready(StepAnswer(token, StepProof.Totp("123456"))), ready)
+    }
+
+    @Test
+    fun aRefusedPhrasesComplaintGoesAsItIsTypedOn() {
+        val asked = StepUp(StepPurpose.PASSWORD).take(challenge()).let { it.typed(it.draft.copy(method = StepMethod.PHRASE, phrase = "abandon win")) }
+        val short = (asked.proved() as StepUp.Proof.Unready).step
+        assertEquals("Enter all 24 words of your recovery phrase. 2 so far.", short.problem)
+        // The word being typed is half a word: no verdict on it here until the next press.
+        val typing = short.typed(short.draft.copy(phrase = "abandon winn"))
+        assertEquals("", typing.problem)
+        assertEquals("Word 2, “winn”, isn’t a recovery word.", (typing.proved() as StepUp.Proof.Unready).step.problem)
     }
 
     @Test
