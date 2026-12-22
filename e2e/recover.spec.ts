@@ -8,6 +8,7 @@ import {
     PASSWORD,
     registerAccount,
     saveKit,
+    signupCode,
     verificationLink,
 } from './helpers';
 
@@ -107,6 +108,37 @@ test('the kit file opens the account on the reset page, and a stray file is refu
     await expect.poll(() => wordsOn(page), { timeout: 60_000 }).not.toBe(oldWords);
     await saveKit(page);
     await expect(page).toHaveURL(/\/app/, { timeout: 60_000 });
+});
+
+test('a reset left in one tab does not go on with what another tab verified', async ({
+    browser,
+}) => {
+    test.setTimeout(300_000);
+    const first = await (await newContext(browser)).newPage();
+    await startReset(first);
+    const passwords = first.locator('input[autocomplete=new-password]');
+    await first.locator('input[type=file]').setInputFiles(oldKit);
+    await passwords.nth(0).fill('yet-another-password-to-try-2');
+    await passwords.nth(1).fill('yet-another-password-to-try-2');
+    // The other tab starts a sign-up, for an address of its own.
+    const second = await first.context().newPage();
+    const other = `reset-tab-${Date.now()}@hushos.local`;
+    await second.goto('/register', { waitUntil: 'networkidle' });
+    const field = second.getByRole('textbox', { name: /^email/i });
+    await hydrated(field);
+    await field.fill(other);
+    await second.getByRole('button', { name: 'Continue', exact: true }).click();
+    await second.getByLabel('Code from the email').fill(await signupCode(other));
+    await expect(second.getByRole('heading', { name: 'Your name and password' })).toBeVisible({
+        timeout: 60_000,
+    });
+    await first.getByRole('button', { name: 'Reset password' }).click();
+    await expect(first.getByRole('heading', { name: 'Continued in another tab' })).toBeVisible({
+        timeout: 60_000,
+    });
+    await first.getByRole('link', { name: 'Start again' }).click();
+    await expect(first).toHaveURL(/\/recover$/);
+    await first.context().close();
 });
 
 test('the kit from before the reset no longer opens the account', async () => {

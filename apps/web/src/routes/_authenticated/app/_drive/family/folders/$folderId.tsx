@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router';
-import { RotateCcwIcon } from 'lucide-react';
+import { FolderXIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -33,7 +33,11 @@ function FamilyFolderRoute() {
     if (families.isPending) return <SkeletonRows rows={3} />;
     if (families.isError)
         return (
-            <EmptyState title="Your family couldn’t be opened" body={errorCopy(families.error)}>
+            <EmptyState
+                icon={UsersIcon}
+                title="Your family couldn’t be opened"
+                body={errorCopy(families.error)}
+            >
                 <Button variant="outline" onClick={() => void families.refetch()}>
                     <RotateCcwIcon />
                     Try again
@@ -99,6 +103,7 @@ function FamilyFolderPage() {
     if (state && state.opened === null)
         return (
             <EmptyState
+                icon={FolderXIcon}
                 title="This folder couldn’t be opened"
                 body={`HushOS couldn’t check this folder’s keys on this device. ${state.error ?? ''}`.trim()}
             >
@@ -113,6 +118,7 @@ function FamilyFolderPage() {
     if (error || !state)
         return (
             <EmptyState
+                icon={FolderXIcon}
                 title="This folder couldn’t be opened"
                 body={error ? driveError(error) : 'It may have been deleted.'}
             >

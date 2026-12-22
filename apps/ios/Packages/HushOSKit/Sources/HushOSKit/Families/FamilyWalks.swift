@@ -49,6 +49,15 @@ public struct WalkStopped: Error, LocalizedError, Equatable, Sendable {
     public static let couldNotSign = WalkStopped(message: "The rotation could not sign what it sealed. Try again.")
     public static let shared = WalkStopped(message: "An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.")
     public static let notCarried = WalkStopped(message: "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.")
+    /*
+     * Everything got its new keys but items with a share or link, which wait for the folder's list of shares to be written
+     * again (the web's RotationWaitsError): no failure, and nothing of it ended. `listWaitsHere`: this device can write it,
+     * but someone else's writes kept coming first.
+     */
+    public static let listWaits = WalkStopped(message: FamilySharingWords.listWaits)
+    public static let listWaitsHere = WalkStopped(message: FamilySharingWords.listWaitsHere)
+    /* Whether this is no failure but a wait for the folder's list: tried again in two minutes, no attempt counted. */
+    public var waiting: Bool { self == .listWaits || self == .listWaitsHere }
 }
 
 /*
@@ -189,6 +198,11 @@ extension Vault {
             var done = 0
             var shared = false
             var notCarried = false
+            // Items with a share or link that wait for the folder's list to be written again, and whether by this device.
+            var waits: Bool?
+            // Those items in this pass over the work, and what is below them: none is tried until the list stands, so none also
+            // counts as an item that can't take the new keys (one below a waiting folder would, moved there at the new epoch).
+            var waiting: Set<String> = []
             var totals = FamilyCarryTotals()
             // Every batch is judged by this device's mark as it stands now, never by what the walk's own reads move it to: the
             // same list read a second time would no longer be one after versions this device never saw, and what its gap
@@ -200,42 +214,58 @@ extension Vault {
                 try checkStop()
                 // Let go of meanwhile (a refusal, a fork, a removal): stops here, never under keys it no longer holds.
                 _ = try familyTarget(workspaceId)
+                // The work from its start again: whether the list stands is asked again.
+                if cursor.after == nil { waiting = [] }
                 let work = try await api.rotationWork(workspaceId: workspaceId, nodeId: rootId, after: cursor.after)
                 if work.done { break }
                 guard work.rotation.targetEpoch == epoch else { throw WalkStopped.couldNotFinish }
                 if work.nodes.isEmpty {
-                    if !cursor.next(applied: 0, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried) }
+                    if !cursor.next(applied: 0, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
                     continue
                 }
                 guard work.nodes.allSatisfy({ $0.node.workspaceId.lowercased() == workspaceId }) else {
                     throw DriveAPIError.server(502, "HushOS answered with nodes of another drive.")
                 }
+                // What is below an item that waits, on this page or one before it, waits with it.
+                func waitBelow() {
+                    for entry in work.nodes where entry.node.parentId.map({ waiting.contains($0.lowercased()) }) ?? false { waiting.insert(entry.node.id.lowercased()) }
+                }
+                waitBelow()
                 // Each parent the batch is wrapped under, at the target, before any of its children is re-keyed.
                 let inWork = Set(work.nodes.map { $0.node.id.lowercased() })
                 for parent in Set(work.nodes.compactMap { $0.node.parentId?.lowercased() }).sorted()
-                    where !inWork.contains(parent) && areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent)?.epoch != epoch {
+                    where !inWork.contains(parent) && !waiting.contains(parent) && areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent)?.epoch != epoch {
                     try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
                 }
                 var candidates = work.nodes.filter { $0.shares.isEmpty && $0.links.isEmpty }
                 if candidates.count < work.nodes.count {
                     // Read for every batch, once its nodes are in hand, the first included: a share or link these nodes show was
                     // listed before them, so it is judged by a list that names it, never ended as not listed by an older read.
+                    // And held to the newest list this device has seen since (`standingCarry`).
+                    var held: Bool?
                     do {
-                        carry = try await familyCarry(workspaceId, judgedBy: startMark)
+                        (carry, held) = try await standingCarry(workspaceId, judgedBy: startMark)
                     } catch {
                         // No answer, or the session ended: the walk stops and is tried again, never said as shares it couldn't check.
-                        if endsSession(error) || FamilySync.transient(error) { throw error }
+                        // An older list than this device has seen stops it here too, and ends nothing.
+                        if endsSession(error) || FamilySync.transient(error) || FamilyListRefusal.isOlder(error) { throw error }
                         carry = nil
                     }
-                    // And held to the newest list this device has seen since: an older one, a fork, or one written past a gap by
-                    // someone who left stops the walk here, and ends nothing.
-                    if let carry, !carry.carry.unreadable() {
-                        _ = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: carry.json, rosters: carry.rosters, mark: try sharesMarks.read(workspaceId))
+                    if let held {
+                        // The list waits to be written again: the items with a share or link wait with it, the rest go on.
+                        carry = nil
+                        waits = held
+                        waiting.formUnion(work.nodes.filter { !$0.shares.isEmpty || !$0.links.isEmpty }.map { $0.node.id.lowercased() })
+                        waitBelow()
+                    } else if carry != nil {
+                        candidates = work.nodes
+                        waits = nil
+                    } else {
+                        // The list couldn't be read at all: those nodes wait, said as shared, never re-keyed unjudged.
+                        shared = true
                     }
-                    // The list couldn't be read at all (no answer): those nodes wait, said as shared, never re-keyed unjudged.
-                    if carry != nil { candidates = work.nodes } else { shared = true }
                 }
-                let sending = deferChildren(candidates)
+                let sending = deferChildren(candidates.filter { !waiting.contains($0.node.id.lowercased()) })
                 let walker = carry == nil ? nil : try await identityKeys()
                 var judged = false
                 let kept = try await FamilyLocks.keys.holding(workspaceId) {
@@ -256,7 +286,7 @@ extension Vault {
                 }
                 done += kept.count
                 progress(done)
-                if !cursor.next(applied: kept.count, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried) }
+                if !cursor.next(applied: kept.count, of: work) { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
             }
             return totals
         }
@@ -277,6 +307,8 @@ extension Vault {
      * no refusal; the mark the carry moves to is kept only after a batch the server took (`carry.mark()`).
      */
     func familyCarry(_ workspaceId: String, judgedBy mark: FamilySharesMark?) async throws -> WalkCarry {
+        // With the number it was opened under, which its envelope is sealed to (nil with no document): what tells a list
+        // written later out of turn from an older copy, and a stored document from none.
         let document = try await api.document(workspaceId: workspaceId, kind: FamilySharingWords.documentKind)
         var json: String?
         var served: FamilyDocumentServed?
@@ -287,15 +319,62 @@ extension Vault {
             json = (try? areaLedger.openDocument(workspaceId: workspaceId, kind: FamilySharingWords.documentKind, version: version, envelope: envelope)) ?? ""
         }
         let rosters = try await servedRosters(of: workspaceId)
-        return WalkCarry(carry: try areaLedger.familyCarry(workspaceId: workspaceId, document: json, rosters: rosters, mark: mark), served: served,
-                         json: json, rosters: rosters)
+        return WalkCarry(carry: try areaLedger.familyCarry(workspaceId: workspaceId, document: json, documentVersion: served?.version, rosters: rosters, mark: mark),
+                         served: served, json: json, rosters: rosters)
+    }
+
+    /*
+     * The walk's carry (`familyCarry`), its list held to the newest mark this device has seen since the walk began. One
+     * written out of turn is written again where this person manages the family (`repairList`), and read again, at most
+     * FamilySharesList.repairs times. Until a list that follows is stored, the items with a share or link wait (nil and
+     * whether this device's repairs kept losing), since a share sealed again by a list nobody else has could be missing from
+     * the next one. One older than the mark is thrown, nothing ended, unless the mark is from before it kept the document's
+     * number, and so can't tell an older copy from a list written out of turn: then they wait for a manager's device. A list
+     * that doesn't read is the carry's to answer: it ends what it can't judge.
+     *
+     * A list the newest mark takes is judged by the starting one without the rows no list there could have: a repair let go
+     * of them, and they would refuse every list it writes.
+     */
+    func standingCarry(_ workspaceId: String, judgedBy start: FamilySharesMark?) async throws -> (carry: WalkCarry?, waits: Bool?) {
+        var here = false
+        var repaired = 0
+        while true {
+            var carry = try await familyCarry(workspaceId, judgedBy: start)
+            if carry.carry.unreadable() { return (carry, nil) }
+            let newest = try sharesMarks.read(workspaceId)
+            if let start, case let reached = FamilySharesMarks.inReach(start, at: carry.served?.version), reached != start {
+                carry = WalkCarry(carry: try areaLedger.familyCarry(workspaceId: workspaceId, document: carry.json, documentVersion: carry.served?.version,
+                                                                    rosters: carry.rosters, mark: reached),
+                                  served: carry.served, json: carry.json, rosters: carry.rosters)
+            }
+            do {
+                _ = try areaLedger.familySharesCheck(workspaceId: workspaceId, document: carry.json, documentVersion: carry.served?.version,
+                                                     rosters: carry.rosters, mark: newest)
+                return (carry, nil)
+            } catch where FamilyListRefusal.isRepairable(error) {
+                let read = FamilySharesRead(version: Int(carry.served?.version ?? 0), json: carry.json, number: carry.served?.version)
+                guard repaired < FamilySharesList.repairs else { return (nil, here) }
+                do {
+                    guard let leftOff = try await repairList(workspaceId, read: read) else { return (nil, here) }
+                    await tellEnding(workspaceId, leftOff)
+                } catch where Self.keyChangeMet(error) {
+                    // This device's to finish, once the family is checked again.
+                    return (nil, true)
+                }
+                repaired += 1
+                here = true
+            } catch where FamilyListRefusal.isOlder(error) && newest != nil && newest?.documentVersion == nil {
+                return (nil, false)
+            }
+        }
     }
 
     /* The folder's unreadable list written again, empty and signed here, over the version served; its mark kept once that lands. */
     func replaceUnreadableList(_ workspaceId: String, carry: WalkCarry, writer: IdentityKeys) async throws {
         // Over the newest list this device has seen, not the one the walk began from: a version at or below it would be refused
         // as an older list from then on, here too.
-        let newest = try areaLedger.familyCarry(workspaceId: workspaceId, document: carry.json, rosters: carry.rosters, mark: try sharesMarks.read(workspaceId))
+        let newest = try areaLedger.familyCarry(workspaceId: workspaceId, document: carry.json, documentVersion: carry.served?.version, rosters: carry.rosters,
+                                                mark: try sharesMarks.read(workspaceId))
         guard let signed = try areaLedger.familySharesReplace(workspaceId: workspaceId, carry: newest, served: carry.served, writer: writer) else { return }
         do {
             try await writeList(workspaceId, base: Int(carry.served?.version ?? 0), json: signed.document)
@@ -306,7 +385,8 @@ extension Vault {
         try await keepMark(workspaceId, signed.mark)
     }
 
-    static func stuck(shared: Bool, notCarried: Bool) -> WalkStopped {
+    static func stuck(shared: Bool, notCarried: Bool, waits: Bool? = nil) -> WalkStopped {
+        if let waits, !shared, !notCarried { return waits ? .listWaitsHere : .listWaits }
         if shared { return .shared }
         if notCarried { return .notCarried }
         return .couldNotFinish

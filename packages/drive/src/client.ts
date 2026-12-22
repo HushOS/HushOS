@@ -19,6 +19,7 @@ import {
     OLDER_LIST,
     REPAIRABLE_LISTS,
     UNREADABLE_LIST,
+    rowsInReach,
     type CarryReason,
 } from '@hushos/crypto/family-shares';
 import { LINK_KDF_VERSION } from '@hushos/crypto/links';
@@ -53,6 +54,7 @@ import {
 import {
     type RotationWork,
     DriveApiError,
+    servedDocument,
     type DriveApi,
     type LinkApi,
     type LinkView,
@@ -506,6 +508,8 @@ export type FamilySharing = {
     /* This device repaired the folder's list, and these, still live, are not on it: a key change will end them. */
     onRepaired?(workspaceId: string, ending: FamilyPair[]): void;
 };
+/* A share a repair left off the list, still live, by its record's digest (null: none that reads). */
+type LeftOff = { pair: FamilyPair; digest: string | null };
 /* A live share or link: the record it was made with, null for one that has none. */
 export type FamilyLive = FamilyPair & { statement: string | null };
 /* A share's or link's item and recipient (a user id, or `link:<linkId>`): what the list ends it by. */
@@ -3084,7 +3088,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     let registry: { value: TagRegistry; base: TagRegistry; version: number } | null = null;
     async function readRegistry(ws: string) {
-        const { document } = await api.document(ws, TAGS_DOCUMENT);
+        const document = servedDocument(await api.document(ws, TAGS_DOCUMENT));
         if (!document) return { value: emptyRegistry(), base: emptyRegistry(), version: 0 };
         if (document.envelopeSuite !== DRIVE_ENVELOPE_SUITE)
             throw new Error(
@@ -4472,16 +4476,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * folder's key and checked against the family's member list and this device's mark. One that
      * doesn't follow what this device saw is repaired first where this person manages the family
      * (`repairList`), and read again. `refused` is why it isn't to be gone by, when it isn't;
-     * a list that doesn't open says so there too.
+     * a list that doesn't open says so there too, and `keyChanged` the key change a repair met.
+     * What a repair leaves off is told at once, or kept in `leftOff` for a caller about to write.
      */
-    async function readList(ws: string) {
+    async function readList(ws: string, leftOff?: LeftOff[]) {
         const family = options.familyShares;
         if (!family) throw new Error('Sharing isn’t available here.');
-        // Whether this device repaired it, or could have but for a write that came first.
+        // Whether this device repaired it, or could have but for a write or a key change that came first.
         let here = false;
         for (let tries = 1; ; tries++) {
             const rosters = await family.rosters();
-            const { document } = await api.document(ws, FAMILY_SHARES_DOCUMENT);
+            const document = servedDocument(await api.document(ws, FAMILY_SHARES_DOCUMENT));
             const read = {
                 rosters,
                 document,
@@ -4512,10 +4517,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             } catch (error) {
                 refused = error;
             }
-            if (checked) return { ...read, checked, refused, here };
-            if (!repairable(refused) || tries > LIST_TRIES)
-                return { ...read, checked, refused, here };
-            if (!(await repairList(ws, read))) return { ...read, checked, refused, here };
+            const done = { ...read, checked, refused, here, keyChanged: undefined as unknown };
+            if (checked || !repairable(refused) || tries > LIST_TRIES) return done;
+            try {
+                if (!(await repairList(ws, read, leftOff))) return done;
+            } catch (error) {
+                return { ...done, here: true, keyChanged: error };
+            }
             here = true;
         }
     }
@@ -4524,11 +4532,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * that this device also saw before and that the server still lists as live, less what this device
      * ended itself (`familySharesRepair` in the worker). True once it is stored, or another write
      * came first; false where this device can't: the person doesn't manage the family, the mark
-     * holds nothing to go by, or a request failed.
+     * holds nothing to go by, or a request failed. A key change this device hasn't taken is thrown.
      */
     async function repairList(
         ws: string,
         read: { rosters: string[]; opened: unknown; documentVersion: number | null },
+        leftOff?: LeftOff[],
     ): Promise<boolean> {
         const family = options.familyShares!;
         if (!family.live || read.documentVersion === null) return false;
@@ -4567,21 +4576,33 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const ending = live.flatMap(({ pair, digest }) =>
                 (digest !== null && kept.has(digest)) || ended.some((at) => samePair(at, pair))
                     ? []
-                    : [pair],
+                    : [{ pair, digest }],
             );
-            if (ending.length > 0) family.onRepaired?.(ws, ending);
+            if (leftOff) leftOff.push(...ending);
+            else tellEnding(ws, ending);
             return true;
         } catch (error) {
+            if (keyChangedOn(error)) throw error;
             return error instanceof DriveApiError && error.code === 'stale';
         }
+    }
+    function tellEnding(ws: string, ending: LeftOff[]) {
+        if (ending.length > 0)
+            options.familyShares!.onRepaired?.(
+                ws,
+                ending.map(({ pair }) => pair),
+            );
     }
     /*
      * The list as an edit goes by it: one refused, or that doesn't open, throws. Checking it moves
      * this device's mark, and the entries are merged three ways on a refused write as the tag list is.
      */
-    async function familyList(ws: string, keep = true) {
-        const { checked, refused, rosters, opened, documentVersion } = await readList(ws);
-        if (!checked) throw refused;
+    async function familyList(ws: string, keep = true, leftOff?: LeftOff[]) {
+        const { checked, refused, keyChanged, rosters, opened, documentVersion } = await readList(
+            ws,
+            leftOff,
+        );
+        if (!checked) throw keyChanged ?? refused;
         if (keep) options.familyShares!.writeMark(ws, checked.mark);
         return {
             checked,
@@ -4628,13 +4649,29 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * more, from a fresh read, as the tag list does (lib/drive/tag-writes.ts on the web).
      */
     async function listed(ws: string, change: ListChange) {
+        // What a repair on the way left off, told once the edit is through: a share this edit lists
+        // is live and not on the list yet, and doesn't end.
+        const leftOff: LeftOff[] = [];
+        let on: ReadonlySet<string> = new Set();
         try {
-            return await listedOnce(ws, change);
+            const done = await listedAgain(ws, change, leftOff);
+            on = done.on;
+            return { removed: done.removed };
+        } finally {
+            tellEnding(
+                ws,
+                leftOff.filter(({ digest }) => digest === null || !on.has(digest)),
+            );
+        }
+    }
+    async function listedAgain(ws: string, change: ListChange, leftOff: LeftOff[]) {
+        try {
+            return await listedOnce(ws, change, leftOff);
         } catch (error) {
             const family = options.familyShares;
             if (!family?.refresh || !keyChangedOn(error)) throw error;
             await family.refresh();
-            return listedOnce(ws, change);
+            return listedOnce(ws, change, leftOff);
         }
     }
     /*
@@ -4642,9 +4679,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * (`removed`) once none of the entries this device read for that pair is in the version
      * written; one another member listed for it meanwhile is a share made since, and stays. A
      * list that holds none for the pair, and nothing to add, is done at once, unwritten.
+     * `on`: the digests the list holds then.
      */
-    async function listedOnce(ws: string, change: ListChange) {
-        let current = await familyList(ws);
+    async function listedOnce(ws: string, change: ListChange, leftOff: LeftOff[]) {
+        let current = await familyList(ws, true, leftOff);
         const base = current.entries;
         const ended = (at: FamilyPair) =>
             change.remove !== undefined && samePair(at, change.remove);
@@ -4659,13 +4697,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (let tries = 0; tries < 3; tries++) {
             const entries = mergeFamilyEntries(base, mine, current.entries);
             const removed = !entries.some((at) => gone.has(at.digest));
+            const on = new Set(entries.map((at) => at.digest));
             const unchanged =
                 entries.map((at) => at.digest).join() ===
                 current.entries
                     .map((at) => at.digest)
                     .sort()
                     .join();
-            if (unchanged) return { removed };
+            if (unchanged) return { removed, on };
             const signed = await rpc('familySharesSign', {
                 workspaceId: ws,
                 current: current.opened,
@@ -4691,11 +4730,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // The version this device just wrote is the newest it has seen: kept now, the list
                 // before this edit cannot be replayed to the next key change here.
                 options.familyShares!.writeMark(ws, signed.mark);
-                return { removed };
+                return { removed, on };
             } catch (error) {
                 if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
                 // Another member wrote first: take theirs, keep this change, try again.
-                current = await familyList(ws);
+                current = await familyList(ws, true, leftOff);
             }
         }
         throw new Error('Your family’s list of shares keeps changing. Try again.');
@@ -5768,10 +5807,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 document: document && documentVersion === null ? UNREADABLE_LIST : opened,
                 served,
                 rosters,
+                // The mark the walk began with, less the rows no list at this number could have: the
+                // newest mark took this list, so a repair here let go of them, and they would refuse it.
                 // One that does not read or verify is the worker's to answer: it ends what it judges,
                 // whatever the mark, and the empty list it makes must follow the newest this device
                 // saw, or this device would refuse it as older.
-                mark: checked ? mark : newest,
+                mark: checked
+                    ? mark && { ...mark, seen: rowsInReach(mark, documentVersion ?? undefined) }
+                    : newest,
             },
         };
     }

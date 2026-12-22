@@ -340,7 +340,11 @@ extension FamilyServer {
                     run.finished = true
                     rotations.runs[runRoot] = run
                 }
-                let batch = rotations.rotationBatch.map { Array(todo.prefix($0)) } ?? todo
+                // Past the cursor, the last node of the page before, as the server's (depth, id) goes on.
+                let after = query.first { $0.name == "after" }?.value
+                let order = subtree(runRoot)
+                let rest = after.flatMap { last in order.firstIndex { $0.id == last } }.map { at in order[(at + 1)...].filter { !run.applied.contains($0.id) } } ?? todo
+                let batch = rotations.rotationBatch.map { Array(rest.prefix($0)) } ?? rest
                 let work = batch.map { node -> [String: Any] in
                     var json = self.node(json: node)
                     json["depth"] = 0
@@ -354,7 +358,7 @@ extension FamilyServer {
                     return json
                 }
                 return (200, ["rotation": ["nodeId": runRoot, "targetEpoch": run.target], "nodes": work,
-                              "nextCursor": batch.count < todo.count ? "more" : NSNull(), "done": todo.isEmpty])
+                              "nextCursor": batch.count < rest.count ? (batch.last.map { $0.id as Any } ?? NSNull()) : NSNull(), "done": todo.isEmpty])
             }
         }
         guard method == "POST", rest[3] == "nodes" else { return nil }

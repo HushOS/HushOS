@@ -7,6 +7,7 @@ import {
     PencilIcon,
     PlusIcon,
     RotateCcwIcon,
+    TagIcon,
     Trash2Icon,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
@@ -175,10 +176,7 @@ export function TagsView({
             )}
             {loading && <SkeletonRows rows={count > 0 ? 2 : 4} />}
             {count === 0 && !loading && !failed && (
-                <EmptyState
-                    title="No tags yet"
-                    body="Make one, or select items in a folder and press T."
-                />
+                <EmptyState icon={TagIcon} title="No tags yet" />
             )}
             {creating && (
                 <NewTagDialog

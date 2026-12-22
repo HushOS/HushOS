@@ -9,9 +9,10 @@ import { describe, expect, test, vi } from 'vitest';
 import { createIndexedDbContactGuard, type GuardSealer } from '@/lib/trust/contact-guard';
 import type { GroupContext } from '@/lib/groups/context';
 import { GroupApiError } from '@/lib/groups/api';
-import { createFamily, stageChange } from '@/lib/groups/outbox';
+import { createFamily, resumeOutbox, stageChange } from '@/lib/groups/outbox';
 import { ALICE, BOB, familyServer } from '@/lib/groups/server-testkit';
 import { fetchServed, syncGroup } from '@/lib/groups/sync';
+import { takingTurns } from '@/lib/groups/test-harness';
 import { account, bytes } from '@/lib/groups/worker-testkit';
 
 /*
@@ -485,6 +486,55 @@ describe('Invite someone with Let them manage the family (docs/groups-design.md 
             expect(await f.ctx.store.outbox(ALICE, f.groupId)).toEqual([]);
         },
     );
+
+    test('a kept admission of a manager, dropped as they are let in as a plain member, never lands when the new one can’t be made', async () => {
+        const f = await aliceFamily();
+        const invitation = await invitationOf(f, ['members']);
+        const { api } = f.ctx;
+        const waitsFor = takingTurns(f.ctx);
+        let step: 'no-answer' | 'open-waits' | 'offline' | 'back' = 'no-answer';
+        let opened: { done: ReturnType<typeof resumeOutbox> } | undefined;
+        f.ctx.api = {
+            ...api,
+            pending: async () => {
+                // Another open has read the kept admission, and waits for this one's turn to end.
+                if (step === 'open-waits') {
+                    opened = await waitsFor(() => resumeOutbox(f.ctx));
+                    step = 'offline';
+                }
+                return { pending: [{ userId: BOB }] };
+            },
+            identities: async (...call: Parameters<typeof api.identities>) => {
+                if (step !== 'offline') return api.identities(...call);
+                step = 'back';
+                throw new GroupApiError('No answer.', 0, null, null);
+            },
+            admit: async (...call: Parameters<typeof api.admit>) => {
+                if (step === 'no-answer') throw new GroupApiError('No answer.', 0, null, null);
+                return api.admit(...call);
+            },
+        } as never;
+        const confirm = (expectRoles: ('members' | 'billing' | 'guardian')[]) =>
+            letInWithoutWords(f.queryClient, ALICE, f.ctx, f.groupId, {
+                userId: BOB,
+                email: BOB_EMAIL,
+                identity: f.server.people[BOB].served,
+                invitation,
+                expectRoles,
+            });
+        expect(await confirm(['members'])).toMatchObject({
+            staged: { status: 'sent', outcome: { status: 'pending' } },
+        });
+        // The invitation ran out: the dialog lets him in as a plain member, and that fails.
+        const expired = f.ctx.now().getTime() + 8 * 86_400_000;
+        f.ctx.now = () => new Date(expired);
+        step = 'open-waits';
+        await expect(confirm([])).rejects.toThrow('No answer.');
+        await opened!.done;
+        expect(f.server.sent('admit')).toEqual([]);
+        expect(f.server.members.get(BOB)?.state).not.toBe('active');
+        expect(await f.ctx.store.outbox(ALICE, f.groupId)).toEqual([]);
+    });
 
     test('whoever asked for the role manages no more: the check reads the member list as it is now', async () => {
         const f = await aliceFamily();

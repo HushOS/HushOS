@@ -65,8 +65,11 @@ internal fun shareRecordOf(json: JSONObject?): SignedShareRecord? {
  * over, under the lock family records are written under.
  */
 class FamilySharesStore(private val folder: File, private val generation: Long = FamilyRecords.generation(), private val open: () -> Boolean = { true }) {
-    /* `runs`: item key changes this phone started and hasn't walked to their end (`<node>@<target>`), to resume. */
-    data class Kept(val mark: FamilySharesMark?, val pending: Set<String> = emptySet(), val runs: Set<String> = emptySet())
+    /*
+     * `runs`: item key changes this phone started and hasn't walked to their end (`<node>@<target>`), to resume. `ending`:
+     * the item of each share a repair here left off the list, still live, until its manager is told (FamilySharesEnding).
+     */
+    data class Kept(val mark: FamilySharesMark?, val pending: Set<String> = emptySet(), val runs: Set<String> = emptySet(), val ending: List<String> = emptyList())
 
     private fun file(userId: String, workspaceId: String): File? {
         val ws = workspaceId.lowercase()
@@ -80,13 +83,36 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
      */
     private fun lasts() = FamilyRecords.sameSince(generation) && open()
 
-    fun read(userId: String, workspaceId: String): Kept = synchronized(FamilyCopies.LOCK) {
-        val text = file(userId, workspaceId)?.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() } ?: return Kept(null)
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return Kept(null)
-        val mark = json.optJSONArray("seen")?.let(::markOf)
+    /*
+     * The mark's document number (FamilySharesMark.documentVersion) in a file of its own beside the folder's: a build from
+     * before it writes the folder's file back as it reads it, and with the number gone this device could no longer tell a list
+     * written out of turn from an older copy. Only ever raised. What such a build still costs: its rows may be from a list
+     * taken at a later number than this says, so a later list may read as out of turn where it is older, and a manager's
+     * device writes it again (never taken as it is).
+     */
+    private fun numberFile(userId: String, workspaceId: String): File? = file(userId, workspaceId)?.let { File(it.path + "-number") }
+
+    private fun number(userId: String, workspaceId: String): ULong =
+        numberFile(userId, workspaceId)?.takeIf { it.exists() }?.let { runCatching { it.readText().trim().toULong() }.getOrNull() } ?: 0uL
+
+    fun read(userId: String, workspaceId: String): Kept = whole(userId, workspaceId) ?: Kept(null)
+
+    /* The same for what a list is signed by (Vault.repairFamilyList): a file that is there and doesn't read throws, never "nothing kept". */
+    fun readWhole(userId: String, workspaceId: String): Kept = whole(userId, workspaceId) ?: throw java.io.IOException("not read")
+
+    /* What is kept: nothing where there is no file, and null for one that is there and doesn't read, which nothing here writes over. */
+    private fun whole(userId: String, workspaceId: String): Kept? = synchronized(FamilyCopies.LOCK) {
+        val file = file(userId, workspaceId)?.takeIf { it.exists() } ?: return Kept(null)
+        runCatching { keptIn(JSONObject(file.readText()), userId, workspaceId) }.getOrNull()
+    }
+
+    private fun keptIn(json: JSONObject, userId: String, workspaceId: String): Kept {
+        val number = number(userId, workspaceId)
+        val mark = json.optJSONArray("seen")?.let(::markOf)?.let { if (number > 0uL) it.copy(documentVersion = number) else it }
         val pending = json.optJSONArray("pending")?.let { list -> (0 until list.length()).map(list::getString).toSet() }.orEmpty()
         val runs = json.optJSONArray("runs")?.let { list -> (0 until list.length()).map(list::getString).toSet() }.orEmpty()
-        Kept(mark, pending, runs)
+        val ending = json.optJSONArray("ending")?.let { list -> (0 until list.length()).map(list::getString) }.orEmpty()
+        return Kept(mark, pending, runs, ending)
     }
 
     private fun write(userId: String, workspaceId: String, kept: Kept) {
@@ -96,10 +122,19 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         kept.mark?.let { json.put("seen", seenOf(it)) }
         json.put("pending", JSONArray(kept.pending.sorted()))
         json.put("runs", JSONArray(kept.runs.sorted()))
+        if (kept.ending.isNotEmpty()) json.put("ending", JSONArray(kept.ending))
         folder.mkdirs()
         val next = File(target.path + ".next")
         next.writeText(json.toString())
         if (!next.renameTo(target)) throw java.io.IOException("not moved")
+        // After the rows, as the web keeps them: a write cut short between leaves rows without their number, which judge as a
+        // mark from before it (shared items wait), never a number ahead of the rows it came with.
+        val number = kept.mark?.documentVersion ?: return
+        if (number <= number(userId, workspaceId)) return
+        val numbered = numberFile(userId, workspaceId) ?: return
+        val nextNumber = File(numbered.path + ".next")
+        nextNumber.writeText(number.toString())
+        if (!nextNumber.renameTo(numbered)) throw java.io.IOException("not moved")
     }
 
     /* A mark whole, its rows' listed records included (a removal's key change checks a removed person's shares against them). */
@@ -125,7 +160,9 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         if (marks.isEmpty()) { target.delete(); return@synchronized }
         folder.mkdirs()
         val next = File(target.path + ".next")
-        next.writeText(JSONObject(marks.mapValues { seenOf(it.value) }).toString())
+        // With each mark's document number, under a key that is no folder (and no array, which is all a build from before it reads).
+        val numbers = JSONObject(marks.mapNotNull { (ws, mark) -> mark.documentVersion?.let { ws to it.toLong() } }.toMap())
+        next.writeText(JSONObject(marks.mapValues { seenOf(it.value) }).put(HELD_NUMBERS, numbers).toString())
         if (!next.renameTo(target)) throw java.io.IOException("not moved")
     }
 
@@ -133,7 +170,10 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         val target = heldFile(userId, outboxId)?.takeIf { lasts() && it.exists() } ?: return@synchronized emptyMap()
         val json = runCatching { JSONObject(target.readText()) }.getOrNull()
         target.delete()
-        json?.let { j -> j.keys().asSequence().mapNotNull { ws -> j.optJSONArray(ws)?.let { ws to markOf(it) } }.toMap() }.orEmpty()
+        val numbers = json?.optJSONObject(HELD_NUMBERS)
+        json?.let { j -> j.keys().asSequence().mapNotNull { ws -> j.optJSONArray(ws)?.let { seen ->
+            ws to markOf(seen).let { mark -> numbers?.optLong(ws, 0L)?.takeIf { it > 0 }?.let { mark.copy(documentVersion = it.toULong()) } ?: mark }
+        } }.toMap() }.orEmpty()
     }
 
     /*
@@ -144,7 +184,7 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
      * answered late never puts the list it read back over a newer one this phone saw meanwhile.
      */
     fun keepMark(userId: String, workspaceId: String, mark: FamilySharesMark) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = whole(userId, workspaceId) ?: return
         write(userId, workspaceId, kept.copy(mark = mergeMarks(kept.mark ?: FamilySharesMark(emptyList()), movedMark(kept.mark, mark))))
     }
 
@@ -152,14 +192,15 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
      * A list read while nobody had left unmarked (seeFamilyShares, and nothing else): every record on it counts as seen, also
      * where the mark had moved to that version with fewer.
      */
-    fun keepSeen(userId: String, workspaceId: String, row: SeenList) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
-        write(userId, workspaceId, kept.copy(mark = mergeMarks(kept.mark ?: FamilySharesMark(emptyList()), FamilySharesMark(listOf(row)))))
+    fun keepSeen(userId: String, workspaceId: String, row: SeenList, number: ULong? = null) = synchronized(FamilyCopies.LOCK) {
+        val kept = whole(userId, workspaceId) ?: return
+        // With the number of the document it was read at: the rows and the number go together.
+        write(userId, workspaceId, kept.copy(mark = mergeMarks(kept.mark ?: FamilySharesMark(emptyList()), FamilySharesMark(listOf(row), number))))
     }
 
     /* A grant (`Grant.key`) whose removal from the list is owed: its share or link ended and the list write failed. */
     fun owe(userId: String, workspaceId: String, grant: String) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = readWhole(userId, workspaceId)
         if (grant !in kept.pending) write(userId, workspaceId, kept.copy(pending = kept.pending + grant))
     }
 
@@ -171,7 +212,7 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
 
     /* An item key change this phone started (kept before it is walked) or walked to its end. */
     fun started(userId: String, workspaceId: String, run: String) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = whole(userId, workspaceId) ?: return
         if (run !in kept.runs) write(userId, workspaceId, kept.copy(runs = kept.runs + run))
     }
 
@@ -180,14 +221,31 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
         if (run in kept.runs) write(userId, workspaceId, kept.copy(runs = kept.runs - run))
     }
 
-    /* The folders of this account with removals owed. */
-    fun owing(userId: String): List<String> {
-        val prefix = "${userId.lowercase()}_"
-        return folder.list().orEmpty().filter { it.startsWith(prefix) && it.endsWith(".shares") }
-            .map { it.removePrefix(prefix).removeSuffix(".shares") }.filter { read(userId, it).pending.isNotEmpty() }
+    /* Shares a repair left off a folder's list, for its manager to be told (FamilySharesEnding). */
+    fun tell(userId: String, workspaceId: String, nodeIds: List<String>) = synchronized(FamilyCopies.LOCK) {
+        val kept = readWhole(userId, workspaceId)
+        write(userId, workspaceId, kept.copy(ending = kept.ending + nodeIds))
     }
 
+    /* Takes what is about to be told off; false when something else took it, or it couldn't be: told once. */
+    fun told(userId: String, workspaceId: String, nodeIds: List<String>): Boolean = synchronized(FamilyCopies.LOCK) {
+        val kept = read(userId, workspaceId)
+        if (!lasts() || nodeIds.isEmpty() || kept.ending.take(nodeIds.size) != nodeIds) return false
+        runCatching { write(userId, workspaceId, kept.copy(ending = kept.ending.drop(nodeIds.size))) }.isSuccess
+    }
+
+    /* The folders of this account a file is kept for. */
+    private fun folders(userId: String): List<String> {
+        val prefix = "${userId.lowercase()}_"
+        return folder.list().orEmpty().filter { it.startsWith(prefix) && it.endsWith(".shares") }.map { it.removePrefix(prefix).removeSuffix(".shares") }
+    }
+
+    /* The folders of this account with removals owed; and with shares its manager is still to be told of. */
+    fun owing(userId: String): List<String> = folders(userId).filter { read(userId, it).pending.isNotEmpty() }
+    fun ending(userId: String): Map<String, List<String>> = folders(userId).associateWith { read(userId, it).ending }.filterValues { it.isNotEmpty() }
+
     companion object {
+        private const val HELD_NUMBERS = "#numbers"
         fun of(context: android.content.Context, open: () -> Boolean = { true }) = at(context.noBackupFilesDir, open)
         /* Beside the family records, so the wipe at every sign-out (AccountStore, FamilyRecords.deleteAll) takes it. */
         fun at(noBackup: File, open: () -> Boolean = { true }) = FamilySharesStore(File(noBackup, FamilyRecords.FOLDER), open = open)
@@ -206,7 +264,7 @@ private const val MARK_RECORDS = 4096
  */
 internal fun movedMark(held: FamilySharesMark?, mark: FamilySharesMark): FamilySharesMark {
     val rows = held?.seen.orEmpty()
-    return FamilySharesMark(mark.seen.map { row ->
+    return mark.copy(seen = mark.seen.map { row ->
         rows.firstOrNull { it.rosterVersion == row.rosterVersion && it.listVersion == row.listVersion } ?: run {
             val before = rows.filter { it.rosterVersion <= row.rosterVersion && it.records != null }.maxByOrNull { it.rosterVersion }?.records
             val now = row.records?.toSet()
@@ -221,8 +279,16 @@ internal fun movedMark(held: FamilySharesMark?, mark: FamilySharesMark): FamilyS
  * sets that fit in what the core takes.
  */
 internal fun mergeMarks(a: FamilySharesMark, b: FamilySharesMark): FamilySharesMark {
-    val rows = a.seen.associateByTo(java.util.TreeMap()) { it.rosterVersion }
-    for (row in b.seen) {
+    // With them, the higher document number of the two: a row no list could have goes (more than LIST_VERSIONS_AHEAD above its
+    // own mark's number, or the merged one for a mark kept without), or it would stay the newest for good.
+    val number = maxOf(a.documentVersion ?: 0uL, b.documentVersion ?: 0uL)
+    fun known(mark: FamilySharesMark): List<SeenList> {
+        val reach = mark.documentVersion ?: number
+        if (reach == 0uL || reach > ULong.MAX_VALUE - LIST_VERSIONS_AHEAD) return mark.seen
+        return mark.seen.filter { it.listVersion <= reach + LIST_VERSIONS_AHEAD }
+    }
+    val rows = known(a).associateByTo(java.util.TreeMap()) { it.rosterVersion }
+    for (row in known(b)) {
         val held = rows[row.rosterVersion]
         if (held == null || row.listVersion > held.listVersion ||
             (row.listVersion == held.listVersion && row.digest == held.digest && row.records != null)) rows[row.rosterVersion] = row
@@ -232,8 +298,23 @@ internal fun mergeMarks(a: FamilySharesMark, b: FamilySharesMark): FamilySharesM
         val records = row.records?.takeIf { total + it.size <= MARK_RECORDS }
         total += records?.size ?: 0
         row.copy(records = records)
-    }.asReversed())
+    }.asReversed(), if (number > 0uL) number else null)
 }
+
+/* How far a list's version may be above its document's number (the core's LIST_VERSIONS_AHEAD). */
+internal const val LIST_VERSIONS_AHEAD: ULong = 4294967296uL
+
+/*
+ * A mark without the rows no list at the document's `number` could have (the core's rows_in_reach): what a walk's starting
+ * mark becomes once the newest mark took a list there, since the repair or read that did let go of them.
+ */
+internal fun inReach(mark: FamilySharesMark, number: ULong?): FamilySharesMark {
+    val limits = listOfNotNull(mark.documentVersion, number).filter { it <= ULong.MAX_VALUE - LIST_VERSIONS_AHEAD }.map { it + LIST_VERSIONS_AHEAD }
+    return mark.copy(seen = mark.seen.filter { row -> limits.all { row.listVersion <= it } })
+}
+
+/* A share a repair left off the list, still live, by its record's digest (null: none that reads). */
+internal data class LeftOff(val nodeId: String, val digest: String?)
 
 /*
  * One folder's list as a writer sees it (the seam the list update runs over): the served document, opening and sealing it
@@ -243,11 +324,57 @@ internal fun mergeMarks(a: FamilySharesMark, b: FamilySharesMark): FamilySharesM
 internal interface FamilySharesDoc {
     fun read(): Pair<String, Int>?
     fun open(version: Int, envelope: String): String
-    fun check(document: String?, mark: FamilySharesMark?): FamilySharesChecked
-    fun sign(current: String?, entries: List<FamilyListEntry>, mark: FamilySharesMark?): com.hushos.core.FamilySharesSigned
+    /* `number`: the document's version it was opened under (its envelope is sealed to it), null with no document. */
+    fun check(document: String?, number: ULong?, mark: FamilySharesMark?): FamilySharesChecked
+    fun sign(current: String?, number: ULong?, entries: List<FamilyListEntry>, mark: FamilySharesMark?): com.hushos.core.FamilySharesSigned
     /* Sealed under the folder's key at its write version: the envelope (base64url) and the area key version it names. */
     fun seal(version: Int, document: String): Pair<String, Long>
     fun put(base: Int, envelope: String, keyVersion: Long)
+    /*
+     * A list `check` refused as written out of turn (REPAIRABLE_LISTS), written again by a manager's device over `version`
+     * (Vault.repairFamilyList). Once that is stored, the shares still live that it left off; none where another device's
+     * write came first: read again. Null where this device can't. Keys that moved are thrown.
+     */
+    fun repair(document: String, version: Int): List<LeftOff>? = null
+}
+
+/*
+ * The core's refusals of a list against this device's mark (family_shares.rs): an older copy (OLDER_LIST), and a list
+ * someone with the folder's key wrote out of turn (REPAIRABLE_LISTS: UNLINKED_LIST, GAP_WRITER_LEFT), which a manager's
+ * device writes again.
+ */
+internal const val OLDER_LIST = "The server sent an older list of this folder’s shares than this device has seen."
+internal val REPAIRABLE_LISTS = setOf(
+    "The server sent a list of this folder’s shares that does not follow the one this device saw.",
+    "This folder’s list of shares was last written by someone no longer in the family, after versions this device never saw.",
+)
+/* Repairs of one list before this device goes on without it (the web's LIST_TRIES). */
+internal const val LIST_REPAIRS = 3
+
+internal fun repairable(error: Throwable) = error is CoreException && error.message in REPAIRABLE_LISTS
+internal fun olderList(error: Throwable) = error is CoreException && error.message == OLDER_LIST
+
+/* The folder's list as read and checked: the document served (its envelope and version), what it opened to, and the check. */
+internal class ListRead(val served: Pair<String, Int>?, val document: String?, val checked: FamilySharesChecked)
+
+/*
+ * The folder's list read and checked against `mark`. One refused as written out of turn is written again where this person
+ * manages the family (`FamilySharesDoc.repair`) and read again, at most LIST_REPAIRS times; any other refusal, or one this
+ * device can't repair, is thrown. What the repairs left off is added to `leftOff`, for the caller to tell (tellEnding).
+ */
+internal fun readCheckedList(doc: FamilySharesDoc, leftOff: MutableList<LeftOff>, mark: () -> FamilySharesMark?): ListRead {
+    var repairs = 0
+    while (true) {
+        val served = doc.read()
+        val document = served?.let { (envelope, version) -> doc.open(version, envelope) }
+        try {
+            return ListRead(served, document, doc.check(document, served?.second?.toULong(), mark()))
+        } catch (refused: CoreException) {
+            if (!repairable(refused) || repairs >= LIST_REPAIRS || served == null || document == null) throw refused
+            leftOff += doc.repair(document, served.second) ?: throw refused
+            repairs++
+        }
+    }
 }
 
 /*
@@ -284,22 +411,21 @@ private fun FamilyListEntry.isFor(grant: Grant) = nodeId.equals(grant.nodeId, ig
  * over the version read. The mark the signature hands back is kept only once that write landed. Another device's write
  * first (409 `stale`) is read again and the change made over it (the three-way merge); three tries. When the list
  * already says so nothing is written. Returning means no entry for any of `remove` is on the version written (or on the
- * list read, when nothing needed writing); a failure throws.
+ * list read, when nothing needed writing); a failure throws. The digests the list holds now; what a repair on the way left
+ * off is added to `leftOff`.
  */
 internal fun updateFamilyShares(doc: FamilySharesDoc, mark: () -> FamilySharesMark?, keepMark: (FamilySharesMark) -> Unit,
-    add: FamilyListEntry? = null, remove: Collection<Grant> = emptyList()) {
+    add: FamilyListEntry? = null, remove: Collection<Grant> = emptyList(), leftOff: MutableList<LeftOff> = mutableListOf()): Set<String> {
     val removing = remove.filter { grant -> add == null || !add.isFor(grant) }
     var tries = 0
     while (true) {
-        val served = doc.read()
-        val document = served?.let { (envelope, version) -> doc.open(version, envelope) }
-        val checked = doc.check(document, mark())
+        val (served, document, checked) = readCheckedList(doc, leftOff, mark).let { Triple(it.served, it.document, it.checked) }
         keepMark(checked.mark)
         val now = checked.list?.entries.orEmpty()
         val next = now.filter { entry -> removing.none { entry.isFor(it) } && (add == null || !entry.isFor(Grant.of(add))) } + listOfNotNull(add)
-        if (next.toSet() == now.toSet()) return
+        if (next.toSet() == now.toSet()) return now.map { it.digest }.toSet()
         val base = served?.second ?: 0
-        val signed = doc.sign(document, next, checked.mark)
+        val signed = doc.sign(document, served?.second?.toULong(), next, checked.mark)
         val (envelope, keyVersion) = doc.seal(base + 1, signed.document)
         try {
             doc.put(base, envelope, keyVersion)
@@ -309,7 +435,7 @@ internal fun updateFamilyShares(doc: FamilySharesDoc, mark: () -> FamilySharesMa
             continue
         }
         keepMark(signed.mark)
-        return
+        return next.map { it.digest }.toSet()
     }
 }
 
@@ -324,14 +450,144 @@ internal fun Vault.familySharesDoc(workspaceId: String, rosters: () -> List<Stri
     return object : FamilySharesDoc {
         override fun read() = api.document(ws, FAMILY_SHARES_KIND)
         override fun open(version: Int, envelope: String) = areaLedger.openDocument(ws, FAMILY_SHARES_KIND, version.toULong(), base64urlDecode(envelope))
-        override fun check(document: String?, mark: FamilySharesMark?) = areaLedger.familySharesCheck(ws, document, served, mark)
-        override fun sign(current: String?, entries: List<FamilyListEntry>, mark: FamilySharesMark?) =
-            areaLedger.familySharesSign(ws, current, served, entries, identityKeys(), mark)
+        override fun check(document: String?, number: ULong?, mark: FamilySharesMark?) = areaLedger.familySharesCheck(ws, document, number, served, mark)
+        override fun sign(current: String?, number: ULong?, entries: List<FamilyListEntry>, mark: FamilySharesMark?) =
+            areaLedger.familySharesSign(ws, current, number, served, entries, identityKeys(), mark)
         override fun seal(version: Int, document: String) =
             areaLedger.sealDocument(ws, FAMILY_SHARES_KIND, version.toULong(), document).let { base64urlEncode(it.envelope) to it.keyVersion.toLong() }
         override fun put(base: Int, envelope: String, keyVersion: Long) = api.putDocument(ws, FAMILY_SHARES_KIND, base, envelope, keyVersion)
+        override fun repair(document: String, version: Int) = repairFamilyList(ws, document, version, served)
     }
 }
+
+/*
+ * The next version of a family folder's list someone wrote out of turn, by a manager's device (the web's repairList): the
+ * entries on it that this device also saw before and that the managers' list (GET /groups/:id/shares) still serves as live,
+ * less what this device ended itself and still owes the list (the core's familySharesRepair). Sealed at the version after the
+ * one it was read at and put over it, a family write; the mark kept once it is stored. Shares still live that it left off are
+ * answered: their item's next key change ends them. None where another write came first; null where this device can't:
+ * someone who doesn't manage the family (the server refuses them its list), a mark that holds nothing to go by, one that
+ * doesn't read, a request that failed. Keys that moved on are thrown, for the family to be checked again.
+ */
+internal fun Vault.repairFamilyList(workspaceId: String, document: String, version: Int, rosters: List<String>): List<LeftOff>? {
+    val ws = workspaceId.lowercase()
+    val groupId = familyOf(ws) ?: return null
+    val user = familyUserIdOrNull() ?: return null
+    val store = familyShares
+    return try {
+        // After the list: a share made since is live and not on it, never the other way round.
+        val live = liveSharesOf(families.api.familyShares(groupId), ws)
+        // Its mark and what it still owes the list, whole or not at all.
+        val here = store.readWhole(user, ws)
+        val owed = here.pending.mapNotNull(Grant::of)
+        val repaired = areaLedger.familySharesRepair(ws, document, version.toULong(), rosters, here.mark, live.mapNotNull { it.second },
+            owed.map { FamilyListEntry("", it.nodeId, it.grantee) }, identityKeys()) ?: return null
+        try {
+            writing {
+                if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                val sealed = areaLedger.sealDocument(ws, FAMILY_SHARES_KIND, version.toULong() + 1uL, repaired.document)
+                api.putDocument(ws, FAMILY_SHARES_KIND, version, base64urlEncode(sealed.envelope), sealed.keyVersion.toLong())
+            }
+        } catch (error: ApiError) {
+            // Another device's write first: read again.
+            if (error.status == 409 && !keysMoved(error)) return emptyList()
+            throw error
+        }
+        store.keepMark(user, ws, repaired.mark)
+        val kept = repaired.kept.toSet()
+        live.filter { (grant, digest) -> (digest == null || digest !in kept) && owed.none { it.key == grant.key } }.map { (grant, digest) -> LeftOff(grant.nodeId, digest) }
+    } catch (error: Exception) {
+        if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException || keysMoved(error)) throw error
+        null
+    }
+}
+
+/*
+ * What is live in a folder as a repair goes by it, by item and recipient, with its record's digest (null: none that reads):
+ * the managers' list whole or not at all. An answer without one of its lists, or with a row that names no folder, item or
+ * record (null where it has none), is no answer and throws: read as less than it said, live shares would leave the folder's
+ * list. A share the server names nobody for is still live, for nobody (an empty recipient).
+ */
+internal fun liveSharesOf(json: JSONObject, workspaceId: String): List<Pair<Grant, String?>> {
+    fun rows(list: String, grantee: (JSONObject) -> String): List<Pair<Grant, String?>> = json.getJSONArray(list).let { rows ->
+        (0 until rows.length()).map(rows::getJSONObject).mapNotNull { row ->
+            fun text(key: String) = (row.get(key) as? String)?.ifEmpty { null } ?: throw org.json.JSONException("no $key")
+            text("id")
+            val nodeId = text("nodeId")
+            if (!row.has("record")) throw org.json.JSONException("no record")
+            val record = if (row.isNull("record")) null else shareRecordOf(row.getJSONObject("record")) ?: throw org.json.JSONException("no record")
+            if (!text("workspaceId").equals(workspaceId, ignoreCase = true)) return@mapNotNull null
+            Grant(nodeId.lowercase(), grantee(row).lowercase()) to record?.let { runCatching { com.hushos.core.shareRecordDigest(it) }.getOrNull() }
+        }
+    }
+    return rows("shares") { it.optJSONObject("grantee")?.optString("id").orEmpty() } + rows("links") { com.hushos.core.linkGrantee(it.getString("id").lowercase()) }
+}
+
+/* What repairs left off kept for the manager to be told, less what `listed` names (an edit put it on after all). */
+internal fun Vault.tellEnding(workspaceId: String, leftOff: List<LeftOff>, listed: Set<String> = emptySet()) {
+    val ending = leftOff.filter { it.digest !in listed }.map { it.nodeId }
+    val user = familyUserIdOrNull() ?: return
+    if (ending.isEmpty()) return
+    // One that can't be kept (storage full) stops nothing: the list is stored.
+    if (runCatching { familyShares.tell(user, workspaceId.lowercase(), ending) }.isSuccess) FamilySharesEnding.tell(user)
+}
+
+/* The folder's list read and checked outside an edit (readCheckedList), what its repairs left off told at once. */
+internal fun Vault.readToldList(workspaceId: String, doc: FamilySharesDoc, mark: () -> FamilySharesMark?): ListRead {
+    val leftOff = ArrayList<LeftOff>()
+    try { return readCheckedList(doc, leftOff, mark) } finally { tellEnding(workspaceId, leftOff) }
+}
+
+/*
+ * The folder's list read, checked and, where this person manages the family, written again, with this device's mark moved
+ * to it: before a roster call seals it again with the folder's new key, so the call vouches for the top folder's shares by
+ * it. What fails is left to the call, which ends what it can't vouch for, never refused for it.
+ */
+internal fun Vault.settleFamilyList(workspaceId: String, groupId: String) {
+    val ws = workspaceId.lowercase()
+    val user = familyUserIdOrNull() ?: return
+    try {
+        val read = readToldList(ws, familySharesDoc(ws) { families.servedRosters(groupId) }) { familyShares.read(user, ws).mark }
+        familyShares.keepMark(user, ws, read.checked.mark)
+    } catch (error: Exception) {
+        if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException) throw error
+    }
+}
+
+/*
+ * Shares a manager's device left off a folder's list as it wrote it again, still live: their item's next key change ends
+ * them. Kept on disk (FamilySharesStore.tell) until the family screens say it once, since the app may be closed; this only
+ * says to a screen that is there that `userId` has some.
+ */
+object FamilySharesEnding {
+    private val listeners = java.util.concurrent.CopyOnWriteArraySet<(userId: String) -> Unit>()
+    internal val listening: Int get() = listeners.size
+
+    fun listen(listener: (userId: String) -> Unit): () -> Unit {
+        listeners.add(listener)
+        return { listeners.remove(listener) }
+    }
+
+    internal fun tell(userId: String) = listeners.forEach { it(userId) }
+}
+
+/*
+ * What a manager is told of shares their device's repair left off (the web's endingWords): nothing when none were. By item
+ * name where the device has every one, up to three; else "Some shares".
+ */
+fun endingWords(folder: String?, names: List<String?>): String? {
+    if (names.isEmpty()) return null
+    val place = folder?.let { " in “$it”" } ?: ""
+    val again = "Share them again if you still need them."
+    val known = names.filterNotNull().distinct()
+    if (known.isEmpty() || null in names || known.size > 3) return "Some shares$place will end. $again"
+    val listed = if (known.size == 1) "“${known[0]}”" else known.dropLast(1).joinToString(", ") { "“$it”" } + " and “${known.last()}”"
+    return "The shares of $listed$place will end. $again"
+}
+
+/* A key change whose items with a share or link wait for the folder's list of shares (the web's RotationWaitsError words). */
+const val LIST_WAITS = "A manager’s device gives the shared items their new keys. Until the family’s list of shares is written again, this device can’t share from this folder or end a share in it. A manager can, from their device."
+const val LIST_WAITS_HERE = "HushOS finishes it on this device the next time it checks the family."
 
 /*
  * The family folder's list brought up to date after this account made (`add`) or ended (`remove`) a share or link here,
@@ -348,10 +604,14 @@ internal fun Vault.listFamilyShare(workspaceId: String, add: FamilyListEntry? = 
     add?.let { store.settle(user, ws, listOf(Grant.of(it).key)) }
     val owed = store.read(user, ws).pending
     val removing = owed.mapNotNull(Grant::of) + listOfNotNull(remove)
+    // What a repair on the way leaves off, told once the edit is through: a share this edit lists is live and not on the list
+    // yet, and doesn't end.
+    val leftOff = ArrayList<LeftOff>()
+    var listed = emptySet<String>()
     fun attempt() = writing {
         if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-        updateFamilyShares(familySharesDoc(ws) { families.servedRosters(groupId) },
-            mark = { store.read(user, ws).mark }, keepMark = { store.keepMark(user, ws, it) }, add = add, remove = removing)
+        listed = updateFamilyShares(familySharesDoc(ws) { families.servedRosters(groupId) },
+            mark = { store.read(user, ws).mark }, keepMark = { store.keepMark(user, ws, it) }, add = add, remove = removing, leftOff = leftOff)
     }
     try {
         try {
@@ -366,6 +626,8 @@ internal fun Vault.listFamilyShare(workspaceId: String, add: FamilyListEntry? = 
     } catch (error: Exception) {
         if (error is NotAuthenticated) throw error
         throw FamilySharesUnlisted(error)
+    } finally {
+        tellEnding(ws, leftOff, listed)
     }
 }
 
@@ -442,20 +704,26 @@ internal fun FamilySync.seeFamilyShares(groupId: String, view: FamilyView): Look
     look().let { if (it != Looked.STOOD) return it }
     val rosters by lazy { servedRosters(groupId) }
     val lists = LinkedHashMap<String, SeenList>()
+    val numbers = HashMap<String, ULong?>()
     for (area in areas) quietly {
         val ws = area.workspaceId.lowercase()
-        val list = vault.familySharesDoc(ws) { rosters }
-        val mark = vault.familyShares.read(userId, ws).mark
-        // Nothing listed here yet: nothing to see (and no member list to ask for).
-        val (envelope, version) = list.read() ?: return@quietly
-        val checked = list.check(list.open(version, envelope), mark)
+        val served = vault.familySharesDoc(ws) { rosters }
+        // A folder that never shared has nothing to see, whatever the mark, and asks for no member list over it (iOS's checkedMark).
+        val list = object : FamilySharesDoc by served {
+            override fun check(document: String?, number: ULong?, mark: FamilySharesMark?) =
+                if (document == null) throw NoSuchElementException("no list") else served.check(document, number, mark)
+        }
+        // Written again first where this person manages the family and it was written out of turn.
+        val read = vault.readToldList(ws, list) { vault.familyShares.read(userId, ws).mark }
+        val checked = read.checked
+        numbers[ws] = checked.mark.documentVersion
         // The row this list is at, whole: from its entries, since the core leaves a row already at this version as it was.
         val row = checked.mark.seen.lastOrNull()?.takeIf { it.listVersion == checked.list?.listVersion && it.rosterVersion == view.rosterVersion } ?: return@quietly
         lists[ws] = row.copy(records = checked.list!!.entries.map { it.digest }.distinct().sorted())
     }
     if (lists.isEmpty()) return Looked.STOOD
     look().let { if (it != Looked.STOOD) return it }
-    keepLists(lists) { ws, row -> vault.familyShares.keepSeen(userId, ws, row) }
+    keepLists(lists) { ws, row -> vault.familyShares.keepSeen(userId, ws, row, numbers[ws]) }
     return Looked.STOOD
 }
 
@@ -492,7 +760,8 @@ internal fun Vault.unlistFamilyShare(workspaceId: String, nodeId: String, grante
         true
     } catch (error: Exception) {
         if (error is NotAuthenticated) throw error
-        familyShares.owe(user, ws, grant.key)
+        // It ended all the same: what can't be kept is never the end failing (the iPhone's unlistFamilyShare).
+        runCatching { familyShares.owe(user, ws, grant.key) }
         false
     }
 }
@@ -541,22 +810,78 @@ internal class WalkCarry(val carry: com.hushos.core.FamilyCarry, val served: com
 /*
  * What a walk carries a family folder's shares and links by: its list as served now, the rosters, and this device's mark
  * as it was when the walk began (`start`). Judged by a mark that moved with each batch, a list read twice would pass the
- * second time with what the first reading refused of it. The list itself must still follow the newest mark kept, which is
- * read before it: an older one, one that doesn't follow, or one written after a gap by someone who left is refused whole.
- * A list whose envelope doesn't open is handed on as "" (the core then finds it unreadable: every grant ends, and the
- * walk writes a fresh empty list in its place once the server took a node it judged).
+ * second time with what the first reading refused of it. A list whose envelope doesn't open is handed on as "" (the core
+ * then finds it unreadable: every grant ends, and the walk writes a fresh empty list in its place once the server took a
+ * node it judged). With the document's number, which tells a list written later out of turn from an older copy.
  */
 internal fun Vault.familyCarryFor(workspaceId: String, groupId: String, start: FamilySharesMark?): WalkCarry {
     val ws = workspaceId.lowercase()
-    val newest = familyShares.read(api.session.userId, ws).mark
     val served = api.document(ws, FAMILY_SHARES_KIND)?.let { (envelope, version) -> com.hushos.core.FamilyDocumentServed(version.toULong(), base64urlDecode(envelope)) }
     val document = served?.let { runCatching { areaLedger.openDocument(ws, FAMILY_SHARES_KIND, it.version, it.envelope) }.getOrElse { error ->
         if (error is NotAuthenticated || error is Unreachable) throw error
         ""
     } }
     val rosters = families.servedRosters(groupId)
-    val carry = areaLedger.familyCarry(ws, document, rosters, start)
-    return WalkCarry(carry, served, document, rosters, if (carry.unreadable()) null else areaLedger.familySharesCheck(ws, document, rosters, newest).mark)
+    return WalkCarry(areaLedger.familyCarry(ws, document, served?.version, rosters, start), served, document, rosters, null)
+}
+
+/* What a walk's batch goes by: a carry (`unvouched`: one that ends what the list can't vouch for), or items with a share or link that wait. */
+internal sealed interface CarryStanding {
+    class Carries(val walk: WalkCarry, val unvouched: Boolean = false) : CarryStanding
+    /* `here`: this device can write the list again, but someone else's writes kept coming first. */
+    class Waits(val here: Boolean) : CarryStanding
+}
+
+/*
+ * The walk's carry (`familyCarryFor`), its list held to the newest mark this device has seen since the walk began. One written
+ * out of turn is written again where this person manages the family (repairFamilyList) and read again, at most LIST_REPAIRS
+ * times. Until a list that follows is stored, the items with a share or link wait, since a share sealed again by a list nobody
+ * else has could be missing from the next one. One older than the mark is thrown, nothing ended, unless the mark is from
+ * before it kept the document's number, and so can't tell an older copy from a list written out of turn: then they wait for a
+ * manager's device. `endUnvouched` (a walk a removal has to finish first): neither waits nor stops, and what the list can't
+ * vouch for ends, judged as a list that doesn't read, with the list left as it is. A list that doesn't read is the carry's to
+ * answer.
+ *
+ * A list the newest mark takes is judged by the starting one without the rows no list there could have (inReach): a repair
+ * let go of them, and they would refuse every list it writes.
+ */
+internal fun Vault.standingCarry(workspaceId: String, groupId: String, start: FamilySharesMark?, endUnvouched: Boolean = false): CarryStanding {
+    val ws = workspaceId.lowercase()
+    var here = false
+    var repairs = 0
+    while (true) {
+        val newest = familyShares.read(api.session.userId, ws).mark
+        val walk = familyCarryFor(ws, groupId, start)
+        if (walk.carry.unreadable()) return CarryStanding.Carries(walk)
+        val refused = try {
+            val mark = areaLedger.familySharesCheck(ws, walk.document, walk.served?.version, walk.rosters, newest).mark
+            val reached = start?.let { inReach(it, walk.served?.version) }
+            val carry = if (reached == start) walk.carry else areaLedger.familyCarry(ws, walk.document, walk.served?.version, walk.rosters, reached)
+            return CarryStanding.Carries(WalkCarry(carry, walk.served, walk.document, walk.rosters, mark))
+        } catch (refused: CoreException) { refused }
+        if (endUnvouched && (repairable(refused) || olderList(refused))) {
+            val unjudged = areaLedger.familyCarry(ws, "", walk.served?.version, walk.rosters, newest)
+            return CarryStanding.Carries(WalkCarry(unjudged, walk.served, "", walk.rosters, null), unvouched = true)
+        }
+        if (repairable(refused)) {
+            val document = walk.document?.takeIf { it.isNotEmpty() }
+            val version = walk.served?.version?.toInt()
+            if (repairs >= LIST_REPAIRS || document == null || version == null) return CarryStanding.Waits(here)
+            val leftOff = try {
+                repairFamilyList(ws, document, version, walk.rosters) ?: return CarryStanding.Waits(here)
+            } catch (moved: Exception) {
+                // Keys that moved on: this device's to finish, once the family is checked again.
+                if (!keysMoved(moved)) throw moved
+                return CarryStanding.Waits(true)
+            }
+            tellEnding(ws, leftOff)
+            repairs++
+            here = true
+            continue
+        }
+        if (olderList(refused) && newest != null && newest.documentVersion == null) return CarryStanding.Waits(false)
+        throw refused
+    }
 }
 
 /*
@@ -567,7 +892,7 @@ internal fun Vault.familyCarryFor(workspaceId: String, groupId: String, start: F
 internal fun Vault.replaceUnreadableList(workspaceId: String, walk: WalkCarry): Boolean {
     val ws = workspaceId.lowercase()
     // Numbered over the newest list this device saw, not the one it judged the walk by.
-    val over = areaLedger.familyCarry(ws, walk.document, walk.rosters, familyShares.read(api.session.userId, ws).mark)
+    val over = areaLedger.familyCarry(ws, walk.document, walk.served?.version, walk.rosters, familyShares.read(api.session.userId, ws).mark)
     val signed = areaLedger.familySharesReplace(ws, over, walk.served, identityKeys()) ?: return true
     val base = walk.served?.version ?: 0uL
     val sealed = areaLedger.sealDocument(ws, FAMILY_SHARES_KIND, base + 1uL, signed.document)
@@ -723,10 +1048,10 @@ class RekeyUnfinished(cause: Throwable, val listed: Boolean = true) : Exception(
 
 /*
  * What re-keying a family folder's item came to: new keys walked through it (the other listed shares and links carried),
- * or left due: its folder's top folder, which only the member list re-keys ("Replace keys", a manager's), or another key
- * change running in the folder, after which it is taken up.
+ * or left due: its folder's top folder, which only the member list re-keys ("Replace keys", a manager's), another key
+ * change running in the folder, after which it is taken up, or its shared items waiting for the folder's list (WalkWaits).
  */
-enum class Rekey { REKEYED, TOP, BUSY }
+enum class Rekey { REKEYED, TOP, BUSY, WAITS }
 
 /*
  * New keys for a family folder's item whose share or link ended (the web's rekeyItem): a Drive key change started at the
@@ -752,7 +1077,12 @@ fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, checkStop: () -> 
     val user = api.session.userId
     val store = familyShares
     store.started(user, ws, run)
-    FamilyWalkLocks.hold(ws) { walkFamilyFolder(WalkTarget(ws, null, nodeId, target), checkStop = checkStop) }
+    try {
+        FamilyWalkLocks.hold(ws) { walkFamilyFolder(WalkTarget(ws, null, nodeId, target), checkStop = checkStop) }
+    } catch (_: WalkWaits) {
+        // Still running, and taken up again as any key change left part way is (the web's rekeyItem).
+        return Rekey.WAITS
+    }
     store.walked(user, ws, run)
     return Rekey.REKEYED
 }
@@ -779,7 +1109,7 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             if (area.root?.id?.equals(run.nodeId, ignoreCase = true) != false) continue
             val mine = "${run.nodeId.lowercase()}@${run.targetEpoch}" in store.read(userId, area.workspaceId).runs
             if (!manages && !mine) continue
-            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch), checkStop = checkStop)
+            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch), checkStop = checkStop, byItself = true)
             store.walked(userId, area.workspaceId, "${run.nodeId.lowercase()}@${run.targetEpoch}")
             out.add(run.nodeId to Rekey.REKEYED)
         }
@@ -793,6 +1123,12 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             if (result != Rekey.REKEYED) break
         }
     } catch (stuck: Exception) {
+        // Its shared items wait for the folder's list: nothing failed, what else is due in the folder comes after it, and the other
+        // folders' are due all the same.
+        if (stuck is WalkWaits) {
+            area.rotation?.let { out.add(it.nodeId to Rekey.WAITS) }
+            continue
+        }
         // An item in this folder can't take the new keys, or doesn't open here: the other folders' are due all the same.
         if (stuck !is WalkStopped && stuck !is NewerFormat && stuck !is com.hushos.core.CoreException) throw stuck
         stopped = stopped ?: stuck

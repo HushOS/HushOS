@@ -479,7 +479,11 @@ extension DriveStore {
             startWalks(view, summary: summary, session: session)
             for area in view.areas where area.openable { Task { await loadFamilyGrants(area.workspaceId) } }
             // Its folders in search and Recent, in the background.
-            Task { await self.indexFamilies(session) }
+            Task {
+                await self.indexFamilies(session)
+                // Kept from a check that ran before the family was shown, told now that its items have names.
+                await self.sayEnding()
+            }
             startRekeys(view, summary: summary, session: session)
         } else if case .failed(let message) = state, message == FamilyWords.noAnswer {
             // No answer: what this phone opened before stays on screen, read only.
@@ -740,6 +744,8 @@ struct FamilyWalkShown: Equatable {
     var done = 0
     /* By folder (lowercased): the words of the last stop. */
     var stopped: [String: String] = [:]
+    /* By folder (lowercased): items with a share or link wait for the folder's list of shares, said as what comes next (WalkStopped.waiting). */
+    var waiting: [String: String] = [:]
     /* By folder (lowercased): what a finished walk did with its shares and links, for the manager (design 3). */
     var carried: [String: FamilyCarryTotals] = [:]
 }
@@ -760,6 +766,29 @@ extension DriveStore {
         families.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
         // Anything posted before the store listened (a background pass that ran first).
         applyReleases(families)
+        if sharesEndingListener == nil {
+            sharesEndingListener = NotificationCenter.default.addObserver(forName: FamilySharesEnding.notice, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.sayEnding() }
+            }
+        }
+    }
+
+    /*
+     * Shares this device left off a folder's list as it wrote it again, still live (FamilySharesEnding): said once, to the
+     * manager whose device did it, and kept until read. By item name where this device has them. Those of a folder not
+     * shown yet (a background check ran before its family was) wait on disk until it is (`show`).
+     */
+    func sayEnding() async {
+        guard let session = beginSession() else { return }
+        let vault = session.owner
+        for shares in vault.sharesEnding {
+            guard let folder = familyShown.values.flatMap(\.areas).first(where: { $0.workspaceId.lowercased() == shares.workspaceId }) else { continue }
+            var names: [String?] = []
+            for id in shares.nodeIds { names.append(await vault.item(NodeRef(workspaceId: shares.workspaceId, nodeId: id))?.name) }
+            // Another session's by now, the same account's included: what it says of itself is its own.
+            guard current(session) else { return }
+            if vault.toldSharesEnding(shares), let words = FamilySharingWords.ending(folder: folder.name, names: names) { notify(words, important: true, untilRead: true) }
+        }
     }
 
     /* What the session's sync let go of, shown as each would be: a family route 2 lists, in its order; one it doesn't, as a removal. */
@@ -872,6 +901,7 @@ extension DriveStore {
         let rotating = Set(view.areas.filter(\.rotating).map { $0.workspaceId.lowercased() })
         if var shown = familyWalks[groupId] {
             shown.stopped = shown.stopped.filter { rotating.contains($0.key) }
+            shown.waiting = shown.waiting.filter { rotating.contains($0.key) }
             familyWalks[groupId] = rotating.isEmpty && shown.carried.isEmpty ? nil : shown
         }
         let due = view.areas.compactMap(\.walkTarget)
@@ -894,12 +924,22 @@ extension DriveStore {
                     if case .walked(let totals) = walked, !totals.isEmpty { familyWalks[groupId, default: FamilyWalkShown()].carried[workspace] = totals }
                     walkEnded[target.key] = nil
                     familyWalks[groupId]?.stopped[workspace] = nil
+                    familyWalks[groupId]?.waiting[workspace] = nil
                     await refreshFamily(summary, session: session)
                 } catch {
                     if endsSession(error) {
                         report(error)
                         return
                     }
+                    if let stopped = error as? WalkStopped, stopped.waiting {
+                        // Nothing failed: its shared items wait for the folder's list. Two minutes, no attempt counted (the web's walks.ts).
+                        walkEnded[target.key] = (walkEnded[target.key]?.attempts ?? 0, Date().addingTimeInterval(120))
+                        familyWalks[groupId, default: FamilyWalkShown()].stopped[workspace] = nil
+                        familyWalks[groupId, default: FamilyWalkShown()].waiting[workspace] = stopped.message
+                        FamilyWalkTasks.soon(session: vault.api.session)
+                        return
+                    }
+                    familyWalks[groupId]?.waiting[workspace] = nil
                     let attempts = (walkEnded[target.key]?.attempts ?? 0) + 1
                     walkEnded[target.key] = (attempts, Date().addingTimeInterval(min(600, 30 * pow(2, Double(attempts - 1)))))
                     familyWalks[groupId, default: FamilyWalkShown()].stopped[workspace] = Self.walkWords(error)
@@ -1309,10 +1349,12 @@ struct FamilyPage: View {
             let what = running.count == 1 ? "\(nameOf(running[0].workspaceId)) is getting new keys." : "\(running.count) folders are getting new keys."
             let done = walks?.done ?? 0
             let progress = done > 0 ? "\(done) \(done == 1 ? "item" : "items") done so far. " : ""
+            // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
+            let waiting = (walks?.waiting ?? [:]).sorted { $0.key < $1.key }.first.map { " " + $0.value } ?? ""
             Section {
                 VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                     Text("Replacing keys in the family folders").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                    Text("\(what) \(progress)Everything stays readable meanwhile; an upload to a folder waits until its new keys reach it.")
+                    Text("\(what) \(progress)Everything stays readable meanwhile; an upload to a folder waits until its new keys reach it.\(waiting)")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
                 }
                 .padding(.vertical, Alpine.Space.s1)

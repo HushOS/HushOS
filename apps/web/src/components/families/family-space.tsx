@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate } from '@tanstack/react-router';
-import { RotateCcwIcon } from 'lucide-react';
+import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -73,13 +73,18 @@ export function FamilySpaceScope({
     if (capabilities.data?.groups !== true)
         return (
             <EmptyState
+                icon={UsersIcon}
                 title="Families aren’t available here"
                 body="This HushOS server doesn’t offer families."
             />
         );
     if (families.isError)
         return (
-            <EmptyState title="This family couldn’t be opened" body={errorCopy(families.error)}>
+            <EmptyState
+                icon={UsersIcon}
+                title="This family couldn’t be opened"
+                body={errorCopy(families.error)}
+            >
                 <Button variant="outline" onClick={() => void families.refetch()}>
                     <RotateCcwIcon />
                     Try again
@@ -89,6 +94,7 @@ export function FamilySpaceScope({
     if (!summary)
         return (
             <EmptyState
+                icon={UsersIcon}
                 title="You’re not in this family"
                 body="It may have ended, or someone removed you."
             >

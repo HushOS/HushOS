@@ -12,6 +12,7 @@ import {
     RotationWaitsError,
     createDriveClient,
     mergeFamilyEntries,
+    type FamilyLive,
     type FamilyKeyChange,
     type FamilySharing,
     type Rpc,
@@ -72,6 +73,10 @@ function harness(
         keyChangedOnce?: boolean;
         mine?: Entry;
         linkEnded?: boolean;
+        /* The list is one written out of turn until a repair is stored: then what the repair kept. */
+        repairs?: { live: FamilyLive[]; kept: string[] };
+        /* The answer for the list's document, in place of the one stored. */
+        answer?: unknown;
     } = {},
 ) {
     // The server's document: version and the entries sealed in it (the "envelope" is the list).
@@ -85,6 +90,8 @@ function harness(
     const marks: unknown[] = [];
     // Whether each was kept as a list seen whole, or only moved.
     const seen: unknown[] = [];
+    let toRepair = options.repairs !== undefined;
+    const ending: unknown[] = [];
     // The marks each signing was handed, and how many it signed.
     const signedOver: unknown[] = [];
     let signings = 0;
@@ -97,8 +104,19 @@ function harness(
                     workspaceKeyVersion: 1,
                     version: input.version,
                 };
+            case 'familySharesRepair':
+                return {
+                    document: {
+                        entries: stored.entries.filter((at) =>
+                            options.repairs!.kept.includes(at.digest),
+                        ),
+                    },
+                    kept: options.repairs!.kept,
+                    mark: { seen: [[1, 1, 'repaired', []]] },
+                };
             case 'familySharesCheck': {
                 const document = input.document as { entries: Entry[] } | null;
+                if (toRepair) throw new Error(UNLINKED_LIST);
                 return {
                     list: document
                         ? { listVersion: 1, entries: document.entries, digest: 'x' }
@@ -126,6 +144,7 @@ function harness(
     const api = {
         document: async (_ws: string, kind: string) => {
             expect(kind).toBe(FAMILY_SHARES_DOCUMENT);
+            if ('answer' in options) return options.answer;
             return {
                 document: {
                     kind,
@@ -152,6 +171,7 @@ function harness(
                 throw new DriveApiError('stale', 'stale', 409);
             }
             if (body.version !== stored.version) throw new DriveApiError('stale', 'stale', 409);
+            toRepair = false;
             stored = {
                 version: stored.version + 1,
                 entries: (JSON.parse(body.envelope) as { entries: Entry[] }).entries,
@@ -188,10 +208,13 @@ function harness(
         refresh: async () => {
             refreshed++;
         },
+        ...(options.repairs ? { live: async () => options.repairs!.live } : {}),
+        onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
     const client = createDriveClient(rpc, api, { familyShares });
     return {
         client,
+        ending,
         calls,
         stored: () => ({ version: stored.version, digests: digests(stored.entries) }),
         marks,
@@ -248,6 +271,28 @@ describe('a list write that meets a key change', () => {
         expect(h.sentKeyVersions).toEqual([1, 2]);
         expect(h.refreshed()).toBe(1);
         expect(h.stored().digests).toEqual([OTHER.digest]);
+    });
+
+    test('one met while repairing the list syncs the family and tries once more too', async () => {
+        const live = [
+            { nodeId: N1, grantee: GRANTEE, statement: SHARE.record.statement },
+            { nodeId: 'n9', grantee: GRANTEE, statement: null },
+        ];
+        const h = harness({ keyChangedOnce: true, repairs: { live, kept: [MINE.digest] } });
+        const ended = await h.client.endFamilyGrant(WS, {
+            kind: 'share',
+            id: 's1',
+            nodeId: N1,
+            granteeUserId: GRANTEE,
+            record: SHARE.record,
+        });
+        expect(ended.listed).toBe(true);
+        expect(h.refreshed()).toBe(1);
+        // The repair under the old key, then the repair and the edit under the new one.
+        expect(h.sentKeyVersions).toEqual([1, 2, 2]);
+        expect(h.stored().digests).toEqual([]);
+        // What it left off, still live: said once the edit is through.
+        expect(h.ending).toEqual([[{ nodeId: 'n9', grantee: GRANTEE }]]);
     });
 
     test('a key change still unseen after the sync is not retried again', async () => {
@@ -342,6 +387,37 @@ describe('new keys after a family share ends', () => {
     });
 });
 
+describe('an answer for the list with nothing in it', () => {
+    test('is no answer: nothing is written over the list, and the removal stays owed', async () => {
+        for (const answer of [{}, '', null]) {
+            const h = harness({ answer });
+            const ended = await h.client.endFamilyGrant(WS, {
+                kind: 'share',
+                id: 's1',
+                nodeId: N1,
+                granteeUserId: GRANTEE,
+                record: SHARE.record,
+            });
+            expect(ended.listed).toBe(false);
+            expect(h.calls).not.toContain('putDocument');
+            expect(h.marks).toEqual([]);
+        }
+        // Said to be none: there is nothing on it to take off.
+        const none = harness({ answer: { document: null } });
+        expect(
+            (
+                await none.client.endFamilyGrant(WS, {
+                    kind: 'share',
+                    id: 's1',
+                    nodeId: N1,
+                    granteeUserId: GRANTEE,
+                    record: SHARE.record,
+                })
+            ).listed,
+        ).toBe(true);
+    });
+});
+
 describe('the three-way merge', () => {
     test('keeps both sides’ additions and either side’s removals', () => {
         const at = (digest: string) => ({ digest, nodeId: N1, grantee: GRANTEE });
@@ -363,6 +439,7 @@ describe('a family folder’s walk and its list', () => {
         takes: boolean;
         handed: Record<string, unknown>;
         putFails?: boolean;
+        answer?: unknown;
     }) {
         const marks: unknown[] = [];
         const sent: Record<string, unknown>[] = [];
@@ -406,9 +483,16 @@ describe('a family folder’s walk and its list', () => {
         }) as unknown as Rpc;
         const api = {
             startRotation: async () => ({ rotation: { nodeId: 'n1', targetEpoch: 9 } }),
-            document: async () => ({
-                document: { kind: FAMILY_SHARES_DOCUMENT, version: 4, envelope: 'served' },
-            }),
+            document: async () =>
+                'answer' in options
+                    ? options.answer
+                    : {
+                          document: {
+                              kind: FAMILY_SHARES_DOCUMENT,
+                              version: 4,
+                              envelope: 'served',
+                          },
+                      },
             putDocument: async (
                 _ws: string,
                 _kind: string,
@@ -505,6 +589,12 @@ describe('a family folder’s walk and its list', () => {
         const lost = walk({ opens: false, takes: true, handed, putFails: true });
         await lost.client.rotate(node as never);
         expect(lost.marks).toEqual([]);
+    });
+
+    test('stops at an answer with no list in it, rather than ending every share as unlisted', async () => {
+        const h = walk({ opens: true, takes: true, handed: { mark: read }, answer: {} });
+        await expect(h.client.rotate(node as never)).rejects.toThrow('incomplete');
+        expect(h.sent).toEqual([]);
     });
 
     test('a share ended by a rule of its own does not say the list could not be checked', async () => {

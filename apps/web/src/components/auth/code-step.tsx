@@ -12,7 +12,7 @@ import { cue } from '@/lib/platform/sounds';
 
 declare module '@tanstack/react-router' {
     interface HistoryState {
-        /* The enrollment this tab verified, by code or by link (routes/register/complete.tsx). */
+        /* The enrollment this tab verified, by code or by link (verified-email-step.tsx). */
         enrollmentId?: string;
     }
 }

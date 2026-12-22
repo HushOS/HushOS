@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Vault
@@ -50,6 +51,8 @@ class FamilyWorkScheduleTest {
         override fun updateState(change: (DriveState) -> DriveState) = state.update(change)
         override fun lostSession() {}
         override fun familyWork(inFamily: Boolean) { scheduled.add(inFamily) }
+        @Volatile var soon = 0
+        override fun walkSoon() { soon++ }
     }
 
     @Before
@@ -83,7 +86,7 @@ class FamilyWorkScheduleTest {
             val ledger = host.vault.areaLedger
             val current = family.documents[kind]?.let { (version, envelope) -> ledger.openDocument(family.workspaceId, kind, version.toULong(), com.hushos.core.base64urlDecode(envelope)) }
             val entries = (1..count).map { com.hushos.core.FamilyListEntry("$it".repeat(42) + "A", family.fileId, "0a0a0a0a-0000-4000-8000-00000000000$it") }
-            val signed = ledger.familySharesSign(family.workspaceId, current, rosters, entries, host.vault.identityKeys(), null)
+            val signed = ledger.familySharesSign(family.workspaceId, current, null, rosters, entries, host.vault.identityKeys(), null)
             family.documents[kind] = count to com.hushos.core.base64urlEncode(ledger.sealDocument(family.workspaceId, kind, count.toULong(), signed.document).envelope)
         }
         fun seen() = host.vault.familyShares.read(family.member.id, family.workspaceId).mark?.seen?.maxOfOrNull { it.listVersion }
@@ -104,6 +107,117 @@ class FamilyWorkScheduleTest {
         runBlocking { model.refreshFamilies(force = true) }
         com.hushos.app.data.FamilyWalkWork.run(app, host.vault, stop = {})
         assertEquals("nothing while someone has left unmarked", 2uL, seen())
+    }
+
+    /*
+     * A member's phone whose key change waits for the folder's list of shares: the family page says what comes next, as no
+     * failure, and the change is walked again two minutes later, however often it waited. Fails if the wait is said as a
+     * stop, tried again at once or with a growing delay, or counted as an attempt (a real failure after it would then wait
+     * longer than the first one does), or if the wait, or a check during it, sends the background work to scan the folder again.
+     */
+    @Test
+    fun aKeyChangeWaitingForTheListIsSaidAndCountsNoAttempt() {
+        val app = RuntimeEnvironment.getApplication()
+        val host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
+        var clock = 10_000_000L
+        val model = FamiliesModel(host) { clock }
+        fun until(what: String, check: () -> Boolean) {
+            val end = System.currentTimeMillis() + 10_000
+            while (!check() && System.currentTimeMillis() < end) Thread.sleep(20)
+            assertTrue(what, check())
+        }
+        runBlocking { model.refreshFamilies() }
+        val kind = com.hushos.app.data.families.FAMILY_SHARES_KIND
+        val rosters = family.chain.map { com.hushos.core.base64urlEncode(it.statement) }
+        // Two lists, each the folder's first: this phone sees one, and the other is written over it, out of turn.
+        fun first(digit: Int, version: Int) {
+            val ledger = host.vault.areaLedger
+            val entry = com.hushos.core.FamilyListEntry("$digit".repeat(42) + "A", family.fileId, "0a0a0a0a-0000-4000-8000-00000000000$digit")
+            val signed = ledger.familySharesSign(family.workspaceId, null, null, rosters, listOf(entry), host.vault.identityKeys(), null)
+            family.documents[kind] = version to com.hushos.core.base64urlEncode(ledger.sealDocument(family.workspaceId, kind, version.toULong(), signed.document).envelope)
+        }
+        first(1, version = 1)
+        runBlocking { model.refreshFamilies(force = true) }
+        assertEquals(1uL, host.vault.familyShares.read(family.member.id, family.workspaceId).mark?.documentVersion)
+        first(2, version = 2)
+        family.replaceKeys(resealDocuments = true)
+        server.rotationShares[family.fileId] = mutableListOf(org.json.JSONObject().put("id", "0b0b0b0b-0000-4000-8000-000000000001")
+            .put("granteeUserId", server.grace.id.lowercase()).put("grantee", server.grace.served.toJson()).put("record", org.json.JSONObject.NULL))
+        var fails = false
+        var asked = 0
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.takeLast(2) == listOf("rotation", "work")) {
+                asked++
+                if (fails) 500 to org.json.JSONObject().put("message", "Not now.") else served?.invoke(method, segments, query, body)
+            } else served?.invoke(method, segments, query, body)
+        }
+        val shown = { model.walks[family.workspaceId.lowercase()] }
+        val walking = { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.any { it.isActive } }
+        fun check() = runBlocking { model.refreshFamilies(force = true) }
+        check()
+        until("waits, and says so: ${shown()}") { shown()?.waiting == com.hushos.app.data.families.LIST_WAITS && shown()?.error == null }
+        repeat(2) {
+            val before = asked
+            val soon = host.soon
+            clock += LIST_WAIT_MS - 1
+            check()
+            Thread.sleep(200)
+            assertEquals("walked again before two minutes", before, asked)
+            assertEquals("the background work asked for it", it + 1, soon)
+            assertEquals("the background work asked for it during the wait", soon, host.soon)
+            clock += 1
+            check()
+            until("walked again after two minutes") { asked > before }
+            // The wait stays on screen while it is walked again, so the walk's own end is what the clock may move on after.
+            until("still walking") { !walking() }
+            assertEquals("waits again", com.hushos.app.data.families.LIST_WAITS, shown()?.waiting)
+        }
+        fails = true
+        clock += LIST_WAIT_MS
+        check()
+        until("stopped: ${shown()}") { shown()?.error != null }
+        assertEquals("the wait's line stays beside a failure", null, shown()?.waiting)
+        val before = asked
+        clock += walkWait(1)
+        check()
+        until("the first failure, however often it waited") { asked > before }
+    }
+
+    /*
+     * Shares a repair left off while the app was closed are said once the family is on screen, by name, and once only; and a
+     * model whose screens are gone hears of no more. Fails if what a background check left is never said, is said again at every
+     * check, or if each model that went stays held by what tells it.
+     */
+    @Test
+    fun whatARepairLeftOffWithTheAppClosedIsSaidOnceTheFamilyIsShown() {
+        val app = RuntimeEnvironment.getApplication()
+        val vault = Vault(app, DriveApi(Shared.session(app)!!))
+        val said = java.util.Collections.synchronizedList(ArrayList<Pair<String, Boolean>>())
+        val host = object : FamilyHost by Host(vault) {
+            override fun notice(text: String, untilRead: Boolean) { said.add(text to untilRead) }
+        }
+        vault.familyShares.tell(family.member.id, family.workspaceId, listOf(family.fileId.lowercase()))
+        val before = com.hushos.app.data.families.FamilySharesEnding.listening
+        val model = FamiliesModel(host)
+        assertEquals(before + 1, com.hushos.app.data.families.FamilySharesEnding.listening)
+        fun until(what: String, check: () -> Boolean) {
+            val end = System.currentTimeMillis() + 10_000
+            while (!check() && System.currentTimeMillis() < end) Thread.sleep(20)
+            assertTrue(what, check())
+        }
+        runBlocking { model.refreshFamilies() }
+        until("said: $said") { said.size == 1 }
+        val folder = model.shown.getValue(family.groupId).areas.single().name
+        val name = vault.item(family.workspaceId, family.fileId)!!.name
+        assertEquals("The shares of “$name” in “$folder” will end. Share them again if you still need them." to true, said.single())
+        assertTrue(vault.familyShares.ending(family.member.id).isEmpty())
+        runBlocking { model.refreshFamilies(force = true) }
+        com.hushos.app.data.families.FamilySharesEnding.tell(family.member.id)
+        Thread.sleep(300)
+        assertEquals("said again", 1, said.size)
+        host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        until("the model that went still listens") { com.hushos.app.data.families.FamilySharesEnding.listening == before }
     }
 
     /* Fails if an unlisted family whose removal got no answer cancels the background check. */

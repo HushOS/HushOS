@@ -429,12 +429,20 @@ class DriveApi(val session: Shared.Session) : RootApi {
             }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"))
         }
 
-    /* A workspace document: its envelope and version, or null when none was written yet; a later suite is refused. */
-    fun document(workspaceId: String, kind: String): Pair<String, Int>? =
-        get("/workspaces/$workspaceId/documents/$kind").optJSONObject("document")?.let {
+    /*
+     * A workspace document: its envelope and version, or null when the server says none was written yet; a later suite is
+     * refused. An answer without the field says nothing and is no answer (every release has always sent it): read as "none",
+     * a folder's shares would end as listed nowhere.
+     */
+    fun document(workspaceId: String, kind: String): Pair<String, Int>? {
+        val answer = get("/workspaces/$workspaceId/documents/$kind")
+        if (!answer.has("document")) throw org.json.JSONException("no document")
+        if (answer.isNull("document")) return null
+        return answer.getJSONObject("document").let {
             checkSuite(if (it.isNull("envelopeSuite")) ENVELOPE_SUITE else it.getInt("envelopeSuite"))
             it.getString("envelope") to it.getInt("version")
         }
+    }
 
     /* `keyVersion`: a family folder's area key version the envelope is sealed under, which the server holds to its current one. */
     fun putDocument(workspaceId: String, kind: String, version: Int, envelope: String, keyVersion: Long? = null) {

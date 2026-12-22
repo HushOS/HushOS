@@ -444,6 +444,8 @@ final class DriveStore {
     @ObservationIgnored var familyCheckedAt: [String: Date] = [:]
     /* The session's family sync this store listens to (attachFamilies): detached when the session ends or is replaced. */
     @ObservationIgnored weak var listenedFamilies: FamilySync?
+    /* What this session's repairs of a folder's list of shares left off, told to the manager whose device did it (attachFamilies). */
+    @ObservationIgnored var sharesEndingListener: NSObjectProtocol?
     /*
      * A manager's lists and dialogs (iOS 5a), kept here rather than by the page so a scene change
      * keeps them, and never in restorable scene state (the typed address included).
@@ -763,6 +765,7 @@ final class DriveStore {
 
     isolated deinit {
         if let networkToken { NetworkWatch.shared.stop(networkToken) }
+        if let sharesEndingListener { NotificationCenter.default.removeObserver(sharesEndingListener) }
     }
 
     /*

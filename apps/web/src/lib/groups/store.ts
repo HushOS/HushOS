@@ -63,6 +63,8 @@ export interface GroupStore {
     deleteChain(userId: string, groupId: string): Promise<void>;
     /* The outbox of one group, or of every group this account has entries for. */
     outbox(userId: string, groupId?: string): Promise<OutboxRow[]>;
+    /* One entry of it by its id, only as this account's and that group's. */
+    outboxRow(userId: string, groupId: string, id: string): Promise<OutboxRow | null>;
     putOutbox(row: OutboxRow): Promise<void>;
     deleteOutbox(id: string): Promise<void>;
     join(userId: string, groupId: string): Promise<JoinRow | null>;
@@ -137,6 +139,12 @@ export function createIndexedDbGroupStore(
                 : (await db.getAll('outbox')).filter((row) => row.userId === userId);
             return rows.map(({ group: _group, ...rest }) => rest);
         },
+        async outboxRow(userId, groupId, id) {
+            const row = await (await open()).get('outbox', id);
+            if (!row || row.userId !== userId || row.groupId !== groupId) return null;
+            const { group: _group, ...rest } = row;
+            return rest;
+        },
         async putOutbox(row) {
             await (await open()).put('outbox', { ...row, group: keyOf(row.userId, row.groupId) });
         },
@@ -205,6 +213,10 @@ export function createMemoryGroupStore(): GroupStore {
             [...outbox.values()]
                 .filter((row) => row.userId === userId && (!groupId || row.groupId === groupId))
                 .map(copy),
+        outboxRow: async (userId, groupId, id) => {
+            const row = outbox.get(id);
+            return row && row.userId === userId && row.groupId === groupId ? copy(row) : null;
+        },
         putOutbox: async (row) => void outbox.set(row.id, copy(row)),
         deleteOutbox: async (id) => void outbox.delete(id),
         join: async (userId, groupId) => copy(joins.get(keyOf(userId, groupId)) ?? null),
@@ -241,6 +253,7 @@ export function createUnavailableGroupStore(): GroupStore {
         putChain: refuse,
         deleteChain: async () => {},
         outbox: async () => [],
+        outboxRow: async () => null,
         putOutbox: refuse,
         deleteOutbox: async () => {},
         join: async () => null,

@@ -10,7 +10,8 @@ import HushOSCore
  * folder holds (its tag list and its list of shares), which the core opens under the key being
  * replaced and seals again under the new one. The top folder's shares and links go with their
  * records, the family's member lists and this device's mark of the list, so only those that verify
- * and are listed are sealed again. Once it lands, the rest of the folder is walked as any key change
+ * and are listed are sealed again (the list read and, on a manager's device, written again first if
+ * someone wrote it out of turn). Once it lands, the rest of the folder is walked as any key change
  * from its top folder is (FamilyArea.walkTarget). On iOS this is run for a folder whose top folder an
  * ended share or link left due (rekeyDueItems): nothing else re-keys a top folder.
  */
@@ -40,8 +41,9 @@ extension FamilySync {
                 case .call(let call):
                     switch try await sendKept(summary.id, outboxId: call.outboxId, entry: call.entry, only: nil) {
                     case .landed:
-                        // The folder's list as the call wrote it again: this device's mark of it moves on once the call landed.
-                        for carried in call.carries { if let mark = carried.mark { try await vault.keepMark(carried.workspaceId, mark) } }
+                        // The folder's list as the call wrote it again: this device's mark of it moves on once the call landed. One
+                        // that can't be kept takes nothing back: the keys are replaced.
+                        for carried in call.carries { if let mark = carried.mark { try? await vault.keepMark(carried.workspaceId, mark) } }
                         return .landed
                     case .pending(let words): return .pending(words)
                     case .refused(let words): return .refused(words)
@@ -59,8 +61,21 @@ extension FamilySync {
         }
     }
 
+    /*
+     * This device's mark as the call takes it: one kept that doesn't read is handed on as one the core can't judge by (a
+     * digest no list has), so the shares end and the call goes on; never as none, nor in the way of new keys.
+     */
+    static func markForCall(_ marks: FamilySharesMarks, _ workspaceId: String) -> FamilySharesMark? {
+        do { return try marks.read(workspaceId) } catch {
+            return FamilySharesMark(seen: [SeenList(rosterVersion: 1, listVersion: 1, digest: "", records: nil)], documentVersion: nil)
+        }
+    }
+
     /* What the call re-keys the folder from, read afresh: never kept, since each answer says the folder moved. */
     func areaRotation(_ groupId: String, workspaceId: String) async throws -> AreaRotation {
+        // The list first: one written out of turn is written again now, so the call vouches for the top folder's shares by
+        // it, and its mark is read after. The core never refuses the call over the list: what it can't vouch for ends.
+        await vault.settleList(workspaceId)
         let served = try await api.areaRoot(groupId, workspaceId: workspaceId)
         // Drawn after the top folder is read: the target is above every epoch the folder carries.
         let target = try await vault.familyEpoch(workspaceId)
@@ -79,8 +94,7 @@ extension FamilySync {
         root.parentKeyEpoch = next
         let shared = !served.shares.isEmpty || !served.links.isEmpty
         let familyShares = shared
-            ? FamilySharesRotation(rosters: try await vault.servedRosters(of: workspaceId),
-                                   mark: try vault.sharesMarks.read(workspaceId))
+            ? FamilySharesRotation(rosters: try await vault.servedRosters(of: workspaceId), mark: Self.markForCall(vault.sharesMarks, workspaceId))
             : nil
         return AreaRotation(workspaceId: workspaceId, targetEpoch: target, root: root, changeSeq: changeSeq,
                             documents: documents, familyShares: familyShares)

@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import type { CryptoResults, GroupPin } from '@hushos/crypto';
 import { GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { digest } from '@hushos/crypto/signatures';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
     createIndexedDbFamilyGuard,
     GUARD_UNSAVED,
@@ -14,6 +14,7 @@ import { familyGuardOf, type FamilyGuard, type GroupContext } from './context';
 import { joinStatus } from './join';
 import { createMemoryGroupStore, type GroupStore } from './store';
 import { fetchServed, syncGroup, wipeGroup } from './sync';
+import { takingTurns } from './test-harness';
 import { account, bytes, pinOf } from './worker-testkit';
 
 /*
@@ -871,6 +872,28 @@ describe('joining a family on first use', () => {
         // Its device record was written, so in the lock it finishes as a sync, whose own reads may take a copy.
         heldCopy(bob, { staleInLock: false });
         expect(await joinStatus(bob.ctx, f.groupId)).toMatchObject({ status: 'joined' });
+    });
+
+    test('a joins record another tab kept while this one waited is finished from, never replaced by a second first use', async () => {
+        const f = await invitedFamily();
+        await f.admit();
+        await f.land();
+        const store = createMemoryGroupStore();
+        const [other, bob] = [await f.bobDevice(store), await f.bobDevice(store)];
+        const waitsFor = takingTurns(other.ctx, bob.ctx);
+        // The other tab keeps its record while this one waits, and closes before it accepts.
+        const putJoin = store.putJoin.bind(store);
+        let waiting: { done: ReturnType<typeof joinStatus> } | undefined;
+        store.putJoin = async (row) => {
+            waiting ??= await waitsFor(() => joinStatus(bob.ctx, f.groupId));
+            await putJoin(row);
+            throw new Error('The tab closed.');
+        };
+        const asked = vi.spyOn(bob.ctx, 'rpc');
+        await expect(joinStatus(other.ctx, f.groupId)).rejects.toThrow('The tab closed.');
+        expect(await waiting!.done).toMatchObject({ status: 'joined' });
+        expect(asked.mock.calls.map(([operation]) => operation)).not.toContain('groupJoinFirstUse');
+        expect(await store.join(BOB, f.groupId)).toBeNull();
     });
 
     test('a joins record that does not open goes, and the join is a first use', async () => {

@@ -145,6 +145,9 @@ extension FamilySync {
                         } catch let error as DriveAPIError {
                             if case .notAuthenticated = error { throw error }
                             again = true
+                        } catch let error as WalkStopped where error.waiting {
+                            // The shared items wait for the folder's list to be written again: no failure, and nothing a pass a
+                            // minute from now would find changed. The hourly check asks again; the app, while it is open, sooner.
                         } catch {
                             again = true
                         }

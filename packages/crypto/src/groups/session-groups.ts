@@ -2316,7 +2316,7 @@ export function createGroupSession(host: GroupHost) {
                     });
                     replaced.push({ workspaceId, kind: document.kind });
                     value = fresh.document;
-                    mark = markAfterRead(premark, carryChain.roster, fresh.verified);
+                    mark = fresh.mark;
                 } else {
                     value = opened;
                     if (rotation.familyShares)

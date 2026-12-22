@@ -284,7 +284,11 @@ export async function loadEdge(
         who: Account,
         phrase: string,
         password: string,
-        options: { spoiled?: boolean } = {},
+        /*
+         * `named`: the enrollment is named, as the web does and the phones don't. `finishUnder`:
+         * the cookie the browser holds by the end, another tab having verified something since.
+         */
+        options: { spoiled?: boolean; named?: boolean; finishUnder?: string } = {},
     ) {
         const verification = randomUUID();
         const enrollment = randomBytes(32).toString('base64url');
@@ -296,12 +300,17 @@ export async function loadEdge(
             verificationTokenHash: sha256(verification),
             expiresAt: later,
         });
-        await authRepository.verifyEnrollment(sha256(verification), sha256(enrollment), later);
+        const verified = await authRepository.verifyEnrollment(
+            sha256(verification),
+            sha256(enrollment),
+            later,
+        );
+        const named = options.named ? { enrollmentId: verified!.id } : {};
         const registration = client.startRegistration({ password });
         const started = await call(
             'POST',
             '/recover/start',
-            { registrationRequest: registration.registrationRequest },
+            { ...named, registrationRequest: registration.registrationRequest },
             { enrollment },
         );
         if (started.status !== 200) throw new Error(`/recover/start answered ${started.status}.`);
@@ -342,8 +351,8 @@ export async function loadEdge(
         const reply = await call(
             'POST',
             '/recover/finish',
-            { ...change, signature },
-            { enrollment },
+            { ...named, ...change, signature },
+            { enrollment: options.finishUnder ?? enrollment },
         );
         return { reply, phrase: made.phrase };
     }

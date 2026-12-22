@@ -424,6 +424,8 @@ export function ItemDetails({
             {nameFirst && heading(node.name)}
             <Preview node={node} />
             {!nameFirst && heading(node.name)}
+            {/* Before the facts: it is what to do here, and a low window ends before their foot. */}
+            <FrozenNote node={node} />
             {area && <FamilyAccess node={node} family={area.family} onShare={onShare} />}
             {onShare && !area && (
                 <div className="flex flex-col gap-1.5 rounded-xl bg-muted px-3.5 py-3">
@@ -537,7 +539,6 @@ export function ItemDetails({
             </dl>
             <SavedFromLinkLine node={node} />
             <RestoredNote node={node} />
-            <FrozenNote node={node} />
             {dropped.map((line) => (
                 <p key={line} data-origin-dropped className="text-[13px] text-muted-foreground">
                     {line}

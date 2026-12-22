@@ -4,6 +4,7 @@ import { cn } from 'cn';
 import {
     ArrowLeftIcon,
     CheckIcon,
+    ContactIcon,
     EllipsisIcon,
     RotateCcwIcon,
     SearchIcon,
@@ -182,6 +183,7 @@ function People() {
             {settings.isPending && <SkeletonRows rows={3} />}
             {settings.isError && (
                 <EmptyState
+                    icon={ContactIcon}
                     title="This list couldn’t be opened"
                     body={settings.error instanceof Error ? settings.error.message : undefined}
                 >
@@ -208,7 +210,9 @@ function People() {
                     </AlertDescription>
                 </Alert>
             )}
-            {settings.data && contacts.length === 0 && <EmptyState title="Nobody here yet" />}
+            {settings.data && contacts.length === 0 && (
+                <EmptyState icon={ContactIcon} title="Nobody here yet" />
+            )}
             {filtering && (
                 <div className="relative mx-5 mb-3 max-w-md sm:mx-8">
                     <SearchIcon

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { ChevronRightIcon, EllipsisIcon } from 'lucide-react';
+import { ChevronRightIcon, EllipsisIcon, FolderOpenIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { EmptyState, RowMenuButton } from '@/components/drive/file-list';
 import { FINISHING_KEY_CHANGE } from '@/components/drive/family-area';
@@ -74,6 +74,7 @@ function FolderList() {
         <div className="flex flex-1 flex-col">
             {rows.length === 0 ? (
                 <EmptyState
+                    icon={FolderOpenIcon}
                     title="No family folders yet"
                     body={
                         canCreate

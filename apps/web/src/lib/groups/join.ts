@@ -90,11 +90,9 @@ export async function joinStatus(
     groupId: string,
 ): Promise<JoinOutcome | { status: 'member' }> {
     if (!(await admitted(ctx, groupId))) return { status: 'waiting' };
-    const joinsRecord = (await ctx.store.join(ctx.userId, groupId))?.envelope ?? null;
-    // Kept before acceptance: a reload finishes from it.
-    if (joinsRecord) return completeJoin(ctx, groupId, joinsRecord);
-    if (await ctx.store.chain(ctx.userId, groupId)) return { status: 'member' };
-    return joinOnFirstUse(ctx, groupId);
+    const joining = await ctx.store.join(ctx.userId, groupId);
+    if (!joining && (await ctx.store.chain(ctx.userId, groupId))) return { status: 'member' };
+    return joinNow(ctx, groupId);
 }
 
 /*
@@ -132,13 +130,20 @@ async function letGoOfUnkept(ctx: GroupContext, groupId: string) {
         throw new Error('The family could not be checked. Try again.');
 }
 
-/* The first-use join (groupJoinFirstUse), then its commit. */
-async function joinOnFirstUse(ctx: GroupContext, groupId: string): Promise<JoinOutcome> {
+/*
+ * The join, under the family's lock: finished from the joins record a reload (or another tab) left
+ * before acceptance, against what route 5 serves now; else on first use (groupJoinFirstUse), then
+ * its commit. The record is read here, never before the lock: another tab may have kept one or let
+ * it go while this one waited.
+ */
+async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome> {
     await ctx.settings.read({ fresh: true });
     return ctx.lock(groupId, async (): Promise<JoinOutcome> => {
         const before = await finishedBefore(ctx, groupId);
         if (before) return before;
         const { served } = await fetchServed(ctx, groupId, 0);
+        const kept = await ctx.store.join(ctx.userId, groupId);
+        if (kept) return acceptJoin(ctx, groupId, served, kept.envelope, { orFirstUse: true });
         for (;;) {
             const began = ctx.session?.();
             const record = (await ctx.store.chain(ctx.userId, groupId))?.envelope ?? null;
@@ -171,21 +176,6 @@ async function joinOnFirstUse(ctx: GroupContext, groupId: string): Promise<JoinO
                     return acceptJoin(ctx, groupId, served, joined.joinsRecord);
             }
         }
-    });
-}
-
-/* A reload finishing a join: from the joins record, against what route 5 serves now. */
-async function completeJoin(
-    ctx: GroupContext,
-    groupId: string,
-    joinsRecord: string,
-): Promise<JoinOutcome> {
-    await ctx.settings.read({ fresh: true });
-    return ctx.lock(groupId, async (): Promise<JoinOutcome> => {
-        const before = await finishedBefore(ctx, groupId);
-        if (before) return before;
-        const { served } = await fetchServed(ctx, groupId, 0);
-        return acceptJoin(ctx, groupId, served, joinsRecord, { orFirstUse: true });
     });
 }
 

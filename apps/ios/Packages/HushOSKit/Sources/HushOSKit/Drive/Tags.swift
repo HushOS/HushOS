@@ -193,8 +193,19 @@ public struct TagLists: Sendable {
 }
 
 extension DriveAPI {
+    /*
+     * A workspace's document, nil when the server says there is none yet. An answer without the field says nothing and is
+     * no answer (every release has always sent it): read as "none", a folder's shares would end as listed nowhere.
+     */
     public func document(workspaceId: String, kind: String) async throws -> DocumentView? {
-        struct Body: Decodable { let document: DocumentView? }
+        struct Body: Decodable {
+            let document: DocumentView?
+            enum CodingKeys: CodingKey { case document }
+            init(from decoder: any Decoder) throws {
+                let body = try decoder.container(keyedBy: CodingKeys.self)
+                document = try body.decodeNil(forKey: .document) ? nil : body.decode(DocumentView.self, forKey: .document)
+            }
+        }
         return try await performPublic(try requestPublic("/workspaces/\(workspaceId)/documents/\(kind)"), as: Body.self).document
     }
 

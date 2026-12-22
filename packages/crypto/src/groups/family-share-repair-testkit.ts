@@ -56,7 +56,7 @@ export type RepairCase = { name: string } & (
           kind: 'replace';
           servedVersion: number;
           mark: FamilySharesMark | null;
-          expected: { listVersion: number; previous: 'newest' };
+          expected: { listVersion: number; previous: 'newest' | 'other'; marked: number };
       }
 );
 export type RepairFixtures = {
@@ -113,7 +113,7 @@ async function outcome(fixtures: RepairFixtures, each: RepairCase): Promise<unkn
     try {
         if (each.kind === 'replace') {
             const who = await person(1);
-            const { verified } = await replaceFamilyShares({
+            const { verified, mark: after } = await replaceFamilyShares({
                 chain,
                 workspaceId: fixtures.area,
                 mark,
@@ -126,6 +126,8 @@ async function outcome(fixtures: RepairFixtures, each: RepairCase): Promise<unkn
             return {
                 listVersion: verified.list.listVersion,
                 previous: verified.list.previousDigest === newest[2] ? 'newest' : 'other',
+                // The newest list its own mark holds: this one, whatever the mark held before.
+                marked: after.seen.reduce((a, b) => (b[1] > a[1] ? b : a))[1],
             };
         }
         // As familySharesCheck and familySharesRepair read it: a document opened to nothing is no list.

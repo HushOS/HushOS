@@ -36,6 +36,7 @@ import {
     parseFamilyShares,
     parseShareRecord,
     shareRecordDigest,
+    type FamilySharesMark,
 } from './groups/family-shares';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from './session';
 import { openAreaSelfGrant } from './drive/workspace';
@@ -92,6 +93,11 @@ const GRAND = 'c6c6c6c6-0000-4000-8000-000000000006';
 const PLANTED = 'cdcdcdcd-0000-4000-8000-00000000000d';
 const OTHER_WS = 'd6d6d6d6-0000-4000-8000-000000000006';
 const CHECKED = '2026-10-16T00:00:00.000Z';
+/* What a device that took a list at a version no list could have still holds of it. */
+const PLANTED_MARK: FamilySharesMark = {
+    seen: [[1, 2 ** 52 - 1, encode(new Uint8Array(32).fill(9)), []]],
+    documentVersion: 3,
+};
 // The worker's answer to a write under keys the device no longer has as current (session.ts).
 const KEYS_CHANGED = 'This folder’s keys changed. Reload to continue.';
 const folder = (name: string) => ({ name, mime: null, size: null, modified: null });
@@ -1609,26 +1615,38 @@ describe('the folder’s list of shares in a rotation', () => {
         const { alice, bob, groupId, ws, area, server, marks, sync } = f;
         const junk = encode(crypto.getRandomValues(new Uint8Array(120)));
         const link = '7a7a7a7a-0000-4000-8000-000000000001';
-        const staged = await alice.call('groupStage', {
-            groupId,
-            expectedRevision: 2,
-            op: {
-                kind: 'rotate',
-                rotation: {
-                    workspaceId: ws,
-                    targetEpoch: 5,
-                    root: f.rootInput({
-                        links: [
-                            { id: link, hasPassword: false, secretEnvelope: null, record: null },
-                        ],
-                    }),
-                    documents: [{ kind: 'family-shares', version: 4, envelope: junk }],
-                    familyShares: { rosters: [], mark: null },
+        const stage = (mark: FamilySharesMark | null) =>
+            alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: {
+                    kind: 'rotate',
+                    rotation: {
+                        workspaceId: ws,
+                        targetEpoch: 5,
+                        root: f.rootInput({
+                            links: [
+                                {
+                                    id: link,
+                                    hasPassword: false,
+                                    secretEnvelope: null,
+                                    record: null,
+                                },
+                            ],
+                        }),
+                        documents: [{ kind: 'family-shares', version: 4, envelope: junk }],
+                        familyShares: { rosters: [], mark },
+                    },
                 },
-            },
-            kems: { [BOB]: bob.served.kemPublicKey },
-            writers: [],
-        });
+                kems: { [BOB]: bob.served.kemPublicKey },
+                writers: [],
+            });
+        // Nor for a device whose mark holds a version no list could have: that row goes with it.
+        const planted = await stage(PLANTED_MARK);
+        if (planted.outboxId === null) throw new Error('nothing staged');
+        expect(planted.carries[0]!.mark!.seen.map((row) => row[1])).toEqual([5]);
+        await alice.call('groupDrop', { outboxId: planted.outboxId });
+        const staged = await stage(null);
         if (staged.outboxId === null) throw new Error('nothing staged');
         expect(staged.replaced).toEqual([{ workspaceId: ws, kind: 'family-shares' }]);
         expect(staged.carries).toMatchObject([
@@ -2759,6 +2777,16 @@ describe('the write version (F9)', () => {
         const list = parseFamilyShares(decode(replacement.document.statement));
         expect(list).toMatchObject({ listVersion: 4, writerUserId: ALICE, entries: [] });
         expect(list.previousDigest).toBe(await digest(decode(junk)));
+        await alice.call('driveRotateDrop', { workspaceId: ws, nodeIds: [CHILD] });
+        // A mark that holds a version no list could have (taken before those were refused) goes with
+        // it: kept, it would refuse the replacement, and the walk would stop here every time.
+        const planted = await walk({
+            document: UNREADABLE_LIST,
+            served: { version: 3, envelope: junk },
+            rosters: [],
+            mark: PLANTED_MARK,
+        });
+        expect(planted.familyShares!.replacement!.mark.seen.map((row) => row[1])).toEqual([4]);
         await alice.call('driveRotateDrop', { workspaceId: ws, nodeIds: [CHILD] });
         // A walk that reads the list moves this device's mark to it, though it judged by the old one.
         const read = await walk({

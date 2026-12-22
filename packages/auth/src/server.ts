@@ -404,8 +404,8 @@ export async function getEnrollment(
 /*
  * `named`: the enrollment the page asking was opened for. A browser has one enrollment cookie for
  * all its tabs, so a second address verified in another tab replaces the first one's, and the
- * first tab would make the account for an address it does not show. It is refused before anything
- * it sent is looked at. The phone apps, and pages from before this, name none: a phone holds its
+ * first tab would make the account for an address it does not show, or try one account's recovery
+ * phrase on another's. It is refused before anything it sent is looked at. The phone apps, and pages from before this, name none: a phone holds its
  * enrollment's own token and sends no other.
  */
 async function requireEnrollment(
@@ -414,12 +414,19 @@ async function requireEnrollment(
     message: string,
     named?: string,
 ) {
-    const enrollment = await getEnrollment(enrollmentToken, purpose);
+    const enrollment =
+        enrollmentToken && TOKEN_PATTERN.test(enrollmentToken)
+            ? await authRepository.getEnrollment(hash(enrollmentToken))
+            : null;
     if (!enrollmentToken || !enrollment) throw new AuthError(message, 401);
+    // Before its purpose: a sign-up verified elsewhere ends a reset's page as another reset does.
     if (named !== undefined && named !== enrollment.id)
-        throw new AuthError('This sign-up was continued in another tab. Start again here.', 409, {
-            code: 'enrollment-changed',
-        });
+        throw new AuthError(
+            `This ${purpose === 'register' ? 'sign-up' : 'password reset'} was continued in another tab. Start again here.`,
+            409,
+            { code: 'enrollment-changed' },
+        );
+    if (enrollment.purpose !== purpose) throw new AuthError(message, 401);
     return { enrollment, token: enrollmentToken };
 }
 
@@ -1808,11 +1815,16 @@ export async function confirmRecoveryBackup(sessionToken: string | null, recover
         throw new AuthError('Your recovery key changed. Save the current key.');
     return { success: true };
 }
-export async function startRecovery(enrollmentToken: string | null, registrationRequest: string) {
+export async function startRecovery(
+    enrollmentToken: string | null,
+    registrationRequest: string,
+    enrollmentId?: string,
+) {
     const { enrollment } = await requireEnrollment(
         enrollmentToken,
         'recover',
         'Verify your email before recovering your account.',
+        enrollmentId,
     );
     await limitEmail('recover-start', normalizeEmail(enrollment.email));
     const credential = await authRepository.findCredential(normalizeEmail(enrollment.email));
@@ -1849,12 +1861,13 @@ export async function startRecovery(enrollmentToken: string | null, registration
 }
 export async function finishRecovery(
     enrollmentToken: string | null,
-    input: RecoveryReset & { signature: string },
+    input: RecoveryReset & { signature: string; enrollmentId?: string },
 ) {
     const { enrollment, token } = await requireEnrollment(
         enrollmentToken,
         'recover',
         'Your recovery session expired. Verify your email again.',
+        input.enrollmentId,
     );
     const failure = () =>
         new AuthError('Couldn’t recover your account. Check your phrase and try again.');

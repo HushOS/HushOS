@@ -354,11 +354,18 @@ const NOT_DONE: Record<SecurityAction, string> = {
     'recovery-key':
         'Your recovery phrase was not replaced. Nothing changed, and your recovery phrase is still the one you have. Please try again.',
 };
-/* The server's reason, when it gave one of its own, then what that means for the account. */
+/*
+ * The server's reason, when it gave one of its own, then what that means for the account. Its
+ * code stays on the error: a page acts on some refusals instead of showing the words.
+ */
 function notDone(error: unknown, action: SecurityAction) {
     const said = error instanceof Error ? error.message : '';
     const reason = said && said !== 'Please try again.' ? `${said} ` : '';
-    return new Error(`${reason}${NOT_DONE[action]}`, { cause: error });
+    const { code } = (error ?? {}) as { code?: unknown };
+    return Object.assign(
+        new Error(`${reason}${NOT_DONE[action]}`, { cause: error }),
+        typeof code === 'string' ? { code } : {},
+    );
 }
 /* A 200 that was not the server's answer to a change: what was asked for may or may not be done. */
 export class LostReply extends Error {
@@ -1351,16 +1358,17 @@ export function createAuthClient(
          * Either way the page shows the new words: for someone whose only second step is the
          * phrase, they are the one way back in.
          */
-        recover: (email: string, password: string, phrase: string) =>
+        recover: ({ id: enrollmentId, email }: Enrollment, password: string, phrase: string) =>
             exclusive(async () => {
                 const start = await own('registerStart', { password });
-                const challenge = await api.recoverStart(start);
+                const challenge = await api.recoverStart({ enrollmentId, ...start });
                 const finish = await own('recoverFinish', { ...challenge, phrase });
                 const { phrase: fresh } = await own('recoveredPhrase', {});
                 // Whether the server said it applied the reset; false when its answer was lost.
                 let confirmed = true;
                 try {
                     const reply = await api.recoverFinish({
+                        enrollmentId,
                         userId: challenge.userId,
                         attemptToken: challenge.attemptToken,
                         credentialVersion: challenge.credentialVersion,
