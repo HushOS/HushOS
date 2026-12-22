@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_89867570f301c4 1192-1193,1195,1247
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_14dedf956ac931 605,923
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/FirstKitScreen.kt
+  s_4677cab5ae2f49::t_91c1adbd5a7a48 5,9-10,53,106,176-177,182-183,186-210
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/PhraseGate.kt
+  s_4677cab5ae2f49::t_4cf01f7c8b2de4 34,92-97
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignupFlow.kt
+  s_4677cab5ae2f49::t_ad989dc7a2c601 71-74,163
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignupScreen.kt
+  s_4677cab5ae2f49::t_628b7a0952a2e7 46,148
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_c1602910b6b503 3064
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TwoStepTest.kt
+  s_4677cab5ae2f49::t_19a863e7948300 515-516
+apps/android/app/src/test/kotlin/com/hushos/app/ui/account/KitFileTest.kt
+  s_4677cab5ae2f49::t_85174433d4c4c0 1-54
+apps/android/app/src/test/kotlin/com/hushos/app/ui/account/KitPickedTest.kt
+  s_4677cab5ae2f49::t_beb308a9f2209b 1-59
+apps/android/app/src/test/kotlin/com/hushos/app/ui/account/SignupFlowTest.kt
+  s_4677cab5ae2f49::t_5b4142a67d738a 16,194-213
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_4e9a392fceb156 905-908,910-911,913,915,1075,1080
+apps/ios/App/Account/SignupView.swift
+  s_4677cab5ae2f49::t_c04eecb17cda84 37-38,66,322-323
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_9e4f54b3eb24c1 244,250-254,367-368,370,373,401-402,405,412,414,416,557-558,628,639,684,691
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/DeviceApproval.swift
+  s_4677cab5ae2f49::t_93f4d65eb7d202 1200-1201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Devices.swift
+  s_4677cab5ae2f49::t_c60ba5d01071ce 127-128,130-131,140,147-148,158,163,166-168,170
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/RecoveryKit.swift
+  s_4677cab5ae2f49::t_92e29a5b7e2023 13-25
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SignupFlow.swift
+  s_4677cab5ae2f49::t_07505ab1aed39c 50-52,154,209,211,213-222
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_68fe96acc35597 1091-1092,1094,1101-1102,1185-1186,1198-1199,1283-1284
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TypedPassword.swift
+  s_4677cab5ae2f49::t_6e1a77a0fc3f5a 63-65,67-76
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/DeviceApprovalTests.swift
+  s_4677cab5ae2f49::t_d842eb80119a97 2358,2404
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/RecoveryKitTests.swift
+  s_4677cab5ae2f49::t_339ea0055f3434 42-50
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SignupFlowTests.swift
+  s_4677cab5ae2f49::t_d9371f6e3a4804 222,224-239,241-254
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_3af27bcf022f47 507,513-514,518-519,523
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TypedPasswordTests.swift
+  s_4677cab5ae2f49::t_76de775e9356ea 19-20,179-210,217,228
+apps/ios/Share/Info.plist
+  s_4677cab5ae2f49::t_2195a326bfe0e8 30
+apps/ios/project.yml
+  s_4677cab5ae2f49::t_029199ff8f72fc 271-279
+apps/web/src/lib/api/signup-code.db.test.ts
+  s_4677cab5ae2f49::t_276ccc4e3ae2ea 40,42-49,51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8da2f732d2c2dc7aeae60b7d0279b1582a1603d3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
