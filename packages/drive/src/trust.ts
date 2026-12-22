@@ -57,6 +57,11 @@ export function signatureFormFor(
 
 /* Said when something would be written from a row whose check has not run yet: never a guess at its verdict. */
 export const STILL_CHECKING = 'HushOS is still checking who made this. Try again soon.';
+/*
+ * A photo's record that would go in with its new bytes, whose writer can't be checked right now: as the
+ * phones say it. A save that takes the time or the place out says it too, for any reason its record can't go in.
+ */
+export const RECORD_UNSURE = 'HushOS couldn’t check who wrote this. Try again later.';
 
 /* Both records of a file written again from `node` (see signatureFormFor): its metadata and its current version. */
 export function copySignatureForms(

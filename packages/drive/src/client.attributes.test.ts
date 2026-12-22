@@ -266,6 +266,132 @@ describe('attributes when a record is sealed again', () => {
         expect(h.sealed).toHaveLength(1);
     });
 
+    describe('a photo’s value in the record', () => {
+        const place = { state: 'at', latitudeE6: 38_711_900, longitudeE6: -9_130_400 } as const;
+        const taken = { state: 'local-no-offset', at: 1_718_390_520_000 } as const;
+        const nothing = { place: { state: 'none' }, taken: { state: 'none' } } as const;
+        const picture = { kind: 'picture', place, taken } as const;
+        async function photo(opens: unknown) {
+            const h = await opened();
+            const rpc = vi.fn(async () => ({ photos: [opens] }));
+            const client = createDriveClient(rpc as unknown as Rpc, h.api, {
+                signers: async () => ({}),
+            });
+            const row = (await h.client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+            const file = {
+                ...row,
+                metadata: { ...row.metadata!, attributes: { photo: 'of the old bytes' } },
+            };
+            return { client, file };
+        }
+
+        test('is taken out by bytes that no longer say its time or its place, whoever sealed it', async () => {
+            const { client, file } = await photo({ state: 'open', own: false, details: picture });
+            expect(await client.takesOut(file, picture)).toBe(false);
+            for (const less of [
+                { ...picture, place: nothing.place },
+                { ...picture, taken: nothing.taken },
+                { ...picture, place: { ...place, longitudeE6: -9_130_401 } },
+            ])
+                expect(await client.takesOut(file, less)).toBe(true);
+            // A file with no value names nothing.
+            const { metadata } = file;
+            const none = { ...file, metadata: { ...metadata, attributes: {} } };
+            expect(await client.takesOut(none, { ...picture, ...nothing })).toBe(false);
+        });
+
+        test('that doesn’t open may name a place: taken out by any picture that says neither', async () => {
+            const { client, file } = await photo({ state: 'unopened' });
+            expect(await client.takesOut(file, { kind: 'picture', ...nothing })).toBe(true);
+            expect(await client.takesOut(file, picture)).toBe(false);
+            expect(await client.takesOut(file, { kind: 'other', ...nothing })).toBe(false);
+        });
+    });
+
+    test('a record still owed is sealed over the file as it is now, for that version alone, once', async () => {
+        const { client, sealed, renamed } = await opened();
+        const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'of its bytes' };
+        expect(await client.payPhoto({ ...owed, versionId: 'replaced-since' })).toBe('other');
+        expect(await client.payPhoto({ ...owed, nodeId: 'moved', versionId: 'v' })).toBe('waits');
+        expect(renamed).toEqual([]);
+        expect(await client.payPhoto({ ...owed, versionId: `${FILE}-v` })).toBe('paid');
+        expect(sealed).toMatchObject([
+            { id: FILE, metadata: { name: FILE, size: 3, attributes: { photo: 'of its bytes' } } },
+        ]);
+        expect(sealed[0]!.metadata).toMatchObject({ attributes: ATTRIBUTES[FILE] });
+        const before = ATTRIBUTES[FILE]!;
+        ATTRIBUTES[FILE] = { ...before, photo: 'of its bytes' };
+        try {
+            expect(await client.payPhoto({ ...owed, versionId: `${FILE}-v` })).toBe('paid');
+        } finally {
+            ATTRIBUTES[FILE] = before;
+        }
+        expect(renamed).toHaveLength(1);
+    });
+
+    test('a photo’s record is never signed over while its writer can’t be checked, and owed until it can', async () => {
+        const h = harness();
+        let reachable = true;
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => {
+                if (!reachable) throw new Error('No connection.');
+                return {};
+            },
+        });
+        await client.open('owner');
+        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'of its bytes' };
+        reachable = false;
+        // Signed for a check that never ran, it would say for good that nobody vouches for it.
+        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('No connection.');
+        await expect(client.payPhoto({ ...owed, versionId: `${FILE}-v` })).rejects.toThrow();
+        expect([h.sealed, h.renamed]).toEqual([[], []]);
+        reachable = true;
+        expect(await client.payPhoto({ ...owed, versionId: `${FILE}-v` })).toBe('paid');
+        expect(h.renamed).toHaveLength(1);
+    });
+
+    test('a photo’s record the check itself can’t settle is signed as re-sealed; in a family, only once the member list is loaded', async () => {
+        const h = harness();
+        const forms: unknown[] = [];
+        let loaded = false;
+        const client = createDriveClient(
+            (async (operation: string, input: { signAs?: unknown }) => {
+                if (operation === 'driveSealMetadata') forms.push(input.signAs);
+                return (h.rpc as (o: string, i: unknown) => Promise<unknown>)(operation, input);
+            }) as unknown as Rpc,
+            h.api,
+            {
+                signers: async () => ({}),
+                view: async () => ({
+                    workspaceId: WS,
+                    changeSeq: 0,
+                    grant: null,
+                    root: node(ROOT, null),
+                    rotation: null,
+                }),
+                manages: () => true,
+                // As the family's check answers: unchecked for a record of its own, loaded or not.
+                verify: async (_ws, nodes, sure) => {
+                    if (sure && !loaded) throw new Error('No member list.');
+                    return nodes.map((n) => ({
+                        id: n.id,
+                        metadata: 'unchecked' as const,
+                        via: null,
+                        versions: [],
+                    }));
+                },
+            },
+        );
+        await client.open('member');
+        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('No member list.');
+        expect(forms).toEqual([]);
+        loaded = true;
+        expect(await client.sealPhotoRecord(file, 'x')).toMatchObject({ metadataVersion: 1 });
+        expect(forms).toEqual(['resealed']);
+    });
+
     test('a copy of a file keeps its attributes under the new name', async () => {
         const { client, dest, sealed } = await opened();
         const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;

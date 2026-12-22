@@ -26,6 +26,7 @@ import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-g
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError } from './api';
 import type { DriveNode, Rpc, RpcOptions } from './client';
+import { RECORD_UNSURE } from './trust';
 import { holdFolder } from './walk-holds';
 import type { UploadFeed } from './upload-feed';
 import type {
@@ -302,6 +303,24 @@ export type ReadPhoto = (
     bytes: Uint8Array[] | null,
 ) => Promise<Omit<PhotoDetails, 'fingerprint'>>;
 
+/*
+ * What a new version is owed that landed, or may have, without its record: its `photo` value, sealed for
+ * that version. Until it is in (the client's payPhoto) the record has that of the bytes before.
+ */
+export type OwedPhoto = {
+    workspaceId: string;
+    nodeId: string;
+    parentId: string | null;
+    versionId: string;
+    photo: string;
+};
+export type OwedPhotos = {
+    /* In place of what the file was owed before. Throws where it can't be kept. */
+    add(owed: OwedPhoto): void;
+    drop(owed: OwedPhoto): void;
+    has(nodeId: string): boolean;
+};
+
 export type TransferManagerOptions = {
     rpc: Rpc;
     /* Without one, every new file's record says of its photo that nothing is known but its hash. */
@@ -311,6 +330,9 @@ export type TransferManagerOptions = {
      * sealPhotoRecord). Undefined where it can't be sealed; without this one no new version brings one.
      */
     sealPhotoRecord?: (node: DriveNode, photo: string) => Promise<CompletedNameInput | undefined>;
+    /* Whether a file's record says when or where its photo was taken and its new bytes don't (the client's). */
+    takesOut?: (node: DriveNode, said: Omit<PhotoDetails, 'fingerprint'>) => Promise<boolean>;
+    owedPhotos?: OwedPhotos;
     /*
      * What an upload into `workspaceId` waits for before anything is allocated, held or sealed for
      * it: that workspace's own client ready to write there (DriveClient.ready: the server's
@@ -487,6 +509,10 @@ type Internal = {
      * goes: a file whose first record says it all, or one taken up again after a reload.
      */
     ending: { details: Omit<PhotoDetails, 'fingerprint'>; metadata: NodeMetadata } | null;
+    /* A new version that says no more when or where the photo was taken, as the record does (`takesOut`). */
+    removes: boolean;
+    /* What a new version is owed should it land without its record; known once its bytes are in. */
+    owed: OwedPhoto | null;
     /* It changed while it was sent: its record says so little that no change can make it wrong. */
     changing: boolean;
     uploadId: string | null;
@@ -1804,6 +1830,32 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
         return u.generation === generation ? photoOf(details, u.source) : null;
     }
+    /*
+     * A document's later save in an editing session (`amends`) leaves the record as it is: the session's
+     * first took the value there was out, no document's names a place, and one saved every few seconds
+     * would get a record each time. A picture's says a new one at each save, and a record the save before
+     * is still owed goes with this one.
+     */
+    async function keepsRecord(u: Internal, file: UploadFile) {
+        if (!u.replaces || !u.produced?.editSession?.amends) return false;
+        if (options.owedPhotos?.has(u.replaces.id)) return false;
+        const named = { name: u.item.name, type: file.type };
+        return (await options.readPhoto?.(named, null))?.kind !== 'picture';
+    }
+    /*
+     * The record over a tool's new version that takes something out of a photo (`removes`), or the reason
+     * it can't be sealed: the save is refused then. Undefined where this person's goes in later, as a
+     * rename (sealPhotoRecord).
+     */
+    async function sealOver(replaces: DriveNode, photo: string) {
+        if (!replaces.metadata) throw new Error(KEY_MOVED);
+        try {
+            return await options.sealPhotoRecord?.(replaces, photo);
+        } catch (error) {
+            const waits = isKeyChangePending(error) || isItemChanged(error) || isBehind(error);
+            throw waits || isLockError(error) ? error : new Error(RECORD_UNSURE);
+        }
+    }
     async function prepareInner(
         u: Internal,
         generation: number,
@@ -1831,10 +1883,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         await mintIds(u, workspaceId);
         if (u.generation !== generation) return;
         const seeds = u.seeds!;
-        // A session's later save (`amends`) keeps the record as it is: its value no longer opens, and
-        // a document saved every few seconds would otherwise get a new record each time.
-        const amending = !!(u.replaces && u.produced?.editSession?.amends);
-        const details = amending ? null : await describePhoto(u, generation, file);
+        const details = (await keepsRecord(u, file))
+            ? null
+            : await describePhoto(u, generation, file);
         if (u.generation !== generation) return;
         const metadata: NodeMetadata = {
             name: u.item.name,
@@ -1960,6 +2011,11 @@ export function createTransferManager(options: TransferManagerOptions) {
                         amends: session?.amends ?? null,
                     };
                     u.keyEpoch = u.replaces.keyEpoch;
+                    // Found out before anything is sent: what was taken out would stay in the record.
+                    u.removes =
+                        !!details && ((await options.takesOut?.(u.replaces, details)) ?? false);
+                    if (u.removes && u.produced) await sealOver(u.replaces, u.photo!);
+                    if (u.generation !== generation) return;
                 } else {
                     const from = await takeEpoch(workspaceId);
                     // Never under a key a walk's batch holds pending in the folder (walk-holds.ts).
@@ -2450,10 +2506,10 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function recordAtEnd(u: Internal, generation: number) {
         const { ending, replaces, photo } = u;
         if (!ending || !photo) return undefined;
+        if (replaces) return recordOver(u, generation, replaces, ending.details, photo);
         try {
             const workspaceId = workspaceOf(u);
             const end = u.hashing ? await photoAtEnd(u, generation, ending.details) : null;
-            if (replaces) return await options.sealPhotoRecord?.(replaces, end?.photo ?? photo);
             if (!end?.hashed) return undefined;
             const { metadataEnvelope, metadataSignature } = await seal(
                 u,
@@ -2477,6 +2533,50 @@ export function createTransferManager(options: TransferManagerOptions) {
             };
         } catch {
             return undefined;
+        }
+    }
+    /*
+     * A new version's. Where it can't be sealed the version goes without, and is owed it (OwedPhotos), but
+     * not a save that takes something out of a photo: that one is refused with nothing published. Such a
+     * save is noted even with its record along, which the server may leave out.
+     */
+    async function recordOver(
+        u: Internal,
+        generation: number,
+        replaces: DriveNode,
+        details: Omit<PhotoDetails, 'fingerprint'>,
+        photo: string,
+    ) {
+        const refuses = u.removes && !!u.produced;
+        let value = photo;
+        let record: CompletedNameInput | undefined;
+        let unsealed = false;
+        try {
+            if (u.hashing) value = (await photoAtEnd(u, generation, details)).photo;
+            record = refuses
+                ? await sealOver(replaces, value)
+                : await options.sealPhotoRecord?.(replaces, value);
+        } catch (error) {
+            if (refuses) throw error;
+            unsealed = true;
+        }
+        u.owed = {
+            workspaceId: replaces.workspaceId,
+            nodeId: replaces.id,
+            parentId: replaces.parentId,
+            versionId: u.versionId,
+            photo: value,
+        };
+        // On record before it can land, so a tab closed right after leaves the note.
+        if (u.generation === generation && (u.removes || unsealed)) owe(u);
+        return record;
+    }
+    function owe(u: Internal) {
+        if (!u.owed) return;
+        try {
+            options.owedPhotos?.add(u.owed);
+        } catch {
+            if (u.removes && u.produced) throw new Error(RECORD_UNSURE);
         }
     }
     /* The value once the bytes are in: of what the worker encrypted, its hash too if it is known. */
@@ -2506,6 +2606,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (u.generation !== generation) return;
                 result = await completeWhenCaughtUp(u, generation, parts, record);
                 keyChangeOver(u);
+                if (u.owed && record && result.node?.metadataEnvelope === record.metadataEnvelope)
+                    options.owedPhotos?.drop(u.owed);
             } catch (error) {
                 if (!isConflicted(error)) throw error;
                 // A produced version whose file moved on is stale, never attached as a copy.
@@ -2517,6 +2619,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                     );
                     if (stale instanceof StaleVersionError) throw stale;
                 }
+                // Published under the keys it finds, without the record sealed under the ones before.
+                owe(u);
                 result = await attach(u, generation);
             }
             if (u.generation !== generation) return;
@@ -2890,6 +2994,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             checks: undefined,
             hashing: false,
             ending: null,
+            removes: false,
+            owed: null,
             changing: false,
             uploadId: null,
             keyEpoch: 0,
@@ -3168,6 +3274,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.checks = undefined;
         u.hashing = false;
         u.ending = null;
+        u.removes = false;
+        u.owed = null;
         u.versionId = '';
         u.objectId = '';
         if (!u.replaces) u.nodeId = '';
