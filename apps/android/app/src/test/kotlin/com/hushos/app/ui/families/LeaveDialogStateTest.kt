@@ -117,7 +117,9 @@ class LeaveDialogStateTest {
         model.dismissLeave()
         assertTrue(model.leaving?.busy == true)
         release.countDown()
-        settled(model)
+        // Until the account is read again, the last thing a leave does: the dialog closes a moment before the rest is said.
+        val until = System.currentTimeMillis() + 10_000
+        while (host.accountReloads == 0 && System.currentTimeMillis() < until) Thread.sleep(20)
         server.beforeAnswer = null
         assertEquals("one request sent", sentBefore + 1, family.leaves.size)
         assertEquals(listOf("sub_1"), family.leaves.last())
