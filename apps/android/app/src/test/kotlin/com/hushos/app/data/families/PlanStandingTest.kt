@@ -40,7 +40,6 @@ class PlanStandingTest {
             val plan = PlanDisplay.of(storage(), billing(status))
             assertEquals(status, PlanDisplay("Free", null, null, null, false, lapsed = LapsedPlan("Pro", paused = false)), plan)
             assertEquals(status, "Pro’s payment didn’t go through", plan.lapsed?.line)
-            assertEquals(status, "Pro’s payment didn’t go through, so you have Free’s storage for now.", plan.lapsed?.room)
         }
     }
 
@@ -49,7 +48,6 @@ class PlanStandingTest {
         val plan = PlanDisplay.of(storage(), billing("paused"))
         assertEquals(PlanDisplay("Free", null, null, null, false, lapsed = LapsedPlan("Pro", paused = true)), plan)
         assertEquals("Pro is paused", plan.lapsed?.line)
-        assertEquals("Pro is paused, so you have Free’s storage until it resumes.", plan.lapsed?.room)
     }
 
     @Test

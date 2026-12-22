@@ -2064,7 +2064,7 @@ final class DriveStore {
             let gone = await Offline.apart { Offline.forgetFolder(at) }
             offlineVersion += 1
             signalFiles(folder: at.id)
-            notify(gone ? "Removed “\(name)” from this phone. It’s still in HushOS." : ErrorWords.generic)
+            notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
         }
     }
 
@@ -2074,7 +2074,7 @@ final class DriveStore {
         let gone = await Offline.apart { Offline.forget(at) }
         offlineVersion += 1
         signalFiles(folder: folder)
-        notify(gone ? "Removed from this phone. It’s still in HushOS." : ErrorWords.generic)
+        notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */

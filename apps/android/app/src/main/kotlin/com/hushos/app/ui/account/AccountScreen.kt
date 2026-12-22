@@ -290,7 +290,7 @@ fun AccountScreen(model: DriveViewModel, state: DriveState) {
     if (signingOut) AlertDialog(
         onDismissRequest = { signingOut = false },
         title = { Text("Sign out of HushOS?") },
-        text = { Text(if (keptHere) "Files kept on this phone are removed. This phone leaves your list of devices, and you’ll need your email and password to sign back in on it." else "This phone leaves your list of devices, and you’ll need your email and password to sign back in on it.") },
+        text = { Text(if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.") },
         confirmButton = { TextButton(onClick = { signingOut = false; model.signOut() }) { Text("Sign out", color = alpine.danger) } },
         dismissButton = { TextButton(onClick = { signingOut = false }) { Text("Cancel") } },
     )
@@ -441,7 +441,7 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
                 else listOfNotNull(state.allowance?.let { formatQuota(it.quotaBytes) }, planLine(state)?.let { line -> if (lapsed != null) line else line.replaceFirstChar { it.lowercase() } })).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium, color = planInk(state))
             // Said, never linked: the app holds no way to where plans are paid for.
-            if (lapsed != null) Text("${lapsed.room} Nothing is deleted, and uploads pause while you’re over it.",
+            if (lapsed != null) Text("You have Free’s storage for now. Nothing is deleted, but uploads pause while you’re over it.",
                 style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S2))
         }
         val allowance = state.allowance
@@ -460,7 +460,7 @@ private fun PlanScreen(model: DriveViewModel, state: DriveState, onBack: () -> U
             if (family == null) StorageRow("Files", formatSpace(files), alpine.primary, null)
             StorageRow("Earlier versions", formatSpace(versions), alpine.folderBack, if (versions > 0) "Remove" to { removing = true } else null)
             StorageRow(if (family == null) "Trash" else "Your trash", "${formatSpace(trash)} · empties itself after 30 days", alpine.inkMuted, "Open trash" to { showingTrash = true })
-            if (family != null) Text("Shared with $family, counted in whole GB. Your trash and earlier versions count until they’re removed.",
+            if (family != null) Text("Shared with $family, in whole GB. Trash and earlier versions count too. Trash empties itself after 30 days.",
                 style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2))
             if (busy) Row(Modifier.padding(AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Removing…", modifier = Modifier.padding(start = AlpineSpace.S2))
@@ -609,8 +609,8 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             Text(
                 if (firstKit) "If you forget your password, these words are the only way back into your account."
-                else if (fresh) "Your old phrase and any printed kit no longer work. Save these 24 words instead."
-                else "These 24 words get you back in if you forget your password. Keep them somewhere private and offline.",
+                else if (fresh) "Your old phrase and kit no longer work. Save these 24 words now."
+                else "These 24 words get you back in if you forget your password. Keep them private and offline: HushOS can’t recover them.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
             )
             when {
@@ -631,13 +631,13 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, firstKit: Boolean = fals
                             model.notify("Copied. Paste it somewhere private, then clear your clipboard.")
                         }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
                     }
-                    Text(if (firstKit) "Save it to your files, print it, or write the words down, and keep it somewhere safe."
-                        else "Keep it somewhere private and offline. Anyone with these words and your email can get into your account.",
+                    Text(if (firstKit) "Print it, save it or write it down, and keep it somewhere safe."
+                        else "Anyone with these words and your email can open your account. HushOS can’t recover them.",
                         style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
                     if (checkOffered) {
                         Row(Modifier.fillMaxWidth().toggleable(value = saved, role = Role.Checkbox) { saved = it }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = saved, onCheckedChange = null)
-                            Text("I’ve saved my kit or written the words down, somewhere private.", modifier = Modifier.padding(start = AlpineSpace.S3))
+                            Text("I’ve saved my recovery phrase somewhere private. HushOS can’t recover it for me.", modifier = Modifier.padding(start = AlpineSpace.S3))
                         }
                         Button(enabled = saved, onClick = { checking = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                             Text(if (firstKit) "Continue" else if (fresh) "I’ve saved it" else "Check three words")
@@ -736,7 +736,6 @@ internal fun CheckWordsScreen(phrase: String, onBack: () -> Unit, onDone: () -> 
     val right = positions.all { picked[it] == words[it] }
     AccountPage("Check you saved it", onBack) {
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
-            Text("Pick the missing words from your kit.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             for (at in positions) Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 FieldLabel("Word ${at + 1}")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
@@ -821,7 +820,7 @@ private fun AdvancedRows(model: DriveViewModel, state: DriveState, onReset: () -
             title = { Text("Delete account") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                    Text("Every file, earlier version, share and link is deleted with the account, and can’t be recovered.")
+                    Text("Every file, earlier version, share and link is deleted. This can’t be undone.")
                     PasswordField(password, { password = it; error = null }, "Password", error = error, enabled = !pending)
                     OutlinedTextField(value = typed, onValueChange = { typed = it }, singleLine = true, label = { Text("Type DELETE to confirm") }, enabled = !pending, modifier = Modifier.fillMaxWidth())
                     StepUpFields(step, enabled = !pending)
@@ -926,7 +925,7 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
             Text(com.hushos.app.data.account.StepWords.NEW_PHRASE_ONCE, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
             Row(Modifier.fillMaxWidth().toggleable(value = saved, role = Role.Checkbox) { saved = it }, verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = saved, onCheckedChange = null)
-                Text("I’ve saved my kit or written the words down, somewhere private.", modifier = Modifier.padding(start = AlpineSpace.S3))
+                Text("I’ve saved my recovery phrase somewhere private. HushOS can’t recover it for me.", modifier = Modifier.padding(start = AlpineSpace.S3))
             }
             Button(enabled = saved, onClick = { checking = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(com.hushos.app.data.account.StepWords.NEW_PHRASE_SAVED) }
         }
@@ -970,7 +969,7 @@ fun AccountDeletedScreen(onDone: () -> Unit) {
     val alpine = Alpine.colors
     Column(Modifier.fillMaxSize().background(alpine.ground).padding(AlpineSpace.S6), verticalArrangement = Arrangement.Center) {
         Text("Your account is deleted", style = MaterialTheme.typography.headlineLarge)
-        Text("Your files, shares, links and account are gone from HushOS. This can’t be undone.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted,
+        Text("Your files, shares, links and account are gone.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted,
             modifier = Modifier.padding(top = AlpineSpace.S3, bottom = AlpineSpace.S6))
         Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Done") }
     }

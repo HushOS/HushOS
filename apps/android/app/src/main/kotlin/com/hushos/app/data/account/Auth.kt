@@ -229,9 +229,6 @@ data class LapsedPlan(
 ) {
     /* The card's line: "Pro’s payment didn’t go through", "Pro is paused". */
     val line: String get() = if (paused) "$name is paused" else "$name’s payment didn’t go through"
-    /* Why the room is Free's, for Plan and storage and Not enough room. */
-    val room: String get() = if (paused) "$name is paused, so you have Free’s storage until it resumes."
-        else "$name’s payment didn’t go through, so you have Free’s storage for now."
 
     companion object {
         private val interval = Regex("""\s*\((monthly|yearly|annual)\)\s*$""", RegexOption.IGNORE_CASE)

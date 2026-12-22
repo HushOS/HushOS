@@ -214,7 +214,7 @@ fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
  * feed read to its head, couldn't be had. A ledger or an upload record may take it as definite: nothing reached the server.
  */
 class NotCaughtUp(cause: Exception) : Exception(
-    if (cause is Unreachable) cause.message else "HushOS couldn’t check this drive was up to date, so nothing was changed. Try again.", cause,
+    if (cause is Unreachable) cause.message else "HushOS is catching up with your files. Try again in a moment.", cause,
 )
 
 /*

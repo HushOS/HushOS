@@ -42,7 +42,7 @@ class AlreadyEnded(message: String) : NotFound(message)
 class SharedAgain(message: String) : Refused("Still shared", message)
 /* A delete held to a version (`DELETE /versions/:id/beneath/:currentId`, `/nodes/:id/while-only/:versionId`) that the server has no route for: nothing deleted. */
 class HeldDeleteUnsupported : Exception("This server needs updating before it can delete earlier versions safely.")
-class Unreachable : Exception("Could not reach HushOS. Check your connection.")
+class Unreachable : Exception("Couldn’t reach HushOS. Check your connection and try again.")
 
 /*
  * A range request in flight, which another thread may cut off without waiting on it. The JDK's

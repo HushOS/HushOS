@@ -66,7 +66,7 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .newerEnvelope: return "This item was made by a newer version of HushOS. Update the app to open it."
+        case .newerEnvelope: return "Made by a newer HushOS. Update to open it."
         case .notAuthenticated: return "Sign in to HushOS to see your files."
         // Out of room, in the app's own words: the server's mention plans, which the app never points to
         // (App Review 3.1.3(f)). Android says the same.
@@ -76,7 +76,7 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
         }
     }
 
-    public static let noRoom = "This doesn’t fit in your storage. Free up space to upload it."
+    public static let noRoom = "Not enough storage. Free up space to upload it."
     /* A refusal with no message of its own (a proxy's error page, an empty body). */
     public static let noReply = "HushOS couldn’t do that just now. Try again in a moment."
 }
@@ -235,9 +235,9 @@ public final class DriveAPI: Sendable {
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
-                throw DocumentKeyChanged(message: message ?? "This folder’s keys changed. Try again in a moment.")
+                throw DocumentKeyChanged(message: message ?? "This folder is being updated. Try again in a moment.")
             }
-            if status == 409, body?["code"] as? String == "rotating" { throw DriveAPIError.rotating(message ?? "Keys are being rotated for this folder. Try again in a moment.") }
+            if status == 409, body?["code"] as? String == "rotating" { throw DriveAPIError.rotating(message ?? "This folder is being updated. Try again in a moment.") }
             if status == 409, body?["code"] as? String == "conflict", (body?["data"] as? [String: Any])?["conflicted"] as? Bool == true {
                 throw DriveAPIError.conflicted(message ?? "This file changed while it was uploading.")
             }
@@ -259,7 +259,7 @@ public final class DriveAPI: Sendable {
                 let move = (body?["data"] as? [String: Any])?["move"]
                 if move != nil || message?.hasPrefix(DriveAPI.moveChanged) == true { throw DriveAPIError.notMoved(message ?? DriveAPI.moveChanged, changed: !(move is String)) }
             }
-            if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed since you last saw it. Refresh and try again.") }
+            if status == 409, body?["code"] as? String == "stale" { throw DriveAPIError.stale(message ?? "This item changed. Refresh and try again.") }
             throw DriveAPIError.server(status, message ?? DriveAPIError.noReply)
         }
         return data

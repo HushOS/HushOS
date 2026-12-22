@@ -308,7 +308,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         val key = model.keepKey(root)
                         val kept = if (root.isFolder) state.keptFolders.any(key::names) else state.offline.any(key::names)
                         if (kept) SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            received = null; model.setKeptDownloaded(root, false); model.notify("Removed “${root.name}” from this phone. It’s still in HushOS.")
+                            received = null; model.setKeptDownloaded(root, false); model.notify("Off this phone, still in HushOS.")
                         } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
                     }
                     if (can.item.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
@@ -347,7 +347,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                         if (url != null) {
                             SensitiveClipboard.copy(context, "HushOS link", url)
                             model.notify("Link copied. Anyone with it can view “${row.name}”.")
-                        } else model.notify("This link was made before links could be shown again. Turn it off and make a new one.")
+                        } else model.notify("This link is too old to show or change. Turn it off and make a new one.")
                     }
                 }
                 if (row.item != null) SheetRow("Who can open", Icons.Outlined.Group) { outgoing = null; sharing = row.item }
@@ -364,7 +364,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         AlertDialog(
             onDismissRequest = { stopping = null },
             title = { Text(if (row.link != null) "Turn off this link?" else "Stop sharing “${row.name}”?") },
-            text = { Text(if (row.link != null) "Anyone who has it can’t open “${row.name}” any more." else "$who can’t open it in HushOS any more, but copies they downloaded stay with them.") },
+            text = { Text(if (row.link != null) "It stops working for everyone who has it." else "$who can’t open it any more. Copies they saved stay with them.") },
             confirmButton = { TextButton(onClick = {
                 stopping = null
                 scope.launch {

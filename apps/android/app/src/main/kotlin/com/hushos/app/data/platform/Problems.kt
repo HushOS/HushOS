@@ -18,8 +18,8 @@ data class Problem(val title: String, val body: String)
 
 object Problems {
     const val OFFLINE = "We couldn’t reach HushOS. Check your connection, then try again."
-    const val SERVER = "Something went wrong on HushOS. Try again in a moment."
-    const val ROOM = "This doesn’t fit in your storage. Free up space to upload it."
+    const val SERVER = "Something went wrong. Try again in a moment."
+    const val ROOM = "Not enough storage. Free up space to upload it."
     /* The server's own words for a 409 `rotating` (packages/drive/src/server.ts), as the web says them. */
     const val KEY_CHANGE = "This folder is being updated. Try again in a moment."
 
@@ -38,11 +38,11 @@ object Problems {
             error is ApiError -> when {
                 error.status == 404 || error.status == 410 -> GONE
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)
-                error.status == 403 -> Problem("You can’t do that here", "You don’t have permission for this. Ask whoever shared it.")
+                error.status == 403 -> Problem("You can’t do that here", "You can’t do that here. Ask whoever shared it.")
                 // A key change hasn't reached the folder yet: nothing was changed elsewhere, and it passes by itself.
                 error.status == 409 && error.code == "rotating" -> Problem("Updating this folder", KEY_CHANGE)
-                error.status == 409 -> Problem("Something changed", "It was changed somewhere else in the meantime. Try again.")
-                error.status == 429 -> Problem("Too many tries", "Wait a moment, then try again.")
+                error.status == 409 -> Problem("Something changed", "It changed somewhere else. Try again.")
+                error.status == 429 -> Problem("Too many tries", "Wait a minute, then try again.")
                 error.status >= 500 -> Problem("HushOS had a problem", SERVER)
                 else -> GENERIC
             }
@@ -62,7 +62,7 @@ object Problems {
     fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.body }
 
     private val GONE = Problem("It’s no longer here", "It was moved, deleted, or isn’t shared with you any more.")
-    private val GENERIC = Problem("That didn’t work", "Try again. If it keeps happening, sign out and back in.")
+    private val GENERIC = Problem("That didn’t work", "Try again, or sign out and back in.")
 
     private fun roomy(message: String?) = message != null && listOf("quota", "storage is full", "not enough room", "not enough space").any { message.contains(it, ignoreCase = true) }
 
@@ -71,7 +71,7 @@ object Problems {
      * written for people), otherwise one that says what happened, as iOS's sign-in does.
      */
     fun signIn(status: Int, serverMessage: String?): String = serverMessage?.takeIf { it.isNotBlank() } ?: when {
-        status == 429 -> "Too many tries. Wait a moment, then try again."
+        status == 429 -> "Too many tries. Wait a minute, then try again."
         status == 401 || status == 403 -> "That email and password don’t match. Check them and try again."
         status >= 500 -> SERVER
         else -> "HushOS didn’t answer as expected. Try again in a moment."

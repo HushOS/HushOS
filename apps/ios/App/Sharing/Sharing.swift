@@ -256,7 +256,7 @@ struct ShareItemSheet: View {
                         // On the first line's baseline at the text's size, as the sign-in banner's icon.
                         HStack(alignment: .firstTextBaseline, spacing: Alpine.Space.s3) {
                             Image(systemName: "link").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                            Text(linkedAbove == nil ? "No links. A link lets anyone who has it view “\(item.name)”, with a password or an end date if you like." : "No links of its own. A link here would open only “\(item.name)”.")
+                            Text(linkedAbove == nil ? "No links yet. Anyone with a link can view “\(item.name)”." : "No links of its own.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                         }
                         .padding(.vertical, Alpine.Space.s2).alpineRow()
@@ -336,7 +336,7 @@ struct ShareItemSheet: View {
                 .tint(Alpine.primary)
             }
             if clean, let plan, !mayReplace(plan) || cleanMode == .copy {
-                Text("What you share is a copy, “\(ImageClean.cleanedName(item.name, format: plan.format))”, beside the original.")
+                Text("You share a copy, “\(ImageClean.cleanedName(item.name, format: plan.format))”, saved beside the original.")
                     .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
             }
             if cleaning || checkingWho {
@@ -352,7 +352,7 @@ struct ShareItemSheet: View {
     /* What "Replace and delete the original?" says is lost, and who could already have opened or kept it (`askReplace`). */
     private var replaceMessage: String {
         let who = audience.map(ImageClean.whoHadIt) ?? ImageClean.couldNotCheck
-        let lost = "The original, with its location and camera details, and its earlier versions are deleted for good."
+        let lost = "The original and its earlier versions are deleted for good."
         return who.isEmpty ? lost : "\(lost) \(who)"
     }
 
@@ -476,7 +476,7 @@ struct ShareItemSheet: View {
                 .buttonStyle(.plain).alpineRow()
             }
             if typedEmail == nil && matches.isEmpty {
-                Text(pins.isEmpty ? "Type their email to share with someone new." : "No one by that name yet. Type their full email to add them.")
+                Text(pins.isEmpty ? "Type their email to share with someone new." : "Nobody by that name yet. Type their full email.")
                     .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
             }
         }
@@ -814,7 +814,7 @@ private struct LinkCard: View {
             if qr, let url {
                 VStack(spacing: Alpine.Space.s2) {
                     BrandQRCode(text: url.absoluteString, dots: true, label: "QR code for the link").frame(width: 180, height: 180)
-                    Text("Whoever scans it can open “\(item.name)”\(link.hasPassword ? " with the password" : "").")
+                    Text("Whoever scans it, or a saved copy, can open “\(item.name)”\(link.hasPassword ? " with the password" : "") until the link ends.")
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity).padding(Alpine.Space.s4)
@@ -829,13 +829,13 @@ private struct LinkCard: View {
             Button("Cancel", role: .cancel) {}
             Button("Turn off link", role: .destructive) { turnOff() }
         } message: {
-            Text("Anyone who has it can’t open “\(item.name)” any more.")
+            Text("It stops working for everyone who has it.")
         }
     }
 
     private func copy() {
         guard let url else {
-            store.notify("This link was made before links could be shown again. Turn it off and make a new one.")
+            store.notify("This link is too old to show or change. Turn it off and make a new one.")
             return
         }
         UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
@@ -853,7 +853,7 @@ private struct LinkCard: View {
         Task {
             do {
                 try await store.turnOffLink(link, for: item)
-                store.notify("Link turned off. Anyone who has it can’t open “\(item.name)” any more.")
+                store.notify("Link turned off")
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
                 store.say(partly)
@@ -947,7 +947,7 @@ struct LinkOptionsSheet: View {
         Task {
             do {
                 _ = try await store.vault.updateLink(link, for: item, password: newPassword, expiresAt: expires)
-                store.notify("Link updated. The link itself is the same.")
+                store.notify("Link updated")
                 await changed()
                 dismiss()
             } catch {
@@ -1047,7 +1047,7 @@ private struct PersonAccessSheet: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Stop sharing", role: .destructive) { stop() }
             } message: {
-                Text("They can’t open “\(item.name)” in HushOS any more, but copies they downloaded stay with them.")
+                Text("They can’t open it any more. Copies they saved stay with them.")
             }
         }
         // Taller while their account changed, so Stop sharing (which never waits on Review) is in view without scrolling.
@@ -1218,15 +1218,11 @@ struct PeopleView: View {
                     Button { step = .add(writer: nil) } label: { Label("Add someone", systemImage: "person.badge.plus").foregroundStyle(Alpine.primary) }.alpineRow()
                     Button { showingWords = true } label: { Label("Your twelve words", systemImage: "person.text.rectangle").foregroundStyle(Alpine.primary) }.alpineRow()
                 } header: {
-                    Text("People you share with. Add someone by the email they use for HushOS.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
+                    Text("People you share with").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
                 Section {
                     if loaded && pins.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Nobody here yet").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                            Text("Add someone by their email, or add them while you share.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                        }
-                        .padding(.vertical, Alpine.Space.s2).alpineRow()
+                        Text("Nobody here yet").font(Theme.Text.headline).foregroundStyle(Alpine.ink).padding(.vertical, Alpine.Space.s2).alpineRow()
                     }
                     if let error { Text(error).foregroundStyle(Alpine.danger).alpineRow() }
                     // What this phone remembers couldn't be read: nobody is shown as verified, and acts wait.

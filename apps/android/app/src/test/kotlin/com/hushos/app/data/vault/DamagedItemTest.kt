@@ -563,7 +563,7 @@ class DamagedItemTest {
         fun inside(id: String) = server.children(id).filter { it.kind == "file" }.map { server.record(it.id).name }.sorted()
 
         val inPart = assertThrows(CopiedInPart::class.java) { vault.copy(own, server.root, "Copy") }
-        assertEquals("2 items in “Copy” can’t be read here, so they weren’t copied. Everything else was.", Problems.say(inPart, ""))
+        assertEquals("2 items in “Copy” couldn’t be copied. Everything else was.", Problems.say(inPart, ""))
         assertEquals(listOf("a.txt", "c.txt"), inside(made("Copy")))
 
         assertThrows(CopiedInPart::class.java) { vault.copyAcross(theirs, server.root, "Across") }

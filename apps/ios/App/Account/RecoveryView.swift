@@ -461,7 +461,7 @@ private struct NewPhraseStep: View {
                 // Nothing could say whether the reset was made (its reply was lost): the words are shown, and the old ones kept.
                 Text(!account.certain ? StepWords.resetUncertain
                     : held ? StepWords.newPhraseAfterReset
-                    : "Your old phrase no longer works. Save these 24 words before you leave this page.")
+                    : "Your old phrase and kit no longer work. Save these 24 words now.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             Section {
