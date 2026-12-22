@@ -13,6 +13,7 @@ import { getCurrentEnrollment } from '@/lib/auth/auth';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError, newPasswordValue } from '@/lib/platform/form';
 import { forgetSession } from '@/lib/auth/session';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { cue } from '@/lib/platform/sounds';
 import { signOut as signOutOfBrowser } from '@/lib/auth/sign-out';
 
@@ -127,6 +128,9 @@ function CompleteForm({
             }
         },
     });
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'name' || name === 'password') form.setFieldValue(name, value);
+    });
     return (
         <AuthLayout
             step={3}
@@ -140,6 +144,7 @@ function CompleteForm({
             }
         >
             <form
+                ref={early}
                 method="post"
                 onSubmit={(event) => {
                     event.preventDefault();

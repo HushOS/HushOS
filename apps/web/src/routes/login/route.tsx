@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { rememberReturn, returnTarget, safeReturnPath } from '@/lib/auth/return-to';
 import { ensureSessionUser, sessionQueryOptions } from '@/lib/auth/session';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { authError, emailValue } from '@/lib/platform/form';
 import { oneOf } from '@/lib/platform/search';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
@@ -179,6 +180,9 @@ function LoginPage() {
             }
         },
     });
+    const early = useTypedEarly(({ name, value }) => {
+        if (name === 'email' || name === 'password') form.setFieldValue(name, value);
+    });
     const notice = securityChanged
         ? securityChanged === 'password' && unreadable
             ? {
@@ -227,6 +231,7 @@ function LoginPage() {
                     <div className="flex flex-col gap-5">
                         <AuthHead title="Welcome back" />
                         <form
+                            ref={early}
                             method="post"
                             onSubmit={(event) => {
                                 event.preventDefault();

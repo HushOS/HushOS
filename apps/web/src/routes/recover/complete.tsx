@@ -19,6 +19,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { getRecoveryEnrollment } from '@/lib/auth/auth';
 import { authClient } from '@/lib/auth/auth-client';
+import { useTypedEarly } from '@/lib/auth/typed-early';
 import { authError, newPasswordError } from '@/lib/platform/form';
 import { whenPageLeaves } from '@/lib/account/new-phrase';
 import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
@@ -117,6 +118,15 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
         cue('success', { volume: 0.4 });
         setKit({ file: file.name, words: found });
     }
+    /* The kit box: on a page the server drew, a kit can be chosen before the script is there. */
+    function choose(box: HTMLInputElement) {
+        const file = box.files?.[0];
+        box.value = '';
+        if (file) void read(file);
+    }
+    const early = useTypedEarly((box) => {
+        if (box.type === 'file') choose(box);
+    });
 
     const damaged = mode === 'typing' ? wordsOf(typed).findIndex((word) => !isPlainWord(word)) : -1;
     // Known as soon as it is there, so said at once; a missing word waits for the button.
@@ -197,6 +207,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
             }
         >
             <form
+                ref={early}
                 method="post"
                 noValidate
                 aria-busy={pending}
@@ -260,11 +271,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                     type="file"
                                     accept=".txt,text/plain"
                                     className="sr-only"
-                                    onChange={(event) => {
-                                        const file = event.target.files?.[0];
-                                        event.target.value = '';
-                                        if (file) void read(file);
-                                    }}
+                                    onChange={(event) => choose(event.target)}
                                 />
                             </label>
                             <button
