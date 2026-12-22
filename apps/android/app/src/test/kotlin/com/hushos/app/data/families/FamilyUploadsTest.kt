@@ -52,6 +52,8 @@ class FamilyUploadsTest {
 
     @Before
     fun signIn() {
+        // A completion whose answer is lost is asked for again at once here: how long it waits is UploadFinishTest's.
+        Resumable.pause = {}
         FamilyFixture.signIn(server, "family-uploads-test")
         family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
@@ -59,6 +61,7 @@ class FamilyUploadsTest {
 
     @After
     fun close() {
+        Resumable.pause = Thread::sleep
         Reservations.now = System::currentTimeMillis
         Reservations.forgetHeld()
         File(app.filesDir, Reservations.NEXT).delete()

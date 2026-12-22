@@ -18,6 +18,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.transfers.Reservations
+import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.JobNames
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.TransferQueue
@@ -66,12 +67,15 @@ class FilesSaveOrderTest {
         // The mirror is one per process and Robolectric keeps statics between tests: each test starts from an empty one.
         Mirror::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         app.deleteDatabase("mirror.db")
+        // A completion whose answer is lost is asked for again at once here: how long it waits is UploadFinishTest's.
+        Resumable.pause = {}
         FamilyFixture.signIn(server, "files-save-order-test")
         WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
     }
 
     @After
     fun close() {
+        Resumable.pause = Thread::sleep
         WriteBacks.afterContent = null
         WriteBacks.beforeSlotId = null
         WriteBacks.fault = null
@@ -942,10 +946,10 @@ class FilesSaveOrderTest {
     /*
      * Cancelling a file's save from the panel while the other app is saving it again (the new save holding the slot's lock
      * for a large file's copy, not published yet): the cancel returns at once; until its cleanup ran the job stays
-     * unfinished, so the panel's sweep queues nothing; then the cancelled save goes, and the save made after the cancel was
-     * pressed stays and gets a job of its own, which lands it. Fails if a cancel waits on the slot's lock on the caller's
-     * thread, publishes the job's cancel before the slot is cleaned (the sweep then queues the cancelled save), or
-     * deletes whatever the slot holds when its cleanup runs.
+     * unfinished, so a sweep of the panel's just before the job's cancel queues nothing; then the cancelled save goes, and
+     * the save made after the cancel was pressed stays and gets a job of its own, which lands it. Fails if a cancel waits
+     * on the slot's lock on the caller's thread, publishes the job's cancel before the slot is cleaned (the sweep then
+     * queues the slot too), or deletes whatever the slot holds when its cleanup runs.
      */
     @Test
     fun aCancelTakesOnlyTheSavesBeforeItAndNeverWaits() {
@@ -963,18 +967,27 @@ class FilesSaveOrderTest {
         // Pressed on a thread of its own: one that waited for the slot would wait for `release`, which comes after it. The
         // hold's own end is far past anything here, so it is always `release` that ends it.
         val pressing = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val cleaned = CountDownLatch(1)
+        val swept = CountDownLatch(1)
+        TransferQueue.afterCancelCleans = { TransferQueue.afterCancelCleans = null; cleaned.countDown(); swept.await(30, TimeUnit.SECONDS) }
         val cleanup = try {
             val cleanup = pressing.submit<java.util.concurrent.Future<*>> { TransferQueue.cancel(app, job.id, job.tags.first { it.startsWith("file:") }.removePrefix("file:")) }
                 .get(30, TimeUnit.SECONDS)
             assertEquals("the job's cancel was published before the slot was cleaned", WorkInfo.State.ENQUEUED, jobs(slot).single().state)
-            TransferQueue.sweep(app, WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get())
-            assertEquals(1, jobs(slot).size)
             cleanup
         } finally {
             release.countDown()
             pressing.shutdown()
         }
         saving.join(30_000)
+        // Not while the save is held: a sweep waits for the slot's lock, and would only wait the hold out.
+        assertTrue("the slot was never cleaned", cleaned.await(30, TimeUnit.SECONDS))
+        try {
+            TransferQueue.sweep(app, WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get())
+            assertEquals("the sweep queued a slot whose job wasn't cancelled yet", 1, jobs(slot).size)
+        } finally {
+            swept.countDown()
+        }
         cleanup.get(30, TimeUnit.SECONDS)
         assertEquals(WorkInfo.State.CANCELLED, jobs(slot).single { it.id == job.id }.state)
         assertEquals("the save left has no job", WorkInfo.State.ENQUEUED, jobs(slot).single { it.id != job.id }.state)
