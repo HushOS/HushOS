@@ -1,6 +1,6 @@
 //! The family half on identity version 3 of both languages
 //! (`fixtures/web-family-v3.json` and the web's `core-family-v3.json`). The
-//! web's twin is `packages/crypto/src/groups/family-v3-fixture.ts`.
+//! web's twin is `packages/crypto/src/groups/family-v3-fixture-testkit.ts`.
 #![allow(dead_code)]
 
 use super::common::groups::*;

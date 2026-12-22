@@ -7,7 +7,7 @@ import {
     fixturePeople,
     openFixture,
     type FamilyV3Fixture,
-} from './family-v3-fixture';
+} from './family-v3-fixture-testkit';
 import { encode } from '../primitives/keys';
 
 const read = (path: string) =>

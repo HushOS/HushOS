@@ -5,7 +5,7 @@ import type { ServedKeys } from '../account/identity';
 import { decode } from '../primitives/keys';
 import { digest } from '../primitives/signatures';
 import { digestHex } from '../primitives/fingerprint';
-import { signedOf, type SignedJson } from './family-v3-fixture';
+import { signedOf, type SignedJson } from './family-v3-fixture-testkit';
 import { GROUP, READER } from './group-testkit';
 import { acceptRosters } from './group-trust';
 import { parseGroupSuccession, parseRoster, type GroupPublicKey } from './groups';

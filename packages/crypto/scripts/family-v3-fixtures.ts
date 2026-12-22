@@ -7,7 +7,7 @@ import {
     grantContext,
     keyContext,
     signedJson,
-} from '../src/groups/family-v3-fixture';
+} from '../src/groups/family-v3-fixture-testkit';
 import { AREA_SEED, acceptedTo } from '../src/groups/group-testkit';
 import { sealAreaGrant, sealGroupKey } from '../src/groups/groups';
 import { encode } from '../src/primitives/keys';

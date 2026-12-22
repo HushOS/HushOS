@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import type { MemberLink } from '../src/account/identity-v3';
 import { replaceKeys, upgrade } from '../src/groups/family-v3-testkit';
-import { signedJson } from '../src/groups/family-v3-fixture';
+import { signedJson } from '../src/groups/family-v3-fixture-testkit';
 import {
     GROUP,
     NODE,
