@@ -4,6 +4,8 @@ pub(crate) mod area_ledger;
 pub(crate) mod area_open;
 pub(crate) mod family_shares;
 #[cfg(test)]
+mod family_v3_cases_tests;
+#[cfg(test)]
 mod family_v3_tests;
 pub(crate) mod group_trust;
 pub(crate) mod group_verdicts;

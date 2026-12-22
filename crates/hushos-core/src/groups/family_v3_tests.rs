@@ -16,10 +16,11 @@ use super::groups::tests::{
     accepted_of, area_key_at, ml_dsa_keys, reader, History, Person, AREA, AREA_SEED, GROUP,
 };
 use super::groups::{
-    area_grant_kind_v2, area_grant_open_earlier, area_grant_seal, group_key_seal, group_public_key_of,
-    group_sign_as, open_area_grant, open_group_key, parse_succession, roster_bytes, succession_bytes,
-    verify_group, AreaGrantContext, GroupKeySealContext, GroupKeySet, GroupKeySuccession, GroupRole,
-    GroupSignature, MemberHistory, MemberStatus, Roster, RosterMember, SealedBy, SignedGroupStatement,
+    area_grant_kind_v2, area_grant_open_earlier, area_grant_seal, area_grant_statement, group_key_seal,
+    group_key_seal_statement, group_public_key_of, group_sign_as, open_area_grant, open_group_key,
+    parse_succession, roster_bytes, succession_bytes, verify_group, AreaGrantContext, GroupKeySealContext,
+    GroupKeySet, GroupKeySuccession, GroupRole, GroupSignature, MemberHistory, MemberStatus, Roster,
+    RosterMember, SealedBy, SignedGroupStatement,
 };
 use super::invitation::{
     group_invitation_email_digest, invited_roles_on, sign_invitation, AdmitInvitation, GroupInvitation,
@@ -31,7 +32,8 @@ use crate::account::identity_v3::{IdentityLink, UpgradeLink};
 use crate::primitives::bytes::{decode, encode, random};
 use crate::primitives::error::CoreResult;
 use crate::primitives::identity_signatures::sign_identity;
-use crate::primitives::sealing_v3::seal_v3;
+use crate::primitives::sealing_v3::{open_v3, seal_v3};
+use crate::primitives::signatures::HybridPublicKey;
 use crate::trust::contacts::{digest_hex, identity_fingerprint, key_commitment, PinKeys};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -424,6 +426,52 @@ fn a_seal_stays_shut_with_a_byte_changed_or_for_the_identity_after() {
         assert!(seal.open(&envelope, &made, &f.maya3, None, &f.sam3.keys).is_err());
         // Cut to the length of today's form it is no such seal either.
         assert!(seal.open(&envelope[..shorter], &made, &f.maya3, None, &f.sam.keys).is_err());
+    }
+}
+
+/*
+ * A lattice key of the other set never answers for a seal, nor does it stop the right one, offered
+ * after it, from doing so. Offered alone it opens nothing, though the Ed25519 half is the same key.
+ */
+#[test]
+fn a_seal_is_checked_only_by_a_key_of_the_set_it_was_signed_with() {
+    let f = Family::new();
+    let key_of = |who: &Person| HybridPublicKey {
+        signing_public_key: decode("key", &who.keys.signing_public_key, None).unwrap(),
+        ml_dsa_public_key: who.ml_dsa(),
+    };
+    assert_eq!(key_of(&f.maya).signing_public_key, key_of(&f.maya3).signing_public_key);
+    for (list, from, other, to) in [(3, &f.sam, &f.sam3, &f.maya3), (2, &f.maya3, &f.maya, &f.sam)] {
+        let seal = Seal { kind: Kind::Grant, from, to, made: f.up_to(list) };
+        let envelope = seal.make(&f.h).unwrap();
+        let kind = area_grant_kind_v2(&seal.grant_ctx()).unwrap();
+        let open = |by: &[HybridPublicKey]| open_v3(&envelope, 32, by, &to.keys, &kind);
+        assert_eq!(open(&[key_of(other), key_of(from)]).unwrap(), seal.payload(&f.h), "list {list}");
+        assert!(open(&[key_of(other)]).is_err(), "list {list}");
+    }
+}
+
+#[test]
+fn a_seal_from_before_an_upgrade_opens_only_along_the_link_to_the_new_keys() {
+    let f = Family::new();
+    let newest = f.up_to(4);
+    for (kind, length) in [(Kind::Key, 4597), (Kind::Grant, 4565)] {
+        let seal = Seal { kind, from: &f.maya, to: &f.sam, made: f.up_to(1) };
+        let envelope = seal.make(&f.h).unwrap();
+        assert_eq!(envelope.len(), length);
+        let open = |links| seal.open(&envelope, &newest, &f.maya3, links, &f.sam.keys);
+        assert_eq!(open(Some(vec![upgrade_of(&f.maya_link)])).unwrap(), seal.payload(&f.h));
+        // Under the list's own keys for her, or somebody else's link, it stays shut.
+        assert!(open(None).is_err());
+        assert!(open(Some(vec![upgrade_of(&f.sam_link)])).is_err());
+        // Signed with her larger key instead it has the new form’s length, and isn’t of that form.
+        let mut resigned = envelope[..length - 3373].to_vec();
+        let message = match kind {
+            Kind::Key => group_key_seal_statement(seal.key_ctx(), resigned.clone()),
+            Kind::Grant => area_grant_statement(seal.grant_ctx(), resigned.clone()),
+        };
+        resigned.extend(sign_identity(&message.unwrap(), &f.maya3.keys).unwrap());
+        assert!(seal.open(&resigned, &newest, &f.maya3, None, &f.sam.keys).is_err());
     }
 }
 

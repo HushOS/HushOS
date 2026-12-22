@@ -48,13 +48,14 @@ export async function upgrade(who: Person) {
     return { next, link: { kind: 'upgrade', ...link } satisfies IdentityLink };
 }
 
-/* Keys a version 3 person made anew, and the link both sign. `newKeyVersion` and `oldKeyVersion` may lie. */
-export async function replaceKeys(who: Person, oldKeyVersion = who.keyVersion) {
+/* Keys a version 3 person made anew, others for each `made`, and the link both sign. `oldKeyVersion` may lie. */
+export async function replaceKeys(who: Person, oldKeyVersion = who.keyVersion, made = 0) {
+    const at = who.n * 4 + 151 + made * 40;
     const seeds = {
-        encryption: pattern(32, who.n * 4 + 151),
-        signing: pattern(32, who.n * 4 + 152),
-        mlDsa: pattern(32, who.n * 4 + 153),
-        kem: pattern(64, who.n * 4 + 154),
+        encryption: pattern(32, at),
+        signing: pattern(32, at + 1),
+        mlDsa: pattern(32, at + 2),
+        kem: pattern(64, at + 3),
     };
     const next = await personOf(who.n, who.userId, oldKeyVersion + 1, 3, seeds);
     const fields = {

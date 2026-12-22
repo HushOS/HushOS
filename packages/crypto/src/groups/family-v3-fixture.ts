@@ -97,7 +97,11 @@ export const signedJson = ({ statement, signature, signerSignature }: SignedGrou
     signature: { ed25519: encode(signature.ed25519), mlDsa: encode(signature.mlDsa) },
     signerSignature: encode(signerSignature),
 });
-const signedOf = ({ statement, signature, signerSignature }: SignedJson): SignedGroupStatement => ({
+export const signedOf = ({
+    statement,
+    signature,
+    signerSignature,
+}: SignedJson): SignedGroupStatement => ({
     statement: decode(statement),
     signature: { ed25519: decode(signature.ed25519), mlDsa: decode(signature.mlDsa) },
     signerSignature: decode(signerSignature),

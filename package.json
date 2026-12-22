@@ -26,7 +26,7 @@
         "fixtures:device-approval": "bun run --cwd packages/crypto fixtures:device-approval && cargo run -q -p hushos-core --example device_approval_fixtures",
         "fixtures:identity-v3": "bun run --cwd packages/crypto fixtures:identity-v3 && cargo run -q -p hushos-core --example identity_v3_fixtures && bun --bun oxfmt --write crates/hushos-core/fixtures/web-identity-v3.json packages/crypto/src/__fixtures__/core-identity-v3.json",
         "fixtures:add-files": "bun run --cwd packages/crypto fixtures:add-files && cargo run -q -p hushos-core --example add_files_fixtures && bun --bun oxfmt --write crates/hushos-core/fixtures/web-add-files.json packages/crypto/src/__fixtures__/core-add-files.json",
-        "fixtures:family-v3": "bun run --cwd packages/crypto fixtures:family-v3 && cargo run -q -p hushos-core --example family_v3_fixtures && bun --bun oxfmt --write crates/hushos-core/fixtures/web-family-v3.json packages/crypto/src/__fixtures__/core-family-v3.json",
+        "fixtures:family-v3": "bun run --cwd packages/crypto fixtures:family-v3 && cargo run -q -p hushos-core --example family_v3_fixtures && bun --bun oxfmt --write crates/hushos-core/fixtures/web-family-v3.json crates/hushos-core/fixtures/family-v3-cases.json packages/crypto/src/__fixtures__/core-family-v3.json",
         "fixtures:seals-v3": "bun run --cwd packages/crypto fixtures:seals-v3 && cargo run -q -p hushos-core --example seals_v3_fixtures && bun --bun oxfmt --write crates/hushos-core/fixtures/web-seals-v3.json packages/crypto/src/__fixtures__/core-seals-v3.json",
         "fuzz": "bun packages/crypto/fuzz/run.ts",
         "fuzz:rust": "bun packages/crypto/fuzz/run.ts rust",
