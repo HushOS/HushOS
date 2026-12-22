@@ -1,0 +1,33 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_9039d8c98c7ce6 348-349,459-533
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_39adc83166859c 27-28,768,778,841-950,1671-1673
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_8a4d8f47586d61 5,22,67-68,997-1030
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_8977697f15fa60 397-401,649,665
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_918fb1f177c954 90-91,110,112-116,168
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_16d9685faa7886 291-296
+apps/web/src/lib/drive/kept-items.test.ts
+  s_4677cab5ae2f49::t_1b801f8aa06673 1,11-13,23-25,66-77,94-95,105,107,358-411
+apps/web/src/lib/drive/kept-items.ts
+  s_4677cab5ae2f49::t_bd8063573d5bc3 2,20-21,42-43,57-64,73-75,78,80-81,83,95-101,109-110,112-113,157-169,171,177,180-214,217-218,248,250,252-254,256-262,264
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5215004d3322c29bbb6aaa329298916e6991062b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
