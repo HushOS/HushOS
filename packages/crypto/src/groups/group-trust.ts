@@ -48,7 +48,7 @@ import {
     type SuccessionLink,
 } from '../account/identity';
 import { decode, encode } from '../primitives/keys';
-import { checkGroupPin, checkTime, pinTrust, type GroupPin } from '../trust/pins';
+import { checkGroupPin, checkTime, pinTrust, type GroupPin, type PinHistory } from '../trust/pins';
 import { successionPath } from './succession-path';
 import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
 import type { ContactPin } from '../trust/contacts';
@@ -1884,6 +1884,16 @@ export async function pinAfter(
         rosterVersion: chain.roster.rosterVersion,
         rosterDigest: chain.rosterDigest,
         areas,
+    };
+}
+
+/* The digests a pin of this chain is merged by (pins.ts, mergePin). */
+export async function pinHistoryOf(chain: AcceptedRosters): Promise<PinHistory> {
+    requireAccepted(chain);
+    return {
+        groupId: chain.groupId,
+        rosterDigests: chain.rosterDigests,
+        groupKeyDigests: await Promise.all(chain.groupKeys.map((key) => groupKeyDigest(key))),
     };
 }
 

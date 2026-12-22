@@ -66,6 +66,7 @@ import {
     nextRoster,
     ownRosterEntry,
     pinAfter,
+    pinHistoryOf,
     trustAsGroupDoes,
     type AcceptedRosters,
     type GroupChainCache,
@@ -144,6 +145,7 @@ import {
     pinVerified,
     type GroupPin,
     type OpenedArea,
+    type PinHistory,
     type PinKeys,
 } from '../trust/pins';
 import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
@@ -946,6 +948,8 @@ export type GroupResults = {
               record: string | null;
               /* The pin after this acceptance, for the settings document. */
               pin: GroupPin | null;
+              /* The accepted chain's digests, which `pin` and `guard` are merged by (mergePin). */
+              history: PinHistory;
               /*
                * The family guard to keep (docs/optional-verification.md 2.8): the held one moved on
                * to this acceptance (mergePin with the folders opened here), only when it records
@@ -1051,7 +1055,13 @@ export type GroupResults = {
      * cannot show the floor is on its history) throws GUARD_AHEAD, for the
      * caller to accept up to the guard first. Either way nothing is dropped.
      */
-    groupForget: { forgotten: boolean; guard: GroupPin | null; unreadable: boolean };
+    groupForget: {
+        forgotten: boolean;
+        guard: GroupPin | null;
+        /* The floor's digests, which `guard` is merged by (mergePin); null with it. */
+        history: PinHistory | null;
+        unreadable: boolean;
+    };
     groupStoreSeal: { envelope: string };
     /* `unreadable`: sealed under another account root (a master-key rotation) or not this group's. */
     groupStoreOpen: { value: unknown } | { unreadable: true };
@@ -1884,7 +1894,7 @@ export function createGroupSession(host: GroupHost) {
      */
     const ledger = host.ledger;
     /* The guard each family's last acceptance handed back, until the app says it is stored (ledger.owe). */
-    const guardsOwed = new Map<string, GroupPin>();
+    const guardsOwed = new Map<string, { guard: GroupPin; history: PinHistory }>();
     /* Refused while a guard is owed: nothing is written under that acceptance until it is stored (2.8). */
     function requireGuardKept(groupId: string) {
         if (ledger.owes(uuid(groupId, 'group id'))) throw new CryptoError(GUARD_NOT_KEPT);
@@ -3014,6 +3024,7 @@ export function createGroupSession(host: GroupHost) {
         if (keepsGuard) ledger.owe(groupId);
         commit(chain);
         const pin = await pinAfter(marking, chain, checkedAt);
+        const history = await pinHistoryOf(chain);
         // The family guard moves on with every acceptance, never down (docs/optional-verification.md
         // 2.8): the held one merged with this pin and the folders opened here, only when that
         // records anything new.
@@ -3023,6 +3034,7 @@ export function createGroupSession(host: GroupHost) {
                 ? checkGroupPin(groupId, input.guard)
                 : null,
             pin,
+            history,
             [...areasOf(groupId)].map(([workspaceId, area]) => ({
                 groupId,
                 workspaceId,
@@ -3037,7 +3049,7 @@ export function createGroupSession(host: GroupHost) {
         if (guard === null) {
             guardsOwed.delete(groupId);
             ledger.kept(groupId);
-        } else if (keepsGuard) guardsOwed.set(groupId, guard);
+        } else if (keepsGuard) guardsOwed.set(groupId, { guard, history });
         const unlocked = host.unlocked();
         try {
             return {
@@ -3049,6 +3061,7 @@ export function createGroupSession(host: GroupHost) {
                     pin,
                 }),
                 pin,
+                history,
                 guard,
                 checked: chain.checked,
                 dropped,
@@ -4574,12 +4587,14 @@ export function createGroupSession(host: GroupHost) {
                     const floor = ledger.floor(groupId);
                     if (!floor) break;
                     const pin = await pinAfter([], floor, checkedAt);
+                    const history = await pinHistoryOf(floor);
                     // An acceptance committed while this ran: work it out again over the new floor.
                     if (ledger.floor(groupId) !== floor) continue;
                     const guard = guardAfter(
                         groupId,
                         heldPin,
                         pin,
+                        history,
                         [...areasOf(groupId)].map(([workspaceId, area]) => ({
                             groupId,
                             workspaceId,
@@ -4595,13 +4610,13 @@ export function createGroupSession(host: GroupHost) {
                     // acceptance brings the floor up to it.
                     if (guard === 'ahead') throw new CryptoError(GUARD_AHEAD);
                     if (held === 'unreadable')
-                        return { forgotten: false, guard: guard ?? pin, unreadable: true };
-                    if (guard) return { forgotten: false, guard, unreadable: false };
+                        return { forgotten: false, guard: guard ?? pin, history, unreadable: true };
+                    if (guard) return { forgotten: false, guard, history, unreadable: false };
                     break;
                 }
                 const known = chains.has(groupId) || opened.has(groupId) || forked.has(groupId);
                 forgetGroup(groupId);
-                return { forgotten: known, guard: null, unreadable: false };
+                return { forgotten: known, guard: null, history: null, unreadable: false };
             }
             case 'groupStoreSeal':
                 return storeSeal(message.input);
@@ -4618,7 +4633,8 @@ export function createGroupSession(host: GroupHost) {
                 const after = guardAfter(
                     groupId,
                     checkGroupPin(groupId, message.input.guard),
-                    owed,
+                    owed.guard,
+                    owed.history,
                 );
                 if (after !== null && after !== 'ahead') return { kept: false };
                 guardsOwed.delete(groupId);

@@ -66,12 +66,27 @@ class FamilyGuardTest {
         val onDisk = phone.vault.familyGuard.file.readText()
         assertFalse(onDisk.contains(family.groupId) || onDisk.contains(family.creator.keys.signingPublicKey))
         phone.vault.afterFamilyGuard = null
-        val older = family.pin(listOf(family.r1, family.r2))
-        assertEquals(3uL, phone.vault.familyGuard.keep(family.groupId, older).rosterVersion)
+        val upToTwo = listOf(family.r1, family.r2)
+        assertEquals(3uL, phone.vault.familyGuard.keep(family.groupId, family.pin(upToTwo), family.accepted(upToTwo).pinHistory()).rosterVersion)
         assertEquals(3uL, phone.vault.familyGuard.family(family.groupId)?.rosterVersion)
         // Another roster at the version the guard holds is another history.
-        assertThrows(FamilyGuardConflict::class.java) { phone.vault.familyGuard.keep(family.groupId, family.pin(listOf(family.r1, family.r2, family.r3Fork))) }
+        val forked = listOf(family.r1, family.r2, family.r3Fork)
+        assertThrows(FamilyGuardConflict::class.java) { phone.vault.familyGuard.keep(family.groupId, family.pin(forked), family.accepted(forked).pinHistory()) }
         assertEquals(3uL, phone.vault.familyGuard.family(family.groupId)?.rosterVersion)
+    }
+
+    /*
+     * A guard of an earlier roster the accepted member list doesn't pass through (stored since the acceptance read its
+     * marks): refused and kept, never lost under a later pin.
+     */
+    @Test
+    fun anEarlierGuardOfAnotherHistoryIsNeverWrittenOver() {
+        val phone = family.phone()
+        val rival = listOf(family.r1, family.r2Other)
+        val later = listOf(family.r1, family.r2, family.r3)
+        phone.vault.familyGuard.keep(family.groupId, family.pin(rival), family.accepted(rival).pinHistory())
+        assertThrows(FamilyGuardConflict::class.java) { phone.vault.familyGuard.keep(family.groupId, family.pin(later), family.accepted(later).pinHistory()) }
+        assertEquals(family.pin(rival).rosterDigest, phone.vault.familyGuard.family(family.groupId)?.rosterDigest)
     }
 
     /*
