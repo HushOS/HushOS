@@ -383,7 +383,8 @@ extension OnFakeDrive {
             var store = familyGuards(family.member)
             store.key = settingsKey(7)
             #expect(try store.family(family.groupId) == nil, "no folder at all is nothing stored")
-            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]))
+            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]),
+                           of: try family.chain(through: [family.r1, family.r2]).pinHistory())
             #expect(chmod(store.folder.path, 0) == 0)
             defer { chmod(store.folder.path, 0o755) }
             #expect(throws: GuardError.unreadable) { _ = try store.family(family.groupId) }
@@ -404,7 +405,8 @@ extension OnFakeDrive {
             var store = FamilyGuardStore(folder: root.appendingPathComponent("local/guard", isDirectory: true),
                                          owner: AccountOwner(userId: family.member.userId, origin: "https://family.test"), activity: .expired)
             store.key = settingsKey(7)
-            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]))
+            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]),
+                           of: try family.chain(through: [family.r1, family.r2]).pinHistory())
             #expect(try store.family(family.groupId) != nil)
             AccountStore(root: root, temporary: root.appendingPathComponent("tmp")).wipe()
             #expect(!FileManager.default.fileExists(atPath: store.file.path))
