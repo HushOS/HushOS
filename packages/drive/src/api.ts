@@ -1512,7 +1512,8 @@ export type ReportView = {
     nodeId: string;
     nodeKind: 'folder' | 'file';
     keyEpoch: number;
-    via: 'link' | 'share';
+    /* How the reporter could see it: in their own Drive, if neither. Null when a release cleared that. */
+    via: 'link' | 'share' | 'drive' | null;
     category: ReportCategory;
     /* The reporter's own words; null once released, when it is cleared with who reported it. */
     reason: string | null;
@@ -1532,6 +1533,18 @@ export type ReportView = {
     updatedAt: string;
 };
 
+/*
+ * An item of a report's snapshot that isn't as every other: one that came through a link people can
+ * add to, so that nobody knows who sent it, or one an operator removed. `changedSince`: somebody has
+ * renamed, moved or shared it since it came.
+ */
+export type ReportItemMark = {
+    nodeId: string;
+    fromLink: boolean;
+    changedSince: boolean;
+    removed: boolean;
+};
+
 export type ReportEventView = {
     id: string;
     actorUserId: string | null;
@@ -1542,7 +1555,11 @@ export type ReportEventView = {
 
 export type ReportResolution =
     | { status: 'dismissed'; hold: boolean }
-    | { status: 'removed'; hold: boolean }
+    /*
+     * Which items: the reported one, or some in it. `peoples` is what the operator was told would go
+     * with them that people put there (`removal`); more by then, and it is refused.
+     */
+    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
@@ -1555,7 +1572,11 @@ export interface ReportApi {
         status?: ReportStatus | 'all' | 'held';
         category?: ReportCategory;
     }): Promise<{ reports: ReportView[]; counts: { open: number; held: number; total: number } }>;
-    get(reportId: string): Promise<{ report: ReportView; events: ReportEventView[] }>;
+    get(
+        reportId: string,
+    ): Promise<{ report: ReportView; events: ReportEventView[]; items: ReportItemMark[] }>;
+    /* How many items people put there would go with these. */
+    removal(reportId: string, nodeIds: string[]): Promise<{ peoples: number }>;
     open(
         reportId: string,
     ): Promise<{ report: ReportView; node: NodeView; keyEnvelope: string | null }>;

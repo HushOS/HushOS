@@ -379,6 +379,8 @@ export const reportApi: ReportApi = {
         unwrapDrive(admin().reports({ id: reportId }).versions({ versionId }).url.get()),
     downloadUrls: (reportId, versionIds) =>
         unwrapDrive(admin().reports({ id: reportId }).versions.urls.post({ versionIds })),
+    removal: (reportId, nodeIds) =>
+        unwrapDrive(admin().reports({ id: reportId }).removal.post({ nodeIds })),
     resolve: (reportId, resolution) =>
         unwrapDrive(admin().reports({ id: reportId }).resolve.post(resolution)),
     hold: (reportId, held) => unwrapDrive(admin().reports({ id: reportId }).hold.post({ held })),

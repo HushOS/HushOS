@@ -8,6 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { RadioGroup, RadioItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/components/ui/toast';
 import { GUIDANCE } from '@/lib/admin/authorities';
@@ -35,7 +36,7 @@ import {
     STATUS_LABELS,
 } from '@/lib/admin/reports';
 import { cue } from '@/lib/platform/sounds';
-import type { ReportEventView, ReportView } from '@hushos/drive/api';
+import type { ReportEventView, ReportItemMark, ReportView } from '@hushos/drive/api';
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
@@ -53,7 +54,7 @@ import { useEffect, useId, useState } from 'react';
  * One report: what was said, who said it and about whose files, the record of
  * every look and decision, the content itself once this operator opens their
  * sealed key, and the actions: dismiss, remove, file with an authority, hold,
- * suspend the uploader, note.
+ * suspend the owner, note.
  */
 export const Route = createFileRoute('/_authenticated/app/_drive/admin/reports/$reportId')({
     beforeLoad: ({ context }) => {
@@ -77,9 +78,14 @@ const label = 'text-[13px] text-muted-foreground';
 const value = 'min-w-0 text-[13px] leading-relaxed wrap-anywhere';
 const mono = 'min-w-0 font-mono text-xs leading-relaxed wrap-anywhere';
 
+/* The most one removal takes (the route's limit). */
+const MAX_PICKED = 1000;
+
 function ReportDetail() {
     const { reportId } = Route.useParams();
     const detail = useQuery(reportQueryOptions(reportId));
+    const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+    const marks = new Map(detail.data?.items.map((item) => [item.nodeId, item]));
     if (detail.isPending)
         return (
             <div className="flex flex-1 items-center justify-center py-24 text-muted-foreground">
@@ -128,11 +134,17 @@ function ReportDetail() {
                 <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
                     <div className="flex min-w-0 flex-col gap-5">
                         <Facts report={report} />
-                        <Contents report={report} events={events} />
+                        <Contents
+                            report={report}
+                            events={events}
+                            marks={marks}
+                            picked={picked}
+                            onPick={setPicked}
+                        />
                         <Timeline events={events} />
                     </div>
                     <div className="flex flex-col gap-5 lg:sticky lg:top-20 lg:self-start">
-                        <Actions report={report} />
+                        <Actions report={report} marks={marks} picked={picked} />
                     </div>
                 </section>
             </div>
@@ -155,7 +167,11 @@ function Facts({ report }: { report: ReportView }) {
                     {report.nodeKind === 'folder'
                         ? `A folder holding ${report.itemCount - 1} ${report.itemCount - 1 === 1 ? 'item' : 'items'}${report.itemsTruncated ? ', more than the snapshot kept' : ''}`
                         : 'One file'}
-                    , seen via a {report.via}
+                    {report.via === 'drive'
+                        ? ', reported from the Drive it is in'
+                        : report.via
+                          ? `, seen via a ${report.via}`
+                          : ''}
                 </span>
             </div>
             <div className={row}>
@@ -169,7 +185,7 @@ function Facts({ report }: { report: ReportView }) {
                 </span>
             </div>
             <div className={row}>
-                <span className={label}>Uploader</span>
+                <span className={label}>Owner</span>
                 <span className={value}>
                     {report.uploader.email ?? 'Unknown'}
                     {report.uploader.suspended ? ' · suspended' : ''}
@@ -240,8 +256,36 @@ function ContentHash({ node }: { node: DriveNode }) {
     );
 }
 
+/* Who sent it isn't the owner, and nobody can say who it is: a link asks for no account. */
+function LinkMark({ mark }: { mark: ReportItemMark | undefined }) {
+    if (!mark?.fromLink && !mark?.removed) return null;
+    return (
+        <span className="text-xs text-muted-foreground">
+            {[
+                mark.fromLink && 'Came through a link. Sender unknown.',
+                mark.changedSince && 'Renamed, moved or shared since.',
+                mark.removed && 'Removed.',
+            ]
+                .filter(Boolean)
+                .join(' ')}
+        </span>
+    );
+}
+
 /* The reported content, opened on this device under the operator's identity, every open on the record. */
-function Contents({ report, events }: { report: ReportView; events: ReportEventView[] }) {
+function Contents({
+    report,
+    events,
+    marks,
+    picked,
+    onPick,
+}: {
+    report: ReportView;
+    events: ReportEventView[];
+    marks: ReadonlyMap<string, ReportItemMark>;
+    picked: ReadonlySet<string>;
+    onPick: (picked: ReadonlySet<string>) => void;
+}) {
     const { userId } = useDrive();
     const [opened, setOpened] = useState<{ node: DriveNode } | null>(null);
     const [folderId, setFolderId] = useState<string | null>(null);
@@ -276,6 +320,15 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
     const rows = listing.data ? sortNodes(listing.data.children) : [];
     const files = rows.filter((node) => node.kind === 'file');
     const crumbs = listing.data ? [...listing.data.ancestors, listing.data.folder] : [];
+    const picking = report.status === 'open' && rows.length > 0;
+    const pickedHere = rows.filter(({ id }) => picked.has(id)).length;
+    function pick(ids: string[], on: boolean) {
+        const next = new Set(picked);
+        for (const id of ids)
+            if (!on) next.delete(id);
+            else if (next.size < MAX_PICKED) next.add(id);
+        onPick(next);
+    }
 
     return (
         <section className="flex flex-col gap-3">
@@ -308,7 +361,12 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
             ) : opened.node.kind === 'file' ? (
                 <div className={`${box} flex flex-wrap items-center gap-3 px-4 py-3`}>
                     <FileMark kind="file" name={opened.node.name} />
-                    <span className="text-sm font-medium wrap-anywhere">{opened.node.name}</span>
+                    <span className="flex min-w-0 flex-col">
+                        <span className="text-sm font-medium wrap-anywhere">
+                            {opened.node.name}
+                        </span>
+                        <LinkMark mark={marks.get(opened.node.id)} />
+                    </span>
                     <UnverifiedMark node={opened.node} />
                     <span className="text-xs text-muted-foreground tabular-nums">
                         {formatBytes(contentSize(opened.node) ?? 0)}
@@ -333,6 +391,20 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                         aria-label="breadcrumb"
                         className="flex flex-wrap items-center gap-1 border-b border-rule px-4 py-2 text-sm"
                     >
+                        {picking && (
+                            <Checkbox
+                                aria-label="Pick everything here"
+                                className="mr-3.5"
+                                checked={pickedHere === rows.length}
+                                indeterminate={pickedHere > 0 && pickedHere < rows.length}
+                                onCheckedChange={(on) =>
+                                    pick(
+                                        rows.map(({ id }) => id),
+                                        on,
+                                    )
+                                }
+                            />
+                        )}
                         {crumbs.map((crumb, index) => (
                             <span key={crumb.id} className="flex items-center gap-1">
                                 {index > 0 && <span className="text-muted-foreground/60">/</span>}
@@ -374,6 +446,14 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                                     data-node-id={node.id}
                                     className="flex items-center hover:bg-hover"
                                 >
+                                    {picking && (
+                                        <Checkbox
+                                            aria-label={`Pick ${node.name}`}
+                                            className="ml-4"
+                                            checked={picked.has(node.id)}
+                                            onCheckedChange={(on) => pick([node.id], on)}
+                                        />
+                                    )}
                                     <button
                                         type="button"
                                         className="flex min-h-[46px] w-full min-w-0 flex-1 cursor-pointer items-center gap-3.5 px-4 py-2 text-left text-sm"
@@ -386,8 +466,13 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                                         <span className="flex w-[30px] shrink-0 justify-center">
                                             <FileMark kind={node.kind} name={node.name} />
                                         </span>
-                                        <span className="truncate font-medium">{node.name}</span>
-                                        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                                        <span className="flex min-w-0 flex-col">
+                                            <span className="truncate font-medium">
+                                                {node.name}
+                                            </span>
+                                            <LinkMark mark={marks.get(node.id)} />
+                                        </span>
+                                        <span className="ml-auto text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                                             {node.kind === 'folder'
                                                 ? '-'
                                                 : formatBytes(contentSize(node) ?? 0)}
@@ -400,7 +485,9 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
                     )}
                 </div>
             )}
-            {opened && <EvidenceTools report={report} events={events} node={opened.node} />}
+            {opened && (
+                <EvidenceTools report={report} events={events} marks={marks} node={opened.node} />
+            )}
             {opened && (
                 <Preview
                     files={opened.node.kind === 'file' ? [opened.node] : files}
@@ -421,10 +508,12 @@ function Contents({ report, events }: { report: ReportView; events: ReportEventV
 function EvidenceTools({
     report,
     events,
+    marks,
     node,
 }: {
     report: ReportView;
     events: ReportEventView[];
+    marks: ReadonlyMap<string, ReportItemMark>;
     node: DriveNode;
 }) {
     const queryClient = useQueryClient();
@@ -500,7 +589,7 @@ function EvidenceTools({
     async function download() {
         setPacket({ done: 0, total: 1 });
         try {
-            const built = await buildEvidencePacket(report, events, node, (done, total) =>
+            const built = await buildEvidencePacket(report, events, marks, node, (done, total) =>
                 setPacket({ done, total }),
             );
             const name = await saveEvidencePacket(report, built.entries);
@@ -595,13 +684,23 @@ function EvidenceTools({
     );
 }
 
-type Action = 'dismiss' | 'remove' | 'file' | 'note';
+type Action = 'dismiss' | 'remove' | 'file' | 'suspend' | 'note';
 
-function Actions({ report }: { report: ReportView }) {
+function Actions({
+    report,
+    marks,
+    picked,
+}: {
+    report: ReportView;
+    marks: ReadonlyMap<string, ReportItemMark>;
+    picked: ReadonlySet<string>;
+}) {
     const queryClient = useQueryClient();
     const id = useId();
     const [action, setAction] = useState<Action | null>(null);
     const [hold, setHold] = useState(false);
+    /* Null until chosen: what was picked, if anything was. The whole of it is never a folder's default. */
+    const [whole, setWhole] = useState<boolean | null>(null);
     const [authority, setAuthority] = useState('');
     const [reference, setReference] = useState('');
     const [note, setNote] = useState('');
@@ -627,12 +726,34 @@ function Actions({ report }: { report: ReportView }) {
                 title: 'Could not do that',
                 description: driveError(cause),
             });
+            // What it was refused over may have changed: the count of what would go, say.
+            void refresh();
         } finally {
             setPending(null);
         }
     }
     const open = report.status === 'open';
     const released = report.releasedAt !== null;
+    const folder = report.nodeKind === 'folder';
+    const taken = !folder || whole === true ? 'whole' : picked.size > 0 ? 'picked' : null;
+    const nodeIds =
+        taken === 'whole' ? [report.nodeId] : taken === 'picked' ? [...picked].sort() : [];
+    const removal = useQuery({
+        queryKey: [...reportKeys.one(report.id), 'removal', nodeIds],
+        queryFn: () => reportApi.removal(report.id, nodeIds),
+        enabled: action === 'remove' && nodeIds.length > 0,
+        staleTime: 0,
+        gcTime: 0,
+    });
+    const peoples = removal.isFetching ? undefined : removal.data?.peoples;
+    /* Something in it came from who knows whom: the owner may be the one it was done to. */
+    const strangers = [...marks.values()].some(({ fromLink }) => fromLink);
+    const suspend = () =>
+        void run(
+            'suspend',
+            () => reportApi.suspendUploader(report.id, !report.uploader.suspended),
+            report.uploader.suspended ? 'Owner reinstated' : 'Owner suspended',
+        );
     return (
         <section className="flex flex-col gap-3">
             <h2 className="text-[15px] font-bold">Actions</h2>
@@ -650,7 +771,7 @@ function Actions({ report }: { report: ReportView }) {
                             tone="destructive"
                             onClick={() => setAction(action === 'remove' ? null : 'remove')}
                         >
-                            Remove the content
+                            Remove content
                         </ActionRow>
                         <ActionRow
                             active={action === 'file'}
@@ -662,8 +783,8 @@ function Actions({ report }: { report: ReportView }) {
                 ) : released ? (
                     <p className="px-4 py-3 text-sm text-muted-foreground">
                         Released when it closed without a hold: the operators’ keys to it and the
-                        reporter’s and uploader’s details are deleted, so it can’t be opened, held
-                        or reopened. File a new report if needed.
+                        reporter’s and owner’s details are deleted, so it can’t be opened, held or
+                        reopened. File a new report if needed.
                     </p>
                 ) : (
                     <ActionRow
@@ -693,24 +814,15 @@ function Actions({ report }: { report: ReportView }) {
                 )}
                 {report.uploader.userId && (
                     <ActionRow
+                        active={action === 'suspend'}
                         tone={report.uploader.suspended ? undefined : 'destructive'}
                         onClick={() =>
-                            void run(
-                                'suspend',
-                                () =>
-                                    reportApi.suspendUploader(
-                                        report.id,
-                                        !report.uploader.suspended,
-                                    ),
-                                report.uploader.suspended
-                                    ? 'Uploader reinstated'
-                                    : 'Uploader suspended',
-                            )
+                            strangers && !report.uploader.suspended
+                                ? setAction(action === 'suspend' ? null : 'suspend')
+                                : suspend()
                         }
                     >
-                        {report.uploader.suspended
-                            ? 'Reinstate the uploader'
-                            : 'Suspend the uploader'}
+                        {report.uploader.suspended ? 'Reinstate the owner' : 'Suspend the owner'}
                     </ActionRow>
                 )}
                 <ActionRow
@@ -732,12 +844,19 @@ function Actions({ report }: { report: ReportView }) {
                                 () => reportApi.resolve(report.id, { status: 'dismissed', hold }),
                                 'Report dismissed',
                             );
-                        if (action === 'remove')
+                        if (action === 'remove' && peoples !== undefined)
                             void run(
                                 'resolve',
-                                () => reportApi.resolve(report.id, { status: 'removed', hold }),
+                                () =>
+                                    reportApi.resolve(report.id, {
+                                        status: 'removed',
+                                        hold,
+                                        nodeIds,
+                                        peoples,
+                                    }),
                                 'Content removed',
                             );
+                        if (action === 'suspend') suspend();
                         if (action === 'file')
                             void run(
                                 'resolve',
@@ -760,13 +879,51 @@ function Actions({ report }: { report: ReportView }) {
                             operator’s key to it is deleted, so it can’t be opened again.
                         </p>
                     )}
-                    {action === 'remove' && (
+                    {action === 'suspend' && (
                         <p className="text-sm leading-relaxed text-muted-foreground">
-                            Moves the item to the owner’s trash where they cannot restore it, and
-                            revokes every share and link on it. The owner can still delete it
-                            forever; a hold keeps the bytes regardless. Without a hold, every
-                            operator’s key to it and the evidence copy are deleted as it closes.
+                            Some of this came through a link, and nobody knows who sent it. The
+                            owner may have had no part in it.
                         </p>
+                    )}
+                    {action === 'remove' && (
+                        <>
+                            {folder && (
+                                <RadioGroup
+                                    aria-label="What to remove"
+                                    className="flex-col items-stretch gap-0"
+                                    value={taken ?? ''}
+                                    onValueChange={(value) => setWhole(value === 'whole')}
+                                >
+                                    <RadioItem value="picked" disabled={picked.size === 0}>
+                                        {picked.size === 0
+                                            ? 'What you pick in the content'
+                                            : `The ${picked.size === 1 ? 'item' : `${picked.size} items`} you picked`}
+                                    </RadioItem>
+                                    <RadioItem value="whole">The whole folder</RadioItem>
+                                </RadioGroup>
+                            )}
+                            {removal.isError ? (
+                                <p role="alert" className="text-sm text-destructive">
+                                    {driveError(removal.error)}
+                                </p>
+                            ) : (
+                                // Of one ordinary file there is nothing to say.
+                                (folder || strangers) &&
+                                peoples !== undefined && (
+                                    <p className="text-sm font-medium">
+                                        {peoples === 0
+                                            ? 'Includes nothing people put there.'
+                                            : `Includes ${peoples} ${peoples === 1 ? 'item' : 'items'} people put there.`}
+                                    </p>
+                                )
+                            )}
+                            <p className="text-sm leading-relaxed text-muted-foreground">
+                                It moves to the owner’s Trash, where it can’t be restored, and every
+                                share and link on it ends. The owner can still delete it forever; a
+                                hold keeps the bytes regardless. Without a hold, every operator’s
+                                key to the report and the evidence copy are deleted as it closes.
+                            </p>
+                        </>
                     )}
                     {(action === 'dismiss' || action === 'remove') && (
                         <label htmlFor={`${id}-hold`} className="flex items-center gap-2 text-sm">
@@ -833,9 +990,14 @@ function Actions({ report }: { report: ReportView }) {
                         <Button
                             type="submit"
                             size="sm"
-                            variant={action === 'remove' ? 'destructive' : 'default'}
+                            variant={
+                                action === 'remove' || action === 'suspend'
+                                    ? 'destructive'
+                                    : 'default'
+                            }
                             disabled={
                                 pending !== null ||
+                                (action === 'remove' && peoples === undefined) ||
                                 (action === 'file' && !authority.trim()) ||
                                 (action === 'note' && !note.trim())
                             }
@@ -850,7 +1012,9 @@ function Actions({ report }: { report: ReportView }) {
                                           ? 'Remove'
                                           : action === 'file'
                                             ? 'Mark as filed'
-                                            : 'Add note'
+                                            : action === 'suspend'
+                                              ? 'Suspend'
+                                              : 'Add note'
                                 }
                                 busy="Saving"
                             />
@@ -895,8 +1059,8 @@ const ACTION_LABELS: Record<string, string> = {
     held: 'Put on hold',
     released: 'Hold released',
     reopened: 'Reopened',
-    'uploader-suspended': 'Uploader suspended',
-    'uploader-reinstated': 'Uploader reinstated',
+    'uploader-suspended': 'Owner suspended',
+    'uploader-reinstated': 'Owner reinstated',
     'evidence-requested': 'Evidence copy requested',
     resealed: 'Sealed to more operators',
     packet: 'Evidence packet downloaded',

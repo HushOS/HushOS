@@ -163,7 +163,7 @@ export type Walk = {
     /* The ancestors with a trashed_at of their own, root first; the node is not among them. */
     trashedAncestors: string[];
     purged: boolean;
-    /* An operator removed it, or a folder above it (removeNodeIn). */
+    /* An operator removed it, or a folder above it (removeNodesIn). */
     removed: boolean;
     rootId: string;
 };
@@ -1781,11 +1781,22 @@ function trashRefusal(chain: Walk | null, workspaceId: string) {
  * caller holds the workspace's lock and has taken those numbers. Neither is a
  * change to an item: its date stays what it was, and trashedAt says when.
  */
-export async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | null) {
+export async function markTrashed(
+    tx: Tx,
+    ids: string[],
+    firstSeq: number,
+    at: Date | null,
+    /* An operator's (removeNodesIn): marked, dated, and one already in the Trash stays there since then. */
+    { removed = false } = {},
+) {
     const order = sql`array_position(string_to_array(${ids.join(',')}, ',')::uuid[], ${driveNodes.id})`;
     const rows = await tx
         .update(driveNodes)
-        .set({ trashedAt: at, changeSeq: sql`${firstSeq}::bigint - 1 + ${order}` })
+        .set({
+            trashedAt: removed ? sql`coalesce(${driveNodes.trashedAt}, ${at})` : at,
+            changeSeq: sql`${firstSeq}::bigint - 1 + ${order}`,
+            ...(removed ? { removedAt: at, updatedAt: at! } : {}),
+        })
         .where(inArray(driveNodes.id, ids))
         .returning(nodeColumns);
     const byId = new Map(signNodes(rows as RawNodeRow[]).map((node) => [node.id, node]));
@@ -1938,27 +1949,40 @@ export async function trashNodes(input: {
  * for good: a link that lets people add files is emptied as it does (add-links-end.ts).
  */
 export async function removeNode(input: { workspaceId: string; nodeId: string }) {
-    return db.transaction((tx) => removeNodeIn(tx, input));
+    const { workspaceId, nodeId } = input;
+    const { removed, ...ended } = await db.transaction((tx) =>
+        removeNodesIn(tx, workspaceId, [nodeId]),
+    );
+    if (!removed) return { status: 'not-found' as const };
+    return { status: 'ok' as const, ...ended };
 }
-/* The same inside a caller's transaction: resolving a report removes and closes at once. */
-export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId: string }) {
-    await lockWorkspace(tx, input.workspaceId);
-    const chain = await walk(tx, input.nodeId);
-    if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
-    if (chain.node.parent_id === null) return { status: 'root' as const };
-    const changeSeq = await nextChangeSeq(tx, input.workspaceId);
+/*
+ * The same of several, inside a caller's transaction: resolving a report removes and closes at
+ * once. One that is gone, or is the top of its drive, is left out, and so is one inside another of
+ * them: that goes with the folder it is in.
+ */
+export async function removeNodesIn(tx: Tx, workspaceId: string, nodeIds: string[]) {
+    const seq = await lockWorkspace(tx, workspaceId);
+    const { rows } = await tx.execute<{ id: string }>(sql`
+        with recursive up as (
+            select id as item, id, parent_id, purged_at from drive_nodes
+            where id in ${nodeIds} and workspace_id = ${workspaceId}
+              and parent_id is not null and change_seq is not null
+            union all
+            select up.item, n.id, n.parent_id, n.purged_at
+            from up join drive_nodes n on n.id = up.parent_id
+        )
+        select item as id from up
+        group by item
+        having bool_and(purged_at is null) and bool_and(id = item or id not in ${nodeIds})
+        order by item`);
+    const ids = rows.map(({ id }) => id);
+    if (!ids.length) return { removed: 0, shares: 0, links: 0 };
     const now = new Date();
-    await tx
-        .update(driveNodes)
-        .set({
-            trashedAt: chain.node.trashed_at ?? now,
-            removedAt: now,
-            changeSeq,
-            updatedAt: now,
-        })
-        .where(eq(driveNodes.id, input.nodeId));
-    const held = await openedWithin(tx, input.workspaceId, input.nodeId);
-    if (!held.length) return { status: 'ok' as const, shares: 0, links: 0 };
+    await moreChangeSeqs(tx, workspaceId, ids.length);
+    await markTrashed(tx, ids, seq + 1, now, { removed: true });
+    const held = await openedWithin(tx, workspaceId, ids);
+    if (!held.length) return { removed: ids.length, shares: 0, links: 0 };
     const shares = await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
@@ -1972,16 +1996,16 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
     // What was sent to any of it and never taken in goes too.
     await dropSentFiles(tx, inArray(driveAddLinks.nodeId, held));
     const added = await endAddLinks(tx, inArray(driveAddLinks.nodeId, held));
-    return { status: 'ok' as const, shares: shares.length, links: links.length + added };
+    return { removed: ids.length, shares: shares.length, links: links.length + added };
 }
 
 /*
- * The node and those in it, at any depth and in the Trash too, that have a live share or a link of
- * either kind, or files sent to them that wait. It walks up from those, not down through the folder,
- * which can hold any number of items. Under the drive's lock, so none is made and nothing moves
- * meanwhile.
+ * Those of the nodes and of what is in them, at any depth and in the Trash too, that have a live
+ * share or a link of either kind, or files sent to them that wait. It walks up from those, not down
+ * through the folders, which can hold any number of items. Under the drive's lock, so none is made
+ * and nothing moves meanwhile.
  */
-async function openedWithin(tx: Tx, workspaceId: string, nodeId: string) {
+async function openedWithin(tx: Tx, workspaceId: string, nodeIds: string[]) {
     const { rows } = await tx.execute<{ held: string }>(sql`
         with recursive held as (
             select node_id from drive_shares
@@ -1997,11 +2021,37 @@ async function openedWithin(tx: Tx, workspaceId: string, nodeId: string) {
             select node_id as held, node_id as id from held
             union
             select u.held, n.parent_id from up u join drive_nodes n on n.id = u.id
-            where u.id <> ${nodeId} and n.parent_id is not null
+            where u.id not in ${nodeIds} and n.parent_id is not null
         )
-        select held from up where id = ${nodeId}
+        select held from up where id in ${nodeIds}
     `);
     return rows.map(({ held }) => held);
+}
+
+/*
+ * How many items people put there, among the nodes and all that is in them, the Trash included: one
+ * a person made, or one a link brought that a person has since saved a version of, or is saving one
+ * to. What came through a link and nobody wrote to is not among them, also when somebody renamed or
+ * shared it.
+ */
+export async function peoplesIn(tx: Tx, workspaceId: string, nodeIds: string[]) {
+    const { rows } = await tx.execute<{ count: number }>(sql`
+        with recursive down as (
+            select id, created_link, change_seq from drive_nodes
+            where id in ${nodeIds} and workspace_id = ${workspaceId} and purged_at is null
+            union
+            select n.id, n.created_link, n.change_seq
+            from down join drive_nodes n on n.parent_id = down.id
+            where n.purged_at is null
+        )
+        select count(*)::int as count from down
+        where change_seq is not null and (
+            created_link is null or exists (
+                select 1 from file_versions v
+                where v.node_id = down.id and v.writer_link is null and v.status <> 'purged'
+            )
+        )`);
+    return rows[0]!.count;
 }
 
 /* Why a node may not come back from the trash, by its walk; null when it may. */

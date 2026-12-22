@@ -45,7 +45,7 @@ const report = t.Object({
     nodeId: t.String(),
     nodeKind: t.Union([t.Literal('folder'), t.Literal('file')]),
     keyEpoch: t.Integer(),
-    via: t.Union([t.Literal('link'), t.Literal('share')]),
+    via: t.Nullable(t.Union([t.Literal('link'), t.Literal('share'), t.Literal('drive')])),
     // REPORT_CATEGORIES, spelled out: a mapped union does not type as the set.
     category: t.Union([
         t.Literal('csam'),
@@ -107,8 +107,22 @@ export const reportsResponse = t.Object({
     counts: t.Object({ open: t.Integer(), held: t.Integer(), total: t.Integer() }),
 });
 
-/* GET /admin/reports/:id: the report and its trail. */
-export const reportDetailResponse = t.Object({ report, events: t.Array(reportEvent) });
+/* GET /admin/reports/:id: the report, its trail, and the items that came through a link or were removed. */
+export const reportDetailResponse = t.Object({
+    report,
+    events: t.Array(reportEvent),
+    items: t.Array(
+        t.Object({
+            nodeId: t.String(),
+            fromLink: t.Boolean(),
+            changedSince: t.Boolean(),
+            removed: t.Boolean(),
+        }),
+    ),
+});
+
+/* POST /admin/reports/:id/removal: how many items people put there would go with these. */
+export const reportRemovalResponse = t.Object({ peoples: t.Integer() });
 
 /*
  * POST /admin/reports/:id/open: the reported node from the snapshot (changeSeq null, never

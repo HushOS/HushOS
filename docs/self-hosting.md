@@ -680,7 +680,7 @@ How the item's key reaches operators:
 
 - The category and the reporter's reason.
 - Who reported: the account and the share they saw it through, or an optional email and, for an anonymous visitor, an HMAC of their address. The HMAC allows one open report per address and node. All of it, and the reason, is deleted when the report is released.
-- Whose files they are, and how the reporter could see them.
+- Whose Drive it is in, and how the reporter could see it. That is not always who uploaded it: a file that came through a link people can add to says "Came through a link. Sender unknown."
 - No digest of the content. An operator who needs one (to file with an authority, say) works it out on their own device from the opened file, with SHA-256 on the report page, for files up to 64 MiB.
 - A snapshot of the reported subtree: every live node beneath the reported one, up to 2,000, with the envelopes and object framing needed to open it later. The snapshot is what makes a report outlive the owner's deletions.
 
@@ -706,10 +706,10 @@ These are defaults for ordering, not legal advice.
 Opening a report's content decrypts on the operator's device under their own identity. It writes a "viewed" entry to the report's record. Every action is on the record with who took it:
 
 - Dismiss.
-- Remove the content: trashed in the owner's workspace where they cannot restore it, with every share and link on it revoked, in the same step that closes the report.
+- Remove content: what was reported, or items picked in it. It is trashed in the owner's workspace where they cannot restore it, with every share and link on it revoked, in the same step that closes the report. The page first says how many items people put there would go too, and nothing is removed if there are more by then.
 - Mark as filed with an authority and their reference.
 - Keep on or release a hold.
-- Suspend or reinstate the uploader. Their sessions end at once and sign-in is refused until reinstated.
+- Suspend or reinstate the owner of the Drive it is in. Their sessions end at once and sign-in is refused until reinstated.
 - Add a note.
 
 Only an open report is resolved. A closed report that is still held is reopened first, then resolved again. A released one is not resolved at all.
@@ -729,7 +729,7 @@ A release:
 
 - lets the bytes go to ordinary deletion;
 - deletes the operators' sealed copies of the item's key;
-- deletes who reported it (the account and the share it was seen through, or the anonymous reporter's address HMAC and email), the reason in the reporter's words, and the uploader's email;
+- deletes who reported it (the account and the share it was seen through, or the anonymous reporter's address HMAC and email), the reason in the reporter's words, and the owner's email;
 - clears the snapshot's envelopes, signatures and signers;
 - deletes the report's evidence requests, and has the worker delete its evidence copy.
 
@@ -2607,6 +2607,13 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Reports of what came through a link (`20261222232724_report_links`)
+
+- Adds three columns to `drive_report_items`, and an index. Items reported before say nothing in them: no link that adds files was offered yet.
+- An operator now removes the items they pick, or the whole of what was reported once they were told how many items people put there would go with it ([Triage](#triage)). A review page open since before the upgrade can't remove anything until it is loaded again.
+- Reports filed or read meanwhile wait while the index is made: milliseconds, up to seconds with many reports. Each lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave the columns.
 
 #### Notices about links that aren't offered yet (`20261222230828_link_notices`)
 

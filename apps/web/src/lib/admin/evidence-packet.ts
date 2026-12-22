@@ -1,4 +1,4 @@
-import type { ReportEventView, ReportView } from '@hushos/drive/api';
+import type { ReportEventView, ReportItemMark, ReportView } from '@hushos/drive/api';
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import { makeZip } from 'client-zip';
 import { createMD5, createSHA1 } from 'hash-wasm';
@@ -30,6 +30,8 @@ type Hashed = {
     mime: string | null;
     modified: string | null;
     versionId: string | null;
+    /* It came through a link people can add to: the account it is in didn't send it, and who did isn't known. */
+    senderUnknown: boolean;
     md5: string | null;
     sha1: string | null;
     sha256: string | null;
@@ -51,6 +53,7 @@ async function digests(bytes: Uint8Array<ArrayBuffer>) {
 export async function buildEvidencePacket(
     report: ReportView,
     events: ReportEventView[],
+    marks: ReadonlyMap<string, ReportItemMark>,
     root: DriveNode,
     onProgress?: (done: number, total: number) => void,
 ) {
@@ -86,6 +89,7 @@ export async function buildEvidencePacket(
             mime: file.node.metadata?.mime ?? null,
             modified: file.node.metadata?.modified ?? null,
             versionId: file.node.currentVersion?.id ?? null,
+            senderUnknown: marks.get(file.nodeId)?.fromLink ?? false,
             md5: null,
             sha1: null,
             sha256: null,
@@ -126,9 +130,11 @@ export async function buildEvidencePacket(
     }
 
     const generatedAt = new Date().toISOString();
+    // Whose Drive it is in, which is not always who uploaded it.
+    const { uploader: owner, ...reported } = report;
     const summary = {
         generatedAt,
-        report,
+        report: { ...reported, owner },
         item: { id: root.id, name: root.name, kind: root.kind },
         files: hashed,
         record: events,
@@ -141,9 +147,9 @@ export async function buildEvidencePacket(
         `Report ${report.id}`,
         `Category: ${categoryLabel(report.category)}`,
         `Status: ${STATUS_LABELS[report.status]}${report.heldAt ? ' (on hold)' : ''}`,
-        `Reported: ${report.createdAt} via ${report.via}`,
+        `Reported: ${report.createdAt}${report.via ? ` via ${report.via}` : ''}`,
         `Reporter: ${report.reporter.userId ? `account ${report.reporter.userId}` : `anonymous${report.reporter.email ? `, ${report.reporter.email}` : ''}`}`,
-        `Uploader: ${report.uploader.email ?? 'unknown'}${report.uploader.userId ? ` (account ${report.uploader.userId})` : ''}${report.uploader.suspended ? ', suspended' : ''}`,
+        `Owner of the Drive it is in: ${owner.email ?? 'unknown'}${owner.userId ? ` (account ${owner.userId})` : ''}${owner.suspended ? ', suspended' : ''}`,
         `Workspace: ${report.workspaceId}`,
         `Reported item: ${printable(root.name)} (${root.kind}, node ${root.id})`,
         report.filedWith
@@ -156,6 +162,7 @@ export async function buildEvidencePacket(
         `Files (${hashed.length})`,
         ...hashed.flatMap((file) => [
             `- ${printable(file.path)}  ${file.size} bytes${file.mime ? `  ${file.mime}` : ''}${file.modified ? `  modified ${file.modified}` : ''}`,
+            ...(file.senderUnknown ? ['    came through a link; the sender is not known'] : []),
             `    md5 ${file.md5 ?? '-'}`,
             `    sha1 ${file.sha1 ?? '-'}`,
             `    sha256 ${file.sha256 ?? '-'}`,

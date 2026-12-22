@@ -1,8 +1,10 @@
 import { SIZES } from '@hushos/crypto/sizes';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import {
-    removeNodeIn,
+    lockWorkspace,
+    peoplesIn,
+    removeNodesIn,
     selectNodes,
     signerOf,
     walk,
@@ -18,6 +20,7 @@ import {
     driveReportRequests,
     driveReportKeys,
     driveReports,
+    fileVersions,
     personalWorkspaces,
     users,
     type EvidenceStatus,
@@ -137,6 +140,24 @@ async function snapshotSubtree(tx: Tx, root: NodeRow & { currentVersion: Version
     return { items: out, truncated };
 }
 
+/* Of the versions `which` names, those a link wrote: by item, and whether the item is still its alone. */
+async function throughLinks(tx: Tx | typeof db, which: SQL) {
+    const rows = await tx
+        .select({
+            id: driveNodes.id,
+            alone: sql<boolean>`${driveNodes.createdLink} is not null and ${driveNodes.othersSeq} is null`,
+        })
+        .from(fileVersions)
+        .innerJoin(driveNodes, eq(driveNodes.id, fileVersions.nodeId))
+        .where(and(isNotNull(fileVersions.writerLink), which));
+    return new Map(rows.map(({ id, alone }) => [id, { alone }]));
+}
+/* Whether what a file holds now came through a link: then those whose Drive it is in may report it. */
+export async function cameThroughLink(nodeId: string) {
+    const which = and(eq(driveNodes.id, nodeId), eq(fileVersions.id, driveNodes.currentVersionId));
+    return (await throughLinks(db, which!)).size > 0;
+}
+
 export async function createReport(input: CreateReport) {
     return db.transaction(async (tx) => {
         const chain = await walk(tx, input.nodeId);
@@ -214,9 +235,17 @@ export async function createReport(input: CreateReport) {
                 keyEnvelope: key.keyEnvelope,
             })),
         );
-        for (let at = 0; at < items.length; at += 200)
+        for (let at = 0; at < items.length; at += 200) {
+            const some = items.slice(at, at + 200);
+            const links = await throughLinks(
+                tx,
+                inArray(
+                    fileVersions.id,
+                    some.flatMap(({ currentVersion }) => currentVersion?.id ?? []),
+                ),
+            );
             await tx.insert(driveReportItems).values(
-                items.slice(at, at + 200).map((item) => ({
+                some.map((item) => ({
                     reportId: input.id,
                     nodeId: item.id,
                     parentId: item.depth === 0 ? null : item.parentId,
@@ -246,8 +275,11 @@ export async function createReport(input: CreateReport) {
                     chunkCount: item.currentVersion?.chunkCount ?? null,
                     plaintextSize: item.currentVersion?.plaintextSize ?? null,
                     ciphertextSize: item.currentVersion?.ciphertextSize ?? null,
+                    linkWrote: links.has(item.id),
+                    linkAlone: links.get(item.id)?.alone ?? false,
                 })),
             );
+        }
         await tx.insert(driveReportEvents).values({
             reportId: input.id,
             actorUserId: input.reporterUserId,
@@ -321,7 +353,42 @@ export async function getReport(reportId: string) {
               .from(users)
               .where(eq(users.id, report.uploaderUserId))
         : [];
-    return { report, events, uploader: uploader ?? null };
+    /* What the review page says of single items: what came through a link, and what was removed. */
+    const marked = await db
+        .select({
+            nodeId: driveReportItems.nodeId,
+            linkWrote: driveReportItems.linkWrote,
+            linkAlone: driveReportItems.linkAlone,
+            removedAt: driveReportItems.removedAt,
+        })
+        .from(driveReportItems)
+        .where(
+            and(
+                eq(driveReportItems.reportId, reportId),
+                sql`(link_wrote or removed_at is not null)`,
+            ),
+        )
+        .orderBy(asc(driveReportItems.nodeId));
+    return { report, events, uploader: uploader ?? null, marked };
+}
+
+/*
+ * What removing these items of a report would take away that people put there. Null when one of
+ * them isn't in its snapshot: nobody removes what no operator was shown.
+ */
+export async function countPeoples(reportId: string, nodeIds: string[]) {
+    return db.transaction(async (tx) => {
+        const report = await lockReport(tx, reportId);
+        if (!report || !(await inSnapshot(tx, reportId, nodeIds))) return null;
+        return peoplesIn(tx, report.workspaceId, nodeIds);
+    });
+}
+async function inSnapshot(tx: Tx, reportId: string, nodeIds: string[]) {
+    const found = await tx.$count(
+        driveReportItems,
+        and(eq(driveReportItems.reportId, reportId), inArray(driveReportItems.nodeId, nodeIds)),
+    );
+    return found === new Set(nodeIds).size;
 }
 
 /* The envelope sealed to one operator, or null when the report predates them. */
@@ -554,13 +621,20 @@ async function release(tx: Tx, reportId: string, now: Date) {
 
 export type Resolution =
     | { status: 'dismissed'; hold: boolean }
-    | { status: 'removed'; hold: boolean }
+    /*
+     * Which items of the snapshot, the reported one or some in it, and how many that people put
+     * there the operator was told would go with them (peoplesIn).
+     */
+    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
  * Closes an open report; a filed one is always held, since someone else now
- * relies on the bytes. Removal takes the content down in the same transaction:
- * trashed, unrestorable, every share and link on it revoked. A report that is
+ * relies on the bytes. Removal takes what the operator named down in the same
+ * transaction: trashed, unrestorable, every share and link on it revoked. It is
+ * refused when more that people put there would go than the operator was told:
+ * a stranger who can add to a folder, and then reports it, must not have
+ * anybody's own files taken with what they added. A report that is
  * already closed is refused rather than closed again, so a second resolve can
  * neither turn a release back into a hold nor take content down after the fact.
  */
@@ -571,20 +645,33 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
         if (isReleased(current)) return { status: 'released' as const };
         if (current.status !== 'open') return { status: 'closed' as const };
         if (resolution.status === 'removed') {
-            const removed = await removeNodeIn(tx, {
-                workspaceId: current.workspaceId,
-                nodeId: current.nodeId,
-            });
+            const { workspaceId } = current;
+            const { nodeIds } = resolution;
+            if (!(await inSnapshot(tx, reportId, nodeIds)))
+                return { status: 'not-in-report' as const };
+            // Before the count, so that nobody puts more there between it and the removal.
+            await lockWorkspace(tx, workspaceId);
+            const peoples = await peoplesIn(tx, workspaceId, nodeIds);
+            if (peoples > resolution.peoples) return { status: 'more-peoples' as const };
+            const { removed, shares, links } = await removeNodesIn(tx, workspaceId, nodeIds);
+            await tx
+                .update(driveReportItems)
+                .set({ removedAt: sql`now()` })
+                .where(
+                    and(
+                        eq(driveReportItems.reportId, reportId),
+                        inArray(driveReportItems.nodeId, nodeIds),
+                    ),
+                );
             // Two events in one transaction: the clock, not now(), keeps them in order.
             await tx.insert(driveReportEvents).values({
                 reportId,
                 actorUserId,
                 createdAt: sql`clock_timestamp()`,
                 action: 'content-removed',
-                note:
-                    removed.status === 'ok'
-                        ? `${removed.shares} shares and ${removed.links} links revoked`
-                        : 'already gone',
+                note: removed
+                    ? `${removed} removed, ${shares} shares and ${links} links revoked`
+                    : 'already gone',
             });
         }
         const now = new Date();

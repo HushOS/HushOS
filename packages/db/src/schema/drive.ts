@@ -1284,6 +1284,15 @@ export const driveReportItems = pgTable(
         // A key change carried the name, or the version, as it was: no key is tried on it.
         metadataUnopened: boolean('metadata_unopened').notNull().default(false),
         versionUnopened: boolean('version_unopened').notNull().default(false),
+        /*
+         * What came through a link people can add to (docs/editable-links-design.md 7), as it was:
+         * whether a link wrote the version, and whether nobody else had done anything to the item.
+         * Which link isn't kept.
+         */
+        linkWrote: boolean('link_wrote').notNull().default(false),
+        linkAlone: boolean('link_alone').notNull().default(false),
+        // An operator had it removed, by itself or with the whole of what was reported.
+        removedAt: timestamp('removed_at', { withTimezone: true }),
         evidenceCopiedAt: timestamp('evidence_copied_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },
@@ -1291,6 +1300,10 @@ export const driveReportItems = pgTable(
         primaryKey({ columns: [table.reportId, table.nodeId] }),
         index('drive_report_items_object_idx').on(table.objectId),
         index('drive_report_items_parent_idx').on(table.reportId, table.parentId),
+        // What isn't as every other item is, which is what the review page asks for.
+        index('drive_report_items_marked_idx')
+            .on(table.reportId)
+            .where(sql`link_wrote or removed_at is not null`),
         check(
             'drive_report_items_signatures_valid',
             sql`(${table.metadataSignature} is null or octet_length(${table.metadataSignature}) = ${bytes(SIZES.writerSignature[1])}) and (${table.versionSignature} is null or octet_length(${table.versionSignature}) = ${bytes(SIZES.writerSignature[1])})`,

@@ -18,6 +18,7 @@ import {
     reportDownloadUrlResponse,
     reportEventResponse,
     reportKeyHoldersResponse,
+    reportRemovalResponse,
     reportResponse,
     reportsResponse,
     reportUrlsResponse,
@@ -121,6 +122,7 @@ const filedReport: Report = {
 /* Dismissed without a hold: reason, reporter and the uploader's address cleared, evidence purged. */
 const releasedReport: Report = {
     ...openReport,
+    via: null,
     nodeKind: 'file',
     category: 'other',
     reason: null,
@@ -135,6 +137,7 @@ const releasedReport: Report = {
 /* The workspace had no personal owner on record, and no evidence store is configured. */
 const ownerlessReport: Report = {
     ...openReport,
+    via: 'drive',
     category: 'copyright',
     uploader: { userId: null, email: null, suspended: false },
     status: 'removed',
@@ -468,15 +471,23 @@ const cases: Record<string, Case> = {
     'GET /admin/reports/:id': {
         schema: reportDetailResponse,
         samples: {
-            'held, with notes': { report: openReport, events: [reported, noted] } satisfies Reply<
-                typeof drive.getReport
-            >,
-            released: { report: releasedReport, events: [reported] } satisfies Reply<
+            'held, with notes': {
+                report: openReport,
+                events: [reported, noted],
+                items: [{ nodeId: childId, fromLink: true, changedSince: true, removed: false }],
+            } satisfies Reply<typeof drive.getReport>,
+            released: { report: releasedReport, events: [reported], items: [] } satisfies Reply<
                 typeof drive.getReport
             >,
         },
-        stray: (v) => [...reportParts(v.report), ...v.events],
-        required: ['held, with notes', (v) => delete v.events[0].actorUserId],
+        stray: (v) => [...reportParts(v.report), ...v.events, ...v.items],
+        required: ['held, with notes', (v) => delete v.items[0].fromLink],
+    },
+    'POST /admin/reports/:id/removal': {
+        schema: reportRemovalResponse,
+        samples: { some: { peoples: 3 } satisfies Reply<typeof drive.reportRemoval> },
+        stray: (v) => [v],
+        required: ['some', (v) => delete v.peoples],
     },
     'POST /admin/reports/:id/open': {
         schema: openedReportResponse,
@@ -951,6 +962,7 @@ const expectedSchemas: Record<string, { 200: AnySchema; 503?: AnySchema }> = {
     'GET /api/admin/reports/:id/keys': { 200: reportKeyHoldersResponse },
     'POST /api/admin/reports/:id/keys': { 200: resealedReportResponse },
     'POST /api/admin/reports/:id/packet': { 200: reportEventResponse },
+    'POST /api/admin/reports/:id/removal': { 200: reportRemovalResponse },
     'POST /api/admin/reports/:id/resolve': { 200: reportResponse },
     'POST /api/admin/reports/:id/hold': { 200: reportResponse },
     'POST /api/admin/reports/:id/reopen': { 200: reportResponse },
