@@ -248,6 +248,7 @@ export const contactKeys = {
 
 export { pinVerified };
 
+const CHANGING_ELSEWHERE = 'This is changing somewhere else. Try again.';
 const ROLLED_BACK =
     'HushOS sent older settings than before, so nothing was changed. Try again later.';
 
@@ -466,6 +467,33 @@ async function readSettings(
     return structuredClone(await read.promise);
 }
 
+/*
+ * What the server serves, as late as this device has seen, and that mark. Another tab may read or
+ * save later settings while an answer is on its way: that answer is older than the mark by the time
+ * it lands, and isn't the server going back. So it is asked again, and only an answer older than
+ * what this device had seen before asking is refused. An older one is never used either way.
+ */
+async function servedSettings(
+    userId: string,
+    create: boolean,
+    fetched: ReturnType<typeof authClient.settings>,
+    servedKey: (key: SettingsKeyEnvelope | null) => void,
+) {
+    let answer = await fetched;
+    for (let before = -1, asked = 1; ; asked++) {
+        servedKey(answer.settingsKey);
+        await settingsKeyReady(userId, answer.settingsKey, create);
+        // The stored sequence, whatever is stored, document or none.
+        const seen = await settingsSeen(userId);
+        if (!settingsRolledBack(answer.settingsVersion, seen)) return { ...answer, seen };
+        if (settingsRolledBack(answer.settingsVersion, before)) throw new Error(ROLLED_BACK);
+        if (asked === 4) throw new Error(CHANGING_ELSEWHERE);
+        before = seen;
+        answer = await fetchSettings(false);
+        requireUnlocked(userId);
+    }
+}
+
 async function freshSettings(
     userId: string,
     create: boolean,
@@ -480,14 +508,12 @@ async function freshSettings(
     // and a failure here must fail the trust set rather than leave it half loaded.
     await openIdentity(userId);
     requireUnlocked(userId);
-    const { settings: served, settingsKey, settingsVersion } = await fetched;
-    servedKey(settingsKey);
-    await settingsKeyReady(userId, settingsKey, create);
-    // The stored sequence, whatever is stored: a device that has seen a later one refuses it,
-    // document or none. A document served at another sequence than the server says is stored
-    // is refused too.
-    const seen = await settingsSeen(userId);
-    if (settingsRolledBack(settingsVersion, seen)) throw new Error(ROLLED_BACK);
+    const {
+        settings: served,
+        settingsVersion,
+        seen,
+    } = await servedSettings(userId, create, fetched, servedKey);
+    // A document served at another sequence than the server says is stored is refused too.
     if (served && served.settingsVersion !== settingsVersion) throw new Error(ROLLED_BACK);
     // Once this device has opened a version 2 document, none (or version 1) is an older copy,
     // whatever sequence it comes at: it would drop the pins it held, family marks among them.
@@ -684,7 +710,7 @@ export async function saveSettings(
             settingsChanges++;
         }
     }
-    throw new Error('This is changing somewhere else. Try again.');
+    throw new Error(CHANGING_ELSEWHERE);
 }
 
 /*
