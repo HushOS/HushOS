@@ -296,17 +296,25 @@ describe('node attributes', () => {
         '{"name":"P","\\ud800":1}',
         '{"name":"P","x":"\\ud800"}',
         '{"name":"P","x":["\\udc00"]}',
+        // A number past a double, or that may be.
+        '{"name":"P","x":1e999}',
+        '{"name":"P","x":[-1.5E+100]}',
+        '{"name":"P","x":0.5e-100}',
+        `{"name":"P","x":{"y":1${'0'.repeat(64)}}}`,
+        `{"name":"P","x":${'['.repeat(64)}${']'.repeat(64)}}`,
     ];
     /* Equal keys in different objects, and quoted keys inside a value, are not doubles. */
     const single = [
         '{"name":"P","x":{"name":"y"},"attributes":{"name":"z"}}',
         '{"name":"P","x":[{"a":1},{"a":2}]}',
         '{"name":"P","attributes":{"a":"\\"b\\":1,\\"b\\"","b":"x"}}',
+        `{"name":"P","x":[-1.5E+99,0.5e-99,1${'0'.repeat(63)},"1e999"]}`,
+        `{"name":"P","x":${'['.repeat(63)}${']'.repeat(63)},"y":[${'[],'.repeat(100)}[]]}`,
         // A pair written as escapes is one character, in a name, a value or an unknown field.
         '{"name":"P\\ud83d\\ude00","attributes":{"colour":"\\ud83d\\ude00"},"x":"\\ud83d\\ude00"}',
     ];
 
-    test('a key named twice or a lone surrogate anywhere is refused; a pair written as escapes opens', async () => {
+    test('text the core would read differently is refused, unknown fields included; what it reads alike opens', async () => {
         const key = generateKey();
         for (const text of doubled)
             await expect(openMetadata(await sealedAs(text, key), key, ctx), text).rejects.toThrow(

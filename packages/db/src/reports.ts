@@ -223,6 +223,8 @@ export async function createReport(input: CreateReport) {
                     // The writers of re-keyed records, next to their re-keyer (D10).
                     metadataOriginSignerId: item.metadataOriginSignerId,
                     versionOriginSignerId: item.currentVersion?.originSignerId ?? null,
+                    metadataUnopened: item.metadataUnopened,
+                    versionUnopened: item.currentVersion?.unopened ?? false,
                     versionId: item.currentVersion?.id ?? null,
                     objectId: item.currentVersion?.objectId ?? null,
                     objectKey: item.currentVersion ? objectKeyOf(item) : null,

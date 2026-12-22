@@ -71,6 +71,9 @@ import {
     type ChangeFeed,
     type NodeChange,
     type RekeyView,
+    type HadPath,
+    type LookPage,
+    type RotationWorkNode,
 } from './api';
 import { MAX_FOLDER_BATCH, ROOT_NAME } from './protocol';
 import { createKeptPass } from './kept';
@@ -153,6 +156,52 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
         contentKeyEnvelope: version.contentKeyEnvelope,
         contentSuite: version.contentSuite,
         plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
+        // A key change carried it as it was: the worker tries no key on it.
+        ...(version.unopened ? { unopened: true } : {}),
+    };
+}
+
+/*
+ * Folders a member's batch gave a dead key, each with a fresh epoch and as the change's work has it:
+ * the epochs drawn in one request, the folders asked for 200 at a time.
+ */
+export async function givenAgain(
+    api: Pick<DriveApi, 'allocateEpochs' | 'rotationItems'>,
+    ws: string,
+    rootId: string,
+    ids: readonly string[],
+) {
+    const { from } = await api.allocateEpochs(ws, ids.length);
+    const epochs = new Map(ids.map((id, at) => [id, from + at]));
+    const nodes: RotationWorkNode[] = [];
+    for (let at = 0; at < ids.length; at += MAX_LOOK)
+        nodes.push(...(await api.rotationItems(ws, rootId, ids.slice(at, at + MAX_LOOK))).nodes);
+    return { epochs, nodes };
+}
+/* How long a walk rests when the server has had too many looks from this account (429). */
+export let LOOK_REST_MS = 10_000;
+/* For tests: a shorter rest. */
+export function restBetweenLooks(ms: number) {
+    LOOK_REST_MS = ms;
+}
+/* The most items a look asks about at once (MAX_KEPT_CONFIRM on the server's side too). */
+const MAX_LOOK = 200;
+/* The server's look as the worker judges it: an item's kept origins, where it has them, beside its envelopes. */
+export function lookInput(page: LookPage): CryptoRequests['driveLookNodes']['page'] {
+    return {
+        ...page,
+        items: page.items.map(({ nameBefore, ...item }) => ({
+            ...item,
+            node: { ...item.node, origin: item.node.metadataRekey?.origin.envelope ?? null },
+            ...(nameBefore
+                ? {
+                      nameBefore: {
+                          metadataVersion: nameBefore.metadataVersion,
+                          metadataEnvelope: nameBefore.metadataEnvelope,
+                      },
+                  }
+                : {}),
+        })),
     };
 }
 
@@ -632,6 +681,11 @@ type ListWaits = 'here' | 'manager' | null;
 export type WalkOptions = { endUnvouched?: boolean };
 const samePair = (a: FamilyPair, b: FamilyPair) => a.nodeId === b.nodeId && a.grantee === b.grantee;
 
+/* A folder that isn't listed for being in the Trash, or gone. Anything else is thrown on. */
+function unlisted(error: unknown) {
+    if (error instanceof DriveApiError && [404, 409].includes(error.status)) return false;
+    throw error;
+}
 export function deferChildren<T extends { id: string; parentId: string | null }>(nodes: T[]): T[] {
     const inWork = new Set(nodes.map((n) => n.id));
     return nodes.filter((n) => n.parentId === null || !inWork.has(n.parentId));
@@ -1017,6 +1071,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                           keyEnvelope: node.keyEnvelope,
                           metadataVersion: node.metadataVersion,
                           metadataEnvelope: node.metadataEnvelope,
+                          ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
                           prevKeyEnvelope: node.prevKeyEnvelope,
                           prevKeyEpoch: node.prevKeyEpoch,
                           prevParentKeyEpoch: node.prevParentKeyEpoch,
@@ -3602,11 +3657,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return 'unopened' as const;
         };
         if (options.view) {
-            const result = await rekeyItem(ws, node.id).catch(stopped);
+            const result = await rekeyItem(ws, node.id, node.frozen).catch(stopped);
             return result === 'top' ? 'refused' : result;
         }
         try {
-            await rotate(node);
+            await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
         } catch (error) {
             if (error instanceof RotationRefusedError) return 'refused';
@@ -3618,7 +3673,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             if (rotation) await walkRotation(rotation);
             // It may have been in that one.
             if (!(await api.kept(ws, { item: node.id })).items.length) return 'rekeyed';
-            await rotate(node);
+            await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
         } catch (error) {
             if (error instanceof RotationRefusedError) return 'refused';
@@ -3626,6 +3681,53 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             stopped(error);
             return 'busy';
         }
+    }
+    /*
+     * Frozen items a look on this device found nothing opens, at the change number each had then: only
+     * those may be deleted forever from where they are said not to open. A server's word is not enough.
+     */
+    const shutHere = new Map<string, number>();
+    /* Whether this device found that nothing opens the item as it is now. */
+    const opensNowhere = (node: Pick<NodeView, 'id' | 'changeSeq' | 'frozen'>) =>
+        node.frozen === true && node.changeSeq !== null && shutHere.get(node.id) === node.changeSeq;
+    /* How a kept name that goes back is signed: by what it verifies as, as the rename that puts one back is. */
+    async function putBackForm(item: LookPage['items'][number], version: number) {
+        const name = item.names.find((each) => each.metadataVersion === version)!;
+        const checked = await verify([
+            {
+                ...item.node,
+                metadataVersion: name.metadataVersion,
+                metadataEnvelope: name.metadataEnvelope,
+                metadataSigner: name.metadataSigner,
+                metadataSignature: name.metadataSignature,
+                metadataRekey: name.metadataRekey,
+                currentVersion: null,
+            },
+        ]);
+        return signatureFormFor(checked.get(item.node.id)?.metadata);
+    }
+    /*
+     * Try again, for a frozen item: a look first, and new keys only if it opens now. `opened`, `shut`
+     * (nothing opens it, for certain), or `unsure` (something was out of reach, or isn't this app's to
+     * read).
+     */
+    async function tryAgain(node: NodeView): Promise<'opened' | 'shut' | 'unsure' | 'busy'> {
+        const ws = node.workspaceId;
+        await ready(ws);
+        const page = await api.lookAt(ws, { items: [node.id], had: [] });
+        const { looks } = await rpc('driveLookNodes', {
+            workspaceId: ws,
+            page: lookInput(page),
+            fresh: true,
+        });
+        const [verdict] = looks;
+        const item = page.items[0];
+        if (!verdict || !item) return 'unsure';
+        if (verdict.do === 'freeze' && verdict.sure) shutHere.set(node.id, verdict.changeSeq);
+        if (verdict.do !== 'rekey')
+            return verdict.do === 'freeze' && verdict.sure ? 'shut' : 'unsure';
+        const outcome = await changeKeptKeys(item.node);
+        return outcome === 'rekeyed' ? 'opened' : outcome === 'busy' ? 'busy' : 'unsure';
     }
     /*
      * The keys kept for this workspace's items, opened in the worker for a key change that met
@@ -4303,10 +4405,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * stays due for a manager's device (`top`). While another key change runs in
      * the folder (`busy`), the item stays due and is taken up after it.
      */
-    async function rekeyItem(ws: string, nodeId: string): Promise<'rekeyed' | 'top' | 'busy'> {
+    async function rekeyItem(
+        ws: string,
+        nodeId: string,
+        /* A frozen item a look found opens (rotate's). */
+        frozen = false,
+    ): Promise<'rekeyed' | 'top' | 'busy'> {
         let rotation: Awaited<ReturnType<DriveApi['startRotation']>>['rotation'];
         try {
-            ({ rotation } = await api.startRotation(ws, nodeId));
+            ({ rotation } = await (frozen
+                ? api.startRotation(ws, nodeId, { frozen })
+                : api.startRotation(ws, nodeId)));
         } catch (error) {
             if (error instanceof DriveApiError && error.code === 'forbidden') return 'top';
             if (error instanceof DriveApiError && error.status === 409) return 'busy';
@@ -4854,11 +4963,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: Pick<DriveNode, 'id' | 'workspaceId' | 'kind' | 'parentId'>,
         onProgress?: (done: number) => void,
         onStarted?: () => void,
+        /* A frozen item a look found opens: it is this change's work, frozen as it is (a holder's alone). */
+        frozen = false,
     ) {
         const ws = node.workspaceId;
         // Confirmed first, so a refusal after it is of this item, never of a drive out of reach.
         await ready(ws);
-        const { rotation } = await api.startRotation(ws, node.id).catch((error: unknown) => {
+        const started = frozen
+            ? api.startRotation(ws, node.id, { frozen })
+            : api.startRotation(ws, node.id);
+        const { rotation } = await started.catch((error: unknown) => {
             const refused =
                 error instanceof DriveApiError &&
                 ((error.status === 404 && error.code === 'not-found') ||
@@ -4878,11 +4992,25 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         walk: WalkOptions = {},
     ) {
         // The root's own chain must be open: its parent key is what the new root key wraps under.
-        if (kind === 'folder') await listFolder(rootId);
-        else if (rootParentId) await listFolder(rootParentId);
+        const from = kind === 'folder' ? rootId : rootParentId;
+        const there = from !== null && (await listFolder(from).then(() => true, unlisted));
+        // In the Trash with the folder it is in: a look opens those above it. In a family's folder
+        // nothing is written before its top folder has opened.
+        if (!there && options.view && workspace?.root) await listFolder(workspace.root.id);
         // What may be sealed again: the owner's ledger, never the server's list alone.
         // What the owner recorded as it stands now: a rotation seals again only what the ledger holds.
-        const ledger = (await options.ledger?.read({ fresh: true })) ?? { shares: {}, links: {} };
+        let ledger = (await options.ledger?.read({ fresh: true })) ?? { shares: {}, links: {} };
+        /*
+         * Read again before a batch that names a share or link it doesn't hold: one made in another
+         * tab or on another device since the walk began. Else that batch would leave it out, and
+         * the server ends what a change doesn't carry: the person shared with loses it silently.
+         */
+        const unknownTo = (nodes: readonly RotationWorkNode[]) =>
+            nodes.some(
+                (n) =>
+                    n.shares.some((share) => !ledger.shares[n.id]?.includes(share.granteeUserId)) ||
+                    n.links.some((link) => ledger.links[link.id] !== n.id),
+            );
         // Who this person trusts: every record is checked before it is signed again, and without the
         // trust set the rotation stops here and is retried, never run unchecked. Asked again for each
         // batch, right before it is sealed: what it verifies is signed as this person's own for good.
@@ -4917,6 +5045,202 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
          * At the end of a walk that leaves something: once more from the top, with every key the server
          * kept for this workspace's items, before anything is called broken.
          */
+        /*
+         * Items a key change could not re-key, looked at with everything kept for them
+         * (docs/drive-design.md, "Items that don't open in a key change"). An item whose key opens is
+         * re-keyed, carrying what opens with nothing; one whose key opens with nothing is frozen, and
+         * the change closes around it. Only the owner, or a family's manager, is sent a look: anyone
+         * else's walk goes past such items as before, for theirs to finish.
+         */
+        let canLook = true;
+        /* Whether the server has served this walk a look: it does only for the drive's holder. */
+        let holder = false;
+        let firstLook = true;
+        let had: HadPath[] = [];
+        /* Each item at the change number it was looked at: not looked at again unless it changes. */
+        const lookedAt = new Set<string>();
+        /*
+         * Fresh epochs for items at the target already whose envelope opens for nobody: `before` for one
+         * a batch gave a dead key, which goes from its previous envelope; else its key is a kept one.
+         */
+        const againAt = new Map<string, { epoch: number; before: boolean }>();
+        /* How a kept name put back is signed. */
+        const putBackAs = new Map<string, SignatureForm>();
+        /* Folders to give a key again: no work, so asked for by themselves and sent first. */
+        let extra: RotationWorkNode[] = [];
+        /* Items to look at, by id, at their change numbers. */
+        const toLook = new Map<string, number>();
+        /* A folder above the change's own item opens for nobody as it is, and no ordinary move puts it right. */
+        let shutAbove = false;
+        async function look() {
+            const asking = [...toLook]
+                .filter(([id, seq]) => !lookedAt.has(`${id}:${seq}`))
+                .map(([id]) => id);
+            toLook.clear();
+            if (!canLook || !asking.length) return false;
+            let moved = false;
+            const undecided: string[] = [];
+            while (asking.length) {
+                const batch = asking.splice(0, MAX_LOOK);
+                let page: LookPage;
+                try {
+                    page = await api.lookAt(ws, { items: batch, had });
+                } catch (error) {
+                    // Not this account's to look at (a member of a family), or a server from before.
+                    if (error instanceof DriveApiError && [403, 404].includes(error.status)) {
+                        canLook = false;
+                        return moved;
+                    }
+                    // Too many looks in a minute: a rest, and the same ones again.
+                    if (error instanceof DriveApiError && error.status === 429) {
+                        await new Promise((done) => setTimeout(done, LOOK_REST_MS));
+                        asking.unshift(...batch);
+                        continue;
+                    }
+                    throw error;
+                }
+                asking.unshift(...page.left);
+                // Served a look: this account holds the drive (its owner, or a manager of the family).
+                holder = true;
+                // The folders above, as they are now, opened here as a listing would: one in the
+                // Trash is listed by nothing, and what is in it takes its key from it all the same.
+                // So one that opens for nobody itself is found here, and looked at next.
+                for (const folder of await decorate(page.above.map(({ node }) => node)))
+                    if (
+                        unopenedKeys.has(folder) &&
+                        !asking.includes(folder.id) &&
+                        !lookedAt.has(`${folder.id}:${folder.changeSeq ?? 0}`)
+                    )
+                        asking.push(folder.id);
+                const judged = await rpc('driveLookNodes', {
+                    workspaceId: ws,
+                    page: lookInput(page),
+                    fresh: firstLook,
+                });
+                firstLook = false;
+                had = judged.had;
+                const freezing: { id: string; changeSeq: number }[] = [];
+                const sure = new Set<string>();
+                const again = new Map<string, boolean>();
+                for (const verdict of judged.looks) {
+                    const looked = `${verdict.id}:${verdict.changeSeq}`;
+                    lookedAt.add(looked);
+                    const item = page.items.find(({ node }) => node.id === verdict.id)!;
+                    if (!inChange(page, verdict.id)) {
+                        // Not this change's to give new keys, whatever opens it: see setAside.
+                        shutAbove ||= verdict.do !== 'wait' && judged.shut.includes(verdict.id);
+                        continue;
+                    }
+                    if (verdict.do === 'freeze') {
+                        freezing.push({ id: verdict.id, changeSeq: verdict.changeSeq });
+                        if (verdict.sure) sure.add(verdict.id);
+                        continue;
+                    }
+                    if (verdict.do === 'wait') undecided.push(looked);
+                    if (verdict.do !== 'rekey') continue;
+                    moved = true;
+                    if (typeof verdict.name === 'number')
+                        putBackAs.set(verdict.id, await putBackForm(item, verdict.name));
+                    // At the target already, and moved with noise since it was made: a family's
+                    // change carries no key but one its folder's present key leads to (NOT_CARRIED),
+                    // so it gets another from the kept one.
+                    const kept =
+                        group !== null &&
+                        item.node.keyEpoch >= targetEpoch &&
+                        item.keys.some(({ keyEpoch }) => keyEpoch === item.node.keyEpoch);
+                    if (verdict.again || kept) again.set(verdict.id, verdict.again);
+                }
+                if (again.size) {
+                    const fresh = await givenAgain(api, ws, rootId, [...again.keys()]);
+                    for (const [id, epoch] of fresh.epochs)
+                        againAt.set(id, { epoch, before: again.get(id)! });
+                    extra.push(...fresh.nodes);
+                }
+                if (freezing.length) {
+                    const { results } = await api.freezeNodes(ws, rootId, freezing);
+                    moved ||= results.some(({ status }) => status === 'ok');
+                    // At the change number the freeze gave it: anything since, and this look says nothing.
+                    for (const { id, status, changeSeq } of results)
+                        if (status === 'ok' && changeSeq !== undefined && sure.has(id))
+                            shutHere.set(id, changeSeq);
+                }
+            }
+            // What was waited for may be there by now: a folder given a key, say.
+            if (moved) for (const looked of undecided) lookedAt.delete(looked);
+            return moved;
+        }
+        /* Whether an item on a look's page is the change's own, or in it. */
+        function inChange(page: LookPage, id: string) {
+            const nodes = new Map(
+                [...page.above, ...page.items].map(({ node }) => [node.id, node]),
+            );
+            const seen = new Set<string>();
+            for (let at: string | null = id; at && !seen.has(at);) {
+                if (at === rootId) return true;
+                seen.add(at);
+                at = nodes.get(at)?.parentId ?? null;
+            }
+            return false;
+        }
+        /*
+         * At the end of a walk that leaves something, where a folder above the change's own item is why:
+         * the item set aside, frozen as it is. That folder opens for nobody, or only new keys of its own
+         * put it right, and those wait for this change to end. Only while the item has its old key, so
+         * that nothing can have been sealed under a new one.
+         */
+        async function setAside() {
+            if (!shutAbove) return false;
+            shutAbove = false;
+            const { nodes } = await api.rotationItems(ws, rootId, [rootId]);
+            const [own] = nodes;
+            if (!own || own.keyEpoch >= targetEpoch) return false;
+            const { results } = await api.freezeNodes(ws, rootId, [
+                { id: rootId, changeSeq: own.changeSeq ?? 0 },
+            ]);
+            if (results[0]?.status !== 'ok') return false;
+            pages = createWalkPages(rootId);
+            return true;
+        }
+        /* An item's envelope to take its key from: its own, or the one before a batch gave it a dead key. */
+        const wrappedNow = (n: RotationWorkNode) =>
+            againAt.get(n.id)?.before
+                ? {
+                      keyEpoch: n.prevKeyEpoch!,
+                      wrappedParentKeyEpoch: n.prevParentKeyEpoch!,
+                      keyEnvelope: n.prevKeyEnvelope!,
+                  }
+                : {
+                      keyEpoch: n.keyEpoch,
+                      wrappedParentKeyEpoch: n.parentKeyEpoch,
+                      keyEnvelope: n.keyEnvelope,
+                  };
+        /* The epoch an item's new key takes: the target, or a fresh one for one given a dead key. */
+        const epochOf = (id: string) => againAt.get(id)?.epoch ?? targetEpoch;
+        /*
+         * What a child is wrapped under: its folder's key as it is now, at the target, or above it for
+         * one given a key again, or made at a higher epoch while the change ran.
+         */
+        function parentEpoch(n: { parentId: string | null }) {
+            const held = n.parentId === null ? undefined : openedNodes.get(n.parentId)?.epoch;
+            return held !== undefined && held > targetEpoch ? held : targetEpoch;
+        }
+        /*
+         * What the root's new key is wrapped under: its folder's key as this device holds it, which is
+         * the one it names unless that folder has had new keys since (a frozen item given new keys).
+         */
+        function rootWrap(n: { parentId: string | null; parentKeyEpoch: number }) {
+            const held = n.parentId === null ? undefined : openedNodes.get(n.parentId)?.epoch;
+            return held ?? n.parentKeyEpoch;
+        }
+        /* After a look found a way through: the work read again from the top, those items tried again. */
+        async function lookedAgain() {
+            const asked = [...toLook.keys()];
+            if (!(await look())) return false;
+            pages = createWalkPages(rootId);
+            pages.reopen(asked);
+            listed.clear();
+            return true;
+        }
         async function withKept() {
             if (keptOpened) return false;
             keptOpened = true;
@@ -4939,6 +5263,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 });
             if (!work) continue;
             if (work.done) break;
+            // Folders given a key again go by themselves, the one above first: until the server has
+            // it, whatever is further down is listed through a folder that opens for nobody.
+            const giving = deferChildren(extra);
+            if (giving.length) {
+                extra = extra.filter((n) => !giving.includes(n));
+                work.nodes = giving;
+            }
             remember(work.nodes);
             // Never sent in a format this client doesn't read, which would look like one that doesn't open.
             const tried = new Set(
@@ -4958,7 +5289,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             for (const n of open) {
                 if (n.parentId === null || listed.get(n.parentId) === pages.round()) continue;
                 const needs =
-                    n.id === rootId ? [n.parentKeyEpoch] : [n.parentKeyEpoch, targetEpoch];
+                    n.id === rootId
+                        ? [n.parentKeyEpoch]
+                        : againAt.has(n.id)
+                          ? [wrappedNow(n).wrappedParentKeyEpoch, parentEpoch(n)]
+                          : [n.parentKeyEpoch, parentEpoch(n)];
                 if (!needs.every((epoch) => holdsKey(n.parentId!, epoch))) parents.add(n.parentId);
             }
             for (const parentId of parents) {
@@ -4966,22 +5301,27 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const chain = await listFolder(parentId).then(
                     ({ ancestors, folder }) => [...ancestors, folder],
                     (error: unknown) => {
-                        // In the Trash, or gone: what is in it waits, and the rest goes on.
-                        if (error instanceof DriveApiError && [404, 409].includes(error.status))
-                            return [];
-                        throw error;
+                        // In the Trash, or gone: what is in it waits, and the rest goes on. A look
+                        // has the keys of a folder in the Trash all the same.
+                        unlisted(error);
+                        for (const n of open)
+                            if (n.parentId === parentId) toLook.set(n.id, n.changeSeq ?? 0);
+                        return [];
                     },
                 );
                 // The highest one that doesn't open, if its own key is why: nothing below it opens either.
                 const at = chain.findIndex((folder) => folder.openError);
-                if (at >= 0 && unopenedKeys.has(chain[at]!))
+                if (at >= 0 && unopenedKeys.has(chain[at]!)) {
                     pages.shut(chain[at]!, 'key', { below: chain.slice(at + 1) });
+                    toLook.set(chain[at]!.id, chain[at]!.changeSeq ?? 0);
+                }
             }
             if (parents.size) open = pages.worthTrying(open);
             // Nothing here can take a new key: on to the next page, with nothing more asked for it.
             if (!open.length) {
+                if ((await lookedAgain()) || giving.length) continue;
                 pages.walked(work, new Set());
-                if (pages.end() && !(await withKept())) break;
+                if (pages.end() && !(await withKept()) && !(await setAside())) break;
                 continue;
             }
             let held: ListWaits = null;
@@ -4992,6 +5332,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 held = list.waits ?? null;
                 unvouched = list.unvouched === true;
             }
+            if (!group && options.ledger && unknownTo(open))
+                ledger = (await options.ledger.read({ fresh: true })) ?? ledger;
             // A family folder's walk refuses any share or link the server lists on a node, the
             // walker's own included (design 3.4): none is made there, so none is sealed again or
             // filtered down to the ledger's and the rest left to close. The worker and the core
@@ -5014,10 +5356,31 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         id: n.id,
                         kind: n.kind,
                         parentId: parentRef(n),
-                        parentKeyEpoch: n.id === rootId ? n.parentKeyEpoch : targetEpoch,
-                        keyEpoch: n.keyEpoch,
-                        wrappedParentKeyEpoch: n.parentKeyEpoch,
-                        keyEnvelope: n.keyEnvelope,
+                        parentKeyEpoch: n.id === rootId ? rootWrap(n) : parentEpoch(n),
+                        // One the change gave a dead key goes from its previous one, to a fresh epoch.
+                        ...wrappedNow(n),
+                        ...(againAt.has(n.id)
+                            ? {
+                                  againAt: epochOf(n.id),
+                                  ...(n.nameBefore && againAt.get(n.id)!.before
+                                      ? {
+                                            nameBefore: {
+                                                metadataVersion: n.nameBefore.metadataVersion,
+                                                metadataEnvelope: n.nameBefore.metadataEnvelope,
+                                                metadataSigner:
+                                                    n.nameBefore.metadataSigner?.id ?? null,
+                                                metadataSignature: n.nameBefore.metadataSignature,
+                                                metadataRekey: servedRekeyOf(
+                                                    n.nameBefore.metadataRekey,
+                                                ),
+                                            },
+                                        }
+                                      : {}),
+                              }
+                            : {}),
+                        changeSeq: n.changeSeq ?? 0,
+                        ...(n.metadataUnopened ? { metadataUnopened: true } : {}),
+                        ...(putBackAs.has(n.id) ? { putBackAs: putBackAs.get(n.id)! } : {}),
                         metadataVersion: n.metadataVersion,
                         metadataEnvelope: n.metadataEnvelope,
                         metadataSigner: n.metadataSigner?.id ?? null,
@@ -5034,6 +5397,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                             signer: v.signer?.id ?? null,
                             signature: v.signature ?? null,
                             rekey: servedRekeyOf(v.rekey),
+                            ...(v.unopened ? { unopened: true } : {}),
                         })),
                         shares: (
                             await Promise.all(
@@ -5098,7 +5462,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const release = await takeFolders(
                 worker,
                 ws,
-                sending.map((n) => ({ id: n.id, keyEpoch: targetEpoch })),
+                sending.map((n) => ({ id: n.id, keyEpoch: epochOf(n.id) })),
             );
             // What the worker carried and ended, per node, counted only for the nodes the server
             // takes below: a node it refuses is walked again, and counted then.
@@ -5116,6 +5480,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const sealed = await rpc('driveRotateNodes', {
                     ...input,
                     signers: await trustedSigners(),
+                    // Only once the server has served this account a look, which it does for a holder
+                    // alone: see CryptoRequests.
+                    ...(holder ? { relabel: true } : {}),
                 });
                 listAfter = sealed.familyShares;
                 if (sealed.familyShares) {
@@ -5137,26 +5504,46 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (result.error !== undefined) {
                         if (result.error === NOT_CARRIED) notCarried = true;
                         if (result.error === SHARED_IN_FAMILY) shared = true;
-                        if (result.unopened) pages.shut(source, result.unopened, result);
+                        if (result.unopened) {
+                            pages.shut(source, result.unopened, result);
+                            toLook.set(source.id, source.changeSeq ?? 0);
+                        }
                         continue;
                     }
-                    if (!result.rewrap && !result.metadataSignature && !result.metadataRekey)
+                    const signed = result.metadataSignature || result.metadataRekey;
+                    if (!result.rewrap && !signed && !result.metadataCarried)
                         throw new Error('The rotation could not sign what it sealed. Try again.');
                     batch.push({
                         id: source.id,
                         changeSeq: source.changeSeq ?? 0,
-                        parentKeyEpoch: source.id === rootId ? source.parentKeyEpoch : targetEpoch,
+                        parentKeyEpoch:
+                            source.id === rootId ? rootWrap(source) : parentEpoch(source),
                         keyEnvelope: result.keyEnvelope,
                         rotated: result.rewrap
                             ? null
                             : {
-                                  metadataEnvelope: result.metadataEnvelope,
+                                  // Carried as it is: the server keeps it, with its writer's signature.
+                                  metadataEnvelope: result.metadataCarried
+                                      ? null
+                                      : result.metadataEnvelope,
+                                  ...(result.metadataFromKept
+                                      ? { metadataFromKept: result.metadataFromKept }
+                                      : {}),
+                                  ...(result.hold ? { hold: true } : {}),
+                                  ...(againAt.has(source.id)
+                                      ? { againAt: epochOf(source.id) }
+                                      : {}),
+                                  ...(result.prevKeyEnvelope
+                                      ? { prevKeyEnvelope: result.prevKeyEnvelope }
+                                      : {}),
                                   metadataSignature: result.metadataSignature,
                                   metadataRekey: result.metadataRekey ?? null,
                                   ...(result.metadataDropOrigin
                                       ? { metadataDropOrigin: true }
                                       : {}),
-                                  versions: result.versions,
+                                  versions: result.versions.map(({ carried, ...version }) =>
+                                      carried ? { ...version, contentKeyEnvelope: null } : version,
+                                  ),
                                   shares: result.shares,
                                   links: result.links.flatMap((link) =>
                                       'unsealable' in link
@@ -5218,8 +5605,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 // the device's copy is opened over it (`isCurrent`).
                 for (const n of work.nodes)
                     if (kept.has(n.id)) {
-                        sentEpoch(n.id, targetEpoch);
-                        rekeyedHere.set(n.id, targetEpoch);
+                        sentEpoch(n.id, epochOf(n.id));
+                        rekeyedHere.set(n.id, epochOf(n.id));
                     }
                 try {
                     await rpc('driveRotateCommit', {
@@ -5251,10 +5638,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 for (const n of work.nodes)
                     if (kept.has(n.id))
                         openedNodes.set(n.id, {
-                            epoch: targetEpoch,
-                            previous:
-                                n.keyEpoch !== targetEpoch ? n.keyEpoch : (n.prevKeyEpoch ?? null),
+                            epoch: epochOf(n.id),
+                            previous: againAt.has(n.id)
+                                ? wrappedNow(n).keyEpoch
+                                : n.keyEpoch !== targetEpoch
+                                  ? n.keyEpoch
+                                  : (n.prevKeyEpoch ?? null),
                         });
+                for (const n of work.nodes) if (kept.has(n.id)) againAt.delete(n.id);
             }
             if (behind) continue;
             // The mark moves after every batch the server took; an empty list is put back once only.
@@ -5262,10 +5653,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 listPutBack = (await keepListAfter(ws, listAfter, listPutBack)) || listPutBack;
             done += applied;
             onProgress?.(done);
+            if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);
-            if (pages.end() && !(await withKept())) break;
+            if (pages.end() && !(await withKept()) && !(await setAside())) break;
         }
-        if (pages.end() === 'late' && waits && !shared && !notCarried)
+        // Or a shared folder given a key again waits, and what is in it was passed over as shut.
+        if (pages.end() && waits && !shared && !notCarried)
             throw new RotationWaitsError(waits === 'here');
         if (pages.end() === 'late')
             throw new Error(
@@ -5851,6 +6244,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         keyEnvelope: string;
         metadataVersion: number;
         metadataEnvelope: string;
+        /* As served: a key change carried the name, and no key is tried on it. */
+        metadataUnopened?: true;
     }) {
         const { nodes } = await rpc('driveOpenNodes', {
             workspaceId: node.workspaceId,
@@ -5863,6 +6258,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     keyEnvelope: node.keyEnvelope,
                     metadataVersion: node.metadataVersion,
                     metadataEnvelope: node.metadataEnvelope,
+                    ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
                 },
             ],
         });
@@ -5969,6 +6365,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         move,
         settleKept,
         changeKeptKeys,
+        tryAgain,
+        opensNowhere,
         copyFile,
         copyTree,
         versions,

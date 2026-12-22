@@ -85,6 +85,7 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     changes: ['w', 0],
     kept: ['w', {}],
     confirmKept: ['w', []],
+    lookAt: ['w', { items: ['n'], had: [] }],
     document: ['w', 'tags'],
     putDocument: ['w', 'tags', {} as never],
     shareChanges: ['s'],
@@ -93,14 +94,16 @@ const ARGS: { [K in keyof DriveApi]: Parameters<DriveApi[K]> } = {
     workspaceGrants: ['w'],
     rotationWork: ['w', 'n'],
     rotateNodes: ['w', 'n', []],
+    freezeNodes: ['w', 'n', []],
+    rotationItems: ['w', 'n', ['i']],
     nodeLinks: ['w', 'n'],
     revokeLink: ['w', 'l'],
     sharedByMe: [],
     reportOperators: [],
     report: [{ workspaceId: 'w', nodeId: 'n' } as never],
 };
-/* Reads sent by POST for the length of their lists: they sign URLs and store nothing. */
-const READS_BY_POST = new Set<keyof DriveApi>(['downloadUrls']);
+/* Reads sent by POST for the length of their lists: they store nothing. */
+const READS_BY_POST = new Set<keyof DriveApi>(['downloadUrls', 'lookAt', 'rotationItems']);
 
 const methods = Object.keys(ARGS) as (keyof DriveApi)[];
 const send = (method: keyof DriveApi) =>

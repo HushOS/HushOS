@@ -1066,9 +1066,12 @@ describe('rotation', () => {
         // Sealed with its own key, by an editor who holds it, and no name to anyone.
         for (const text of ['\xff', 'not JSON', '[]', '{"name":""}', '{"name":"a","name":"b"}'])
             expect(await told({ metadataEnvelope: await sealedAs(text) })).toBe('name');
-        // Attributes a later version may write aren't taken for damage.
+        // Attributes a later version may write aren't taken for damage: sealed again as they are.
         const later = await sealedAs('{"name":"a","attributes":[]}');
-        expect(await told({ metadataEnvelope: later })).toBe('not said');
+        expect(await told({ metadataEnvelope: later })).toBe('re-keyed');
+        // One an earlier key change carried goes along again, and is never tried.
+        const marked = { metadataEnvelope: noise(24 + 256 + 16), metadataUnopened: true };
+        expect(await told(marked)).toBe('re-keyed');
         expect(await told({ versions: [version(3)] })).toBe('version');
         // The folder above not opened here yet, and a file stored in a later format.
         expect(await told({}, false)).toBe('not said');
@@ -1086,5 +1089,205 @@ describe('rotation', () => {
         expect(await listed({ keyEnvelope: noise(72) })).toBe('key');
         expect(await listed({ metadataEnvelope: noise(24 + 256 + 16) })).toBe('name');
         expect(await listed({})).toBeUndefined();
+    });
+
+    test('what a look found carries a name nothing opens, or puts the kept one back; junk is no name', async () => {
+        const root = crypto.getRandomValues(new Uint8Array(32));
+        const grant = await createWorkspaceGrant(root, USER, WS, 1);
+        const identity = await createIdentity(root, USER);
+        const call = await device(USER, root, 'owner');
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: WS, grant });
+        await call('identityOpen', { userId: USER, identity });
+        const { nodes: made } = (await call('driveCreateNodes', {
+            workspaceId: WS,
+            nodes: [
+                { id: A, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
+                { id: B, parentId: A, parentKeyEpoch: 1, keyEpoch: 2 },
+            ].map((node) => ({ ...node, kind: 'folder' as const, metadata: meta('Plans') })),
+        })) as { nodes: { keyEnvelope: string; metadataEnvelope: string }[] };
+        const [a, b] = made as [(typeof made)[number], (typeof made)[number]];
+        const aKey = await openNodeKey(
+            decode(a.keyEnvelope, 72),
+            await openWorkspaceKey(root, USER, grant),
+            { workspaceId: WS, nodeId: A, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
+        );
+        const bAt = { workspaceId: WS, nodeId: B, parentId: A, parentKeyEpoch: 1, keyEpoch: 2 };
+        const bKey = await openNodeKey(decode(b.keyEnvelope, 72), aKey, bAt);
+        /* Junk sealed under B's own key at version 2, as an editor who has it could seal it. */
+        const nonce = crypto.getRandomValues(new Uint8Array(24));
+        const junk = encode(
+            Uint8Array.from([
+                ...nonce,
+                ...(await encryptKey(
+                    new TextEncoder().encode('no name at all'.padEnd(256)),
+                    bKey,
+                    nonce,
+                    metadataContext({ workspaceId: WS, nodeId: B, metadataVersion: 2 }),
+                )),
+            ]),
+        );
+        const node = (
+            changeSeq: number,
+            names: { metadataVersion: number; metadataEnvelope: string }[],
+        ) => ({
+            node: {
+                id: B,
+                parentId: A,
+                keyEpoch: 2,
+                parentKeyEpoch: 1,
+                keyEnvelope: b.keyEnvelope,
+                prevKeyEnvelope: null,
+                prevKeyEpoch: null,
+                prevParentKeyEpoch: null,
+                metadataVersion: 2,
+                metadataEnvelope: junk,
+                trashedAt: null,
+                changeSeq,
+                envelopeSuite: 1,
+            },
+            needsNewKeys: false,
+            keys: [],
+            names: names.map((name) => ({ ...name, keyEpoch: 2 })),
+            versions: [],
+        });
+        const folder = {
+            node: {
+                id: A,
+                parentId: null,
+                keyEpoch: 1,
+                parentKeyEpoch: 1,
+                keyEnvelope: a.keyEnvelope,
+                prevKeyEnvelope: null,
+                prevKeyEpoch: null,
+                prevParentKeyEpoch: null,
+                metadataVersion: 1,
+                metadataEnvelope: a.metadataEnvelope,
+                trashedAt: null,
+                changeSeq: 1,
+                envelopeSuite: 1,
+            },
+            needsNewKeys: false,
+            keys: [],
+            names: [],
+        };
+        const look = (item: ReturnType<typeof node>) =>
+            call('driveLookNodes', {
+                workspaceId: WS,
+                fresh: true,
+                page: { items: [item], above: [folder], steps: [], cut: false },
+            }) as Promise<{ looks: { do: string; name?: unknown }[] }>;
+        const rotate = async (changeSeq: number, served: object = {}) => {
+            const { nodes } = (await call('driveRotateNodes', {
+                workspaceId: WS,
+                targetEpoch: 9,
+                granterUserId: USER,
+                signers: {},
+                nodes: [
+                    {
+                        id: B,
+                        kind: 'folder',
+                        parentId: A,
+                        parentKeyEpoch: 1,
+                        keyEpoch: 2,
+                        wrappedParentKeyEpoch: 1,
+                        keyEnvelope: b.keyEnvelope,
+                        metadataVersion: 2,
+                        metadataEnvelope: junk,
+                        metadataSigner: USER,
+                        metadataSignature: null,
+                        changeSeq,
+                        versions: [],
+                        shares: [],
+                        links: [],
+                        ...served,
+                    },
+                ],
+            })) as {
+                nodes: {
+                    error?: string;
+                    unopened?: string;
+                    versions: { contentKeyEnvelope: string; carried?: true }[];
+                    keyEnvelope: string;
+                    metadataEnvelope: string;
+                    metadataCarried?: true;
+                    metadataFromKept?: number;
+                    metadataSignature: string | null;
+                }[];
+            };
+            await call('driveRotateDrop', { workspaceId: WS, nodeIds: [B] });
+            return nodes[0]!;
+        };
+        // Bytes that decrypt under its own key and are no name don't count as its name.
+        expect((await rotate(5)).unopened).toBe('name');
+
+        // With the first name kept, that one goes back, at the version after the junk's.
+        expect(
+            (await look(node(5, [{ metadataVersion: 1, metadataEnvelope: b.metadataEnvelope }])))
+                .looks,
+        ).toMatchObject([{ do: 'rekey', name: 1 }]);
+        const back = await rotate(5);
+        expect(back.metadataFromKept).toBe(1);
+        const fresh = await openNodeKey(decode(back.keyEnvelope, 72), aKey, {
+            ...bAt,
+            keyEpoch: 9,
+        });
+        const { openMetadata } = await import('./drive/drive');
+        const name = await openMetadata(decode(back.metadataEnvelope), fresh, {
+            workspaceId: WS,
+            nodeId: B,
+            metadataVersion: 3,
+        });
+        expect(name.name).toBe('Plans');
+        // Not for an item that has changed since it was looked at.
+        expect((await rotate(6)).unopened).toBe('name');
+
+        // With none kept, it goes along as it is, and nothing is signed over it.
+        expect((await look(node(7, []))).looks).toMatchObject([{ do: 'rekey', name: 'carried' }]);
+        const carried = await rotate(7);
+        expect(carried).toMatchObject({ metadataCarried: true, metadataEnvelope: junk });
+        expect(carried.metadataSignature).toBeNull();
+        // Once marked, never tried again, though its own key opens it.
+        const marked = {
+            metadataEnvelope: b.metadataEnvelope,
+            metadataVersion: 1,
+            metadataUnopened: true,
+        };
+        expect(await rotate(8, marked)).toMatchObject({
+            metadataCarried: true,
+            metadataEnvelope: b.metadataEnvelope,
+        });
+
+        // A version that decrypts and says what no file can be goes over as it is, never dropped.
+        const { contentKeyContext } = await import('./drive/drive');
+        const record = new Uint8Array(44);
+        record.set(crypto.getRandomValues(new Uint8Array(32)));
+        new DataView(record.buffer).setBigUint64(32, 2n ** 63n);
+        const at = { workspaceId: WS, nodeId: B, versionId: VERSION, objectId: OBJECT, suite: 3 };
+        const vNonce = crypto.getRandomValues(new Uint8Array(24));
+        const odd = Uint8Array.from([
+            ...vNonce,
+            ...(await encryptKey(record, bKey, vNonce, contentKeyContext(at))),
+        ]);
+        const version = {
+            id: VERSION,
+            objectId: OBJECT,
+            contentKeyEnvelope: encode(odd),
+            contentSuite: 3,
+            plaintextSize: null,
+            signer: USER,
+            signature: null,
+        };
+        const named = { metadataEnvelope: b.metadataEnvelope, metadataVersion: 1 };
+        const done = await rotate(9, { ...named, versions: [version] });
+        const [sealed] = done.versions;
+        expect(sealed!.carried).toBeUndefined();
+        const { openEnvelopeBytes } = await import('./drive/drive');
+        const now = await openNodeKey(decode(done.keyEnvelope, 72), aKey, { ...bAt, keyEpoch: 9 });
+        const opened = await openEnvelopeBytes(
+            decode(sealed!.contentKeyEnvelope),
+            now,
+            contentKeyContext(at),
+        );
+        expect(encode(opened)).toBe(encode(record));
     });
 });

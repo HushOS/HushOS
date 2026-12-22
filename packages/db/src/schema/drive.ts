@@ -80,6 +80,33 @@ export const driveNodes = pgTable(
          */
         metadataDroppedSignerId: uuid('metadata_dropped_signer'),
         metadataOriginDroppedBy: uuid('metadata_origin_dropped_by'),
+        /*
+         * A key change carried this envelope as it was, since no key of the item opened it
+         * (docs/drive-design.md, "Items that don't open in a key change"). Every reader takes it as not
+         * opening, whatever key the item has later. A new name clears it.
+         */
+        metadataUnopened: boolean('metadata_unopened').notNull().default(false),
+        /*
+         * During a key change only, after a batch by a family member who doesn't manage the family:
+         * the name record as it stood before, as the previous key envelope is kept. If the key that
+         * batch gave opens for nobody, a freeze puts both back (rotations.ts, freezeNodeIn); the
+         * finish clears them with the previous envelopes.
+         *
+         * `prevMetadataKeyEpoch` is the key it was sealed under, and it counts only beside a previous
+         * envelope of that epoch: a container that knows nothing of these columns ends a change
+         * without clearing them, and a later change must never take that name for its own.
+         */
+        prevMetadataKeyEpoch: integer('prev_metadata_key_epoch'),
+        prevMetadataVersion: integer('prev_metadata_version'),
+        prevMetadataEnvelope: bytea('prev_metadata_envelope'),
+        prevMetadataSignerId: uuid('prev_metadata_signer'),
+        prevMetadataSignature: bytea('prev_metadata_signature'),
+        prevMetadataOriginEnvelope: bytea('prev_metadata_origin_envelope'),
+        prevMetadataOriginKeyEnvelope: bytea('prev_metadata_origin_key_envelope'),
+        prevMetadataOriginSignerId: uuid('prev_metadata_origin_signer'),
+        prevMetadataOriginSignature: bytea('prev_metadata_origin_signature'),
+        prevMetadataRekeySignature: bytea('prev_metadata_rekey_signature'),
+        prevMetadataUnopened: boolean('prev_metadata_unopened'),
         currentVersionId: uuid('current_version_id').references(
             (): AnyPgColumn => fileVersions.id,
             { onDelete: 'set null' },
@@ -244,6 +271,8 @@ export const fileVersions = pgTable(
         // As on drive_nodes: who signed a dropped origin, and who dropped it.
         droppedSignerId: uuid('dropped_signer'),
         originDroppedBy: uuid('origin_dropped_by'),
+        // As metadata_unopened on drive_nodes.
+        unopened: boolean().notNull().default(false),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),
@@ -635,6 +664,15 @@ export const driveKeptKeys = pgTable(
         // Replaced by the owner's device putting another kept key back. A device that still has
         // this one passes every check of the epoch, so only new keys settle the item.
         repaired: boolean().notNull(),
+        /*
+         * Not replaced at all: the item's envelope as a key change went by that nothing could open.
+         * While the item has this key epoch it is frozen (kept.ts, isFrozen): no change's work, and
+         * nothing in it is written. Only new keys or deletion end that, so it is never confirmed.
+         */
+        frozen: boolean().notNull().default(false),
+        // Kept past the item's key change, which carried something that may open with a key that was
+        // out of reach (kept.ts, HELD).
+        held: boolean().notNull().default(false),
     },
     (table) => [
         primaryKey({ columns: [table.nodeId, table.replacedSeq] }),
@@ -716,6 +754,9 @@ export const driveKeptNames = pgTable(
         metadataOriginSignature: bytea('metadata_origin_signature'),
         metadataRekeySignature: bytea('metadata_rekey_signature'),
         byOther: boolean('by_other').notNull(),
+        // As metadata_unopened on drive_nodes, and held on drive_kept_keys.
+        unopened: boolean().notNull().default(false),
+        held: boolean().notNull().default(false),
     },
     (table) => [
         primaryKey({ columns: [table.nodeId, table.metadataVersion] }),
@@ -881,6 +922,9 @@ export const driveReportItems = pgTable(
         // evidence keeps who wrote it, not only who last locked it (decision D10, the minimum).
         metadataOriginSignerId: uuid('metadata_origin_signer'),
         versionOriginSignerId: uuid('version_origin_signer'),
+        // A key change carried the name, or the version, as it was: no key is tried on it.
+        metadataUnopened: boolean('metadata_unopened').notNull().default(false),
+        versionUnopened: boolean('version_unopened').notNull().default(false),
         evidenceCopiedAt: timestamp('evidence_copied_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },
@@ -977,6 +1021,8 @@ export const driveRotations = pgTable(
             .references(() => driveNodes.id, { onDelete: 'cascade' }),
         targetEpoch: integer('target_epoch').notNull(),
         startedBy: uuid('started_by'),
+        // Started to give a frozen item new keys: its root is work, frozen as it is.
+        frozen: boolean().notNull().default(false),
         startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
         /*
          * Whether it is being walked now: when it started, a batch of it last landed, or a device last

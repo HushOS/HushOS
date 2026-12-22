@@ -1,0 +1,99 @@
+import type { DriveNode } from '@hushos/drive/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, expect, test, vi } from 'vitest';
+import { FamilyAreaProvider, type FamilyArea } from '@/components/drive/family-area';
+import { FrozenNote } from '@/components/drive/frozen-line';
+
+/*
+ * The line on an item a key change set aside: said to the owner, or a family's manager, where it
+ * doesn't open here; and Delete forever only where this device's own look found that nothing opens it.
+ * The drive client is a stand-in that records what it was asked.
+ */
+const asked = vi.hoisted(() => [] as string[]);
+const look = vi.hoisted(() => ({ nowhere: false, outcome: 'shut' as string }));
+const toasts = vi.hoisted(() => [] as string[]);
+vi.mock('@/components/ui/toast', () => ({
+    toast: { add: (said: { title: string }) => toasts.push(said.title) },
+}));
+vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+vi.mock('@/lib/drive/drive', () => ({
+    driveKeys: { all: ['drive'] },
+    driveError: (error: Error) => error.message,
+    clientFor: () => ({
+        opensNowhere: () => look.nowhere,
+        tryAgain: async () => {
+            asked.push('try');
+            return look.outcome;
+        },
+        trash: async () => asked.push('trash'),
+        purge: async () => asked.push('purge'),
+    }),
+}));
+window.matchMedia ??= () =>
+    ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
+
+const node = (over: Partial<DriveNode> = {}) =>
+    ({
+        id: 'item',
+        workspaceId: 'ws',
+        keyEnvelope: 'envelope',
+        frozen: true,
+        openError: 'This item could not be opened.',
+        trashedAt: null,
+        ...over,
+    }) as DriveNode;
+const area = (manager: boolean) => ({ manager }) as FamilyArea;
+function shown(item: DriveNode, family: FamilyArea | null = null) {
+    const queries = new QueryClient();
+    return render(
+        <QueryClientProvider client={queries}>
+            <FamilyAreaProvider value={family}>
+                <FrozenNote node={item} />
+            </FamilyAreaProvider>
+        </QueryClientProvider>,
+    );
+}
+
+beforeEach(() => {
+    asked.length = 0;
+    toasts.length = 0;
+    look.nowhere = false;
+    look.outcome = 'shut';
+});
+
+test('is said where it doesn’t open here, to whoever may put it right', () => {
+    shown(node());
+    expect(screen.getByText('Doesn’t open')).toBeTruthy();
+});
+test('is not said of one that opens here, nor one the server doesn’t mark', () => {
+    shown(node({ openError: null }));
+    shown(node({ frozen: undefined }));
+    expect(screen.queryByText('Doesn’t open')).toBeNull();
+});
+test('is not said to a family member who doesn’t manage it', () => {
+    shown(node(), area(false));
+    expect(screen.queryByText('Doesn’t open')).toBeNull();
+    shown(node(), area(true));
+    expect(screen.getByText('Doesn’t open')).toBeTruthy();
+});
+test('offers Delete forever only where this device found nothing opens it, and asks first', async () => {
+    const { unmount } = shown(node());
+    expect(screen.queryByRole('button', { name: 'Delete forever' })).toBeNull();
+    unmount();
+    look.nowhere = true;
+    shown(node());
+    await userEvent.click(screen.getByRole('button', { name: 'Delete forever' }));
+    expect(asked).toEqual([]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(asked).toEqual(['trash', 'purge']));
+});
+test('Try again says what became of it', async () => {
+    shown(node());
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(toasts).toEqual(['It still doesn’t open']));
+    look.outcome = 'opened';
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(toasts.at(-1)).toBe('It opens again'));
+});

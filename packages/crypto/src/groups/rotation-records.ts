@@ -1,7 +1,10 @@
+import { encryptKey } from '../primitives/aead';
 import { CryptoError, UnopenedError } from '../primitives/errors';
 import {
+    ENVELOPE_NONCE_BYTES,
     KEY_ENVELOPE_BYTES,
     LEGACY_CONTENT_SUITE,
+    METADATA_PAD_STEP,
     VERSION_ENVELOPE_BYTES,
     contentKeyContext,
     metadataContext,
@@ -15,6 +18,7 @@ import {
     wrapNodeKey,
     wrapOriginKey,
 } from '../drive/drive';
+import { readName } from '../drive/kept';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
 import { KEM_PUBLIC_KEY_BYTES } from '../primitives/pq';
@@ -83,6 +87,26 @@ export type RotateNodeInput = {
     metadataSignature: string | null;
     /* The origin an earlier rotation kept of the metadata, which this one carries. */
     metadataRekey?: ServedRekey | null;
+    /* An earlier key change carried the metadata as it was, as this one does: no key is tried on it. */
+    metadataUnopened?: boolean;
+    /* The item's change number, which a look at it was at (session.ts, driveLookNodes). */
+    changeSeq?: number;
+    /*
+     * The epoch its new key takes, where that isn't the change's target: the item has the target's
+     * already, or a later one, with an envelope that opens for nobody. It is given here as it was
+     * before, by its previous envelope, or, where a look found its key in a kept one, as it is.
+     */
+    againAt?: number | null;
+    /* With `againAt`: the name record the batch that gave the dead key replaced, as it was. */
+    nameBefore?: {
+        metadataVersion: number;
+        metadataEnvelope: string;
+        metadataSigner: string | null;
+        metadataSignature: string | null;
+        metadataRekey?: ServedRekey | null;
+    } | null;
+    /* How a kept name that goes in its name's place is signed: by what the kept record verified as. */
+    putBackAs?: SignatureForm;
     /* Each version with who signed the envelope being replaced, and any origin kept. */
     versions: (DriveVersionEnvelope & {
         signer: string | null;
@@ -179,6 +203,8 @@ export type RotatedRecord = {
     signature: string | null;
     rekey: RekeyOut | null;
     dropOrigin?: true;
+    /* No key opens it: the envelope beside this is the one it had, and nothing is signed. */
+    carried?: true;
 };
 /*
  * What of an item fails its authentication (UnopenedError), so that no later try opens it either:
@@ -187,11 +213,34 @@ export type RotatedRecord = {
  * nothing of the item.
  */
 export type Unopened = 'key' | 'name' | 'version';
+/* A name kept when another replaced it, put back in the same change: what it is signed as goes by what it verified as. */
+export type PutBackName = {
+    metadataVersion: number;
+    metadataEnvelope: string;
+    signAs: SignatureForm;
+};
+/*
+ * What a look said of an item whose key opens (drive/look.ts): which name goes in its name's place, if
+ * that doesn't open, and what may go along as it is. Without one, a part that doesn't open fails it.
+ */
+export type CarriedParts = {
+    name: PutBackName | 'carried' | 'own';
+    versions: ReadonlySet<string>;
+    /* Something may have been left out of the look: what is kept for the item stays. */
+    hold: boolean;
+};
 export type RotatedNode =
     | {
           id: string;
           keyEnvelope: string;
           metadataEnvelope: string;
+          /* As `carried` on a version's record. */
+          metadataCarried?: true;
+          /* The kept name that went in its place, by its metadata version. */
+          metadataFromKept?: number;
+          hold?: true;
+          /* Its key wrapped as it should have been before: kept as its previous envelope (area-ledger). */
+          prevKeyEnvelope?: string;
           /* The re-sealed metadata's legacy signature by this account; null when only rewrapped or not sent. */
           metadataSignature: string | null;
           metadataRekey?: RekeyOut | null;
@@ -254,6 +303,9 @@ export async function openVersionUnder(
     version: DriveVersionEnvelope,
 ) {
     const suite = version.contentSuite;
+    // A key change found that no key opened it: none is tried, whatever the file's is by now.
+    if (version.unopened)
+        throw new UnopenedError('This item could not be opened. It may be damaged.', version.id);
     const opened = await openVersion(
         decode(
             version.contentKeyEnvelope,
@@ -294,6 +346,58 @@ type ResealInput = {
     plaintextSize?: number | null;
 };
 
+async function sealRaw(plaintext: Uint8Array, key: Uint8Array, aad: Uint8Array) {
+    const nonce = crypto.getRandomValues(new Uint8Array(ENVELOPE_NONCE_BYTES));
+    const body = await encryptKey(plaintext, key, nonce, aad);
+    return Uint8Array.of(...nonce, ...body);
+}
+/*
+ * A record's plaintext where it isn't what this app would write itself from reading it: attributes of a
+ * later app's, a field it doesn't know, sizes that can't be. Null where it is, which is sealed again as
+ * ever. A name from before names were padded, and is all there, is such a one.
+ */
+async function rawRecord({ record, statement, envelope, old, aad, plaintextSize }: ResealInput) {
+    const raw = await openEnvelopeBytes(envelope, old, aad);
+    const keep = () => raw.slice();
+    try {
+        if (record === 'version') {
+            const { workspaceId, nodeId, versionId, objectId, contentSuite } =
+                statement as VersionStatement;
+            try {
+                const { contentKey } = await openVersionUnder(old, workspaceId, nodeId, {
+                    id: versionId,
+                    objectId,
+                    contentKeyEnvelope: encode(envelope),
+                    contentSuite,
+                    plaintextSize: plaintextSize ?? null,
+                });
+                contentKey.fill(0);
+                return null;
+            } catch (error) {
+                if (error instanceof CryptoError) return keep();
+                throw error;
+            }
+        }
+        const at = statement as MetadataStatement;
+        const words = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trimEnd();
+        try {
+            const written = await sealMetadata(await openMetadata(envelope, old, at), old, at);
+            if (words(await openEnvelopeBytes(written, old, aad)) === words(raw)) return null;
+        } catch (error) {
+            if (!(error instanceof CryptoError)) throw error;
+        }
+        // To the step the server asks of every name.
+        const padded = new Uint8Array(
+            Math.ceil(raw.length / METADATA_PAD_STEP) * METADATA_PAD_STEP,
+        );
+        padded.fill(0x20);
+        padded.set(raw);
+        return padded;
+    } finally {
+        raw.fill(0);
+    }
+}
+
 /*
  * One record re-sealed the way rotations wrote it before re-keyed records,
  * where rekeyedFor does not reach (personal workspaces, until the shipped
@@ -301,7 +405,8 @@ type ResealInput = {
  * and signed by this account in the form `judge` gives on the record as
  * served (ordinary for a verified record, re-sealed otherwise; an
  * unchecked one is not re-signed at all). No origin is kept or carried,
- * whatever the server serves.
+ * whatever the server serves. What this app can't read whole goes over as
+ * it is (rawRecord).
  */
 export async function legacyRecord(
     input: ResealInput,
@@ -316,6 +421,20 @@ export async function legacyRecord(
             signer: input.signer,
             signature: input.signature,
         })) ?? 'resealed';
+    const raw = await rawRecord(input);
+    if (raw) {
+        // More than this app reads of it, so it is sealed again as it is. It claims what the record
+        // was verified as only where that is this account's own word.
+        const own = input.signer?.toLowerCase() === by().userId.toLowerCase();
+        const next = await sealRaw(raw, fresh, input.aad);
+        raw.fill(0);
+        const signAs = own ? form : 'resealed';
+        const signature =
+            record === 'metadata'
+                ? await signMetadata(by, statement as MetadataStatement, next, signAs)
+                : await signVersion(by, statement as VersionStatement, next, signAs);
+        return { envelope: next, signature, rekey: null };
+    }
     if (record === 'metadata') {
         const m = statement as MetadataStatement;
         const ctx = {
@@ -480,6 +599,11 @@ export type RekeyedNode = {
     id: string;
     keyEnvelope: string;
     metadataEnvelope: string;
+    /* As on RotatedNode. */
+    prevKeyEnvelope?: string;
+    metadataCarried?: true;
+    metadataFromKept?: number;
+    hold?: true;
     metadataSignature: string | null;
     metadataRekey?: RekeyOut | null;
     metadataDropOrigin?: true;
@@ -509,6 +633,8 @@ export async function rekeyNode(input: {
      * this under it. Each envelope is opened with the first that opens it, `old` before them.
      */
     others?: readonly Uint8Array[];
+    /* What may go along as it is, and what goes in a name's place: from a look at the item as it is. */
+    parts?: CarriedParts | null;
     fresh: Uint8Array;
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
@@ -539,17 +665,31 @@ export async function rekeyNode(input: {
         parentKeyEpoch: node.parentKeyEpoch,
         keyEpoch: targetEpoch,
     });
+    const keys = [old, ...(input.others ?? [])];
+    const parts = input.parts ?? null;
+    /* Which key opens a version's record, if any. */
     const keyOf = async (envelope: Uint8Array, aad: Uint8Array) => {
-        if (input.others?.length)
-            for (const key of [old, ...input.others])
-                try {
-                    (await openEnvelopeBytes(envelope, key, aad)).fill(0);
-                    return key;
-                } catch (error) {
-                    if (!(error instanceof CryptoError)) throw error;
-                }
-        return old;
+        for (const key of keys)
+            try {
+                (await openEnvelopeBytes(envelope, key, aad)).fill(0);
+                return key;
+            } catch (error) {
+                if (!(error instanceof CryptoError)) throw error;
+            }
+        return null;
     };
+    /* And a name, if it is one: junk sealed under the item's key is none (drive/kept.ts, readName). */
+    const keyOfName = async (envelope: string, metadataVersion: number) => {
+        for (const key of keys)
+            if (await readName({ workspaceId, nodeId, metadataVersion }, envelope, key)) return key;
+        return null;
+    };
+    /*
+     * Beside the dead key a batch gave the item, what its writers sealed under the one before it: the
+     * record is made of that again (`againAt`), as if that batch had never been.
+     */
+    const before = (rekey: ServedRekey | null | undefined) =>
+        node.againAt && rekey?.origin.signerId && rekey.origin.signature ? rekey.origin : null;
     // The one switch (rekeyedFor): outside it, exactly what rotations wrote before.
     const inScope = rekeyedFor({ ownerKind: input.ownerKind });
     const resealRecord = inScope ? rekeyRecord : legacyRecord;
@@ -558,35 +698,102 @@ export async function rekeyNode(input: {
         nodeId,
         metadataVersion: node.metadataVersion,
     });
-    const metadataEnvelope = decode(node.metadataEnvelope);
-    const metadata = await resealRecord({
-        record: 'metadata',
-        statement: {
+    async function rekeyName(): Promise<
+        { envelope: Uint8Array; fromKept?: number } & RotatedRecord
+    > {
+        const statement = {
             workspaceId,
             nodeId,
             kind: node.kind,
             metadataVersion: node.metadataVersion,
-        },
-        aad: metadataAad,
-        envelope: metadataEnvelope,
-        signer: node.metadataSigner,
-        signature: node.metadataSignature,
-        rekey: node.metadataRekey,
-        keyEpoch: node.keyEpoch,
-        targetEpoch,
-        old: await keyOf(metadataEnvelope, metadataAad),
-        fresh,
-        judge,
-        by,
-    });
+        };
+        const reseal = { record: 'metadata' as const, aad: metadataAad, fresh, judge, by };
+        const at = { keyEpoch: node.keyEpoch, targetEpoch };
+        const { metadataEnvelope: served, metadataRekey: rekey } = node;
+        if (!node.metadataUnopened) {
+            const opens = await keyOfName(served, node.metadataVersion);
+            if (opens)
+                return resealRecord({
+                    ...reseal,
+                    ...at,
+                    statement,
+                    envelope: decode(served),
+                    signer: node.metadataSigner,
+                    signature: node.metadataSignature,
+                    rekey,
+                    old: opens,
+                });
+            const origin = before(rekey);
+            const under = origin && (await keyOfName(origin.envelope, node.metadataVersion));
+            if (origin && under)
+                return resealRecord({
+                    ...reseal,
+                    ...at,
+                    statement,
+                    envelope: decode(origin.envelope),
+                    signer: origin.signerId,
+                    signature: origin.signature,
+                    rekey: null,
+                    old: under,
+                });
+            // Or the record that batch replaced, where the origin is older than the key before it.
+            const saved =
+                node.againAt && node.nameBefore?.metadataVersion === node.metadataVersion
+                    ? node.nameBefore
+                    : null;
+            const savedUnder =
+                saved && (await keyOfName(saved.metadataEnvelope, node.metadataVersion));
+            if (saved && savedUnder)
+                return resealRecord({
+                    ...reseal,
+                    ...at,
+                    statement,
+                    envelope: decode(saved.metadataEnvelope),
+                    signer: saved.metadataSigner,
+                    signature: saved.metadataSignature,
+                    rekey: saved.metadataRekey ?? null,
+                    old: savedUnder,
+                });
+        }
+        const back = typeof parts?.name === 'object' ? parts.name : null;
+        const under = back && (await keyOfName(back.metadataEnvelope, back.metadataVersion));
+        if (back && under) {
+            // As the rename that puts it back would: the same words, at the version after this one.
+            const from = { workspaceId, nodeId, metadataVersion: back.metadataVersion };
+            const next = { ...statement, metadataVersion: node.metadataVersion + 1 };
+            const words = await openEnvelopeBytes(
+                decode(back.metadataEnvelope),
+                under,
+                metadataContext(from),
+            );
+            const envelope = await sealRaw(words, fresh, metadataContext(next)).finally(() =>
+                words.fill(0),
+            );
+            return {
+                envelope,
+                fromKept: back.metadataVersion,
+                signature: await signMetadata(by, next, envelope, back.signAs),
+                rekey: null,
+            };
+        }
+        // Marked by an earlier change, or a look found that nothing opens it.
+        if (node.metadataUnopened || parts?.name === 'carried')
+            return { envelope: decode(served), signature: null, rekey: null, carried: true };
+        throw new UnopenedError('This item could not be opened. It may be damaged.');
+    }
+    const metadata = await rekeyName();
     const versions: ({ id: string; contentKeyEnvelope: string } & RotatedRecord)[] = [];
     for (const version of node.versions) {
         const suite = version.contentSuite;
+        const { id, contentKeyEnvelope } = version;
+        const nothing = { signature: null, rekey: null, carried: true as const };
+        const carried = { id, contentKeyEnvelope, ...nothing };
+        if (version.unopened) {
+            versions.push(carried);
+            continue;
+        }
         // The same record in the object's own suite: its length is the suite's.
-        const envelope = decode(
-            version.contentKeyEnvelope,
-            suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
-        );
+        const length = suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
         const aad = contentKeyContext({
             workspaceId,
             nodeId,
@@ -594,6 +801,22 @@ export async function rekeyNode(input: {
             objectId: version.objectId,
             suite,
         });
+        const origin = before(version.rekey);
+        let from: { envelope: Uint8Array; key: Uint8Array; writer: typeof origin } | null = null;
+        for (const writer of [null, ...(origin ? [origin] : [])]) {
+            const envelope = decode(writer?.envelope ?? version.contentKeyEnvelope);
+            const key = envelope.length === length ? await keyOf(envelope, aad) : null;
+            if (key) from ??= { envelope, key, writer };
+        }
+        if (!from) {
+            if (!parts?.versions.has(version.id))
+                throw new UnopenedError(
+                    'This item could not be opened. It may be damaged.',
+                    version.id,
+                );
+            versions.push(carried);
+            continue;
+        }
         const resealedVersion = await resealRecord({
             record: 'version',
             statement: {
@@ -604,14 +827,14 @@ export async function rekeyNode(input: {
                 contentSuite: suite,
             },
             aad,
-            envelope,
-            signer: version.signer,
-            signature: version.signature,
-            rekey: version.rekey,
+            envelope: from.envelope,
+            signer: from.writer ? from.writer.signerId : version.signer,
+            signature: from.writer ? from.writer.signature : version.signature,
+            rekey: from.writer ? null : version.rekey,
             plaintextSize: version.plaintextSize,
             keyEpoch: node.keyEpoch,
             targetEpoch,
-            old: await keyOf(envelope, aad),
+            old: from.key,
             fresh,
             judge,
             by,
@@ -710,6 +933,9 @@ export async function rekeyNode(input: {
         id: nodeId,
         keyEnvelope: encode(keyEnvelope),
         metadataEnvelope: encode(metadata.envelope),
+        ...(metadata.carried ? { metadataCarried: true as const } : {}),
+        ...(metadata.fromKept ? { metadataFromKept: metadata.fromKept } : {}),
+        ...(parts?.hold ? { hold: true as const } : {}),
         metadataSignature: metadata.signature,
         metadataRekey: metadata.rekey,
         ...(metadata.dropOrigin ? { metadataDropOrigin: true as const } : {}),

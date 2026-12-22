@@ -165,6 +165,8 @@ describe('syncing a family', () => {
                                     keyEnvelope: 'root-key',
                                     metadataVersion: 1,
                                     metadataEnvelope: 'root-meta',
+                                    // A key change carried its name as it was: no key is tried on it.
+                                    metadataUnopened: true,
                                     prevKeyEnvelope: null,
                                     prevKeyEpoch: null,
                                     prevParentKeyEpoch: null,
@@ -204,7 +206,10 @@ describe('syncing a family', () => {
         const order = h.worker.map((call) => call.operation);
         expect(order.indexOf('groupOpenArea')).toBeLessThan(order.indexOf('driveOpenNodes'));
         expect(h.calls('driveOpenNodes')).toMatchObject([
-            { workspaceId: AREA, nodes: [{ id: 'root', parentId: AREA, parentKeyEpoch: 1 }] },
+            {
+                workspaceId: AREA,
+                nodes: [{ id: 'root', parentId: AREA, parentKeyEpoch: 1, metadataUnopened: true }],
+            },
         ]);
         expect(result.areas).toMatchObject([{ workspaceId: AREA, rootListed: true, error: null }]);
     });
