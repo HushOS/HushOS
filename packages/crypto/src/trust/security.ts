@@ -1,4 +1,4 @@
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, wrongPassword } from '../primitives/errors';
 import { checkPassword, normalizePassword } from '../primitives/password';
 import { client, ready } from '@serenity-kit/opaque';
 import { decryptKey, encryptKey } from '../primitives/aead';
@@ -171,7 +171,7 @@ export function createSecurityChange() {
                 identifiers: OPAQUE_IDENTIFIERS,
                 keyStretching: KEY_STRETCHING,
             });
-            if (!login) throw new CryptoError('Your current password is incorrect.');
+            if (!login) throw wrongPassword(new CryptoError('Your current password is incorrect.'));
             const oldWrap = await wrappingKey(login.exportKey, decode(old.wrappingSalt, 32));
             secrets.push(oldWrap);
             const root = await decryptKey(
