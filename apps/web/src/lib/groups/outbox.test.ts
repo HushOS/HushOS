@@ -24,6 +24,7 @@ import {
     pinAt,
     refusal,
     rosterBody,
+    takingTurns,
 } from './test-harness';
 
 /*
@@ -49,6 +50,15 @@ function entry(overrides: Partial<OutboxEntry> = {}): OutboxEntry {
         ...overrides,
     };
 }
+
+/* A change the outbox holds, as an earlier open or another tab left it. */
+const keep = (h: ReturnType<typeof harness>, held: OutboxEntry) =>
+    h.store.putOutbox({
+        id: held.id,
+        userId: USER,
+        groupId: GROUP,
+        envelope: `sealed:${JSON.stringify(held)}`,
+    });
 
 /* A device that has synced this family before: a record and a settings pin at the head. */
 function synced(h: ReturnType<typeof harness>) {
@@ -761,6 +771,90 @@ describe('admissions', () => {
         expect(outcome.outcome.status).toBe('landed');
         expect(h.server.sent.map((at) => at.body)).not.toContain(JSON.stringify(held.body));
         expect(h.calls('groupDrop')).toContainEqual({ outboxId: 'held-1' });
+    });
+
+    /*
+     * An open reads the outbox, then waits for the family's lock. What it read may be dropped by
+     * whoever has the lock: it must not be put back and sent, or a change the person was told was
+     * refused happens later.
+     */
+    describe('a change dropped while an open waits to send it', () => {
+        test('refused by the server: sent once, and gone', async () => {
+            const h = harness();
+            await synced(h);
+            const waitsFor = takingTurns(h.ctx);
+            const create = h.ctx.api.createArea;
+            let opened: { done: ReturnType<typeof resumeOutbox> } | undefined;
+            h.ctx.api.createArea = async (...args) => {
+                opened ??= await waitsFor(() => resumeOutbox(h.ctx));
+                return create(...args);
+            };
+            h.server.script.push(refusal(426, 'unsupported'));
+            const change = entry({ route: { kind: 'areas' } });
+            expect(await sendChainCall(h.ctx, change)).toMatchObject({
+                status: 'refused',
+                code: 'unsupported',
+            });
+            expect((await opened!.done).outcomes).toEqual(new Map());
+            expect(h.server.sent).toHaveLength(1);
+            expect(await h.store.outbox(USER, GROUP)).toEqual([]);
+        });
+
+        test('an admission the manager dropped: never sent', async () => {
+            const h = harness();
+            await checked(h);
+            const kept = entry({
+                id: 'kept-1',
+                route: { kind: 'admit', userId: NEWCOMER },
+                admits: { userId: NEWCOMER, keys: (await keyCommitment(CHECKED))! },
+            });
+            await keep(h, kept);
+            const waitsFor = takingTurns(h.ctx);
+            let dropped: Promise<void> | undefined;
+            const opened = await h.ctx.lock(GROUP, async () => {
+                // Asked for first, so it has its turn before the open that has read the outbox already.
+                dropped = dropKeptAdmission(h.ctx, kept);
+                return waitsFor(() => resumeOutbox(h.ctx));
+            });
+            await dropped;
+            await opened.done;
+            expect(h.server.sent).toEqual([]);
+            expect(await h.store.outbox(USER, GROUP)).toEqual([]);
+        });
+
+        test('rebuilt meanwhile: the bytes read before are never sent or put back over the new ones', async () => {
+            const h = harness();
+            await synced(h);
+            await keep(h, entry({ body: rosterBody('before') }));
+            const waitsFor = takingTurns(h.ctx);
+            const rebuilt = entry({ body: rosterBody('after') });
+            const opened = await h.ctx.lock(GROUP, async () => {
+                const waiting = await waitsFor(() => resumeOutbox(h.ctx));
+                await keep(h, rebuilt);
+                return waiting;
+            });
+            await opened.done;
+            expect(h.server.sent).toEqual([]);
+            expect((await loadOutbox(h.ctx, GROUP)).entries).toEqual([rebuilt]);
+        });
+
+        test('a held-back admission “Let them in” replaced is not said to need letting in again', async () => {
+            const h = harness();
+            await checked(h);
+            await heldBack(h);
+            const waitsFor = takingTurns(h.ctx);
+            let page: { done: ReturnType<typeof dropHeldBack> } | undefined;
+            const drop = h.store.deleteOutbox.bind(h.store);
+            h.store.deleteOutbox = async (id) => {
+                page ??= await waitsFor(() => dropHeldBack(h.ctx, GROUP));
+                return drop(id);
+            };
+            expect(await letIn(h.ctx, GROUP, admit, CHECKED)).toMatchObject({
+                status: 'sent',
+                outcome: { status: 'landed' },
+            });
+            expect(await page!.done).toEqual([]);
+        });
     });
 });
 
