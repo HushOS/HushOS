@@ -250,7 +250,8 @@ export type RotatedNode =
           shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
           links: (
               | { id: string; linkEnvelope: string; secretEnvelope: string }
-              | { id: string; unsealable: true }
+              /* `unopened`: its secret is there and opens with no key held here. A kept one may. */
+              | { id: string; unsealable: true; unopened?: true }
           )[];
           /* The key was already at the target and was only wrapped under its rotated parent. */
           rewrap?: true;
@@ -899,14 +900,15 @@ export async function rekeyNode(input: {
         const oldCtx = { workspaceId, nodeId, keyEpoch: node.keyEpoch, linkId: link.id };
         const newCtx = { workspaceId, nodeId, keyEpoch: targetEpoch, linkId: link.id };
         // A secret that no longer opens (an older derivation, a damaged row) is a link to end, not a
-        // rotation to fail on every retry: as the phones do.
+        // rotation to fail on every retry: as the phones do. The walk looks for more of the item's
+        // keys first (`unopened`).
         let opened: Awaited<ReturnType<typeof openLinkSecret>> | undefined;
         for (const key of [old, ...(input.others ?? [])])
             opened ??= await openLinkSecret(decode(link.secretEnvelope), key, oldCtx).catch(
                 () => undefined,
             );
         if (!opened) {
-            links.push({ id: link.id, unsealable: true });
+            links.push({ id: link.id, unsealable: true, unopened: true });
             continue;
         }
         const { secret, token, fromPassword } = opened;
