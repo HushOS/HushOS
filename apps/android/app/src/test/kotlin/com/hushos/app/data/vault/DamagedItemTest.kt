@@ -314,24 +314,32 @@ class DamagedItemTest {
             if (shared) server.shareWithMe(at)
             val item = listOf("drive", "nodes", id, if (folder) "children" else "versions")
             val refusal = 404 to JSONObject().put("code", "not-found").put("message", "Not here.")
-            val silence = { throw java.io.IOException("no answer") }
-            /* `answers`: by path, and by how many times it was asked; null is the server's own. */
+            val silence = 0 to JSONObject()
+            /* `answers`: by path, and by how many times it was asked; null is the server's own, `silence` a connection lost. */
             fun gone(why: String, expected: Boolean, answers: (path: List<String>, time: Int) -> Pair<Int, JSONObject>?) {
                 val asked = HashMap<List<String>, Int>()
-                server.extraRoutes = { method, segments, _, _ -> if (method != "GET") null else answers(segments, asked.merge(segments, 1, Int::plus)!!) }
+                var answer: Pair<Int, JSONObject>? = null
+                server.beforeAnswer = { _, path ->
+                    val segments = path.split("/")
+                    answer = answers(segments, asked.merge(segments, 1, Int::plus)!!)
+                    if (answer === silence) throw java.io.IOException("no answer")
+                }
+                server.extraRoutes = { _, _, _, _ -> answer }
                 assertEquals("$why (shared $shared, folder $folder)", expected, runCatching { vault().keptGone(workspace, id, folder) }.getOrDefault(false))
+                server.beforeAnswer = null
                 server.extraRoutes = null
             }
             val drive = listOf("drive", "workspace")
             val shares = listOf("drive", "shares")
             gone("the drive refused", false) { path, _ -> refusal.takeIf { path == item || path == drive } }
-            gone("no answer for the drive", false) { path, _ -> if (path == drive) silence() else refusal.takeIf { path == item } }
+            gone("no answer for the drive", false) { path, _ -> if (path == drive) silence else refusal.takeIf { path == item } }
             gone("back at the second look", false) { path, time -> refusal.takeIf { path == item && time == 1 } }
-            gone("no answer the second time", false) { path, time -> if (path == item && time == 2) silence() else refusal.takeIf { path == item } }
+            // From the second on: a request on a connection that was dropped is sent once more by itself.
+            gone("no answer the second time", false) { path, time -> if (path == item && time >= 2) silence else refusal.takeIf { path == item } }
             gone("its own 404", true) { path, _ -> refusal.takeIf { path == item } }
             if (!shared) continue
             gone("the shares refused", false) { path, _ -> refusal.takeIf { path == item || path == shares } }
-            gone("no answer for the shares", false) { path, _ -> if (path == shares) silence() else refusal.takeIf { path == item } }
+            gone("no answer for the shares", false) { path, _ -> if (path == shares) silence else refusal.takeIf { path == item } }
             gone("the share ended", true) { path, _ -> if (path == shares) 200 to JSONObject().put("shares", org.json.JSONArray()) else refusal.takeIf { path == item } }
         }
     }
