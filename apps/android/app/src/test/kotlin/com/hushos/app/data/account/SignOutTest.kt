@@ -66,8 +66,8 @@ class SignOutTest {
         freshMirror()
         Shared.writeSession(app, Shared.session(app)!!.copy(origin = "http://127.0.0.1:${desk.address.port}"))
         alice = Shared.session(app)!!
-        Shared.writeDeviceIdentity(app, Shared.DeviceIdentity(alice.userId, "hash", UUID.randomUUID().toString(), ByteArray(32)))
         AccountStore.of(app).claim(alice.userId)
+        Shared.writeDeviceIdentity(app, Shared.DeviceIdentity(alice.userId, "hash", UUID.randomUUID().toString(), ByteArray(32)))
         kept.apply { parentFile!!.mkdirs(); writeText("decrypted") }
         assertEquals(listOf("session", "account key", "device key", "owner", "files"), held())
     }
