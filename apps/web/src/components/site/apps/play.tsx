@@ -14,7 +14,7 @@ import { useTheme } from '@/components/theme/theme-provider';
  */
 
 type Platform = 'ios' | 'android';
-type Screen = 'home' | 'folder' | 'scan' | 'letter';
+type Screen = 'home' | 'folder' | 'scan' | 'letter' | 'offline' | 'pass' | 'notice' | 'shared';
 
 const phones = {
     ios: { name: 'iPhone', width: 880, height: 1912, frame: 'aspect-[880/1912]' },
@@ -25,6 +25,10 @@ const alts: Record<Screen, string> = {
     folder: 'The Lisbon 2026 folder, with its photos',
     scan: 'The plus menu, with Scan document in it',
     letter: 'A letter from school, open as a PDF',
+    offline: 'Home without a connection, with the files kept on the phone',
+    pass: 'A boarding pass kept on the phone, open without a connection',
+    notice: 'The lock screen: Jonas Berg shared something with you',
+    shared: 'Shared, with the folder from Jonas',
 };
 const SIZES = '(min-width: 62rem) 17rem, 45vw';
 
@@ -40,6 +44,18 @@ const examples = {
         text: 'It lands in your files as a PDF.',
         screens: ['scan', 'letter'],
         says: 'A letter from school, open as a PDF',
+    },
+    signal: {
+        title: 'Lose the signal',
+        text: 'What you kept opens anyway.',
+        screens: ['offline', 'pass'],
+        says: 'A boarding pass kept on the phone, open without a connection',
+    },
+    notice: {
+        title: 'Get a notification',
+        text: 'Apple and Google don’t learn what it says.',
+        screens: ['notice', 'shared'],
+        says: 'Shared, with the folder from Jonas',
     },
 } satisfies Record<
     string,
