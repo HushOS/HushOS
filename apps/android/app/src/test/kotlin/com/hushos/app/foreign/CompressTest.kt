@@ -137,8 +137,8 @@ class CompressTest {
     }
 
     @Test fun refusalsAndNamesAreTheWebs() {
-        assertEquals("These items hold more than 10,000 files, too many to compress here. Download them to make a zip on your computer.", Compress.words("too-many-files"))
-        assertEquals("These items come to more than 1 GB, too much to compress here. Download them to make a zip on your computer.", Compress.words("too-large"))
+        assertEquals("Over 10,000 files is too many to compress here.", Compress.words("too-many-files"))
+        assertEquals("Over 1 GB is too much to compress here.", Compress.words("too-large"))
         assertEquals(toolFailedMessage(), Compress.words("changed"))
         val names = table.getJSONArray("names")
         for (i in 0 until names.length()) {

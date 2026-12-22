@@ -36,8 +36,8 @@ extension Offline {
         }
 
         public var words: String {
-            let left = "because you’re no longer in \(family ?? "the family")."
-            return count == 1 ? "“\(name)” was removed from this phone \(left)" : "\(count) files and folders were removed from this phone \(left)"
+            let left = "you’re no longer in \(family ?? "the family")."
+            return count == 1 ? "“\(name)” was removed from this phone: \(left)" : "\(count) files and folders were removed from this phone: \(left)"
         }
     }
 

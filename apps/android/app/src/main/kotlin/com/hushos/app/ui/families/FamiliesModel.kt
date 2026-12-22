@@ -398,9 +398,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         com.hushos.app.data.families.RemovalEnd.Removed -> "$who is no longer in $family."
         is com.hushos.app.data.families.RemovalEnd.Failed -> end.words
         is com.hushos.app.data.families.RemovalEnd.Held -> end.heldBy?.takeIf { !it.equals(targetId, ignoreCase = true) }?.let(::memberName)
-            ?.let { "$it paused your changes in $family for now, so $who wasn’t removed. Try again later, or ask $it." }
-            ?: "Your changes in $family are paused for now, so $who wasn’t removed. Try again later, or ask the family’s other managers."
-        is com.hushos.app.data.families.RemovalEnd.EndsLapsed -> "$who wasn’t removed: a plan they pay for would end. Remove them again to confirm it."
+            ?.let { "$it paused your changes in $family, so $who wasn’t removed. Ask $it, or try later." }
+            ?: "Your changes in $family are paused, so $who wasn’t removed. Ask another manager, or try later."
+        is com.hushos.app.data.families.RemovalEnd.EndsLapsed -> "$who wasn’t removed: that would end a plan they pay for. Remove them again to confirm."
         // Still in the family, not as confirmed: nothing was done, and the manager looks again.
         com.hushos.app.data.families.RemovalEnd.Moved -> "$family changed while you were working on it. Try again."
         else -> null
@@ -880,7 +880,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 // Kept and sent again by itself: never "retry", which would make a second folder.
                 is com.hushos.app.data.families.FolderEnd.Pending -> {
                     creatingFolder = null
-                    model.notice("“$name” is saved on this phone, and HushOS sends it again by itself. You don’t need to create it again.", untilRead = false)
+                    model.notice("“$name” is saved here, and HushOS sends it by itself.", untilRead = false)
                 }
                 is com.hushos.app.data.families.FolderEnd.Refused -> creatingFolder = ask.copy(busy = false, error = end.words)
                 com.hushos.app.data.families.FolderEnd.Wiped -> { creatingFolder = null; refreshFamilies(force = true, session = s) }
@@ -1074,7 +1074,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     leaving = null
                     // The leave landed either way; a wipe that failed is said, not hidden behind it.
                     if (outcome.removed.state == FamilyState.Wiped) model.notice("You left $family", untilRead = false)
-                    else model.notice("You left $family, but this device kept some of it. HushOS couldn’t clear the family’s keys and saved records on this device. Sign out to clear them.", untilRead = true)
+                    else model.notice("Some family data is still on this device. Sign out to clear it.", untilRead = true)
                     leftFamily = ask.groupId
                     // Its storage and plan are its own again: Account's card and Plan and storage read them afresh.
                     model.accountChanged()

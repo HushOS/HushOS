@@ -230,7 +230,7 @@ class ImageCleanTest {
         }
         for (silence in listOf(com.hushos.app.data.drive.Unreachable(), api(408), api(500), api(503), org.json.JSONException("unreadable"))) {
             val (said, drive) = outcome(sent = true, silence)
-            assertEquals("$silence", "HushOS couldn’t tell whether “$copy” was shared, so it was kept. Check who can open it.", said?.message)
+            assertEquals("$silence", "“$copy” may have been shared, so it was kept. Check who can open it.", said?.message)
             assertTrue("$silence: kept", drive.removed.isEmpty())
         }
         val noted = com.hushos.app.data.vault.GrantUnrecorded("made", IllegalStateException("settings"))
@@ -243,8 +243,8 @@ class ImageCleanTest {
     @Test
     fun aCopyThatStaysIsSaidAfterWhyItWasNotShared() = runBlocking {
         for ((removal, words) in listOf(
-            com.hushos.app.data.vault.CopyRemoval.CHANGED to "“quadrants (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.",
-            com.hushos.app.data.vault.CopyRemoval.LEFT to "“quadrants (cleaned).jpg” is still in the folder. Delete it if you don’t need it.",
+            com.hushos.app.data.vault.CopyRemoval.CHANGED to "“quadrants (cleaned).jpg” was changed or shared meanwhile, so it was kept.",
+            com.hushos.app.data.vault.CopyRemoval.LEFT to "“quadrants (cleaned).jpg” is still in the folder.",
             com.hushos.app.data.vault.CopyRemoval.REMOVED to null)) {
             val drive = FakeDrive(opened("photo", "quadrants.jpg")).also { it.removal = removal }
             val cleaned = clean(drive, ImageClean.Mode.COPY)
@@ -342,7 +342,7 @@ class ImageCleanTest {
         assertEquals("its object gone", ImageClean.Choice.CANT, pressed(opened("photo", "photo.jpg", missing = true)))
         assertEquals("not offered where it is now", ImageClean.Choice.CANT, ImageClean.choice(true, ImageClean.Mode.COPY, ImageClean.plan(before), null))
         assertEquals("only switched off", ImageClean.Choice.OFF, pressed(renamed, on = false))
-        assertEquals("Location and camera details can’t be removed from “photo” now, so nothing was shared. Turn the option off to share it as it is.", ImageClean.cantWords("photo"))
+        assertEquals("Nothing was shared: “photo” can’t be cleaned now. Turn the option off to share it with its details.", ImageClean.cantWords("photo"))
         // Renamed between the press and the clean: the same words, nothing read.
         val drive = FakeDrive(renamed)
         val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.COPY) } }

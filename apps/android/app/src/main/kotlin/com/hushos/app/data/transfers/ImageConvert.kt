@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicReference
 object ImageConvert {
     val LONGEST_SIDES = listOf(1024u, 2048u, 4096u)
 
-    const val MIXED_FOLDERS = "These images are in different folders. Convert images from one folder at a time."
+    const val MIXED_FOLDERS = "Choose items from one folder at a time."
 
     fun takes(item: Opened): Boolean = ImagesPdf.takes(item)
 
@@ -63,12 +63,12 @@ object ImageConvert {
 
     /* The person's words for a refusal, naming the image. */
     fun words(code: String, name: String): String = when (code) {
-        "too-many-pixels" -> "“$name” is too large to convert on this phone."
-        "too-large-source" -> "“$name” is larger than 64 MB, too large to convert here."
-        "too-large" -> "“$name” would be larger than 256 MB converted. Choose a smaller size or another format."
-        "too-large-here" -> "“$name” would be too large converted to hold on this phone. Choose a smaller size or another format."
-        "animated" -> "“$name” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
-        "motion" -> "“$name” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
+        "too-many-pixels" -> "“$name” is too large to convert here."
+        "too-large-source" -> "“$name” is too large to convert here."
+        "too-large" -> "“$name” would be too large. Choose a smaller size or another format."
+        "too-large-here" -> "“$name” would be too large. Choose a smaller size or another format."
+        "animated" -> "“$name” is animated, so it can’t be cleaned. Nothing was shared."
+        "motion" -> "“$name” is a motion photo, so it can’t be cleaned. Nothing was shared."
         else -> "“$name” is damaged, or isn’t an image HushOS can convert."
     }
 

@@ -82,15 +82,15 @@ final class BackgroundAccess {
         var lines: [String] = []
         /* Low Power Mode also reports refresh as off, so name the cause people can see. */
         if lowPower {
-            lines.append("Low Power Mode is on, so transfers can’t finish while you’re away from HushOS until it’s off.")
+            lines.append("Low Power Mode is on: transfers can’t finish in the background.")
         } else if refreshRestricted {
-            lines.append("Background App Refresh is turned off on this iPhone, so transfers can’t finish while you’re away from HushOS.")
+            lines.append("Background App Refresh is off: transfers can’t finish in the background.")
         } else if refreshOff {
-            lines.append("Background App Refresh is off for HushOS, so transfers can’t finish while you’re away from the app.")
+            lines.append("Background App Refresh is off: transfers can’t finish in the background.")
         }
         if activitiesOff {
-            lines.append("Live Activities are off for HushOS, so progress doesn’t show on the Lock Screen.")
-            if notificationsOff { lines.append("Notifications are off too, so you won’t hear when transfers end.") }
+            lines.append("Live Activities are off: progress isn’t shown on the Lock Screen.")
+            if notificationsOff { lines.append("Notifications are off: you won’t hear when transfers end.") }
         }
         return lines.joined(separator: " ")
     }
@@ -147,8 +147,6 @@ struct BackgroundAccessSection: View {
             }
         } header: {
             SectionTitle("While you’re away")
-        } footer: {
-            Text("Uploads and kept files finish while HushOS is in the background when these are on.")
         }
     }
 

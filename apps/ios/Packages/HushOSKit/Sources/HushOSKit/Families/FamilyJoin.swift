@@ -40,7 +40,7 @@ public enum JoinOutcome: Sendable, Equatable {
 public enum JoinWords {
     /* The invitation for someone already in a family (one per account; the web's joinInFamilyCopy). */
     public static func inFamily(_ yours: String, invitedTo: String, expiresAt: String) -> String {
-        "You’re in \(yours). To join \(invitedTo), leave yours first, from its page. This invitation stays open until \(day(expiresAt))."
+        "You’re in \(yours). Leave it first to join \(invitedTo). This invitation stays open until \(day(expiresAt))."
     }
 
     /* "26 October", as the web's en-GB day and month. */
@@ -69,12 +69,12 @@ public enum JoinWords {
             return error.family.map { "You’re in \($0.name). Leave it before you create another." } ?? "You’re in a family already. Leave it before you create another."
         case "no-plan":
             return error.invitee
-                ? "\(family ?? "This family") can’t take anyone new right now. Ask whoever invited you; this invitation works again once the family has a plan."
-                : "Choose a plan for \(family ?? "this family") first. Until it has one, nobody can be invited and no family folders can be made."
+                ? "Nobody can join \(family ?? "This family") until it has a plan. Then this invitation works again."
+                : "Choose a plan for \(family ?? "this family") first, to invite people and make family folders."
         case "unsupported": return "Update HushOS to do this."
-        case "rate-limited": return "That’s been tried too often. Wait a little, then try again."
+        case "rate-limited": return "Too many tries. Try again later."
         case "not-member": return "You’re not in this family any more."
-        case "unavailable": return "HushOS couldn’t save that just now. Try again in a moment."
+        case "unavailable": return "Something went wrong. Try again in a moment."
         default: return FamilyWords.error(error)
         }
     }
@@ -111,7 +111,7 @@ public struct InvitationNotice: Sendable, Equatable {
         case "in-family":
             return InvitationNotice(note: .problem(JoinWords.refusal(refusal, family: invitation.name)), canAccept: false)
         case "email-mismatch":
-            return InvitationNotice(note: .problem("This invitation is for another email address than \(email ?? "this one"). Sign in with that one."), canAccept: false)
+            return InvitationNotice(note: .problem("This invitation is for another email address. Sign in with that one."), canAccept: false)
         default:
             return InvitationNotice(note: .problem(JoinWords.refusal(refusal, family: invitation.name)), canAccept: true)
         }

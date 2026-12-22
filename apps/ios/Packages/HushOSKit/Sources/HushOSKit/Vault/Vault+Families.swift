@@ -54,7 +54,7 @@ public struct UploadLanded: Error, LocalizedError {
         self.published = published
         self.landed = landed
     }
-    public var errorDescription: String? { "Uploaded. Its size and date in the list may not match the new version." }
+    public var errorDescription: String? { "Uploaded. The list may show its old size for a while." }
 }
 
 /*
@@ -84,7 +84,7 @@ public protocol FamilyJudge: AnyObject, Sendable {
 public enum KeyChangeWait {
     /* What a waiting upload's row says (the web's FINISHING_KEY_CHANGE). */
     public static let finishing = "Finishing a key change…"
-    public static let gaveUp = "The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
+    public static let gaveUp = "This folder is being updated, so this wasn’t uploaded. Retry later."
     /* The same, in this person's own drive. */
     public static let gaveUpOwn = "The folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later."
     /* A replacement whose file someone gave a newer version meanwhile, whether or not it waited. */
@@ -218,7 +218,7 @@ extension Vault {
         _ = try await identityKeys()
         if let current = identityEnvelope, current.keyVersion == version { return current }
         if let earlier = try await Auth.identityHistory(as: session).first(where: { $0.keyVersion == version }) { return earlier }
-        throw DriveAPIError.server(400, "This family folder was shared with keys this account no longer has.")
+        throw DriveAPIError.server(400, "This folder was shared with keys you no longer have.")
     }
 
     /* The account key's version, as the personal workspace's grant names it: what a self-grant names. */
@@ -485,7 +485,7 @@ extension Vault {
     func familyPrior(_ record: ServedRecord, in workspaceId: String, copying: Bool) async throws -> Integrity {
         // A refusal (no family judgement, a record the member list can't vouch for) is final, not a busy server to retry;
         // only no answer, or a busy or failing server (`FamilySync.transient`), is the network's.
-        let refused = DriveAPIError.server(409, "HushOS couldn’t check who wrote this, so it wasn’t \(copying ? "copied" : "changed"). Try again later.")
+        let refused = DriveAPIError.server(409, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
         guard let judge = familyJudge else { throw refused }
         do { return try await judge.prior(of: record, in: workspaceId) } catch {
             if FamilySync.transient(error) { throw DriveAPI.noAnswer(error) }

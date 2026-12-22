@@ -73,7 +73,7 @@ final class SaveModel {
      * checked again here); else Files. Then the families are listed for the picker.
      */
     private func findFolder(_ vault: Vault) async {
-        guard let rootId = try? await vault.rootId() else { problem = "Couldn’t reach HushOS. Check your connection, then try again."; return }
+        guard let rootId = try? await vault.rootId() else { problem = "Couldn’t reach HushOS. Check your connection and try again."; return }
         let top = Places.Folder(id: rootId, name: "Files")
         root = top
         if let last = Places.last(), last.family != nil, let targets, (try? await targets.open(last)) != nil {

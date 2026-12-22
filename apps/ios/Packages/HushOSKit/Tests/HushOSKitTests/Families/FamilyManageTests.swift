@@ -861,8 +861,8 @@ extension OnFakeDrive {
             #expect(ends.map(\.end) == [.stale] && ends.map(\.route) == [.admit(userId: graceId)], "an overtaken admission wasn't kept to be said")
             #expect(try m.kept.isEmpty)
             let said = ends.first.flatMap { ManageWords.resumed($0.end, route: $0.route) { $0 == graceId ? "Grace" : nil } }
-            #expect(said == "An earlier admission of Grace wasn’t sent; let them in again.")
-            #expect(ManageWords.resumed(.stale, route: .admit(userId: graceId)) { _ in nil } == "An earlier admission of someone waiting to join wasn’t sent; let them in again.")
+            #expect(said == "Grace wasn’t let in earlier. Let them in again.")
+            #expect(ManageWords.resumed(.stale, route: .admit(userId: graceId)) { _ in nil } == "Someone waiting to join wasn’t let in earlier. Let them in again.")
             #expect(ManageWords.resumed(.landed, route: .admit(userId: graceId)) { _ in "Grace" } == nil)
         }
 
@@ -1096,30 +1096,30 @@ extension OnFakeDrive {
             }
             let expected: [(String?, [String: Any], String)] = [
                 ("invalid", [:], "Couldn’t save that change. Try again."),
-                ("succession-due", [:], "A manager of Lindqvist family needs to finish an earlier change first. Try again."),
-                ("left-due", [:], "Someone left the family. A manager needs to finish that before anyone can join or roles change."),
+                ("succession-due", [:], "A manager needs to finish an earlier change first. Try again later."),
+                ("left-due", [:], "Someone left the family. A manager must finish that before anyone joins or roles change."),
                 ("members-changed", [:], "Lindqvist family changed while you were working on it. Try again."),
                 ("stale", [:], "Lindqvist family changed while you were working on it. Try again."),
-                ("busy", [:], "Another change to this plan is in progress. Try again in a moment."),
+                ("busy", [:], "This plan is already changing. Try again in a moment."),
                 ("seats", ["reason": "no-plan"], "Choose a plan for Lindqvist family before letting anyone in."),
-                ("seats", ["reason": "payer"], "Every place in the plan for Lindqvist family is taken. Ask the person who pays for it to add a place."),
+                ("seats", ["reason": "payer"], "Every place in Lindqvist family is taken. Ask the person who pays to add one."),
                 ("seats", ["reason": "cap"], "The plan for Lindqvist family allows no more members."),
                 ("seats", ["reason": "full"], "Every place in Lindqvist family is taken."),
-                ("no-plan", [:], "Choose a plan for Lindqvist family first. Until it has one, nobody can be invited and no family folders can be made."),
+                ("no-plan", [:], "Choose a plan for Lindqvist family first, to invite people and make family folders."),
                 ("in-family", ["reason": "newcomer"], "They’ve joined another family since they accepted. They can join yours once they leave it."),
                 ("pool-full", [:], "Their files don’t fit in the family’s free space. Free up space, then let them in."),
                 ("unsupported", [:], "Update HushOS to do this."),
                 ("forbidden", [:], "Only someone who manages the family can do that."),
                 ("not-pending", [:], "Grace isn’t waiting to join any more."),
-                ("held", [:], "Another manager paused your changes in this family for now."),
-                ("rotating", [:], "A family folder was changing at the same time. Try again in a moment."),
-                ("root-mid-rotation", [:], "A family folder is in the middle of a key change this server can’t account for. Contact the server’s operator."),
+                ("held", [:], "Another manager paused your changes for now."),
+                ("rotating", [:], "A family folder is being updated. Try again in a moment."),
+                ("root-mid-rotation", [:], "A family folder is stuck in a key change. Contact the server’s operator."),
                 ("area-moved", [:], "A family folder changed meanwhile. Try again."),
                 ("no-seal", [:], ManageWords.noSeal),
-                ("area-limit", ["limit": 5], "A family can have at most 5 shared folders on this server."),
+                ("area-limit", ["limit": 5], "A family can have at most 5 folders here."),
                 ("grants-due", [:], ManageWords.grantsDue),
                 ("too-large", [:], "That change is too large for this server."),
-                ("rate-limited", [:], "That’s been tried too often. Wait a little, then try again."),
+                ("rate-limited", [:], "Too many tries. Try again later."),
             ]
             for (code, data, words) in expected { #expect(said(code, data) == words, "\(code ?? "none") said other words") }
             #expect(said(nil, status: 0) == GroupsAPIError.noAnswer)

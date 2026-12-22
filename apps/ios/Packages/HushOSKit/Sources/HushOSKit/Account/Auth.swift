@@ -32,7 +32,7 @@ public struct SessionUser: Codable, Sendable, Equatable {
 
 public enum AuthError: Error, LocalizedError, Sendable, Equatable {
     /* What a request that got no answer says: callers that must tell no answer from a refusal compare with it. */
-    public static let unreachable = "We couldn’t reach HushOS. Check your connection, then try again."
+    public static let unreachable = "Couldn’t reach HushOS. Check your connection and try again."
 
     case message(String)
     case wrongPassword
@@ -132,7 +132,7 @@ public enum Auth {
     private static func post(_ origin: String, _ path: String, _ body: [String: Any], cookie: String? = nil) async throws -> Reply {
         let reply = try await send(origin, path, body, cookie: cookie)
         guard (200 ..< 300).contains(reply.status) else {
-            throw AuthError.message(reply.body["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
+            throw AuthError.message(reply.body["message"] as? String ?? "Something went wrong. Try again in a moment.")
         }
         return Reply(body: reply.body, cookie: reply.cookie, text: reply.text)
     }

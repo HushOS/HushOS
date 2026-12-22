@@ -8,15 +8,15 @@ import HushOSCore
  * type's description) with only the key-change refusal reworded.
  */
 public enum FamilyWords {
-    public static let noAnswer = "Couldn’t reach HushOS. Check your connection, then retry."
+    public static let noAnswer = "Couldn’t reach HushOS. Check your connection and try again."
     /* What family folders don't offer (the web hides Share, links, Report and versions there too). */
     public static let unavailable = "This isn’t available in family folders."
     public static let openAgain = "Open the family again, then try again."
     /* An upload into a family's folder once this person is no longer in it: failed, its file removed. */
-    public static let notInFamily = "You’re not in this family any more, so this wasn’t uploaded."
+    public static let notInFamily = "You’re not in this family any more, so it wasn’t uploaded."
     /* The core's KEY_CHANGE_PENDING, which both twins match exactly, and what the person reads instead. */
     static let keyChangePending = "This folder’s keys changed: the key change has not reached it yet."
-    static let keyChangeWait = "HushOS is finishing a key change for this folder. Try again in a moment."
+    static let keyChangeWait = "This folder is being updated. Try again in a moment."
 
     /* The core's refusal while it holds a family's keys back (after a refusal or a fork, until the next acceptance). */
     static let noChain = "Check the family’s member list first."
@@ -54,7 +54,7 @@ public enum FamilyWords {
         switch error {
         case let error as GroupsAPIError:
             if error.status == 0 { return noAnswer }
-            return error.errorDescription ?? "HushOS couldn’t do that just now. Try again in a moment."
+            return error.errorDescription ?? "Something went wrong. Try again in a moment."
         case DriveAPIError.notAuthenticated, AuthError.sessionEnded:
             return "You were signed out. Sign in again, then retry."
         case DriveAPIError.transport:

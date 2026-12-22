@@ -1204,7 +1204,7 @@ extension OnFakeDrive {
             #expect(carried.carried == 0 && carried.ended == 1)
             // The manager is told why, after the counts (Android's CarryTally words).
             #expect(FamilySharingWords.carried(carried) == ["0 shares kept.", "1 share ended.",
-                                                            "This folder’s list of shares couldn’t be checked, so its shares ended."])
+                                                            "This folder’s sharing couldn’t be checked, so some shares ended."])
             // Nothing of the link went to the server with the batch: it ended with the old key.
             let batch = try #require(m.server.sent("/api/drive/nodes/\(m.family.fileId)/rotation/nodes").last?["nodes"] as? [[String: Any]])
             let rotated = try #require(batch.first { $0["id"] as? String == m.family.fileId }?["rotated"] as? [String: Any])
@@ -1932,7 +1932,7 @@ extension OnFakeDrive {
                 Issue.record("the walk finished without the list")
             } catch let stopped as WalkStopped {
                 #expect(stopped == .listWaitsHere && stopped.waiting)
-                #expect(stopped.message == "HushOS finishes it on this device the next time it checks the family.")
+                #expect(stopped.message == "HushOS tries again by itself.")
             }
             #expect(writer.puts == 3 * m.server.lock.withLock { m.server.rotations.workRequests })
             #expect(m.server.running(m.family.fileId))
@@ -2727,7 +2727,7 @@ extension OnFakeDrive {
                 _ = try await cleaned.granting { target, version in _ = try await vault.share(target, to: grace, role: "viewer", expectedVersionId: version) }
                 Issue.record("shared")
             } catch {
-                #expect(ErrorWords.say(error)?.hasSuffix(" “IMG (cleaned).jpg” was changed or shared by someone else meanwhile, so it was kept.") == true)
+                #expect(ErrorWords.say(error)?.hasSuffix(" “IMG (cleaned).jpg” was changed or shared meanwhile, so it was kept.") == true)
             }
             #expect(m.server.node(cleaned.item.id) != nil, "their save was deleted")
             #expect(!m.server.requested("/api/drive/nodes/\(cleaned.item.id)/trash", method: "POST"))

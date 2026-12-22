@@ -375,11 +375,11 @@ data class StepAnswer(val token: String, val proof: StepProof) {
 /* What HushOS says itself about a step; everything else on these screens is the server's own sentence. */
 object StepWords {
     /* The password's reply was not the server's answer: the person tries again from the password. */
-    const val LOST_SIGN_IN = "The server’s answer didn’t arrive, so HushOS can’t tell whether you were signed in. Try again."
+    const val LOST_SIGN_IN = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
-    const val LOST_STEP = "The server’s answer didn’t arrive, so HushOS can’t tell whether you were signed in. Try again. If you used a code, you may need to wait for the next one."
+    const val LOST_STEP = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
-    fun lost(whether: String) = "The server’s answer didn’t arrive, so HushOS can’t tell whether $whether. Check before you try again."
+    fun lost(whether: String) = "The answer didn’t arrive. Check whether $whether before you try again."
     val LOST_CHANGE = lost("that went through")
     val LOST_SAVED = lost("your change was saved")
     val LOST_DELETED = lost("your account was deleted")
@@ -387,45 +387,45 @@ object StepWords {
     val LOST_APP_ADDED = lost("your authenticator app was added")
     val LOST_KEY_ADDED = lost("your passkey or security key was added")
     /* The phone's sheet was closed, or no key answered: nothing was sent, and the step is still there. */
-    const val PASSKEY_UNUSED = "Your passkey or security key wasn’t used. Try again, or use another way."
+    const val PASSKEY_UNUSED = "That didn’t work. Try again, or use another way."
     /* The same while adding one: the setup still stands. */
     const val PASSKEY_NOT_ADDED = "Your passkey or security key wasn’t added. Try again."
     /* On a server this app cannot use a key for: the list is still shown, named and pruned here. */
-    const val KEYS_IN_BROWSER = "Passkeys and security keys are added in a browser on this server."
+    const val KEYS_IN_BROWSER = "Passkeys and security keys are added on the web."
     /* Turning the step on always comes back with the codes: an answer without them is not the server's answer to that. */
     val LOST_TURNED_ON = lost("two-step sign-in was turned on")
     val LOST_TURNED_OFF = lost("two-step sign-in was turned off")
     val LOST_NEW_CODES = lost("new backup codes were made")
     /* A sign-in with no step screen. */
-    const val OPEN_APP = "This account asks for a second step. Open HushOS and sign in there."
+    const val OPEN_APP = "This account has two-step sign-in. Sign in from HushOS."
     /* A step none of whose methods this build knows. */
-    const val CANNOT_ANSWER = "This version of HushOS can’t answer this account’s second step. Update HushOS, then try again."
+    const val CANNOT_ANSWER = "Update HushOS to sign in."
     /* The ways ran out after refusals (a paused app, a spent budget): updating would not help. */
-    const val NO_WAY_LEFT = "There is no other way to answer this step from here right now. Start again in a while."
+    const val NO_WAY_LEFT = "No other way works from here right now. Try again later."
     /* A rotation the server refused, after its own words: nothing changed. Said only after an answered refusal. */
-    const val NOT_ROTATED = "Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again."
+    const val NOT_ROTATED = "Your account key and recovery phrase weren’t changed. Try again."
     /* A rotation whose request left without an answered refusal, and nothing showed it was made: the words are shown, and the old ones kept. */
-    const val ROTATION_UNCERTAIN = "We couldn’t confirm that your recovery phrase was replaced. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you know which one your account uses."
+    const val ROTATION_UNCERTAIN = "We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both."
     /* A phrase reset the server refused, after its own words: nothing changed. Said only after an answered refusal. */
-    const val NOT_RESET = "Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again."
+    const val NOT_RESET = "Your password and recovery phrase weren’t changed. Try again."
     /* A phrase reset whose request left without an answered refusal, and nothing showed it was made. */
-    const val RESET_UNCERTAIN = "We couldn’t confirm that your password was changed. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you have signed in."
+    const val RESET_UNCERTAIN = "We couldn’t confirm the change. If your new password works, these words are your phrase; if not, your old ones are. Keep both until you’ve signed in."
     /*
      * The panel that shows new words to someone the change did not sign in again here, in the web's
      * words (apps/web/src/components/account/new-phrase.tsx): its title, what it says after each change, the
      * line under the words, and its way on.
      */
     const val NEW_PHRASE_TITLE = "Save your new recovery phrase"
-    const val NEW_PHRASE_AFTER_RESET = "Your password is changed, and your old recovery phrase no longer works. These 24 words replace it."
-    const val NEW_PHRASE_AFTER_ROTATION = "Your old recovery phrase no longer works. These 24 words replace it."
-    const val NEW_PHRASE_ONCE = "They are shown here once. If your account asks for a second step when you sign in, these words answer it."
+    const val NEW_PHRASE_AFTER_RESET = "Your password is changed, and your old phrase no longer resets it. Save these 24 words now, then destroy your old kit."
+    const val NEW_PHRASE_AFTER_ROTATION = "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit."
+    const val NEW_PHRASE_ONCE = "They’re shown only once."
     const val NEW_PHRASE_SAVED = "I’ve saved these words"
     /* After a reset nothing confirmed: the password is not said to have changed. */
     const val SIGN_IN_AFTER_UNCERTAIN_RESET = "Sign in with your new password. If it doesn’t work, your old one still does."
     /* After a reset whose sign-in didn't happen. */
     const val SIGN_IN_AFTER_RESET = "Your password was changed. Sign in with your new password."
     /* The removal of other devices, asked for while turning the step on, did not happen. */
-    const val OTHERS_NOT_REMOVED = "Your other devices weren’t removed. You can remove them under Devices."
+    const val OTHERS_NOT_REMOVED = "We couldn’t check whether your other devices were removed. Look under Devices."
     /* A password exchange that waited a minute for its turn behind another: nothing was sent. The web's words for its own timeout. */
     const val TOO_LONG = "This took too long. Please try again."
     /* A step that ended with nothing said. */
@@ -476,9 +476,9 @@ object StepWords {
     /* The request names this phone as the one to answer: no other device is shown it. */
     const val APPROVAL_CHOSEN = "The other device asked for this device to approve."
     /* The server answered an open with a value this phone did not make: ended, nothing signed. */
-    const val APPROVAL_STEERED = "The server changed this device’s part of the code, so nothing was approved. Ask again on the other device."
+    const val APPROVAL_STEERED = "The approval didn’t match, so nothing was approved. Ask again on the other device."
     /* The server says this phone opened the request, and this process holds no value for it: ended, nothing signed. */
-    const val APPROVAL_RESTARTED = "This request was opened before HushOS was restarted. Ask again on the other device."
+    const val APPROVAL_RESTARTED = "This request ended. Ask again on the other device."
     /* Settings. */
     const val DEVICE_ON = "Approve on another device is on"
     const val DEVICE_OFF = "Approve on another device is off"
@@ -644,7 +644,7 @@ data class StepDraft(
         /* The core's own sentence for a phrase it refused (it writes these for people), without the type around it. */
         fun phraseRefused(error: CoreException): String =
             error.message?.substringAfter(": ")?.takeIf { it.startsWith("Enter your 24-word") || it.startsWith("That is not a valid recovery phrase") }
-                ?: "That is not a valid recovery phrase. Check each word and try again."
+                ?: "That phrase didn’t work. Check each word and try again."
     }
 }
 
@@ -1210,6 +1210,6 @@ object TwoStep {
     /* The codes as a note to keep: what the web's download writes. */
     fun codesNote(codes: List<String>, email: String, made: java.time.LocalDate = java.time.LocalDate.now()): String {
         val day = made.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.UK))
-        return (listOf("HushOS backup codes", "Account: $email", "Made: $day", "", "Each code works once, in place of a code from your authenticator app.", "") + codes + "").joinToString("\n")
+        return (listOf("HushOS backup codes", "Account: $email", "Made: $day", "", "Each code works once, instead of your authenticator app.", "") + codes + "").joinToString("\n")
     }
 }

@@ -81,10 +81,10 @@ import Testing
     }
 
     @Test func aPasswordIsRefusedAndASignatureOrFormIsSaid() throws {
-        #expect(throws: ImagesPdfRefused("This PDF has a password. Remove it in another app, then try again.")) {
+        #expect(throws: ImagesPdfRefused("This PDF has a password. Remove it in another app first.")) {
             try Self.read(["encrypted.pdf"])
         }
-        #expect(throws: ImagesPdfRefused("“encrypted.pdf” has a password. Remove it in another app, then try again.")) {
+        #expect(throws: ImagesPdfRefused("“encrypted.pdf” has a password. Remove it in another app first.")) {
             try Self.read(["plain.pdf", "encrypted.pdf"])
         }
         #expect(throws: ImagesPdfRefused("This PDF is damaged, or isn’t something HushOS can read.")) {
@@ -182,7 +182,7 @@ import Testing
         let fine = try PdfPages.imagePlan([pages[0]], inspections: [inspection], dpi: 150, maxPixels: 40_000_000)
         #expect(fine.map(\.width) == [1275] && fine.map(\.height) == [1650])
         // Each side of the huge page is UInt32.max pixels: refused by its number, never multiplied as Int.
-        #expect(throws: ImagesPdfRefused("Page 2 is too large to save as an image at this resolution. Choose 150 dpi, or fewer pages.")) {
+        #expect(throws: ImagesPdfRefused("Page 2 is too large. Choose 150 dpi or fewer pages.")) {
             try PdfPages.imagePlan(pages, inspections: [inspection], dpi: 150, maxPixels: 40_000_000)
         }
     }

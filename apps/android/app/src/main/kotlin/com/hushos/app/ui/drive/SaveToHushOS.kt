@@ -196,7 +196,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         }
         result.onSuccess { folder = it; problem = null }.onFailure { error ->
             // Offline: your own last folder is used as it was (the queue waits for a connection); a family's never unchecked.
-            if (last != null && last.family == null) folder = last else problem = Problems.of(error).body
+            if (last != null && last.family == null) folder = last else problem = Problems.of(error).alone
         }
         loadFamilies()
     }
@@ -217,7 +217,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     private fun words(error: Throwable): String = when (error) {
         is com.hushos.app.data.families.GroupsApiError, is com.hushos.app.data.families.FamilyFailure, is com.hushos.core.CoreException, is com.hushos.app.data.drive.Refused ->
             com.hushos.app.data.families.FamilyWords.error(error)
-        else -> Problems.of(error).body
+        else -> Problems.of(error).alone
     }
 
     fun save() {
@@ -353,7 +353,7 @@ private fun FolderPicker(model: SaveViewModel, onPick: (Places.Folder) -> Unit, 
             val list = folders
             when {
                 list == null -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                list.isFailure -> Text(Problems.of(list.exceptionOrNull()!!).body, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center,
+                list.isFailure -> Text(Problems.of(list.exceptionOrNull()!!).alone, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp, horizontal = AlpineSpace.S6))
                 list.getOrThrow().isEmpty() -> Text("No folders in here.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp))

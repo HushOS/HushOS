@@ -28,25 +28,24 @@ public enum Compress {
         compressZipName(items: items.map(\.name), folder: folder.node.parentId == nil ? nil : folder.name)
     }
 
-    private static let onComputer = "Download them to make a zip on your computer."
-    public static let mixedFolders = "These items are in different folders. Compress from one folder at a time."
+    public static let mixedFolders = "Choose items from one folder at a time."
 
     /* The words for a refusal, as the web's compressRefusals (lib/compress/words.ts); Android's say the same. */
     public static func words(_ code: String) -> String {
         switch code {
         case "empty": "There’s nothing here to compress."
-        case "too-many-files": "These items hold more than 10,000 files, too many to compress here. \(onComputer)"
-        case "too-many-folders": "These items hold more than 10,000 folders, too many to compress here. \(onComputer)"
-        case "too-many-items": "These items hold more than 10,000 files and folders, too many to compress here. \(onComputer)"
-        case "too-large": "These items come to more than 1 GB, too much to compress here. \(onComputer)"
-        case "directory-too-large": "These items’ names are too long together to fit in a zip HushOS can open. Choose fewer items."
+        case "too-many-files": "Over 10,000 files is too many to compress here."
+        case "too-many-folders": "Over 10,000 folders is too many to compress here."
+        case "too-many-items": "Over 10,000 items is too many to compress here."
+        case "too-large": "Over 1 GB is too much to compress here."
+        case "directory-too-large": "These names are too long for one zip. Choose fewer items."
         default: toolFailedMessage()
         }
     }
 
-    public static func unreadable(_ name: String) -> String { "“\(name)” can’t be read here, so it can’t go into a zip." }
+    public static func unreadable(_ name: String) -> String { "“\(name)” can’t be read, so it can’t go into a zip." }
     /* A listing that files a row under another folder or drive, or answers for another folder: nothing of it goes into a zip. */
-    public static let listingMismatch = "HushOS was sent a list of a folder that doesn’t match it, so no zip was made. Try again."
+    public static let listingMismatch = "HushOS was sent the wrong list for this folder. Nothing was made. Try again."
 
     /* The selection as walked: the plan, each item's node (by the plan's item), and what the zip is made from. */
     public struct Walked: Sendable {
@@ -154,7 +153,7 @@ public enum Compress {
             throw CompressRefused(listingMismatch)
         }
         if row.trashedAt != nil { return nil }
-        let unreadable = CompressRefused("An item in “\(folder.name)” can’t be read here, so it can’t go into a zip.")
+        let unreadable = CompressRefused("An item in “\(folder.name)” can’t be read, so it can’t go into a zip.")
         guard let held else { throw unreadable }
         if row.isOlder(than: held.node) {
             let here = held.node.workspaceId.lowercased() == workspace && held.node.parentId?.lowercased() == folder.id.lowercased()

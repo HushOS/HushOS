@@ -259,7 +259,7 @@ class PasskeysTest {
         val stayed = (closed as SignInStep.Pressed.Stay).step
         assertEquals(challenge.methods, stayed.methods)
         assertEquals(StepMethod.WEBAUTHN, stayed.shown)
-        assertEquals("Your passkey or security key wasn’t used. Try again, or use another way.", stayed.fieldError)
+        assertEquals("That didn’t work. Try again, or use another way.", stayed.fieldError)
 
         // Pressed again, the key answers: its answer is what goes, under this step's token.
         sheet.assertion = handedAssertion
@@ -396,7 +396,7 @@ class PasskeysTest {
         for ((status, body) in listOf(200 to """{"success":true}""", 200 to "<html>", 200 to JSONObject().put("method", method).put("backupCodes", JSONArray()).toString(), 502 to refusal("Bad gateway"))) {
             session = serving { status to body }
             val lost = assertThrows("$status $body", LostReply::class.java) { TwoStep.addKey(session, registrationToken, null, registration) }
-            assertEquals("The server’s answer didn’t arrive, so HushOS can’t tell whether your passkey or security key was added. Check before you try again.", lost.message)
+            assertEquals("The answer didn’t arrive. Check whether your passkey or security key was added before you try again.", lost.message)
         }
     }
 
@@ -709,7 +709,7 @@ class PasskeysTest {
         assertTrue(status(*(1..9).map { key("k$it") }.toTypedArray()).canAddKey(passkeys = true))
         // A server this phone can't add keys for says so last, beside whatever else is true.
         assertEquals(listOf(StepWords.KEYS_IN_BROWSER), status(key("k")).keyNotes(false))
-        assertEquals("Passkeys and security keys are added in a browser on this server.", StepWords.KEYS_IN_BROWSER)
+        assertEquals("Passkeys and security keys are added on the web.", StepWords.KEYS_IN_BROWSER)
     }
 
     @Test

@@ -226,7 +226,7 @@ private fun Vault.lookAtOne(node: NodeView): LookedAtOne? {
  * may have given it a key that opens since, so it is looked at again in the Trash, and goes only as that look found it.
  */
 fun Vault.deleteForever(node: NodeView): DeletedForever {
-    fun changed() = ApiError(409, "This item changed since it was opened. Refresh and try again.", "stale")
+    fun changed() = ApiError(409, "This item changed. Refresh and try again.", "stale")
     fun left(inTrash: Boolean) = if (inTrash) ApiError(409, "It’s in the Trash.", "stale") else changed()
     if (!opensNowhere(node)) throw changed()
     // When this put it in the Trash; null where it was there already.

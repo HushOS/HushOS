@@ -191,20 +191,25 @@ class LooksTest {
     }
 
     /*
-     * A folder that another device gave its new key is in a later format, whose bytes happen to open as this one's: what is in it
-     * waits for an app that reads it. Fails if a key is taken from a row this app can't read.
+     * A folder inside the change, given its new key by another device, is in a later format, whose bytes happen to open as this
+     * one's: what is in it waits for an app that reads it, and the rest gets its keys. Fails if a key is taken from a row this app
+     * can't read.
      */
     @Test
     fun whatIsInAFolderInALaterFormatWaits() {
-        server.startRun(a, server.node(a).keyEpoch + 100)
-        server.rekeyedElsewhere(a, a)
-        server.node(a).envelopeSuite = 2
-        server.touch(a)
-        val before = server.node(f).keyEpoch
+        val sub = server.folder(a, "Sub")
+        val inSub = server.file(sub, "s.txt", ByteArray(40))
+        val target = server.node(a).keyEpoch + 100
+        server.startRun(a, target)
+        for (id in listOf(a, sub)) server.rekeyedElsewhere(a, id)
+        server.node(sub).envelopeSuite = 2
+        server.touch(sub)
+        val before = server.node(inSub).keyEpoch
         val fresh = Vault(context, DriveApi(Shared.session(context)!!))
         fresh.loadWorkspace()
-        assertFalse(runCatching { fresh.finishRunning(a) }.getOrDefault(false))
-        assertEquals(before, server.node(f).keyEpoch)
+        assertThrows(Exception::class.java) { fresh.finishRunning(a) }
+        assertEquals(target, server.node(f).keyEpoch)
+        assertEquals(before, server.node(inSub).keyEpoch)
         assertTrue(server.running(a))
     }
 

@@ -13,11 +13,11 @@ data class KeptEnd(val outboxId: String, val kind: String, val words: String? = 
     /* Its notice, or none for a kind this build doesn't know. `name` gives a person's first name. */
     fun notice(family: String, name: (String) -> String?): String? = when (kind) {
         REFUSED -> words
-        ADMIT -> "An earlier admission of ${userId?.let(name) ?: "someone waiting to join"} wasn’t sent; let them in again."
+        ADMIT -> "${userId?.let(name) ?: "Someone waiting to join"} wasn’t let in earlier. Let them in again."
         // A role change, removal or folder deletion: nothing of it was made. (Due work, marking someone left or a folder's
         // new keys, is worked out again from route 3 and needs no word.)
         CHANGED -> "$family changed while you were working on it. Try again."
-        AREAS -> "A new folder wasn’t made because $family changed meanwhile. Make it again."
+        AREAS -> "The folder wasn’t made because $family changed. Make it again."
         else -> null
     }
 

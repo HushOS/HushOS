@@ -37,7 +37,7 @@ import java.io.File
  */
 object GuardWords {
     const val UNREADABLE = "HushOS couldn’t check this right now."
-    const val UNSAVED = "HushOS couldn’t save this on this device. Free up some space, then try again."
+    const val UNSAVED = "This couldn’t be saved here. Free up some space, then try again."
     /* Another writer moved an entry between an act's read and its write (the web's TrustMovedError words). */
     const val MOVED = "Your contacts changed on another device. Try again."
 }

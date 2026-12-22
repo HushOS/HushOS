@@ -400,7 +400,7 @@ class DeviceSetupTest {
         val before = page.flow.reread
         page.confirms.single().complete(Result.failure(LostReply(StepWords.LOST_DEVICE_ON)))
         waitFor("the answer") { !page.flow.pending }
-        assertEquals("The server’s answer didn’t arrive, so HushOS can’t tell whether approving on another device was turned on. Check before you try again.", page.flow.error)
+        assertEquals("The answer didn’t arrive. Check whether approving on another device was turned on before you try again.", page.flow.error)
         assertNull(page.flow.device)
         assertNull(page.flow.codes)
         waitFor("the request let go") { page.ask.idle }

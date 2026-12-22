@@ -640,8 +640,8 @@ class SaveRunTest {
             assertEquals(case.what, case.purged, writer.purged)
             assertEquals(case.what, when (case.cleanup) {
                 SaveCleanup.DELETED -> SaveRuns.CANCELLED
-                SaveCleanup.KEPT_IN_TRASH -> "Cancelled. What was made is in the Trash, not deleted, since it may have changed."
-                else -> "Cancelled. What was made is in the Trash, not deleted, since HushOS couldn’t check what’s in it."
+                SaveCleanup.KEPT_IN_TRASH -> "Cancelled. It may have changed, so it’s in the Trash, not deleted."
+                else -> "Cancelled. HushOS couldn’t check it, so it’s in the Trash, not deleted."
             }, stopped.message)
             assertTrue(case.what, rows.list().isEmpty())
         }
@@ -696,7 +696,7 @@ class SaveRunTest {
         writer.beforePurge = { writer.putBack(made.id) }
         val stopped = run.cancel()
         assertEquals(SaveCleanup.PUT_BACK, stopped.cleanup)
-        assertEquals("Cancelled. Some of what was made was put back from the Trash, so it’s still there.", stopped.message)
+        assertEquals("Cancelled. Some of it was put back from the Trash.", stopped.message)
         assertTrue(made.id in writer.live)
     }
 
@@ -754,7 +754,7 @@ class SaveRunTest {
             remains = SaveCleanup.KEPT_IN_TRASH), SaveCleanup.KEPT_IN_TRASH)
         for (said in listOf(PdfPages.afterStop(ImagesPdfRefused("Too large."), kept), ImageConvert.stoppedWith(ImageConvertRefused("Too large."), kept))) {
             assertTrue(said.message.orEmpty().startsWith("Too large."))
-            assertTrue(said.message.orEmpty().contains("is in the Trash"))
+            assertTrue(said.message.orEmpty().contains(SaveRuns.CHANGED_IN_TRASH))
         }
     }
 
@@ -1182,7 +1182,7 @@ class SaveRunTest {
         writer.live += writer.later
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
         assertFalse(stopped.message.orEmpty().contains("Nothing was saved"))
-        assertTrue(stopped.message.orEmpty().contains("Delete it yourself"))
+        assertTrue(stopped.message.orEmpty().contains(SaveRuns.MAY_BE_LEFT))
         val row = rows.list().single()
         assertEquals(listOf("made-Out"), row.nodeIds)
         assertEquals(SaveCleanup.DELETED, SaveRuns.cleanUp(row, writer, rows))
@@ -1413,7 +1413,7 @@ class SaveRunTest {
         writer.held = true
         val stopped = run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Changes are paused in this family, so what was made is still there. You can delete it once changes are allowed again.", stopped.message)
+        assertEquals("Cancelled. Changes are paused in this family, so what was made is still there.", stopped.message)
         assertTrue("node-1" in writer.live)
         val row = rows.list().single()
         assertEquals(SaveCleanup.LEFT, SaveRuns.cleanUp(row, writer, rows))
@@ -1576,7 +1576,7 @@ class SaveRunTest {
         writer.refuse += "node-1"
         val stopped = run.cancel()
         assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-        assertEquals("Cancelled. Some of what was made may still be there or in the Trash. Delete it yourself if you don’t want it.", stopped.message)
+        assertEquals("Cancelled. Some of it may be left, here or in the Trash. Delete it if you don’t need it.", stopped.message)
     }
 
     /* The network went while a version's parts went up: its completion was never sent, so it isn't said to maybe be saved. */
@@ -1756,7 +1756,7 @@ class SaveRunTest {
             assertFalse(stopper.isAlive)
             assertTrue(stillInterrupted)
             assertEquals(SaveCleanup.LEFT, stopped?.cleanup)
-            assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("Delete it yourself"))
+            assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains(SaveRuns.MAY_BE_LEFT))
             // Later calls return the settled outcome instead of waiting on it.
             val later = pool.submit<SaveRunStopped> { run.cancel() }
             assertEquals(stopped, later.get(5, TimeUnit.SECONDS))
@@ -1839,7 +1839,7 @@ class SaveRunTest {
             stopper.interrupt()
             stopper.join(5_000)
             assertEquals(1, stopped?.uncertainVersions)
-            assertFalse(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("Delete it yourself"))
+            assertFalse(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains(SaveRuns.MAY_BE_LEFT))
             assertTrue(stopped?.message.orEmpty(), stopped?.message.orEmpty().contains("may have been saved"))
             writer.abortPause = null
             go.countDown()
@@ -1960,7 +1960,7 @@ class SaveRunTest {
             writer.held = true
             val stopped = run.cancel()
             assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-            assertFalse(stopped.message.orEmpty(), stopped.message.orEmpty().contains("still there"))
+            assertFalse(stopped.message.orEmpty(), stopped.message.orEmpty().contains(SaveRuns.HELD_REMAINS))
             assertTrue(rows.list().single().uploadIds.isNotEmpty())
             go.countDown()
             runCatching { saving.get(5, TimeUnit.SECONDS) }
@@ -2016,7 +2016,7 @@ class SaveRunTest {
             assertEquals(emptyList<String>(), writer.sent.filter { it == "trash" || it == "purge" })
             assertTrue(writer.purged.isEmpty())
             assertEquals(SaveCleanup.LEFT, stopped.cleanup)
-            assertTrue(stopped.message, stopped.message.orEmpty().contains("may still be there"))
+            assertTrue(stopped.message, stopped.message.orEmpty().contains(SaveRuns.MAY_REMAIN))
         } finally {
             go.countDown()
             pool.shutdownNow()

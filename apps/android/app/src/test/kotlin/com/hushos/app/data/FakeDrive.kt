@@ -44,6 +44,7 @@ import com.hushos.core.settingsKeyOpen
 import com.hushos.core.settingsSeal
 import com.hushos.core.shareSeal
 import com.hushos.core.thumbnailEncrypt
+import com.hushos.core.versionRekey
 import com.hushos.core.versionSeal
 import com.hushos.core.versionSign
 import com.sun.net.httpserver.HttpExchange
@@ -647,7 +648,7 @@ class FakeDrive : AutoCloseable {
     /*
      * Another device of the owner, walking the run from `runRoot`, re-keys `id` first, as its own batch would: a fresh key
      * wrapped under its parent's key (at the target below the run's top, as it is for the top), its name sealed again
-     * under it and signed by the owner. Its children stay where they were, under its key before. By a `member` who doesn't
+     * under it and signed by the owner, as its version is. Its children stay where they were, under its key before. By a `member` who doesn't
      * manage the family, the name it replaced is kept beside the key before.
      */
     fun rekeyedElsewhere(runRoot: String, id: String, member: Boolean = false) = synchronized(lock) {
@@ -664,6 +665,13 @@ class FakeDrive : AutoCloseable {
         val parentEpoch = if (id == runRoot) node.parentKeyEpoch else rotation.target
         val metadata = metadataOpen(MetadataContext(ws, id, node.metadataVersion.toULong()), old, base64urlDecode(node.metadataEnvelope))
         val sealed = metadataSeal(MetadataContext(ws, id, node.metadataVersion.toULong()), fresh, metadata)
+        node.version?.let {
+            val content = versionRekey(VersionContext(ws, id, it.id, it.objectId), it.suite, old, fresh, base64urlDecode(it.contentKeyEnvelope))
+            it.contentKeyEnvelope = base64urlEncode(content)
+            it.signature = base64urlEncode(versionSign(owners.getValue(ws).keys.signingSeed, VersionStatement(ws, id, it.id, it.objectId, it.suite), content))
+            it.signer = owners.getValue(ws).id
+            it.rekey = null
+        }
         node.keyEnvelope = base64urlEncode(nodeWrap(NodeKeyContext(ws, id, node.parentId ?: ws, parentEpoch.toULong(), rotation.target.toULong()),
             node.parentId?.let { keyAt(it, parentEpoch) } ?: workspaceKeys.getValue(ws), fresh))
         node.parentKeyEpoch = parentEpoch

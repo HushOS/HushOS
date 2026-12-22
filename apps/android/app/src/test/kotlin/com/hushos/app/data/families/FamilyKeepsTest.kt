@@ -172,7 +172,7 @@ class FamilyKeepsTest {
         assertEquals(listOf("also mine", "grace's", "mine"), bytes())
         assertFalse(Offline.familyFolder(app, family.groupId)!!.exists())
         val notice = Offline.removed(app).single()
-        assertEquals("2 files and folders were removed from this phone because you’re no longer in Lindqvist family.", notice.words)
+        assertEquals("2 files and folders were removed from this phone: you’re no longer in Lindqvist family.", notice.words)
         Offline.dropRemoved(app, notice.id)
         vault().families.listReconciling()
         assertEquals(emptyList<Offline.Removed>(), Offline.removed(app))
@@ -211,7 +211,7 @@ class FamilyKeepsTest {
         assertTrue(Offline.keepsOf(app, family.groupId))
         family.notMember = true
         assertEquals(FamilyState.Wiped, vault().families.sync(family.summary))
-        assertEquals("“Recipes.txt” was removed from this phone because you’re no longer in Lindqvist family.", Offline.removed(app).single().words)
+        assertEquals("“Recipes.txt” was removed from this phone: you’re no longer in Lindqvist family.", Offline.removed(app).single().words)
         Offline.dropRemoved(app, Offline.removed(app).single().id)
 
         family.notMember = false
@@ -393,7 +393,7 @@ class FamilyKeepsTest {
         assertEquals(emptyList<Offline.Entry>() to emptyList<String>(), Offline.entries(app) to bytes())
         assertEquals("the note of a finished removal stayed", emptyList<KeptRemovals.Removal>(), KeptRemovals.all(app))
         assertFalse(Offline.familyFolder(app, family.groupId)!!.exists())
-        assertEquals(listOf("“Recipes.txt” was removed from this phone because you’re no longer in Lindqvist family."), Offline.removed(app).map { it.words })
+        assertEquals(listOf("“Recipes.txt” was removed from this phone: you’re no longer in Lindqvist family."), Offline.removed(app).map { it.words })
     }
 
     /*
@@ -419,7 +419,7 @@ class FamilyKeepsTest {
         cleaned(vault())
         assertEquals(emptyList<Offline.Entry>() to emptyList<String>(), Offline.entries(app) to bytes())
         assertEquals(emptyList<Offline.Folder>(), Offline.folders(app))
-        assertEquals(listOf("“Trips” was removed from this phone because you’re no longer in Lindqvist family."), Offline.removed(app).map { it.words })
+        assertEquals(listOf("“Trips” was removed from this phone: you’re no longer in Lindqvist family."), Offline.removed(app).map { it.words })
     }
 
     /*

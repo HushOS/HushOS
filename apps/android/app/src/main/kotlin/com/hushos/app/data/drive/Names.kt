@@ -30,7 +30,7 @@ fun wellFormed(text: String): String {
     return out.toString()
 }
 
-const val NAME_CANT_BE_SAVED = "This name has a character that can’t be saved. Type the name again."
+const val NAME_CANT_BE_SAVED = "This name has a character that can’t be saved. Try another."
 
 class NameCantBeSaved : Refused("That name won’t work", NAME_CANT_BE_SAVED)
 

@@ -87,7 +87,7 @@ fun NotificationsSection() {
     fun turnOn(target: String) = scope.launch {
         val outcome = withContext(Dispatchers.IO) {
             runCatching {
-                if (!PushTokens.allowed(context)) throw PushNotifications.Refused("Notifications are off for HushOS. Turn them on in Settings, then try again.")
+                if (!PushTokens.allowed(context)) throw PushNotifications.Refused("Turn on notifications for HushOS in Settings, then try again.")
                 PushNotifications.register(context, PushTokens.token(context), target)
             }
         }
@@ -100,7 +100,7 @@ fun NotificationsSection() {
         val target = relay
         if (granted && target != null) turnOn(target)
         else {
-            problem = "Notifications are off for HushOS. Turn them on in Settings, then try again."
+            problem = "Turn on notifications for HushOS in Settings, then try again."
             phone = false
             busy = false
         }
@@ -194,7 +194,7 @@ fun AskForNotifications(userId: String?, focused: Boolean) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { offering = null },
             title = { Text("Turn on notifications?") },
-            text = { Text("Get told about new sign-ins, removed devices, things shared with you and family invitations, even while HushOS is closed.") },
+            text = { Text("Get notified about sign-ins, shares and invitations") },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     offering = null

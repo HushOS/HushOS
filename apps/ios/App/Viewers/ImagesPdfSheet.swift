@@ -86,11 +86,11 @@ struct ImagesPdfSheet: View {
                 switch stage {
                 case .offer:
                     Section {
-                        Text("These images are \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)). Making the PDF uses a lot of memory and may be slow on this phone.")
+                        Text("The images come to \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)). Making the PDF may be slow here.")
                     }
                 case .ceiling:
                     Section {
-                        Text("These images are too many or too large for one PDF here: at most \(ImagesPdf.limits.maxImages) images and 256 MB.")
+                        Text("One PDF holds at most \(ImagesPdf.limits.maxImages) images and 256 MB.")
                             .foregroundStyle(Alpine.danger)
                     }
                 case .fine:

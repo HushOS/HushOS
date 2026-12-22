@@ -297,8 +297,8 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         }
         #expect(Reset.refusal("This link has expired.", notMade: StepWords.notReset) == "This link has expired. \(StepWords.notReset)")
         #expect(Reset.refusal(" ", notMade: StepWords.notRotated) == StepWords.notRotated)
-        #expect(StepWords.notReset == "Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.")
-        #expect(StepWords.notRotated == "Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.")
+        #expect(StepWords.notReset == "Your password and recovery phrase weren’t changed. Try again.")
+        #expect(StepWords.notRotated == "Your account key and recovery phrase weren’t changed. Try again.")
     }
 
     @Test func onlyA4xxInTheServersOwnWordsIsAnAnsweredRefusal() {
@@ -1133,7 +1133,7 @@ extension OnFakeDrive {
                 StepServer.current = StepServer(200, body)
                 await #expect(throws: StepError.lost(StepWords.lostAppAdded), "\(body)") { _ = try await TwoStep.confirmAuthenticator(id: "factor", code: "123456") }
             }
-            #expect(StepWords.lostAppAdded == "The server’s answer didn’t arrive, so HushOS can’t tell whether your authenticator app was added. Check before you try again.")
+            #expect(StepWords.lostAppAdded == "The answer didn’t arrive. Check whether your authenticator app was added before you try again.")
             StepServer.current = StepServer(400, json: ["message": "That code didn’t work. Codes change every 30 seconds.", "code": "step-wrong"])
             await #expect(throws: StepError.refused(.wrong, "That code didn’t work. Codes change every 30 seconds.")) { _ = try await TwoStep.confirmAuthenticator(id: "factor", code: "000000") }
             StepServer.current = StepServer(404, json: ["message": "This setup timed out. Start again."])

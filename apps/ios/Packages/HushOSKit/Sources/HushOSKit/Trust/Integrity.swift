@@ -157,7 +157,7 @@ public struct SeenWriter: Sendable, Equatable {
 /* A trust set that can't be read in full is refused whole: checking against part of it would pass records off as clean. */
 public enum SignersError: Error, LocalizedError, Equatable {
     case unreadableKey
-    public var errorDescription: String? { "A key of someone you trust could not be read, so nothing was checked." }
+    public var errorDescription: String? { "HushOS couldn’t read the keys of someone you trust, so nothing was checked." }
 }
 
 /*

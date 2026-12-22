@@ -55,7 +55,7 @@ struct ConvertImagesSheet: View {
             Form {
                 if refused {
                     Section {
-                        Text("Convert at most \(ImageConvert.limits.maxImages) images at a time, each up to 64 MB.")
+                        Text("At most \(ImageConvert.limits.maxImages) images, each up to 64 MB.")
                             .foregroundStyle(Alpine.danger)
                     }
                 } else {
@@ -79,7 +79,7 @@ struct ConvertImagesSheet: View {
                         Toggle("Remove location and camera details", isOn: $strip).tint(Alpine.primaryFill)
                     } footer: {
                         if side == .custom, !custom.isEmpty, ImageConvert.parseLongest(custom) == nil {
-                            Text("Enter a whole number of pixels from 16 to 65,500.").foregroundStyle(Alpine.danger)
+                            Text("Enter 16 to 65,500 pixels.").foregroundStyle(Alpine.danger)
                         }
                     }
                     .disabled(busy)

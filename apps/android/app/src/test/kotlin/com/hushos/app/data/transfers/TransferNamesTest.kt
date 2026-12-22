@@ -91,7 +91,7 @@ class TransferNamesTest {
     fun outOfRoomIsToldApartFromOtherFailures() {
         assertTrue(TransferQueue.isNoRoom(TransferQueue.NO_ROOM))
         assertTrue(TransferQueue.isNoRoom("Not enough storage for this file."))
-        assertFalse(TransferQueue.isNoRoom("Couldn’t reach HushOS. Check your connection, then retry."))
+        assertFalse(TransferQueue.isNoRoom("Couldn’t reach HushOS. Check your connection and try again."))
         assertFalse(TransferQueue.isNoRoom(null))
     }
 }

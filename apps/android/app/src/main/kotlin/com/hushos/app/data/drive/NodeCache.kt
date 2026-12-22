@@ -193,7 +193,7 @@ const val ENVELOPE_SUITE = 1
  */
 class ItemUnreadable : Refused("Couldn’t open", "This item can’t be read here.")
 
-class NewerFormat : Refused("Update HushOS", "This item was made by a newer version of HushOS. Update the app to open it.")
+class NewerFormat : Refused("Update HushOS", "Made by a newer HushOS. Update to open it.")
 
 fun checkSuite(suite: Int) {
     if (suite != ENVELOPE_SUITE) throw NewerFormat()
@@ -214,5 +214,5 @@ fun checkShare(share: ShareView, ownWorkspace: String) {
 
 /* A node the server answered a write with must be the one written, in the workspace written to; otherwise nothing is kept. */
 fun checkWritten(node: NodeView, workspaceId: String, nodeId: String) {
-    if (node.workspaceId != workspaceId || node.id != nodeId) throw ApiError(502, "HushOS answered with a different item than the one written. Nothing was kept.")
+    if (node.workspaceId != workspaceId || node.id != nodeId) throw ApiError(502, "HushOS answered with a different item. Refresh to see what was saved.")
 }

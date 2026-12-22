@@ -54,9 +54,9 @@ public enum TextEditing {
     public static func words(_ reason: TextReadOnly) -> String {
         switch reason {
         case .tooLarge: "This file is too large to edit here."
-        case .encoding: "This file uses an encoding HushOS can’t edit without changing it."
-        case .binary: "This file isn’t plain text, so it can’t be edited here."
-        case .lineEndings: "This file uses line endings HushOS can’t edit without changing them."
+        case .encoding: "HushOS can’t edit this file without changing it."
+        case .binary: "Only plain text can be edited here."
+        case .lineEndings: "HushOS can’t edit this file without changing it."
         }
     }
 
@@ -141,7 +141,7 @@ public enum TextEditing {
     /* Why a listing can't stand for the file's folder: it answered for another folder or another workspace. */
     public struct WrongFolder: Error, Equatable, WordedError {
         public init() {}
-        public var errorDescription: String? { "HushOS answered with a different folder than this file’s. Nothing was saved." }
+        public var errorDescription: String? { "HushOS answered with a different item, so nothing was saved." }
     }
 
     /*

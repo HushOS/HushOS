@@ -570,7 +570,7 @@ private struct ArchiveEntryPane: View {
         } else if kind == .none {
             card(title: ArchiveWords.noPreview, message: "\(name) · \(formatBytes(Int64(entry.size)))", download: true)
         } else if stage == .ceiling {
-            card(title: ArchiveWords.tooLarge(formatBytes(Int64(entry.size))), message: ArchiveWords.elsewhere, download: true)
+            card(title: ArchiveWords.tooLarge(formatBytes(Int64(entry.size))), download: true)
         } else if stage == .offer && !continued {
             VStack(spacing: Alpine.Space.s3) {
                 Text(ArchiveWords.large(formatBytes(Int64(entry.size)))).font(.title3.weight(.bold)).foregroundStyle(Alpine.ink)
@@ -603,7 +603,7 @@ private struct ArchiveEntryPane: View {
         }
     }
 
-    private func card(title: String, message: String, download: Bool = false, action: (() -> Void)? = nil) -> some View {
+    private func card(title: String, message: String? = nil, download: Bool = false, action: (() -> Void)? = nil) -> some View {
         EmptyStateView(title: title, message: message) {
             if download { Button(ArchiveWords.download, action: action ?? onDownload).buttonStyle(PrimaryCapsuleStyle()) }
         }

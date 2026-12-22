@@ -247,7 +247,7 @@ private func word(_ ending: LineEnding) -> String {
         #expect(TextEditing.open(Data([0x61, 0x00, 0x62])) == .readOnly(.binary, nil))
         #expect(TextEditing.open(Data([0x63, 0x61, 0x66, 0xE9])) == .readOnly(.encoding, "caf\u{FFFD}"))
         #expect(TextEditing.open(Data("a\rb".utf8)) == .readOnly(.lineEndings, "a\rb"))
-        #expect(TextEditing.words(.encoding) == "This file uses an encoding HushOS can’t edit without changing it.")
+        #expect(TextEditing.words(.encoding) == "HushOS can’t edit this file without changing it.")
         #expect(TextEditing.limit == 8 * 1024 * 1024)
         // Nothing is written for a file the editor can't keep exactly.
         #expect(saved("cafe", from: Data([0x63, 0x61, 0x66, 0xE9])) == nil)
