@@ -55,32 +55,40 @@ data class FailedTransfer(
         if (slot != null) !WriteBacks.hasPending(File(file).parentFile, slot) else !File(file).exists())
 }
 
-/* The record on disk: one transfer per line, each field percent-encoded, so no format library is needed. */
+/*
+ * The record on disk: one transfer per line, each field percent-encoded, so no format library is needed. Every change reads
+ * the list and writes it back under one lock, whichever instance makes it (`of` gives each caller its own): jobs fail, and
+ * their Retries go, on threads of their own, and a row missing here is an upload nobody can retry, its copy the sweep's to
+ * delete. Reads take no lock: the list is written beside and moved over, so they find it as it was or as it is.
+ */
 class FailedTransfers(private val store: File) {
     fun all(): List<FailedTransfer> = runCatching { store.readLines() }.getOrDefault(emptyList()).mapNotNull(::decode)
 
     /* A failure to keep on the list; the same id again replaces it. */
-    fun record(transfer: FailedTransfer) = write(all().filter { it.id != transfer.id } + transfer)
+    fun record(transfer: FailedTransfer) = synchronized(LOCK) { write(all().filter { it.id != transfer.id } + transfer) }
 
     /* Retried, made room for (and so sent again), or removed: off the list. */
-    fun forget(id: String) {
-        val list = all()
-        if (list.any { it.id == id }) write(list.filter { it.id != id })
-    }
+    fun forget(id: String) = forgetWhere { it.id == id }
 
     fun has(id: String) = all().any { it.id == id }
 
     /* Every row `matches` picks goes (a landed slot's obsolete failures). */
-    fun forgetWhere(matches: (FailedTransfer) -> Boolean) {
+    fun forgetWhere(matches: (FailedTransfer) -> Boolean) = synchronized(LOCK) {
         val list = all()
         if (list.any(matches)) write(list.filterNot(matches))
     }
 
-    @Synchronized
     private fun write(list: List<FailedTransfer>) {
         beforeWrite?.invoke()
         store.parentFile?.mkdirs()
-        if (list.isEmpty()) store.delete() else store.writeText(list.joinToString("\n", transform = ::encode))
+        if (list.isEmpty()) {
+            store.delete()
+            return
+        }
+        // Whole or not at all: a write cut short, or a move refused, leaves the list as it was.
+        val next = File(store.path + STAGED_SUFFIX)
+        next.writeText(list.joinToString("\n", transform = ::encode))
+        if (!next.renameTo(store)) { next.delete(); throw java.io.IOException("The failed transfers weren't replaced.") }
     }
 
     private fun encode(t: FailedTransfer) = listOf(
@@ -100,6 +108,11 @@ class FailedTransfers(private val store: File) {
 
         /* Beside the account's other files under filesDir; AccountStore lists it so it goes with them. */
         const val FILE = "transfers-failed.tsv"
+        private const val STAGED_SUFFIX = ".next"
+        /* What a write cut short leaves, names and all: it goes with the account too. */
+        const val STAGED = FILE + STAGED_SUFFIX
+
+        private val LOCK = Any()
 
         fun of(context: android.content.Context) = FailedTransfers(File(context.filesDir, FILE))
 

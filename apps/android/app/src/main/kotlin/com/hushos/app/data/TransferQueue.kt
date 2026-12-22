@@ -484,7 +484,8 @@ object TransferQueue {
                 family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
             else -> return Retry.GONE
         }
-        records.forget(failed.id)
+        // Under the wipe's lock: a sign-out meanwhile finds the list written already, never written back after it.
+        Reservations.whileAccount(generation) { records.forget(failed.id) }
         return Retry.SENT
     }
 
