@@ -1,0 +1,35 @@
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_6b0cecbbafa24f 6734-6736
+packages/drive/src/mirror.test.ts
+  s_4677cab5ae2f49::t_9e99ff02060aa1 44-53
+packages/drive/src/mirror.ts
+  s_4677cab5ae2f49::t_434ab0adec68ad 55-56,255-258,351-353
+apps/web/src/lib/families/area-of.test.ts
+  s_94780b930b87d7::t_5006e54f030714 1-65
+apps/web/src/lib/families/spaces.ts
+  s_94780b930b87d7::t_0c56d5d78276e7 736-742
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ea7b8df20750d74d44417aa25cab712a5d7fb836",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_94780b930b87d7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad6ef8de9a643d255",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
