@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -284,7 +285,8 @@ class ToolRunsTest {
         assertEquals(0, ran.get())
         assertEquals("nothing for a sign-out to end", 0, runs.tracked)
         assertEquals(3, withTimeout(5_000) { runs.run("Next") { 3 } })
-        assertEquals(0, runs.tracked)
+        // Its thread hands the answer over first and forgets the run just after.
+        withTimeout(5_000) { while (runs.tracked != 0) delay(5) }
     }
 
     @Test fun theWatchdogFailsARunThatReportsNoProgress() = runBlocking {
