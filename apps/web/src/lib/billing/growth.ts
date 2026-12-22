@@ -64,7 +64,7 @@ export function ticketWord(terms: DiscountTerms) {
     return terms.type === 'percentage' ? `${terms.percentOff}%` : 'OFF';
 }
 
-/* A discount's shape in words: "20% off, forever" or "$5.00 off your first 3 months". */
+/* A discount's shape in words: "20% off your first 3 months", or "their", said to the person whose code it is. */
 export function describeDiscount(
     input:
         | DiscountTerms
@@ -73,12 +73,14 @@ export function describeDiscount(
               duration: 'once' | 'forever' | 'repeating';
               durationMonths: number | null;
           },
+    whose: 'your' | 'their' = 'your',
 ) {
     const what = `${discountAmount(input)} off`;
-    if (input.duration === 'forever') return `${what}, for as long as you stay`;
-    if (input.duration === 'once') return `${what} your first payment`;
+    if (input.duration === 'forever')
+        return `${what}, for as long as ${whose === 'your' ? 'you' : 'they'} stay`;
+    if (input.duration === 'once') return `${what} ${whose} first payment`;
     const months = input.durationMonths ?? 1;
-    return `${what} your first ${months === 1 ? 'month' : `${months} months`}`;
+    return `${what} ${whose} first ${months === 1 ? 'month' : `${months} months`}`;
 }
 
 /* Commission in words, from basis points. */

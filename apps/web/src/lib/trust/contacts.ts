@@ -785,8 +785,12 @@ export function onGuardMovedElsewhere(listener: () => void) {
     movedElsewhere.add(listener);
     return () => void movedElsewhere.delete(listener);
 }
+// None on the server, which loads this module to render: an open channel would keep its process
+// from ending.
 const guardChannel =
-    typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(GUARD_CHANNEL);
+    typeof window === 'undefined' || typeof BroadcastChannel === 'undefined'
+        ? null
+        : new BroadcastChannel(GUARD_CHANNEL);
 guardChannel?.addEventListener('message', (event: MessageEvent) => {
     const data = event.data as { userId?: unknown; contactId?: unknown } | null;
     guardWrites++;

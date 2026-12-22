@@ -24,7 +24,8 @@ import {
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { StoreLinks } from '@/components/site/store-links';
 import { Button } from '@/components/ui/button';
-import { formatDate, posts } from '@/lib/site/content';
+import { posts } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { catalogueQueryOptions, quoteStartingPrice } from '@/lib/billing/billing';
 import type { HomeQuote, StartingPrice } from '@/lib/billing/home-quote';
 import { moneyFontLinks } from '@/lib/platform/fonts';

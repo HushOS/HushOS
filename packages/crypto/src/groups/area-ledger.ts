@@ -5,7 +5,13 @@ import { areaWriteVersion, checkAreaRoot, sameGroupKey } from './groups';
 import { CryptoError, UnopenedError } from '../primitives/errors';
 import { checkId } from '../primitives/ids';
 import { decode, encode } from '../primitives/keys';
-import { generateKey, openNodeKey, openPreviousRootKey, wrapNodeKey } from '../drive/drive';
+import {
+    generateKey,
+    KEY_ENVELOPE_BYTES,
+    openNodeKey,
+    openPreviousRootKey,
+    wrapNodeKey,
+} from '../drive/drive';
 import {
     GUARD_NOT_KEPT,
     ITEM_CHANGED,
@@ -903,7 +909,7 @@ export function createAreaLedger() {
             try {
                 const parent = parentKeyAndRoot(workspaceId, node.parentId, node.parentKeyEpoch);
                 rootedAt = parent.rootedAt;
-                key = (await openNodeKey(decode(node.keyEnvelope, 72), parent.key, {
+                key = (await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), parent.key, {
                     workspaceId,
                     nodeId: node.id,
                     parentId: node.parentId,
@@ -960,7 +966,7 @@ export function createAreaLedger() {
                     parentKeyEpoch: node.prevParentKeyEpoch,
                     keyEpoch: node.prevKeyEpoch,
                 };
-                const envelope = decode(node.prevKeyEnvelope, 72);
+                const envelope = decode(node.prevKeyEnvelope, KEY_ENVELOPE_BYTES);
                 // An area root's previous key under the new area key is option A's,
                 // under its own label; one a Drive batch kept is a plain node key.
                 previous = (
@@ -1052,7 +1058,7 @@ export function createAreaLedger() {
         relabel = false,
     ): Promise<{ key: Uint8Array<ArrayBuffer>; kept: boolean; relabeled?: true }> {
         const open = async (parentKey: Uint8Array) =>
-            (await openNodeKey(decode(node.keyEnvelope, 72), parentKey, {
+            (await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), parentKey, {
                 workspaceId,
                 nodeId: node.id,
                 parentId: node.parentId,
@@ -1330,7 +1336,7 @@ export function createAreaLedger() {
         if (held?.epoch !== row.keyEpoch) return false;
         try {
             const opened = await openNodeKey(
-                decode(row.keyEnvelope, 72),
+                decode(row.keyEnvelope, KEY_ENVELOPE_BYTES),
                 parentKeyFor(workspaceId, row.parentId, row.parentKeyEpoch),
                 {
                     workspaceId,

@@ -9,7 +9,7 @@ import { quoteStartingPrice } from '@/lib/billing/billing';
 import { familyPrice, priceOf, TAX_LINE, tiersOf } from '@/lib/billing/plans';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
 import { type Answer, type Comparison, comparisons, findComparison } from '@/lib/site/compare';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
 

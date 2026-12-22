@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 pub(crate) const LINK_SECRET_BYTES: usize = 32;
 pub(crate) const LINK_TOKEN_BYTES: usize = 32;
 pub(crate) const LINK_SALT_BYTES: usize = 16;
-const LINK_ENVELOPE_BYTES: usize = NONCE_BYTES + KEY_BYTES + TAG_BYTES; // 72
+const LINK_ENVELOPE_BYTES: usize = crate::primitives::sizes::KEY_ENVELOPE;
 const SECRET_ENVELOPE_BYTES: usize =
     NONCE_BYTES + LINK_SECRET_BYTES + LINK_TOKEN_BYTES + KEY_BYTES + TAG_BYTES; // 136
 /// How a link's key is made, as the link's row records it: 2 is argon2id, then

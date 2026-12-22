@@ -35,6 +35,8 @@ object WriteBacks {
     private const val RECORD = "record.json"
     private const val BIN = ".bin"
     private const val META = ".json"
+    /* What a save has settled about its upload (SaveRecord), beside it. */
+    private const val SETTLED = ".save"
 
     /* Whether a queue folder is a file's slot (by its name). */
     fun isSlot(name: String) = name.startsWith("writeback-")
@@ -48,7 +50,21 @@ object WriteBacks {
         val family: String? = null, val familyWorkspace: String? = null,
         /* The drive's top folder when the file is in this account's own drive: its listing is watched as "root" too. */
         val root: String? = null,
+        /* The version its save already goes over, when a rebuild kept it aside after its first look (`repaired`). */
+        val replaces: String? = null,
     )
+
+    /* The record of a slot's save (SaveRecord), found by its contents' file. */
+    fun recordOf(contents: File, replaces: String? = null) = SaveRecord(File(contents.parentFile, contents.name.removeSuffix(BIN) + SETTLED), replaces)
+
+    fun recordOf(context: Context, save: Pending) = recordOf(File(dir(context, save.slot), save.id + BIN), save.target.replaces)
+
+    /* Whether a save of the slot waits out a key change (the panel's row): the pending one, or an earlier one still being sent. */
+    fun waitsForKeyChange(context: Context, slot: String): Boolean = dir(context, slot).listFiles { f -> f.name.endsWith(SETTLED) }.orEmpty()
+        .any { file -> runCatching { SaveRecord(file).keyChangeSince }.getOrNull() != null }
+
+    /* A save's files of the slot, gone. */
+    private fun remove(dir: File, id: String) { for (kind in listOf(BIN, META, SETTLED)) File(dir, id + kind).delete() }
 
     /*
      * A save: its generation (counts up while the slot holds saves, to tell newer from older) and its id, never reused,
@@ -85,7 +101,7 @@ object WriteBacks {
 
     private fun describe(json: JSONObject, slot: String) = Pending(slot, json.getLong("generation"), json.getString("id"), Target(
         json.getString("workspaceId"), json.getString("nodeId"), json.getString("name"), json.opt("mime") as? String, json.getString("folder"),
-        json.opt("family") as? String, json.opt("familyWorkspace") as? String, json.opt("root") as? String,
+        json.opt("family") as? String, json.opt("familyWorkspace") as? String, json.opt("root") as? String, json.opt("replaces") as? String,
     ))
 
     private fun read(file: File, slot: String): Pending? = runCatching { describe(JSONObject(file.readText()), slot) }.getOrNull()
@@ -131,6 +147,8 @@ object WriteBacks {
             val id = when {
                 f.name.endsWith(BIN) -> f.name.removeSuffix(BIN)
                 f.name.endsWith(META) && f.name != RECORD -> f.name.removeSuffix(META)
+                // A save still being sent keeps its own (its row reads it), as it keeps its copy of the contents.
+                f.name.endsWith(SETTLED) -> f.name.removeSuffix(SETTLED).also { if (File(dir, "sending-$it").exists()) return@forEach }
                 f.name.endsWith(".incoming") -> ""
                 else -> return@forEach
             }
@@ -163,7 +181,7 @@ object WriteBacks {
     /* A save's file as a failed row keeps it (FailedTransfer.stage), and back. */
     fun encodeTarget(t: Target, familyEpoch: Long? = null, number: Long? = null, account: String? = null, quarantined: Long? = null): String = JSONObject().put("number", number ?: JSONObject.NULL).put("quarantined", quarantined ?: JSONObject.NULL).put("workspaceId", t.workspaceId).put("nodeId", t.nodeId).put("name", t.name)
         .put("mime", t.mime ?: JSONObject.NULL).put("folder", t.folder).put("family", t.family ?: JSONObject.NULL)
-        .put("familyWorkspace", t.familyWorkspace ?: JSONObject.NULL).put("root", t.root ?: JSONObject.NULL)
+        .put("familyWorkspace", t.familyWorkspace ?: JSONObject.NULL).put("root", t.root ?: JSONObject.NULL).put("replaces", t.replaces ?: JSONObject.NULL)
         .put("familyEpoch", familyEpoch ?: JSONObject.NULL).put("account", account ?: JSONObject.NULL).toString()
 
     /*
@@ -191,7 +209,7 @@ object WriteBacks {
     fun decodeTarget(json: String): Target? = runCatching {
         val o = JSONObject(json)
         Target(o.getString("workspaceId"), o.getString("nodeId"), o.getString("name"), o.opt("mime") as? String, o.getString("folder"),
-            o.opt("family") as? String, o.opt("familyWorkspace") as? String, o.opt("root") as? String)
+            o.opt("family") as? String, o.opt("familyWorkspace") as? String, o.opt("root") as? String, o.opt("replaces") as? String)
     }.getOrNull()
 
     /* Tests: runs right after a save's contents and description are in place, before the record names them. */
@@ -302,7 +320,7 @@ object WriteBacks {
         val description = JSONObject().put("generation", number).put("id", id).put("workspaceId", target.workspaceId).put("nodeId", target.nodeId)
             .put("name", target.name).put("mime", target.mime ?: JSONObject.NULL).put("folder", target.folder)
             .put("family", target.family ?: JSONObject.NULL).put("familyWorkspace", target.familyWorkspace ?: JSONObject.NULL)
-            .put("root", target.root ?: JSONObject.NULL)
+            .put("root", target.root ?: JSONObject.NULL).put("replaces", target.replaces ?: JSONObject.NULL)
         fault?.invoke("json")
         val written = File(dir, "$id$META.incoming")
         java.io.FileOutputStream(written).use { out -> out.write(description.toString().toByteArray()); out.fd.sync() }
@@ -496,7 +514,10 @@ object WriteBacks {
         val ceiling = (generations.map { it.generation } + closed.map { it.first } + rows.mapNotNull { stagedNumber(it.stage!!) } + sending + asides.map { it.third }).maxOrNull() ?: 0L
         val account = Shared.session(context)?.userId
         fun kept(edit: File): Boolean = runCatching { records.all() }.getOrDefault(emptyList()).any { it.file == edit.path }
-        generations.maxByOrNull { it.generation }?.let { save ->
+        generations.maxByOrNull { it.generation }?.let { newest ->
+            // With the version it goes over, once it had one: its Retry, a save of its own by then, goes over that one still.
+            val over = try { recordOf(File(dir, newest.id + BIN), newest.target.replaces).replaces } catch (_: Exception) { SaveRecord.LOST }
+            val save = newest.copy(target = newest.target.copy(replaces = over))
             val rescued = File(editDirOf(context, save.target), "rescued-${save.id}")
             // There only once copied whole: written beside it and synced, then renamed into place (a copy cut short leaves
             // only the one beside it, which is never taken for the rescue and is made again).
@@ -533,8 +554,7 @@ object WriteBacks {
             if (!kept(rescued) && !TransferQueue.stagingFailed(context, save.target, rescued, Exception("The save wasn't kept."), Reservations.generation,
                     save.generation, save.target.familyWorkspace?.let { Long.MAX_VALUE }, quarantined = ceiling)) return null
             // Kept as the row's edit: out of the slot, so it is never sent from there.
-            File(dir, save.id + BIN).delete()
-            File(dir, save.id + META).delete()
+            remove(dir, save.id)
             if (read(File(dir, RECORD), slot)?.id == save.id) File(dir, RECORD).delete()
         }
         // Closed edits: renamed out of the closed form (`<id>.q<number>`, its number kept in the name) so nothing reads
@@ -723,7 +743,7 @@ object WriteBacks {
         // 4. The slot cleared of it.
         val held = recovered(dir, slot)
         if (held == null || held.id == id) { clearThrough(dir, generation); null } else {
-            dir.listFiles()?.filter { it.name.startsWith("sending-") }?.forEach { it.delete() }
+            dir.listFiles()?.filter { it.name.startsWith("sending-") || (it.name.endsWith(SETTLED) && it.name != held.id + SETTLED) }?.forEach { it.delete() }
             held
         }
     }
@@ -829,8 +849,7 @@ object WriteBacks {
         fault?.invoke("dismiss")
         if (dir.isDirectory) {
             dir.listFiles { f -> f.name.endsWith(META) && f.name != RECORD }.orEmpty().mapNotNull { read(it, slot) }.filter { it.generation == number }.forEach {
-                File(dir, it.id + BIN).delete()
-                File(dir, it.id + META).delete()
+                remove(dir, it.id)
             }
             if (read(File(dir, RECORD), slot)?.generation == number) File(dir, RECORD).delete()
         }
@@ -908,8 +927,7 @@ object WriteBacks {
         // Every save at or below it that never made it into the slot (a staging row's edit, a closed edit) goes too.
         retireStagedThrough(context, slot, through)
         dir.listFiles { f -> f.name.endsWith(META) && f.name != RECORD }.orEmpty().mapNotNull { read(it, slot) }.filter { it.generation <= through }.forEach {
-            File(dir, it.id + BIN).delete()
-            File(dir, it.id + META).delete()
+            remove(dir, it.id)
         }
         if ((read(File(dir, RECORD), slot)?.generation ?: Long.MAX_VALUE) <= through) File(dir, RECORD).delete()
         val left = recovered(dir, slot)

@@ -186,7 +186,7 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
         if (!folder || folder.keyEpoch === node.parentKeyEpoch) return null;
         for (const key of keysOf(folder.id, folder.keyEpoch))
             try {
-                return await openNodeKey(decode(node.keyEnvelope, 72), key, {
+                return await openNodeKey(decode(node.keyEnvelope, KEY_ENVELOPE_BYTES), key, {
                     workspaceId,
                     nodeId: node.id,
                     parentId: folder.id,

@@ -25,6 +25,7 @@ import {
     type SettingsMarks,
 } from '../trust/settings-marks';
 import {
+    KEY_ENVELOPE_BYTES,
     generateKey,
     openDocument,
     openNodeKey,
@@ -2409,7 +2410,11 @@ export function createGroupSession(host: GroupHost) {
             const previous = { ...current, keyEpoch: root.keyEpoch };
             const previousRootKeyEnvelope = await wrapPreviousRootKey(old, areaKey, previous);
             // The groups-server.md 8 requirement: a member holding only the new area key must open both.
-            const opensNew = await openNodeKey(decode(rekeyed.keyEnvelope, 72), areaKey, current);
+            const opensNew = await openNodeKey(
+                decode(rekeyed.keyEnvelope, KEY_ENVELOPE_BYTES),
+                areaKey,
+                current,
+            );
             const opensOld = await openPreviousRootKey(previousRootKeyEnvelope, areaKey, previous);
             const ok = sameBytes(opensNew, rootKey) && sameBytes(opensOld, old);
             opensNew.fill(0);

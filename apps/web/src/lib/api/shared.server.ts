@@ -11,6 +11,7 @@ import {
     readSessionToken,
 } from '@hushos/auth/http';
 import * as billing from '@hushos/billing/server';
+import { SIZES, base64urlLength } from '@hushos/crypto/sizes';
 import { enqueue, queues } from '@hushos/jobs/client';
 import { driveRepository } from '@hushos/db';
 import {
@@ -381,52 +382,44 @@ export const keptConfirmationsSchema = t.Array(
  * or wrong seed alike, "This id was not made for this workspace".
  */
 export const idSeedSchema = t.Optional(t.String({ maxLength: 64 }));
-// 72 bytes of nonce || wrapped key is 96 Base64url characters; metadata is bounded by its column.
-export const keyEnvelopeSchema = t.String({
-    minLength: 96,
-    maxLength: 96,
-    pattern: '^[A-Za-z0-9_-]+$',
-});
+export const b64Schema = (length: number) =>
+    t.String({ minLength: length, maxLength: length, pattern: '^[A-Za-z0-9_-]+$' });
+/* Exactly `bytes` in Base64url: every length below that belongs to a suite is read from the table of sizes. */
+export const bytesSchema = (bytes: number) => b64Schema(base64urlLength(bytes));
+/* nonce || wrapped key; metadata is bounded by its column. */
+export const keyEnvelopeSchema = bytesSchema(SIZES.keyEnvelope);
 export const MAX_REPORT_OPERATORS = 500;
-/* A report key envelope: 1224 bytes, or 112 of the retired suite, which the domain answers with 409. */
+/* A report key envelope: hybrid, or the retired suite's, which the domain answers with 409. */
 export const reportEnvelopeSchema = t.Union([
-    t.String({ minLength: 150, maxLength: 150, pattern: '^[A-Za-z0-9_-]+$' }),
-    t.String({ minLength: 1632, maxLength: 1632, pattern: '^[A-Za-z0-9_-]+$' }),
+    bytesSchema(SIZES.report[1]),
+    bytesSchema(SIZES.report[2]),
 ]);
 /*
- * A share envelope of any suite by length (72, 1160, 1256 or 4565 bytes), so a
- * client still sealing an older suite hears 409 "Update HushOS to share" from
- * the domain rather than a bare 400.
- */
-/*
  * A family share's or link's record (docs/family-sharing-design.md 2): its statement (at most
- * 1024 bytes), the maker's hybrid signature (3373 bytes) and ML-DSA key (1952 bytes), Base64url.
+ * 1024 bytes), the maker's hybrid signature and ML-DSA key, Base64url.
  */
 export const shareRecordSchema = t.Object({
     statement: t.String({ minLength: 1, maxLength: 1366, pattern: '^[A-Za-z0-9_-]+$' }),
-    signature: t.String({ minLength: 4498, maxLength: 4498, pattern: '^[A-Za-z0-9_-]+$' }),
-    granterMlDsaPublicKey: t.String({
-        minLength: 2603,
-        maxLength: 2603,
-        pattern: '^[A-Za-z0-9_-]+$',
-    }),
+    signature: bytesSchema(SIZES.identity[2].hybridSignature),
+    granterMlDsaPublicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
 });
+/*
+ * A share envelope of any suite by length, so a client still sealing an older
+ * suite hears 409 "Update HushOS to share" from the domain rather than a bare
+ * 400.
+ */
 export const shareEnvelopeSchema = t.Union([
-    keyEnvelopeSchema,
-    t.String({ minLength: 1547, maxLength: 1547, pattern: '^[A-Za-z0-9_-]+$' }),
-    t.String({ minLength: 1675, maxLength: 1675, pattern: '^[A-Za-z0-9_-]+$' }),
-    t.String({ minLength: 6087, maxLength: 6087, pattern: '^[A-Za-z0-9_-]+$' }),
+    bytesSchema(SIZES.share[1]),
+    bytesSchema(SIZES.share[2]),
+    bytesSchema(SIZES.share[3]),
+    bytesSchema(SIZES.share[4]),
 ]);
-/* A version envelope of suites 2 and 3 (84 bytes): the content key sealed with the sizes. */
-export const versionEnvelopeSchema = t.String({
-    minLength: 112,
-    maxLength: 112,
-    pattern: '^[A-Za-z0-9_-]+$',
-});
+/* A version envelope of suites 2 and 3: the content key sealed with the sizes. */
+export const versionEnvelopeSchema = bytesSchema(SIZES.versionEnvelope[3]);
 /* A version envelope of either suite; the domain holds it to the object's. */
 export const anyVersionEnvelopeSchema = t.String({
-    minLength: 96,
-    maxLength: 112,
+    minLength: base64urlLength(SIZES.versionEnvelope[1]),
+    maxLength: base64urlLength(SIZES.versionEnvelope[3]),
     pattern: '^[A-Za-z0-9_-]+$',
 });
 export const metadataEnvelopeSchema = t.String({
@@ -441,18 +434,10 @@ export const documentEnvelopeSchema = t.String({
     pattern: '^[A-Za-z0-9_-]+$',
 });
 export const documentKindSchema = t.String({ pattern: '^[a-z][a-z0-9-]{0,31}$' });
-/* An Ed25519 signature, 64 bytes; the domain checks it against the writer's current key. */
-export const signatureSchema = t.String({
-    minLength: 86,
-    maxLength: 86,
-    pattern: '^[A-Za-z0-9_-]+$',
-});
-/* A person's hybrid signature: Ed25519 then ML-DSA-65, 3373 bytes. */
-export const hybridSignatureSchema = t.String({
-    minLength: 4498,
-    maxLength: 4498,
-    pattern: '^[A-Za-z0-9_-]+$',
-});
+/* A writer's signature; the domain checks it against the writer's current key. */
+export const signatureSchema = bytesSchema(SIZES.writerSignature[1]);
+/* A person's hybrid signature: Ed25519 then ML-DSA-65. */
+export const hybridSignatureSchema = bytesSchema(SIZES.identity[2].hybridSignature);
 export const nodeEnvelopesSchema = {
     keyEpoch: epochSchema,
     parentKeyEpoch: epochSchema,
@@ -552,15 +537,18 @@ export const identityCommon = {
     signingSeedNonce: t.String({ minLength: 32, maxLength: 32 }),
     encryptedSigningSeed: t.String({ minLength: 64, maxLength: 64 }),
 };
-/* A 1184-byte ML-KEM public key and its 80-byte wrapped seed. */
+const wrappedKemSeed = base64urlLength(SIZES.mlKem[768].wrappedSeed);
+const wrappedMlDsaSeed = base64urlLength(SIZES.mlDsa[65].wrappedSeed);
+const ed25519Signature = base64urlLength(SIZES.ed25519.signature);
+/* An ML-KEM-768 public key and its wrapped seed. */
 export const kemHalf = {
-    publicKey: t.String({ minLength: 1579, maxLength: 1579, pattern: '^[A-Za-z0-9_-]+$' }),
+    publicKey: bytesSchema(SIZES.mlKem[768].publicKey),
     seedNonce: t.String({ minLength: 32, maxLength: 32 }),
-    encryptedSeed: t.String({ minLength: 107, maxLength: 107 }),
+    encryptedSeed: t.String({ minLength: wrappedKemSeed, maxLength: wrappedKemSeed }),
 };
 /*
  * Version 2 (docs/identity-pq-design.md): all four halves and the keys
- * statement, a 3373-byte hybrid signature. Version 1 is accepted only where an
+ * statement, a hybrid signature. Version 1 is accepted only where an
  * existing one is rewrapped (master-key rotation, its history); the domain
  * refuses it anywhere a new identity is stored.
  */
@@ -570,9 +558,9 @@ export const identitySchema = t.Union([
         ...identityCommon,
         kem: t.Object(kemHalf),
         mlDsa: t.Object({
-            publicKey: t.String({ minLength: 2603, maxLength: 2603, pattern: '^[A-Za-z0-9_-]+$' }),
+            publicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
             seedNonce: t.String({ minLength: 32, maxLength: 32 }),
-            encryptedSeed: t.String({ minLength: 64, maxLength: 64 }),
+            encryptedSeed: t.String({ minLength: wrappedMlDsaSeed, maxLength: wrappedMlDsaSeed }),
         }),
         keysSignature: hybridSignatureSchema,
     }),
@@ -583,7 +571,11 @@ export const identitySchema = t.Union([
             t.Nullable(
                 t.Object({
                     ...kemHalf,
-                    signature: t.Optional(t.Nullable(t.String({ minLength: 86, maxLength: 86 }))),
+                    signature: t.Optional(
+                        t.Nullable(
+                            t.String({ minLength: ed25519Signature, maxLength: ed25519Signature }),
+                        ),
+                    ),
                 }),
             ),
         ),
@@ -674,14 +666,15 @@ export const rotatedNodeSchema = t.Object({
  * Groups (docs/groups-server.md 4). Every field has its exact Base64url length;
  * a statement is at most 4 MiB (5,592,406 characters).
  */
-export const b64Schema = (length: number) =>
-    t.String({ minLength: length, maxLength: length, pattern: '^[A-Za-z0-9_-]+$' });
 export const versionSchema = t.Integer({ minimum: 1, maximum: 9007199254740991 });
 export const revisionSchema = t.Integer({ minimum: 1, maximum: 9007199254740991 });
 export const digestSchema = b64Schema(43);
 export const signedStatementSchema = t.Object({
     statement: t.String({ minLength: 1, maxLength: 5592406, pattern: '^[A-Za-z0-9_-]+$' }),
-    signature: t.Object({ ed25519: b64Schema(86), mlDsa: b64Schema(4412) }),
+    signature: t.Object({
+        ed25519: bytesSchema(SIZES.ed25519.signature),
+        mlDsa: bytesSchema(SIZES.mlDsa[65].signature),
+    }),
     signerSignature: hybridSignatureSchema,
 });
 export const groupRoleSchema = t.Union([
@@ -695,7 +688,7 @@ export const sealSchema = t.Object({
     holderKeyVersion: versionSchema,
     rosterVersion: versionSchema,
     rosterDigest: digestSchema,
-    envelope: b64Schema(6130),
+    envelope: bytesSchema(SIZES.group[1].keySeal),
 });
 export const grantSchema = t.Object({
     workspaceId: uuidSchema,
@@ -704,7 +697,7 @@ export const grantSchema = t.Object({
     granteeKeyVersion: versionSchema,
     rosterVersion: versionSchema,
     rosterDigest: digestSchema,
-    envelope: b64Schema(6087),
+    envelope: bytesSchema(SIZES.group[1].areaGrant),
 });
 export const areaRootSchema = t.Object({
     id: uuidSchema,

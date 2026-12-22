@@ -3,6 +3,7 @@ import { CryptoError, UnopenedError } from '../primitives/errors';
 import { paddedLength } from '../primitives/padding';
 import { encryptKey, decryptKey } from '../primitives/aead';
 import { encode } from '../primitives/keys';
+import { SIZES } from '../primitives/sizes';
 
 /*
  * Drive's envelopes and content framing, as fixed by docs/drive-design.md.
@@ -39,10 +40,10 @@ export const CHUNK_TAG_BYTES = 16;
 export const ENVELOPE_NONCE_BYTES = 24;
 export const KEY_BYTES = 32;
 export const CONTENT_NONCE_BYTES = 16;
-export const KEY_ENVELOPE_BYTES = ENVELOPE_NONCE_BYTES + KEY_BYTES + CHUNK_TAG_BYTES; // 72
+export const KEY_ENVELOPE_BYTES = SIZES.keyEnvelope;
 /* contentKey || u64be(plaintextSize) || u32be(thumbnailBytes), sealed: 84 bytes with the nonce. */
 export const VERSION_RECORD_BYTES = KEY_BYTES + 8 + 4;
-export const VERSION_ENVELOPE_BYTES = ENVELOPE_NONCE_BYTES + VERSION_RECORD_BYTES + CHUNK_TAG_BYTES; // 84
+export const VERSION_ENVELOPE_BYTES = SIZES.versionEnvelope[CONTENT_SUITE];
 /* A thumbnail is a 256-pixel WebP the uploader renders; anything bigger is refused. */
 export const THUMBNAIL_MAX_BYTES = 64 * 1024;
 export const NAME_MAX_CODE_POINTS = 255;

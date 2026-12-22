@@ -1431,7 +1431,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val entry = if (unnoted) null else runCatching { pending.entry(ws, item.id) ?: pending.add(ws, item.id) }.getOrNull()
                 try {
                     // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
-                    val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation()?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
+                    val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation(ws)?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
                     val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress) else null
                     val own = rotateSubtree(item, progress) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
                     if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
@@ -2061,7 +2061,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun recoveryPhrase(): String = recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryKey(context))
 
     /* The workspace a node lives in: a share's subtree belongs to the granter's. */
-    private fun workspaceOf(nodeId: String): String = nodes.find(nodeId)?.node?.workspaceId ?: familyNodes[nodeId] ?: workspaceId
+    internal fun workspaceOf(nodeId: String): String = nodes.find(nodeId)?.node?.workspaceId ?: familyNodes[nodeId] ?: workspaceId
 
     /*
      * A share as received, with its root opened under the key the granter sealed to this identity; `trust` when

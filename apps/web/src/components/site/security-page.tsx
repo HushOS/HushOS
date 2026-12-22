@@ -5,7 +5,7 @@ import { Cover } from '@/components/site/cover';
 import { Mdx } from '@/components/site/mdx';
 import { container, H1, Lede, ReadProgress, SitePage } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import type { CoverTone } from '@/lib/site/content';
 import type { MDXComponents } from 'mdx/types';
 

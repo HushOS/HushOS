@@ -7,9 +7,9 @@
 //! sealed. A version 2 operator's KEM key is used only once their keys
 //! statement holds; a version 1 operator's is used as the server serves it.
 
-use crate::account::identity::{
-    identity_verify_keys, kem_encapsulate, PublicIdentity, KEM_CIPHERTEXT_BYTES, KEM_PUBLIC_KEY_BYTES,
-};
+#[cfg(test)]
+use crate::account::identity::KEM_CIPHERTEXT_BYTES;
+use crate::account::identity::{identity_verify_keys, kem_encapsulate, PublicIdentity, KEM_PUBLIC_KEY_BYTES};
 use crate::primitives::bytes::{decode, expect_len, random, KEY_BYTES, NONCE_BYTES};
 use crate::primitives::envelope::{context, seal_with_nonce};
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -32,8 +32,8 @@ use zeroize::{Zeroize as _, Zeroizing};
 const REPORT_KEY_INFO: &[u8] = b"hushos/drive/report-key/v2";
 /* Suite 1, a libsodium sealed box: still opened by the web's operator page, no longer made. */
 #[cfg(test)]
-const SEALED_BOX_BYTES: usize = 32 + 16 + KEY_BYTES + 32; // 112
-const HYBRID_BYTES: usize = 32 + KEM_CIPHERTEXT_BYTES + NONCE_BYTES + KEY_BYTES + 32 + 16; // 1224
+const SEALED_BOX_BYTES: usize = crate::primitives::sizes::REPORT_1;
+const HYBRID_BYTES: usize = crate::primitives::sizes::REPORT_2;
 
 /* libsodium's crypto_box_beforenm: X25519, then HSalsa20 with a zero nonce. */
 fn pair_key(their_public: &[u8], my_private: &[u8]) -> CoreResult<Zeroizing<[u8; KEY_BYTES]>> {

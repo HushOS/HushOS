@@ -20,6 +20,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
+import { SIZES } from '@hushos/crypto/sizes';
 import type {
     KeptConfirmation,
     KeptPage,
@@ -326,7 +327,7 @@ export function decodeEnvelope(value: string, exact?: number, max?: number) {
 }
 const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
 /* An Ed25519 signature: 64 bytes, checked against the writer's key in the repository. */
-const signature = (value: string) => decodeEnvelope(value, 64);
+const signature = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
 /*
  * Someone's public identity as a share, a rotation or a report shows it: all
  * four public keys and a version 2 identity's keys statement
@@ -537,8 +538,8 @@ function recordInput(record: ShareRecordView | null | undefined) {
     if (!record) return null;
     return {
         statement: decodeEnvelope(record.statement, undefined, 1024),
-        signature: decodeEnvelope(record.signature, 3373),
-        mlDsaKey: decodeEnvelope(record.granterMlDsaPublicKey, 1952),
+        signature: decodeEnvelope(record.signature, SIZES.identity[2].hybridSignature),
+        mlDsaKey: decodeEnvelope(record.granterMlDsaPublicKey, SIZES.mlDsa[65].publicKey),
     };
 }
 function recordView(
@@ -2362,7 +2363,7 @@ export async function createLink(
         granterUserId: userId,
         tokenHash: hashToken(input.token),
         keyEpoch: input.keyEpoch,
-        linkEnvelope: decodeEnvelope(input.linkEnvelope, 72),
+        linkEnvelope: decodeEnvelope(input.linkEnvelope, SIZES.keyEnvelope),
         linkSalt: decodeEnvelope(input.linkSalt, 16),
         secretEnvelope: linkSecretEnvelope(input.secretEnvelope),
         hasPassword: input.hasPassword,
@@ -2435,7 +2436,7 @@ export async function updateLink(
         keyEpoch: input.keyEpoch,
         seal: input.seal
             ? {
-                  linkEnvelope: decodeEnvelope(input.seal.linkEnvelope, 72),
+                  linkEnvelope: decodeEnvelope(input.seal.linkEnvelope, SIZES.keyEnvelope),
                   linkSalt: decodeEnvelope(input.seal.linkSalt, 16),
                   hasPassword: input.seal.hasPassword,
                   ...(input.seal.secretEnvelope
@@ -2652,8 +2653,8 @@ export const REPORT_CATEGORIES = [
     'other',
 ] as const;
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
-const RETIRED_REPORT_ENVELOPE_BYTES = 112;
-const HYBRID_REPORT_ENVELOPE_BYTES = 1224;
+const RETIRED_REPORT_ENVELOPE_BYTES = SIZES.report[1];
+const HYBRID_REPORT_ENVELOPE_BYTES = SIZES.report[2];
 const REPORTS_PER_HOUR = 20;
 
 type ReportRow =
@@ -3452,7 +3453,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                   })),
                   links: node.rotated.links.map((link) => ({
                       id: link.id,
-                      linkEnvelope: decodeEnvelope(link.linkEnvelope, 72),
+                      linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
                       secretEnvelope: linkSecretEnvelope(link.secretEnvelope),
                   })),
                   unsealableLinks: node.rotated.unsealableLinks,

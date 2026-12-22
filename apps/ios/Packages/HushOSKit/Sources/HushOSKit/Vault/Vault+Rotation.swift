@@ -17,6 +17,24 @@ struct RotationView: Codable, Sendable, Equatable {
     let targetEpoch: UInt64
 }
 
+/* Whether a key change runs in a drive, as its workspace says: none only when the server says so in as many words. */
+struct RunningRotation: Decodable, Sendable {
+    let workspaceId: String
+    let rotation: RotationView?
+
+    private enum Key: String, CodingKey { case workspaceId, rotation }
+
+    init(from decoder: any Decoder) throws {
+        let answer = try decoder.container(keyedBy: Key.self)
+        workspaceId = try answer.decode(String.self, forKey: .workspaceId)
+        guard answer.contains(.rotation) else { throw DecodingError.keyNotFound(Key.rotation, .init(codingPath: answer.codingPath, debugDescription: "not said")) }
+        rotation = try answer.decodeNil(forKey: .rotation) ? nil : answer.decode(RotationView.self, forKey: .rotation)
+        if let rotation, rotation.nodeId.isEmpty || rotation.targetEpoch == 0 {
+            throw DecodingError.dataCorruptedError(forKey: .rotation, in: answer, debugDescription: "names no key change")
+        }
+    }
+}
+
 struct RotationStarted: Codable, Sendable { let rotation: RotationView }
 
 struct RotationWorkNode: Decodable, Sendable {
@@ -394,28 +412,91 @@ extension Vault {
         // Every record is checked as it was before it is signed again: without whom to trust, nothing starts.
         let trusted: TrustedSigners
         do { trusted = try await signers() } catch { throw RotationError.untrusted }
+        // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
+        // Without an answer it may, so the change started below answers for no stop but by its top sealed here.
+        let standing = Set(owed(root).map(\.token))
+        let look = standing.isEmpty ? nil : try? await api.runningRotation(in: root.workspaceId)
         let started: RotationView?
         do { started = try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id) } catch DriveAPIError.notFound {
             throw RotationItemGone()
         } catch DriveAPIError.rotating { started = nil }
+        if let started, let look, !Self.runs(root, started.targetEpoch, look) { startedAfresh[Self.change(root, started.targetEpoch)] = standing }
         guard let started else {
-            guard let other = try await api.workspace().rotation, other.nodeId.lowercased() != root.id, other.nodeId != finished else { throw RotationError.blocked }
+            guard let other = try await api.runningRotation(in: root.workspaceId).rotation, other.nodeId.lowercased() != root.id, other.nodeId != finished else { throw RotationError.blocked }
             do {
                 let left = self.root(of: other.nodeId, in: root.workspaceId)
                 // Nothing of this item, whatever goes out of that one.
                 var sentOfIt = false
-                let (outcome, done) = try await walk(left, other, trusted, sent: &sentOfIt) { _ in }
-                if done { finished = other.nodeId }
+                var outcome = RotationOutcome()
+                if try await walk(left, other, trusted, outcome: &outcome, sent: &sentOfIt, progress: { _ in }) { finished = other.nodeId }
                 return (RotationOutcome(skipped: outcome.skipped), done: false)
             } catch let error where !OwedRetry.passes(error) {
                 throw RotationError.blocked
             }
         }
-        return try await walk(root, started, trusted, sent: &sent, progress: progress)
+        // What the batches the server took came to, kept when the change then turns out to have ended elsewhere: whoever they
+        // left out has lost access, and their owner is told.
+        var outcome = RotationOutcome()
+        do {
+            let done = try await walk(root, started, trusted, outcome: &outcome, sent: &sent, progress: progress)
+            if done { startedAfresh[Self.change(root, started.targetEpoch)] = nil }
+            return (outcome, done)
+        } catch let error where Self.mayHaveEnded(error) {
+            // Refused as no key change running (404), or no answer at all: another device (the web, say) may have walked this one
+            // to its end meanwhile (the server ends one only once every item under it has its key). Asked again; ended there, it is
+            // ended here too. It answers for the stops whose top was sealed here, and for those before it if it was started after
+            // them, with none of this item's running: else whoever began it may have read the share stopped.
+            guard let running = try? await api.runningRotation(in: root.workspaceId), !Self.runs(root, started.targetEpoch, running) else { throw error }
+            let afresh = startedAfresh.removeValue(forKey: Self.change(root, started.targetEpoch)) ?? []
+            rotationsOwed.remove(afresh.union(owed(root).filter { $0.epoch == started.targetEpoch }.map(\.token)))
+            // Envelopes changed under it elsewhere: it and all it holds are read again from the server, and no key from before the
+            // change is kept for it.
+            let ws = root.workspaceId.lowercased()
+            dropRows(under: root.id, in: ws)
+            for (id, kept) in rotatedKeys.values(in: ws) where kept.root.lowercased() == root.id.lowercased() { rotatedKeys[NodeRef(workspaceId: ws, nodeId: id)] = nil }
+            catalogueState = .idle
+            return (outcome, done: true)
+        }
     }
 
-    private func walk(_ given: RekeyRoot, _ started: RotationView, _ trusted: TrustedSigners, sent: inout Bool,
-                      progress: @Sendable (Int) -> Void) async throws -> (RotationOutcome, done: Bool) {
+    /*
+     * The rows of `rootId` and of everything held under it, read again from the server when they are next asked for: under its
+     * folder's new key, a row from before is refused at every write. One whose folders above aren't all known goes with them.
+     */
+    private func dropRows(under rootId: String, in workspaceId: String) {
+        let rows = opened.values(in: workspaceId)
+        for id in rows.keys {
+            var seen: Set<String> = []
+            var above: String? = id
+            while let at = above {
+                let parent = rows[at].map { $0.node.parentId } ?? lastSeen(at)
+                if at == rootId.lowercased() || !seen.insert(at).inserted || (rows[at] == nil && parent == nil) {
+                    opened[NodeRef(workspaceId: workspaceId, nodeId: id)] = nil
+                    break
+                }
+                above = parent?.lowercased()
+            }
+        }
+    }
+
+    private static func change(_ root: RekeyRoot, _ target: UInt64) -> String { "\(root.workspaceId.lowercased())/\(root.id.lowercased())/\(target)" }
+
+    /* Whether the drive as the server showed it runs the change of `root` to `target`. */
+    private static func runs(_ root: RekeyRoot, _ target: UInt64, _ running: RunningRotation) -> Bool {
+        running.rotation.map { $0.nodeId.lowercased() == root.id.lowercased() && $0.targetEpoch == target } ?? false
+    }
+
+    /* A batch or a look that says nothing of the change itself: the route's 404 (no change running), or no answer. */
+    static func mayHaveEnded(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.notFound, DriveAPIError.transport: true
+        default: error is URLError
+        }
+    }
+
+    /* The walk itself; whether it is done. `outcome` holds what the server took so far, whatever then stops it. */
+    private func walk(_ given: RekeyRoot, _ started: RotationView, _ trusted: TrustedSigners, outcome: inout RotationOutcome, sent: inout Bool,
+                      progress: @Sendable (Int) -> Void) async throws -> Bool {
         let (ws, rootId) = (given.workspaceId, given.id)
         // The stops in effect as this turn began, before whom to seal to is read: none lands before the turn is let go.
         let standing = Set(owed(given).map(\.token))
@@ -426,7 +507,7 @@ extension Vault {
             let work = try await api.rotationWork(workspaceId: ws, nodeId: rootId, after: nil)
             if work.done {
                 finished()
-                return (RotationOutcome(), done: true)
+                return true
             }
             let row = work.nodes.first { $0.node.id.lowercased() == rootId }?.node
             (root.isFolder, root.parentId) = (row?.isFolder ?? true, row?.parentId)
@@ -452,7 +533,6 @@ extension Vault {
             epochs[id] = kept.epoch
             previous[id] = (kept.previousEpoch, kept.previousKey)
         }
-        var outcome = RotationOutcome()
         var cursor = WorkCursor()
         var touched: Set<String> = [rootId]
         func ref(_ id: String) -> NodeRef { NodeRef(workspaceId: ws, nodeId: id) }
@@ -523,6 +603,9 @@ extension Vault {
                     previous[id] = held.previous
                 }
             }
+            // Whom each node was sealed again without, and why: said only of a node the server took from here. One another device
+            // sealed first may have kept them.
+            var leftOut: [String: [String]] = [:]
             var sending = false
             var applied = 0
             do {
@@ -620,7 +703,7 @@ extension Vault {
                         // guard couldn't be read or written, the pin moved meanwhile, no network) stops the rotation before this
                         // batch is sent, and it is tried again.
                         let reason = ErrorWords.say(error, otherwise: "Their keys couldn’t be checked.") ?? "Their keys couldn’t be checked."
-                        if !outcome.skipped.contains(reason) { outcome.skipped.append(reason) }
+                        leftOut[node.id, default: []].append(reason)
                         continue
                     }
                     let ctx = ShareContext(workspaceId: ws, nodeId: node.id, keyEpoch: target, granteeUserId: share.granteeUserId, granterUserId: session.userId)
@@ -671,6 +754,10 @@ extension Vault {
                     let results = try await api.rotateNodes(workspaceId: ws, nodeId: rootId, nodes: part)
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
+                    outcome.rotated += kept.count
+                    for result in results where result.status == "ok" {
+                        for reason in leftOut[result.id] ?? [] where !outcome.skipped.contains(reason) { outcome.skipped.append(reason) }
+                    }
                     // The top, under a key made here for the people the ledger still names: this change answers for every stop
                     // before it. Not one another device sealed, for people it read before.
                     if results.contains(where: { $0.id.lowercased() == rootId && $0.status == "ok" }), epochs[rootId] == target, previous[rootId] != nil {
@@ -703,20 +790,21 @@ extension Vault {
                 }
                 throw error
             }
-            outcome.rotated += applied
             progress(outcome.rotated)
             if !cursor.next(applied: applied, of: work) { throw RotationError.stuck }
             // What landed is committed, and the key before each is kept (`rotatedKeys`): others go, then the walk starts where it is.
-            if applied > 0, !feedWaiting.isEmpty { return (outcome, done: false) }
+            if applied > 0, !feedWaiting.isEmpty { return false }
         }
         // Envelopes changed in the subtree: those items are opened again from the server, under
         // their fresh keys. Everything else stays as it was, so lists outside it keep their rows.
         // The catalogue holds the old rows too; the next sync rebuilds it from the feed.
         // Every node is under the new keys now: no child is left wrapped under a previous one.
+        // Those another device sealed meanwhile too, which no batch here named.
         for id in touched { opened[ref(id)] = nil }
+        dropRows(under: rootId, in: ws)
         for (id, kept) in rotatedKeys.values(in: ws) where kept.root == rootId || touched.contains(id) { rotatedKeys[ref(id)] = nil }
         catalogueState = .idle
         finished()
-        return (outcome, done: true)
+        return true
     }
 }

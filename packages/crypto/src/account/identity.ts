@@ -10,6 +10,7 @@ import {
     kemKeypair,
     mlDsaKeypair,
 } from '../primitives/pq';
+import { SIZES } from '../primitives/sizes';
 import {
     HYBRID_SIGNATURE_BYTES,
     keysStatement,
@@ -721,7 +722,7 @@ export function publicIdentity(envelope: IdentityEnvelope) {
  * release on, is two hybrid signatures over the consent statement
  * (successionConsentStatement: its own domain, version 1, the role, then the
  * version 2 fields), the old identity's as "old" then the new identity's as
- * "new" (6746 bytes, base64url): the successor's consent, which the group core
+ * "new" (SUCCESSION_CONSENT_BYTES, base64url): the successor's consent, which the group core
  * asks of links from a member's first keys up to their entry's keys.
  */
 export type SuccessionLink = Omit<SuccessionStatement, 'userId'> & {
@@ -730,7 +731,7 @@ export type SuccessionLink = Omit<SuccessionStatement, 'userId'> & {
 };
 
 /* The size of a link's consent: two hybrid signatures, the old identity's and the new one's. */
-export const SUCCESSION_CONSENT_BYTES = 2 * HYBRID_SIGNATURE_BYTES;
+export const SUCCESSION_CONSENT_BYTES = SIZES.identity[2].successionConsent;
 /*
  * The keys a contact was pinned with, from a version 3 pin: the X25519 and
  * Ed25519 keys and the ML-DSA key's SHA-256 (hex), and the key version the pin
