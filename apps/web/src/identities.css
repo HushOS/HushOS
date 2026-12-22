@@ -182,6 +182,39 @@
     }
 }
 
+/*
+ * Our side, where a page shows what reaches us: locked dots on navy, in both schemes. High
+ * contrast keeps the page's own surface, with an edge.
+ */
+@media not (prefers-contrast: more) {
+    :root:not(.hc) [data-site] .id-navy {
+        background: light-dark(#1d2c66, #111a3d);
+        color: #eef1fc;
+        --muted-foreground: #c9d3f5;
+    }
+}
+.hc .id-navy {
+    border: 1px solid var(--foreground);
+}
+@media (prefers-contrast: more) {
+    .id-navy {
+        border: 1px solid var(--foreground);
+    }
+}
+
+/* A new set of dots, dealt a strip at a time from the top. Reduced motion shows them at once. */
+@media (prefers-reduced-motion: no-preference) {
+    .dealt {
+        animation: dealt 220ms var(--ease-out-expo) calc(var(--i) * 22ms) backwards;
+    }
+}
+@keyframes dealt {
+    from {
+        opacity: 0;
+        transform: translateY(-7px);
+    }
+}
+
 /* The band's dithered wash goes with the band, and small dithered marks with it: none in high contrast. */
 @media (prefers-contrast: more) {
     .id-wash,

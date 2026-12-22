@@ -1,313 +1,318 @@
+import { useRouteContext } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { ChevronDownIcon } from 'lucide-react';
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Cover } from '@/components/site/cover';
-import { Mdx } from '@/components/site/mdx';
-import { container, H1, Lede, ReadProgress, SitePage } from '@/components/site/site';
+import { ArrowRightIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { LockedName } from '@/components/site/locked-name';
+import { PageLink } from '@/components/site/page-link';
+import { LinkAnatomy, PaddingDemo } from '@/components/site/security-demos';
+import {
+    container,
+    H1,
+    H2,
+    LastCall,
+    section,
+    sectionColumns,
+    sectionHeading,
+    SitePage,
+    TextLink,
+} from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { formatDate } from '@/lib/site/dates';
-import type { CoverTone } from '@/lib/site/content';
-import type { MDXComponents } from 'mdx/types';
+import { formatQuota } from '@/lib/billing/queries';
+import { useInApp } from '@/lib/site/in-app';
 
 /*
- * The security page: eight plain steps, each with its exact terms one click
- * below, then what the server sees, where it runs, and what it can't do. The
- * document is MDX; it draws its own contents list and body from the pieces
- * here, so the list and the headings come from one table of titles.
+ * /security: what we can see and what we can't, in plain words. Every claim here is a shorter
+ * form of one on /security/exact, which has the same ids, so a link to /security#recovery and one
+ * to /security/exact#recovery land on the same subject. When a sentence here changes, so does
+ * SECURITY_UPDATED (lib/site/security.ts), which search engines read.
  */
 
-export function SecurityPage({
-    document,
-    frontmatter,
-}: {
-    document: ComponentType<{ components?: MDXComponents }>;
-    frontmatter: Record<string, unknown>;
-}) {
+const answers: { id: string; title: string; text: string; demo?: ReactNode }[] = [
+    {
+        id: 'password',
+        title: 'Your password stays with you.',
+        text: 'Signing in proves you know it without sending it, not even scrambled. You can add a second step: a passkey, an app’s code or a yes from another device.',
+    },
+    {
+        id: 'keys',
+        title: 'Your keys are made on your device.',
+        text: 'Your phone or computer makes them when you sign up. The copies we hold are locked, by your password and by your 24 words.',
+    },
+    {
+        id: 'recovery',
+        title: 'Your 24 words get you back in.',
+        text: 'With them and a link we email you, you set a new password and your files stay as they were. Email alone never gets anyone in.',
+    },
+    {
+        id: 'files',
+        title: 'Files are locked before they’re sent.',
+        text: 'The name, the contents and the thumbnail. We learn roughly how big a file is, and even that is rounded up. Try one:',
+        demo: <PaddingDemo />,
+    },
+    {
+        id: 'sharing',
+        title: 'Sharing gives one person their own key.',
+        text: 'Your device makes it for their devices alone, in a way designed to resist future quantum computers too. To be sure it’s really them, compare twelve words, in person or on a call.',
+    },
+    {
+        id: 'links',
+        title: 'Links keep their secret from us.',
+        text: 'Browsers never send the part after the #. That part is the key.',
+        demo: <LinkAnatomy />,
+    },
+    {
+        id: 'stop',
+        title: 'Stopping a share changes the locks.',
+        text: 'They’re refused on their next request, and then the folder gets new keys. What they already downloaded, they keep.',
+    },
+    {
+        id: 'reports',
+        title: 'Anything shared can be reported.',
+        text: 'It’s the one way we see a file: someone who can already open it reports it, and their device locks that item’s key to us. What you haven’t shared can’t be reported.',
+    },
+    {
+        id: 'where',
+        title: 'It runs in the EU, or on your own server.',
+        text: 'hushos.com is run by HushOS, Inc., a company in Delaware in the United States, with servers and storage in the European Union. Anyone can run their own copy.',
+    },
+];
+
+/* What the server holds or learns, checked against the database's tables; `paid` only where plans are sold. */
+const seen: { what: string; text: string; paid?: string | true }[] = [
+    {
+        what: 'You',
+        text: 'Your name, your email address, and which account or creator’s code you signed up through.',
+    },
+    {
+        what: 'Your sign-ins',
+        text: 'When each session began and when it ends. Each device’s name and kind, how it signed in, when you added it, and when it was last active, to the hour.',
+    },
+    {
+        what: 'Two-step sign-in',
+        text: 'Whether it’s on, your methods and the names you gave them, and 90 days of when each was used. Your authenticator app’s secret, because checking a code needs it. While you’re being asked to approve a sign-in, roughly where that device is.',
+    },
+    {
+        what: 'Your files',
+        text: 'How many files and folders you have, how they nest and which are in Trash. About how big each one is, when it was saved and by which account, and which ones a device fetches. That you keep a list of tags, and about how long it is.',
+    },
+    {
+        what: 'Sharing',
+        text: 'Which accounts you share with, and what each may do. That a link exists, whether it has a password, when it ends and how often it was opened.',
+    },
+    {
+        what: 'Your family',
+        text: 'Its name, who is in it, who manages it, who invited whom and at which address, and how many family folders there are and how big.',
+    },
+    {
+        what: 'Notifications',
+        text: 'If you turn them on: which devices get them, and what each was about, for 30 days.',
+    },
+    {
+        what: 'Paying',
+        text: 'Your plan, its dates and your customer number at Polar. Your card stays with Polar.',
+        paid: true,
+    },
+    {
+        what: 'Your connection',
+        text: 'Your IP address reaches us, as it does any site you open. We use it to slow down guessing and abuse, keep only a scrambled form of it for that, and don’t write it in our logs.',
+        paid: ' When you pay, Polar gets it to work out tax. On public pages like this one we count visits, without names or cookies.',
+    },
+    {
+        what: 'What someone reports',
+        text: 'That one file or folder, opened to us by the person who reported it.',
+    },
+];
+
+const unseen = [
+    'Your password or your 24 words',
+    'The name of any file or folder',
+    'What’s in them, thumbnails included, unless someone you shared with reports it',
+    'What you search for',
+    'Your tags, or what carries them',
+    'What a link opens, or its password',
+    'The keys to any of it',
+];
+
+const limits = [
+    {
+        what: 'Bring back lost words.',
+        text: 'Lose your password, your 24 words and every device that remembers you, and the files are gone for good.',
+    },
+    {
+        what: 'Reach into someone else’s device.',
+        text: 'What a person downloaded while they had access stays with them.',
+    },
+    {
+        what: 'Guard an unlocked phone.',
+        text: 'The apps have no lock of their own. Whoever can use your unlocked phone can open your drive.',
+    },
+    {
+        what: 'Vouch for someone you never checked.',
+        text: 'The first time you share with a person, you trust the keys we hand you. Twelve words, compared once, settle it.',
+    },
+];
+
+/* Every answer's way to its full account. The subject is said to a screen reader, which may hear the link alone. */
+function ExactLink({ id, about }: { id: string; about: string }) {
+    return (
+        <PageLink
+            to={`/security/exact#${id}`}
+            className="mt-2.5 inline-flex min-h-8 items-center gap-1.5 text-[17px] font-semibold text-primary underline-offset-4 hover:underline pointer-coarse:min-h-11"
+        >
+            The exact terms<span className="sr-only">: {about}</span>
+            <ArrowRightIcon className="size-4" strokeWidth={2.3} aria-hidden="true" />
+        </PageLink>
+    );
+}
+
+export function SecurityPage() {
+    const { hasSession, billingEnabled, freeQuotaBytes } = useRouteContext({ from: '__root__' });
+    const inApp = useInApp();
     return (
         <SitePage identity="security">
-            <ReadProgress />
             <SiteHeader />
-            <main className="flex-1">
-                <div className={cn(container, 'pt-12 pb-10 sm:pt-16 lg:pt-20 lg:pb-14')}>
-                    <div className="flex max-w-[780px] flex-col gap-5">
-                        <p className="text-[15px] text-muted-foreground">
-                            Updated {formatDate(String(frontmatter.updated))}
-                        </p>
-                        <H1>{String(frontmatter.heading)}</H1>
-                        <Lede>{String(frontmatter.lede)}</Lede>
+            <main className="flex-1 text-[17px] leading-[1.6]">
+                <div className={cn(container, 'pt-12 sm:pt-16')}>
+                    <H1 className="text-[43px] lg:text-[72px]">
+                        What we can see, and what we can’t.
+                    </H1>
+                    <p className="mt-5 max-w-[34em] text-lg leading-normal text-pretty text-muted-foreground sm:text-[21px]">
+                        Name a file, any file. It’s locked in this browser as you type, the way
+                        HushOS locks one before it leaves you. The dots are what we’d get.
+                    </p>
+                    <LockedName />
+                </div>
+
+                <section className="pt-15 pb-10 sm:pt-20">
+                    <div className={container}>
+                        <H2 className={cn(sectionHeading, 'mb-9')}>
+                            How it works, in nine short answers
+                        </H2>
+                        {answers.map(({ id, title, text, demo }) => (
+                            <div
+                                key={id}
+                                id={id}
+                                className="grid scroll-mt-16 gap-x-16 gap-y-2.5 border-t border-rule py-8.5 md:grid-cols-[4fr_8fr]"
+                            >
+                                <h3 className="text-[23px] leading-[1.15] font-extrabold tracking-[-0.025em] text-balance sm:text-[26px]">
+                                    {title}
+                                </h3>
+                                <div className="min-w-0">
+                                    <p className="max-w-[41em] text-pretty">{text}</p>
+                                    {demo}
+                                    <ExactLink id={id} about={title} />
+                                </div>
+                            </div>
+                        ))}
                     </div>
-                </div>
-                <div
-                    className={cn(
-                        container,
-                        'pb-16 lg:grid lg:grid-cols-[220px_minmax(0,1fr)] lg:items-start lg:gap-16 lg:pb-24',
-                    )}
-                >
-                    <Mdx document={document} />
-                </div>
+                </section>
+
+                <section id="sees" className={cn(section, 'scroll-mt-14 bg-muted')}>
+                    <div className={container}>
+                        <H2 className={sectionHeading}>The whole list, in short</H2>
+                        <div className="mt-8 grid gap-x-18 gap-y-10 md:grid-cols-[7fr_4fr]">
+                            <div>
+                                <h3 className="mb-4.5 text-[21px] font-bold">We can see</h3>
+                                <dl className="grid gap-4.5">
+                                    {seen.map(
+                                        ({ what, text, paid }) =>
+                                            (paid !== true || billingEnabled) && (
+                                                <div
+                                                    key={what}
+                                                    className="grid gap-x-6 gap-y-0.5 md:grid-cols-[150px_minmax(0,1fr)]"
+                                                >
+                                                    <dt className="font-bold">{what}</dt>
+                                                    <dd className="text-pretty text-muted-foreground">
+                                                        {text}
+                                                        {typeof paid === 'string' &&
+                                                            billingEnabled &&
+                                                            paid}
+                                                    </dd>
+                                                </div>
+                                            ),
+                                    )}
+                                </dl>
+                            </div>
+                            {/* First on a phone, where the two lists are one column. */}
+                            <div className="max-md:row-start-1 md:sticky md:top-24 md:self-start">
+                                <h3 className="mb-4.5 text-[21px] font-bold">We can’t see</h3>
+                                <ul className="grid gap-3.5">
+                                    {unseen.map((item) => (
+                                        <li key={item} className="text-pretty">
+                                            {item}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        </div>
+                        <div className="mt-3">
+                            <ExactLink id="sees" about="what the server can see" />
+                        </div>
+                    </div>
+                </section>
+
+                <section id="limits" className={cn(section, 'scroll-mt-14')}>
+                    <div className={cn(container, sectionColumns)}>
+                        <div>
+                            <H2 className={sectionHeading}>What this can’t do</H2>
+                            <p className="mt-4 text-muted-foreground">
+                                Better from us than from a forum.
+                            </p>
+                            <ExactLink id="limits" about="what this can’t do" />
+                        </div>
+                        <ul className="grid gap-5.5">
+                            {limits.map(({ what, text }) => (
+                                <li key={what} className="text-pretty">
+                                    <strong className="font-bold">{what}</strong>{' '}
+                                    <span className="text-muted-foreground">{text}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </section>
+
+                <section id="code" className={cn(section, 'scroll-mt-14 bg-muted')}>
+                    <div className={cn(container, sectionColumns)}>
+                        <H2 className={sectionHeading}>Has anyone checked?</H2>
+                        <div>
+                            <p className="text-lg leading-normal text-pretty sm:text-[21px]">
+                                Anyone can, and you don’t need our permission. The apps and the
+                                server are open source.
+                            </p>
+                            <p className="mt-4 text-pretty text-muted-foreground">
+                                No independent audit has been published yet. If you find something
+                                wrong, there’s a private way to tell us, and we credit people who
+                                do.
+                            </p>
+                            <div className="mt-2 flex flex-wrap items-center gap-x-5 [&_a]:mt-2.5 [&_a]:min-h-8 pointer-coarse:[&_a]:min-h-11">
+                                <TextLink
+                                    href="https://github.com/HushOS/HushOS"
+                                    className="text-[17px]"
+                                >
+                                    Read the code on GitHub
+                                </TextLink>
+                                <TextLink
+                                    href="https://github.com/HushOS/HushOS/blob/main/SECURITY.md"
+                                    className="text-[17px]"
+                                >
+                                    Report a problem privately
+                                </TextLink>
+                                <ExactLink id="code" about="check it yourself" />
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                {/* Nothing that leads to a plan when a phone app opened the page. */}
+                {!inApp && (
+                    <LastCall title="Now try it with a real one.">
+                        {billingEnabled &&
+                            !hasSession &&
+                            `${formatQuota(freeQuotaBytes)} is free, no card needed.`}
+                    </LastCall>
+                )}
             </main>
             <SiteFooter />
         </SitePage>
-    );
-}
-
-/* Section ids and titles, in page order. */
-type Items = Record<string, string>;
-
-/*
- * The contents: a fold at the top on a phone, a list that stays in view on the
- * left on a wide screen, marking the section being read.
- */
-export function Contents({ items }: { items: Items }) {
-    const ids = Object.keys(items);
-    const [current, setCurrent] = useState(ids[0]);
-
-    useEffect(() => {
-        const ids = Object.keys(items);
-        let frame = 0;
-        // The section being read is the last one whose top has passed under the header.
-        const update = () => {
-            frame = 0;
-            const atEnd =
-                window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-            let reading = ids[0];
-            for (const id of ids) {
-                const top = document.getElementById(id)?.getBoundingClientRect().top;
-                if (top !== undefined && (top <= 140 || atEnd)) reading = id;
-            }
-            setCurrent(reading);
-        };
-        const onScroll = () => {
-            if (!frame) frame = requestAnimationFrame(update);
-        };
-        update();
-        window.addEventListener('scroll', onScroll, { passive: true });
-        return () => {
-            window.removeEventListener('scroll', onScroll);
-            cancelAnimationFrame(frame);
-        };
-    }, [items]);
-
-    const links = (spacing: string) =>
-        ids.map((id) => (
-            <a
-                key={id}
-                href={`#${id}`}
-                // On a phone, picking a section folds the list away again.
-                onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}
-                aria-current={current === id ? 'location' : undefined}
-                className={cn(
-                    spacing,
-                    'rounded-xs leading-snug outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
-                    current === id
-                        ? 'font-bold text-foreground'
-                        : 'text-muted-foreground hover:text-foreground',
-                )}
-            >
-                {items[id]}
-            </a>
-        ));
-
-    return (
-        <>
-            <details className="group mb-10 border-y border-rule lg:hidden">
-                <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 text-[15px] font-bold outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                    On this page
-                    <ChevronDownIcon
-                        className="size-5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
-                        strokeWidth={2.2}
-                        aria-hidden="true"
-                    />
-                </summary>
-                <nav aria-label="On this page" className="flex flex-col pb-4 text-[15px]">
-                    {links('py-2.5')}
-                </nav>
-            </details>
-            <nav
-                aria-label="On this page"
-                className="sticky top-24 hidden flex-col gap-0.5 text-sm lg:flex"
-            >
-                <p className="pb-2 font-bold">On this page</p>
-                {links('py-1.5')}
-            </nav>
-        </>
-    );
-}
-
-/* The column the steps and sections run down. */
-export function Body({ children }: { children: ReactNode }) {
-    return <div className="flex max-w-[760px] min-w-0 flex-col">{children}</div>;
-}
-
-const sectionClass =
-    'scroll-mt-24 border-t border-rule py-10 first:border-t-0 first:pt-0 sm:py-12 sm:first:pt-0';
-
-const headingClass =
-    'text-2xl leading-tight font-extrabold tracking-[-0.02em] text-balance sm:text-[28px]';
-
-/*
- * Each step's cover and what crosses the wire: what never reaches us in a form
- * we can read, and what we receive instead. The words restate the step's own text; they
- * claim nothing the step and the design documents do not.
- */
-const wires: Record<string, { word: string; tone: CoverTone; stays: string; reaches: string }> = {
-    password: {
-        word: 'PROOF',
-        tone: 'quiet',
-        stays: 'Your password, and this device’s own key',
-        reaches:
-            'A proof that you know it, a record that can check that proof, and a name for this device',
-    },
-    keys: {
-        word: 'KEYS',
-        tone: 'quiet',
-        stays: 'Your account key, unlocked',
-        reaches: 'Copies of it, locked by your password and by your recovery phrase',
-    },
-    recovery: {
-        word: '24',
-        tone: 'quiet',
-        stays: 'Your 24 words, readable',
-        reaches:
-            'Your account key locked by the words, the words locked by your account key, and a public key that checks them',
-    },
-    files: {
-        word: 'LOCKED',
-        tone: 'quiet',
-        stays: 'Names, contents and thumbnails, readable',
-        reaches: 'Locked, padded pieces, sent straight to storage',
-    },
-    sharing: {
-        word: 'SHARE',
-        tone: 'quiet',
-        stays: 'The item’s key, unlocked',
-        reaches: 'A copy of that key, locked for one person’s devices',
-    },
-    links: {
-        word: 'LINKS',
-        tone: 'quiet',
-        stays: 'The part after the #. It goes only where you send the link',
-        reaches: 'The rest of the address',
-    },
-    stop: {
-        word: 'STOP',
-        tone: 'quiet',
-        stays: 'The item’s new keys, unlocked',
-        reaches: 'The new keys, locked again for everyone who still has access',
-    },
-    reports: {
-        word: 'REPORT',
-        tone: 'quiet',
-        stays: 'What is in anything nobody reported',
-        reaches:
-            'A reported item’s key, locked to the people who run the service; a folder’s key opens what is in it',
-    },
-};
-
-function Wire({ id }: { id: string }) {
-    const wire = wires[id];
-    if (!wire) return null;
-    return (
-        <div className="mt-5 mb-6 flex flex-col gap-4">
-            <div className="cover-wipe overflow-hidden rounded-md" aria-hidden="true">
-                <Cover word={wire.word} tone={wire.tone} seed={id} cols={76} rows={12} dither />
-            </div>
-            <dl className="grid gap-4 text-[15px] sm:grid-cols-2 sm:gap-6">
-                <div className="flex flex-col gap-1 border-t border-rule pt-3">
-                    <dt className="font-mono text-xs text-muted-foreground">Never reaches us</dt>
-                    <dd className="leading-snug font-semibold">{wire.stays}</dd>
-                </div>
-                <div className="flex flex-col gap-1 border-t border-rule pt-3">
-                    <dt className="font-mono text-xs text-muted-foreground">What reaches us</dt>
-                    <dd className="leading-snug font-semibold">{wire.reaches}</dd>
-                </div>
-            </dl>
-        </div>
-    );
-}
-
-/* One numbered step: a plain account, then its exact terms. */
-export function Step({
-    id,
-    n,
-    title,
-    children,
-}: {
-    id: string;
-    n: number;
-    title: string;
-    children: ReactNode;
-}) {
-    return (
-        <section id={id} aria-labelledby={`${id}-title`} className={sectionClass}>
-            <h2 id={`${id}-title`} className={cn(headingClass, 'flex gap-3')}>
-                <span className="step-number tabular-nums">{n}</span>
-                <span>{title}</span>
-            </h2>
-            <Wire id={id} />
-            <div className="text-[17px] leading-[1.65] text-pretty">{children}</div>
-        </section>
-    );
-}
-
-/* A section after the steps, without a number. */
-export function Section({
-    id,
-    title,
-    children,
-}: {
-    id: string;
-    title: string;
-    children: ReactNode;
-}) {
-    return (
-        <section id={id} aria-labelledby={`${id}-title`} className={sectionClass}>
-            <h2 id={`${id}-title`} className={headingClass}>
-                {title}
-            </h2>
-            <div className="text-[17px] leading-[1.65] text-pretty [&_li]:mt-3 [&_ul]:mt-5 [&_ul]:space-y-0 [&_ul]:text-foreground">
-                {children}
-            </div>
-        </section>
-    );
-}
-
-/* "The exact terms": today's values, folded under a step. */
-export function Exact({ open = false, children }: { open?: boolean; children: ReactNode }) {
-    return (
-        <details open={open} className="group mt-5">
-            <summary className="flex min-h-9 w-fit cursor-pointer list-none items-center gap-1.5 rounded-xs text-[15px] font-semibold text-primary outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
-                <span className="group-open:hidden">The exact terms</span>
-                <span className="hidden group-open:inline">Hide the exact terms</span>
-                <ChevronDownIcon
-                    className="size-4 transition-transform group-open:rotate-180"
-                    strokeWidth={2.4}
-                    aria-hidden="true"
-                />
-            </summary>
-            <div className="mt-3 rounded-xl bg-card px-4 py-3 sm:py-4 text-[15px] leading-relaxed text-muted-foreground sm:px-5 [&>:first-child]:mt-0">
-                {children}
-            </div>
-        </details>
-    );
-}
-
-/* Terms and their values; an optional small title names the group. */
-export function Terms({ title, rows }: { title?: string; rows: [string, ReactNode][] }) {
-    return (
-        <div className="mt-6 first:mt-0">
-            {title && <p className="pb-1 text-sm font-bold text-foreground">{title}</p>}
-            <dl className="text-[15px]">
-                {rows.map(([term, value]) => (
-                    <div
-                        key={term}
-                        className="grid gap-x-6 gap-y-0.5 border-b border-rule py-3 last:border-b-0 sm:grid-cols-[10rem_minmax(0,1fr)]"
-                    >
-                        <dt className="font-semibold text-foreground">{term}</dt>
-                        <dd className="leading-relaxed text-muted-foreground">{value}</dd>
-                    </div>
-                ))}
-            </dl>
-        </div>
     );
 }

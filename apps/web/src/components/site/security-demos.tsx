@@ -4,10 +4,10 @@ import { useId, useState } from 'react';
 import { SiteSwitch } from '@/components/site/site';
 
 /*
- * The security page's hands-on parts. Each one shows a mechanism the page's
- * text already states, with the real rule where there is one (the padding is
- * the app's own Padmé function), and made-up sample values where a value would
- * be private (a link's token and secret, a file's ids).
+ * The security pages' hands-on parts: the link and the padding on /security, both sides of one
+ * file on /security/exact. Each one shows a mechanism the text already states, with the real rule
+ * where there is one (the padding is the app's own Padmé function), and made-up sample values
+ * where a value would be private (a link's token and secret, a file's ids).
  */
 
 /* KB, MB, GB in 1024s, as everywhere in HushOS. */
@@ -19,83 +19,54 @@ function formatBytes(bytes: number) {
         value /= 1024;
         unit++;
     }
-    return unit === 0 ? `${value} bytes` : `${value.toFixed(value < 10 ? 2 : 1)} ${units[unit]}`;
+    const digits = value < 10 ? 2 : value < 100 ? 1 : 0;
+    return `${Number(value.toFixed(digits))} ${units[unit]}`;
 }
 
 const frame = 'mt-6 rounded-xl border border-rule bg-[var(--id-raised,var(--card))] p-4 sm:p-5';
+/* Beside one of /security's short answers. */
+const aside =
+    'mt-4.5 rounded-[14px] bg-[var(--id-raised,var(--card))] p-4 text-[15px] sm:px-5.5 sm:py-5';
 
 /* ── A link, taken apart ─────────────────────────────────────────────── */
 
 const linkParts = [
     {
-        key: 'origin',
         text: 'https://hushos.com',
-        sent: true,
-        note: 'Where the link points. Sent, like any address.',
+        note: 'Sent to us. Where the link points, like any address.',
     },
     {
-        key: 'token',
-        text: '/s/Qm9vZGxlLWZha2UtdG9rZW4tZm9yLWV4YW1wbGVz',
-        sent: true,
-        note: 'Which link this is. We look it up to find the locked item, but it opens nothing on its own.',
+        text: '/s/Qm9vZGxlLWZha2UtdG9rZW4',
+        note: 'Sent to us. Which link this is. It opens nothing on its own.',
     },
     {
-        key: 'secret',
-        text: '#c2FtcGxlLXNlY3JldC1uZXZlci1zZW50LXRvLXVzLWV4',
-        sent: false,
-        note: 'The key. Browsers never send the part after the #, so it stays on the screen of whoever opens the link.',
+        text: '#c2FtcGxlLXNlY3JldC1uZXZlci1zZW50',
+        note: 'Never sent. This is the key, and it stays on the screen of whoever opens the link.',
     },
-] as const;
+];
 
 export function LinkAnatomy() {
-    const [view, setView] = useState<'link' | 'server'>('link');
-    const [part, setPart] = useState<(typeof linkParts)[number]['key']>('secret');
-    const chosen = linkParts.find((entry) => entry.key === part)!;
-    const noteId = useId();
+    const [chosen, setChosen] = useState(2);
     return (
-        <figure className={frame}>
-            <SiteSwitch
-                label="Show"
-                value={view}
-                onChange={setView}
-                options={[
-                    { value: 'link', label: 'The link you send' },
-                    { value: 'server', label: 'What reaches us' },
-                ]}
-            />
-            <p className="mt-4 font-mono text-[13px] leading-relaxed break-all sm:text-sm">
-                {linkParts.map((entry) => {
-                    const hidden = view === 'server' && !entry.sent;
-                    return (
-                        <button
-                            key={entry.key}
-                            type="button"
-                            aria-pressed={part === entry.key}
-                            aria-describedby={part === entry.key ? noteId : undefined}
-                            onClick={() => setPart(entry.key)}
-                            onPointerEnter={() => setPart(entry.key)}
-                            className={cn(
-                                'cursor-pointer rounded-xs px-0.5 transition-colors duration-150',
-                                part === entry.key && 'bg-accent text-accent-foreground',
-                                hidden && 'text-muted-foreground line-through',
-                            )}
-                        >
-                            {entry.text}
-                        </button>
-                    );
-                })}
+        <div className={aside}>
+            <p className="font-mono text-sm leading-[1.7] break-all">
+                {linkParts.map(({ text }, index) => (
+                    <button
+                        key={text}
+                        type="button"
+                        aria-pressed={chosen === index}
+                        onClick={() => setChosen(index)}
+                        className="inline cursor-pointer rounded-xs px-0.5 py-px text-left break-all aria-pressed:bg-accent aria-pressed:text-accent-foreground forced-colors:aria-pressed:underline"
+                    >
+                        {text}
+                    </button>
+                ))}
             </p>
-            {/* Read through each part's aria-describedby on focus, not announced on every hover. */}
-            <figcaption id={noteId} className="mt-3 text-[15px] leading-relaxed">
-                <span className="font-semibold">
-                    {chosen.sent ? 'Sent to us. ' : 'Never sent. '}
-                </span>
-                <span className="text-muted-foreground">{chosen.note}</span>
-            </figcaption>
-            <p className="mt-2 text-xs text-muted-foreground">
-                A made-up link. Point at or pick a part.
+            {/* Two lines of room on a phone, so a shorter note moves nothing under it. */}
+            <p aria-live="polite" className="mt-2.5 min-h-[4.8em] sm:min-h-0">
+                {linkParts[chosen]!.note}
             </p>
-        </figure>
+        </div>
     );
 }
 
@@ -123,11 +94,10 @@ export function PaddingDemo() {
     const [step, setStep] = useState(560);
     const size = sizeAt(step);
     const padded = paddedLength(size);
-    const start = bucketStart(padded);
     const inputId = useId();
     return (
-        <figure className={frame}>
-            <label htmlFor={inputId} className="text-[15px] font-semibold">
+        <div className={aside}>
+            <label htmlFor={inputId} className="block text-[17px] font-semibold">
                 Your file: <span className="tabular-nums">{formatBytes(size)}</span>
             </label>
             <input
@@ -138,32 +108,26 @@ export function PaddingDemo() {
                 value={step}
                 onChange={(event) => setStep(Number(event.target.value))}
                 aria-valuetext={formatBytes(size)}
-                className="fits-range mt-3 w-full pointer-coarse:h-11"
+                className="fits-range mt-2 w-full pointer-coarse:h-11"
             />
             {/* The result is read out as the slider moves; the label alone is not re-read. */}
             <dl
                 aria-live="polite"
                 aria-atomic="true"
-                className="mt-4 grid gap-4 text-[15px] sm:grid-cols-2 sm:gap-6"
+                className="mt-2 grid gap-2.5 tabular-nums sm:grid-cols-2 sm:gap-5"
             >
-                <div className="flex flex-col gap-1 border-t border-rule pt-3">
-                    <dt className="font-mono text-xs text-muted-foreground">Padded to</dt>
-                    <dd className="font-semibold tabular-nums">{formatBytes(padded)}</dd>
+                <div>
+                    <dt className="text-muted-foreground">Reaches us as</dt>
+                    <dd className="text-[17px] font-bold">{formatBytes(padded)}</dd>
                 </div>
-                <div className="flex flex-col gap-1 border-t border-rule pt-3">
-                    <dt className="font-mono text-xs text-muted-foreground">
-                        Looks the same to us as
-                    </dt>
-                    <dd className="font-semibold tabular-nums">
-                        Any file from {formatBytes(start)} to {formatBytes(padded)}
+                <div>
+                    <dt className="text-muted-foreground">Looks the same as</dt>
+                    <dd className="text-[17px] font-bold">
+                        {formatBytes(bucketStart(padded))} to {formatBytes(padded)}
                     </dd>
                 </div>
             </dl>
-            <figcaption className="mt-3 text-xs text-muted-foreground">
-                The app’s own padding rule, for a file without a thumbnail; a thumbnail is padded
-                with it. Drag to try a size.
-            </figcaption>
-        </figure>
+        </div>
     );
 }
 
