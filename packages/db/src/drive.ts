@@ -6631,7 +6631,8 @@ export const SHARE_FEED_SCAN = 2000;
  * missing cursor starts from the beginning and a tampered one is refused.
  * Each poll looks at a bounded number of the owner's changes and may stop
  * after any of them, sound for the reason listChanges gives. Revoked means
- * there is nothing more to say.
+ * there is nothing more to say. The share is read in the page's own snapshot:
+ * one that ended since the poll arrived takes the page with it.
  */
 export async function listShareChanges(input: {
     shareId: string;
@@ -6639,31 +6640,32 @@ export async function listShareChanges(input: {
     cursor?: string | null;
     limit?: number;
 }) {
-    const [share] = await db
-        .select({
-            id: driveShares.id,
-            workspaceId: driveShares.workspaceId,
-            nodeId: driveShares.nodeId,
-            revokedAt: driveShares.revokedAt,
-        })
-        .from(driveShares)
-        .where(
-            and(
-                eq(driveShares.id, input.shareId),
-                eq(driveShares.granteeUserId, input.granteeUserId),
-                servedShare,
-            ),
-        );
-    if (!share) return { status: 'not-found' as const };
-    if (share.revokedAt) return { status: 'revoked' as const };
-    let since = 0;
-    if (input.cursor !== undefined && input.cursor !== null) {
-        const opened = openShareCursor(share.id, input.cursor);
-        if (opened === null) return { status: 'bad-cursor' as const };
-        since = opened;
-    }
-    const limit = Math.min(input.limit ?? 200, 500);
-    const scanned = await db.transaction(async (tx) => {
+    return db.transaction(async (tx) => {
+        const [share] = await tx
+            .select({
+                id: driveShares.id,
+                workspaceId: driveShares.workspaceId,
+                nodeId: driveShares.nodeId,
+                revokedAt: driveShares.revokedAt,
+                served: sql<boolean>`${servedShare}`,
+            })
+            .from(driveShares)
+            .where(
+                and(
+                    eq(driveShares.id, input.shareId),
+                    eq(driveShares.granteeUserId, input.granteeUserId),
+                ),
+            );
+        // Whether it ended comes first: an ended one needs no envelope to judge its suite by.
+        if (share?.revokedAt) return { status: 'revoked' as const };
+        if (!share?.served) return { status: 'not-found' as const };
+        let since = 0;
+        if (input.cursor !== undefined && input.cursor !== null) {
+            const opened = openShareCursor(share.id, input.cursor);
+            if (opened === null) return { status: 'bad-cursor' as const };
+            since = opened;
+        }
+        const limit = Math.min(input.limit ?? 200, 500);
         // Every change at or below its sequence is in this snapshot (see nextChangeSeq).
         const [workspace] = await tx
             .select({
@@ -6762,19 +6764,13 @@ export async function listShareChanges(input: {
             });
         ordered.sort((a, b) => a.seq - b.seq);
         return {
+            status: 'ok' as const,
             changes: ordered.map((entry) => entry.change),
-            position,
+            cursor: sealShareCursor(share.id, position),
             hasMore: more !== undefined,
             resync: since > 0 && since < (workspace?.dropped ?? 0),
         };
     }, FEED_SNAPSHOT);
-    return {
-        status: 'ok' as const,
-        changes: scanned.changes,
-        cursor: sealShareCursor(share.id, scanned.position),
-        hasMore: scanned.hasMore,
-        resync: scanned.resync,
-    };
 }
 
 /*
