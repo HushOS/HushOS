@@ -1250,11 +1250,18 @@ describe('a look', () => {
         await expect(look(my, [item], { by: carol.userId })).rejects.toThrow('not-holder');
     });
 
-    test('leaves out the folders whose keys the device has, until something above changes', async () => {
+    test('leaves out what is kept for the folders whose keys the device has, until something above changes', async () => {
         const item = await planted(my, shared, carol.userId);
         const had = { item: shared, keys: [shared.key] };
+        // Something kept for the folder, which the device needn't have again.
+        expect(await statusOf(my.move(shared, root, carol.userId))).toBe('ok');
+        const kept = (page: Awaited<ReturnType<typeof look>>['page']) =>
+            page.above.flatMap(({ keys }) => keys).length + page.steps.length;
+        expect(kept((await look(my, [item])).page)).toBeGreaterThan(0);
         const { page, looks } = await look(my, [item], { had: [had] });
-        expect([page.above, page.steps]).toEqual([[], []]);
+        // The folders as they are now come every time: what the item is in, and that one's present key.
+        expect(page.above.map(({ node }) => node.id).sort()).toEqual([root.id, shared.id].sort());
+        expect(kept(page)).toBe(0);
         expect(looks.map(verdict)).toEqual([sure]);
         const from = await look(my, [item], { had: [{ ...had, whole: false }] });
         expect(from.looks.map(verdict)).toEqual([{ do: 'freeze', sure: false }]);
@@ -1266,8 +1273,22 @@ describe('a look', () => {
         const under = { ...shared, key: other };
         const named = await my.folder(under, 'Under the other');
         const again = await look(my, [named], { had: [{ ...had, changeSeq }] });
-        expect(again.page.above).not.toEqual([]);
+        expect(kept(again.page)).toBeGreaterThan(0);
         expect(again.looks.map(verdict)).toEqual([rekey]);
+    });
+
+    test('has it all again for a device that has the key an item names, but not its folder’s present one', async () => {
+        const item = await planted(my, shared, carol.userId);
+        expect(await statusOf(my.move(shared, root, carol.userId))).toBe('ok');
+        const now = await (await start(my, shared)).rekey(shared, root);
+        const [before, present] = [shared, now].map((folder) => ({
+            item: folder,
+            keys: [folder.key],
+        }));
+        const kept = async (had: NonNullable<Parameters<typeof look>[2]>['had']) =>
+            (await look(my, [item], { had })).page.above.flatMap(({ keys }) => keys).length;
+        expect(await kept([before!])).toBeGreaterThan(0);
+        expect(await kept([before!, present!])).toBe(0);
     });
 
     test('200 garbage items under one buried path are one look, and say nothing is certain', async () => {

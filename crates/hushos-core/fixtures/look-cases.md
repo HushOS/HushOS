@@ -11,7 +11,7 @@ As `kept-cases.md` has it, pages that are refused whole included, with these dif
 
 - `page.items`: the items asked for, whether or not anything is kept for them. Each has its `versions` too: `{ id, objectId, contentSuite, contentKeyEnvelope, unopened?, origin? }`. `steps` has the wrapped keys above the items' own envelopes as well, where a folder of theirs no longer has the key one names.
 - `origin`, on a node and on a version: the writer's own envelope, where an earlier key change kept it beside the record.
-- `known`: folders' keys from an earlier look in the same walk, `{ nodeId, keyEpoch, keys, whole }`. The server leaves out of the page what leads to them.
+- `known`: folders' keys from an earlier look in the same walk, `{ nodeId, keyEpoch, keys, whole }`. The server leaves out of the page what is kept for those folders and the ones above; the folders themselves, as they are now, are always there.
 - `whole` false, or `page.cut`: something was left out, because there was too much. The tries running out is the same.
 
 ## Verdicts
@@ -34,7 +34,7 @@ On a `rekey`, `again` says that its present envelope opens for nobody and its pr
 4. **Under its folder's present key, with the label of the one before.** Where no key of it was found, its present wrap is tried with each key its folder has at its present epoch, in the context of the epoch it names. A released app wrote some that way. One found so counts only if its name (rule 5) and every version open with it, and nothing is carried for it; else it is as if nothing had been found.
 5. **With no key:**
     - `wait`, `key`, when a wrap under a version of the drive's key that isn't in `workspaceKeys` leads to a folder, at the epoch it is under, that one of the item's own wraps names (present, previous or kept), directly or through others. Every wrap on the page counts, the steps too, and it goes on through a folder that has a key: it may have had another. Only a top folder that has one some other way ends it, having one key at an epoch;
-    - `freeze` when a key was found for its folder at the very epoch its envelope names. It doesn't matter what else opens under that key, nor that a kept envelope is under a folder that opens for nobody. An editor can plant either;
+    - `freeze` when a key was found for its folder at the very epoch its envelope names. It doesn't matter what else opens under that key, nor that a kept envelope is under a folder that opens for nobody. An editor can plant either. `sure` is false unless the folder is on the page and a key of it at its **present** epoch was found too, since rule 4 couldn't be tried otherwise;
     - `freeze` with `sure` false when that key is **past finding**: nothing was left out (rule 9), its folder is on the page with a later epoch than the item names, and a key of the folder at that present epoch was found. The page then has every wrap there is of the folder's key at the item's epoch, none perhaps, and each was tried;
     - else `wait`, `folder`.
     - **Why past finding is safe.** An honest writer took the folder's key from an envelope the server had. That envelope is still there, present, previous or kept, unless a holder's batch gave the folder another key in its place, which it does only where nothing opened it. So whoever sealed the item under a key no wrap leads to is the one who made that key up. A device can't tell that from a page that is cut, where the wrap may be among what was left out: `wait`.
@@ -43,4 +43,4 @@ On a `rekey`, `again` says that its present envelope opens for nobody and its pr
     - A marked name never opens, present or kept.
 7. **A version** opens when it decrypts under any of its keys and has its suite's length. One that is marked never does. Nothing is kept of a version, so one that doesn't open is carried.
 8. **With `again`,** an `origin` that opens counts as the record. Otherwise it is never asked: it is under the key before.
-9. **Something was left out** for an item when the tries ran out, the page is cut, or a `known` folder one of its wraps is under isn't `whole`.
+9. **Something was left out** for an item when the tries ran out, the page is cut, or a `known` folder one of its wraps is under, or the one it is in at its present epoch, isn't `whole`.

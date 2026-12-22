@@ -210,17 +210,20 @@ async function aroundItems(
         tx,
         former.filter((id) => !page.walks.has(id)),
     );
-    const above = [
-        ...new Set([
-            ...there.flatMap((id) =>
-                placed(id) ? [] : page.walks.get(id)!.ancestors.map((each) => each.id),
-            ),
-            ...former.flatMap((id) => {
-                const walk = walks.get(id) ?? page.walks.get(id);
-                return walk?.purged === false ? [...walk.ancestors.map((each) => each.id), id] : [];
-            }),
-        ]),
-    ].filter((id) => !items.has(id));
+    const aboveThem = (ids: readonly string[]) =>
+        ids.flatMap((id) => page.walks.get(id)!.ancestors.map((each) => each.id));
+    const outside = (ids: readonly string[]) => [...new Set(ids)].filter((id) => !items.has(id));
+    // Whose kept keys and names go along: not those above an item whose folder's keys the device has.
+    const unopened = outside([
+        ...aboveThem(there.filter((id) => !placed(id))),
+        ...former.flatMap((id) => {
+            const walk = walks.get(id) ?? page.walks.get(id);
+            return walk?.purged === false ? [...walk.ancestors.map((each) => each.id), id] : [];
+        }),
+    ]);
+    // The folders above are sent as they are now either way: where an item is, and what key its folder
+    // has by now, are asked of every page.
+    const above = outside([...aboveThem(there), ...unopened]);
     if (above.length > most && there.length > 1)
         return { items: [], above: [], steps: [], cut: true };
     const nodes = new Map(
@@ -228,7 +231,7 @@ async function aroundItems(
     );
     // The items' own whole; the folders', the first kept first, as far as there is room.
     const own = sql`string_to_array(${there.join(',')}, ',')::uuid[]`;
-    const folders = sql`string_to_array(${above.join(',')}, ',')::uuid[]`;
+    const folders = sql`string_to_array(${unopened.join(',')}, ',')::uuid[]`;
     const keys = (
         await tx.execute<KeptKeyRow>(sql`
             select node_id, key_envelope, key_epoch, parent_id, parent_key_epoch, replaced_by, repaired, frozen
@@ -331,10 +334,11 @@ export type LookVersionRow = {
  * change"): each as listKept has an item, whether or not anything is kept for it, with its versions,
  * the folders above it and the steps its own envelopes need as well. All of one moment.
  *
- * Decided per folder and epoch, so that thousands of items under one buried path cost one: what leads
- * to a folder's keys the device already has (`had`) is left out, for as long as nothing at or above
- * that folder changed. Where there is too much around several, it answers for those under some of the
- * folders and names the rest (`left`); around one folder alone, what is too much is cut.
+ * Decided per folder and epoch, so that thousands of items under one buried path cost one: what is kept
+ * for a folder whose keys the device already has (`had`), and for those above it, is left out, for as
+ * long as nothing at or above that folder changed. Where there is too much around several, it answers
+ * for those under some of the folders and names the rest (`left`); around one folder alone, what is too
+ * much is cut.
  */
 export async function lookAt(input: {
     workspaceId: string;
@@ -438,7 +442,11 @@ async function stillHad(tx: Tx, workspaceId: string, had: readonly HadPath[]) {
     }
     return still;
 }
-/* The folders, and the epoch of each, that the items' envelopes name: their own, and with what is kept for them. */
+/*
+ * The folders, and the epoch of each, that the items' envelopes name: their own, and with what is kept
+ * for them. And the folder an item is in at its present epoch, whatever the item names: a released app
+ * wrapped under that key with the label of the one before.
+ */
 async function wrapsNamed(tx: Tx, ids: readonly string[]) {
     const { rows } = await tx.execute<{ id: string; parent_id: string; at: number; own: boolean }>(
         sql`
@@ -447,6 +455,10 @@ async function wrapsNamed(tx: Tx, ids: readonly string[]) {
         union all
         select id, parent_id, prev_parent_key_epoch, true from drive_nodes
         where id = any(${idList(ids)}) and parent_id is not null and prev_parent_key_epoch is not null
+        union all
+        select n.id, n.parent_id, p.key_epoch, true from drive_nodes n
+        join drive_nodes p on p.id = n.parent_id
+        where n.id = any(${idList(ids)}) and p.key_epoch <> n.parent_key_epoch
         union all
         select node_id, parent_id, parent_key_epoch, false from drive_kept_keys
         where node_id = any(${idList(ids)})`,

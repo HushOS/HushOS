@@ -589,21 +589,56 @@ async function relabeled(drive: KeptDrive, opens: { name: boolean; version: bool
     const item = await make('item', folder);
     await version(item, 'photo', opens.version ? {} : { envelope: garbage('photo', 84) });
     if (!opens.name) item.metadataEnvelope = garbage('a name, relabeled');
-    const label = folder.keyEpoch;
+    const former = { nodeId: folder.id, keyEpoch: folder.keyEpoch, keys: [folder.nowKey] };
     await on(folder);
-    item.keyEnvelope = await wrap(item, item.key, folder, label, folder.nowKey);
-    return item;
+    item.keyEnvelope = await wrap(item, item.key, folder, former.keyEpoch, folder.nowKey);
+    return { item, folder, former };
 }
 await add('wrapped under its folder’s new key with the old label', async (drive) => {
-    return [[await relabeled(drive, { name: true, version: true }), rekey()]];
+    const { item } = await relabeled(drive, { name: true, version: true });
+    return [[item, rekey()]];
 });
 for (const [what, opens] of [
     ['and its name opens for nobody', { name: false, version: true }],
     ['and a version opens for nobody', { name: true, version: false }],
 ] as const)
     await add(`the same, ${what}: nothing is carried for it`, async (drive) => {
-        return [[await relabeled(drive, opens), frozen]];
+        const { item } = await relabeled(drive, opens);
+        return [[item, frozen]];
     });
+await add('the same, its folder’s keys all from an earlier look', async (drive) => {
+    const { item, folder, former } = await relabeled(drive, { name: true, version: true });
+    return {
+        expected: [[item, rekey()]],
+        change: (input) => ({
+            ...input,
+            known: [{ ...former, whole: true }, before(true, folder)],
+        }),
+    };
+});
+/* Nothing is certain of an item until its folder's present key was tried on it, whatever it names. */
+await add('noise in a folder whose keys are known, and which isn’t on the page', async (drive) => {
+    const folder = await drive.make('folder', drive.root);
+    const item = await drive.make('item', folder, { envelope: garbage('its folder not sent') });
+    return {
+        expected: [[item, { do: 'freeze', sure: false }]],
+        change: (input) => ({
+            ...onPage(input, { above: input.page.above.filter((n) => n.node.id !== folder.id) }),
+            known: [before(true, folder)],
+        }),
+    };
+});
+await add(
+    'noise under the key its folder had before the change, whose new one opens for nobody',
+    async ({ root, make, rekey: on }) => {
+        const folder = await make('folder', root);
+        const item = await make('item', folder, { envelope: garbage('under the one before') });
+        await on(folder);
+        folder.keyEnvelope = garbage('its folder’s new key');
+        return [[item, { do: 'freeze', sure: false }]];
+    },
+    { family: true },
+);
 await add('two items, each judged by itself', async ({ root, make, rename }) => {
     const [a, b] = [await make('a', root), await make('b', root, { envelope: garbage('b') })];
     await rename(a, { by: OWNER, name: 'mine' });

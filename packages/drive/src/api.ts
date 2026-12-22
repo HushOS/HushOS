@@ -307,8 +307,9 @@ export type KeptItemView = {
  * POST /drive/workspaces/:id/kept/look: named items, whether or not anything is kept for them, each with
  * its versions and what else decides about it, for the same people (judgeLook in @hushos/crypto). `had`
  * names folders whose keys an earlier look in the same walk gave, at the newest change number among each
- * and the folders above it then: while that holds, what leads to them is left out. `left` are items to
- * ask for again, since there was too much around all of them. Past that, `cut`.
+ * and the folders above it then: while that holds, what is kept for them is left out, though the
+ * folders above an item always come, as they are now. `left` are items to ask for again, since there was
+ * too much around all of them. Past that, `cut`.
  */
 export type LookPage = Omit<KeptPage, 'items' | 'nextCursor'> & {
     items: (KeptItemView & {

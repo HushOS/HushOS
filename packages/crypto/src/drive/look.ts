@@ -164,6 +164,13 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             : []),
         ...keys.map((key) => ({ nodeId: key.parentId, keyEpoch: key.parentKeyEpoch })),
     ];
+    /* Those, and its folder's present key, which a released app wrapped under with another's label. */
+    function placesOf(item: LookItem) {
+        const folder = item.node.parentId === null ? undefined : nodes.get(item.node.parentId);
+        return folder && folder.keyEpoch !== item.node.parentKeyEpoch
+            ? [...wrapsOf(item), { nodeId: folder.id, keyEpoch: folder.keyEpoch }]
+            : wrapsOf(item);
+    }
     function newerAbove(node: KeptNode) {
         const seen = new Set<string>();
         for (let at: KeptNode | undefined = node; at && !seen.has(at.id);) {
@@ -219,7 +226,7 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             return { ...id, do: 'wait', for: 'format' };
         const whole =
             opened.whole &&
-            wrapsOf(item).every(
+            placesOf(item).every(
                 ({ nodeId, keyEpoch }) => nodeId === null || wholeAt(nodeId, keyEpoch),
             );
         const present = keysOf(node.id, node.keyEpoch);
@@ -250,17 +257,15 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
             )
                 return { ...id, do: 'wait', for: 'key' };
             if (node.parentId === null) return { ...id, do: 'wait', for: 'folder' };
+            const folder = nodes.get(node.parentId);
+            // Certain only once its folder's present key was tried as well, whatever epoch it names.
+            const tried = folder !== undefined && keysOf(folder.id, folder.keyEpoch).length > 0;
             if (keysOf(node.parentId, node.parentKeyEpoch).length)
-                return { ...id, do: 'freeze', sure: whole };
+                return { ...id, do: 'freeze', sure: whole && tried };
             // A folder of it with no key at that epoch says nothing of what is wrapped under it, but
             // where that key is past finding: the folder opens, at a later epoch, and all there ever
             // was to that one is here and was tried.
-            const folder = nodes.get(node.parentId);
-            const past =
-                whole &&
-                folder !== undefined &&
-                folder.keyEpoch > node.parentKeyEpoch &&
-                keysOf(folder.id, folder.keyEpoch).length > 0;
+            const past = whole && tried && folder!.keyEpoch > node.parentKeyEpoch;
             return past
                 ? { ...id, do: 'freeze', sure: false }
                 : { ...id, do: 'wait', for: 'folder' };
@@ -312,7 +317,7 @@ export async function judgeLook(input: LookInput): Promise<Looked> {
     for (const item of page.items) looks.push(await look(item));
     const folders = new Map(
         page.items.flatMap((item) =>
-            wrapsOf(item).flatMap(({ nodeId, keyEpoch }) =>
+            placesOf(item).flatMap(({ nodeId, keyEpoch }) =>
                 // Without a key, or with another that may be missing, it is looked at each time.
                 nodeId === null ||
                 !keysOf(nodeId, keyEpoch).length ||

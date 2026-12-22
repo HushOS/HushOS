@@ -668,6 +668,74 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect(next).toMatchObject({ rotated: 3 });
     });
 
+    test('and as many in a folder inside it, more than one look takes', async () => {
+        const plans = await folder(shared, 'Plans');
+        const drafts = await folder(plans, 'Drafts');
+        const planted = await plant(plans, 250);
+        // The editor moved the folder where it was, so something is kept for it.
+        await server.moveNode(editor.userId, owner.workspaceId, plans.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEnvelope: b64(
+                await wrapNodeKey(await keyNow(plans.id), await keyNow(shared.id), {
+                    workspaceId: owner.workspaceId,
+                    nodeId: plans.id,
+                    parentId: shared.id,
+                    parentKeyEpoch: shared.keyEpoch,
+                    keyEpoch: plans.keyEpoch,
+                }),
+            ),
+        });
+        const { client, requests, api } = await looking();
+        const lookAt = api.lookAt.bind(api);
+        const kept: number[] = [];
+        api.lookAt = async (...args) => {
+            const page = await lookAt(...args);
+            kept.push(page.above.flatMap(({ keys }) => keys).length);
+            return page;
+        };
+        expect(await changeKeys(client)).toMatchObject({ rotated: 3 });
+        expect(await running()).toBeNull();
+        expect(await rekeyed(shared, plans, drafts)).toEqual(['Project', 'Plans', 'Drafts']);
+        expect((await frozenIn(plans.id)).sort()).toEqual([...planted].sort());
+        expect(requests.filter(({ what }) => what === 'look').length).toBeLessThanOrEqual(4);
+        // Sent once: however many looks it takes, what is kept above them is asked for one time.
+        expect(kept.map((rows) => rows > 0)).toEqual([true, ...kept.slice(1).map(() => false)]);
+        expect(kept.length).toBeGreaterThan(1);
+    });
+
+    test('carries more names in a folder inside it than one look takes', async () => {
+        const plans = await folder(shared, 'Plans');
+        const ids: string[] = [];
+        while (ids.length < 250) {
+            const batch = Array.from({ length: Math.min(MAX_FOLDER_BATCH, 250 - ids.length) }, () =>
+                minted('node', owner.workspaceId),
+            );
+            ids.push(...batch.map(({ id }) => id));
+            await server.createFolders(
+                editor.userId,
+                owner.workspaceId,
+                await Promise.all(
+                    batch.map(async ({ id, seed }) => ({
+                        ...(await seal(id, 'Noisy', plans)),
+                        ...garbageName(id, 1),
+                        idSeed: seed,
+                        parentId: plans.id,
+                    })),
+                ),
+            );
+        }
+        const { client } = await looking();
+        expect(await changeKeys(client)).toMatchObject({ rotated: 252 });
+        expect(await running()).toBeNull();
+        const { rows } = await db.$client.query<{ unopened: boolean; key_epoch: number }>(
+            'select distinct metadata_unopened as unopened, key_epoch from drive_nodes where id = any($1)',
+            [ids],
+        );
+        expect(rows).toEqual([{ unopened: true, key_epoch: await lastTarget() }]);
+        expect(await frozenIn(plans.id)).toEqual([]);
+    });
+
     test('puts a name back that an editor overwrote with junk, and carries one nothing opens', async () => {
         const junked = await folder(shared, 'Junked');
         const inner = await folder(junked, 'Inner');
@@ -901,6 +969,42 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         ).toEqual([other.id, marked.id].sort());
     });
 
+    test('one a cut look can say nothing of is named, never set aside; deleted forever, the change ends', async () => {
+        const plans = await folder(shared, 'Plans');
+        const [waits, fine] = [await folder(plans, 'Waits'), await folder(plans, 'Fine')];
+        // Under a key its folder had once, which leads there only through what was left out.
+        const parentKeyEpoch = 900;
+        const wrapped = await wrapNodeKey(await keyNow(waits.id), randomBytes(32), {
+            workspaceId: owner.workspaceId,
+            nodeId: waits.id,
+            parentId: plans.id,
+            parentKeyEpoch,
+            keyEpoch: waits.keyEpoch,
+        });
+        await db.$client.query(
+            'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
+            [waits.id, wrapped, parentKeyEpoch],
+        );
+        const { client, api, requests } = await browser(await unlocked(), { look: true });
+        const lookAt = api.lookAt.bind(api);
+        api.lookAt = async (...args) => ({ ...(await lookAt(...args)), cut: true });
+        const stopped = await client.rotate(shared).catch((error: unknown) => error);
+        expect(stopped).toBeInstanceOf(RotationUnopenedError);
+        // What the owner, or a family's manager, is told to delete.
+        expect((stopped as RotationUnopenedError).items).toEqual([
+            { id: waits.id, parentId: plans.id, what: 'key' },
+        ]);
+        expect(requests.filter(({ what }) => what === 'freeze')).toEqual([]);
+        expect((await rowNow(fine.id)).key_epoch).toBe((await rowNow(shared.id)).key_epoch);
+        const { children } = await client.listFolder(plans.id);
+        const row = children.find(({ id }) => id === waits.id)!;
+        expect(row).toMatchObject({ openError: expect.any(String) });
+        await server.trashNode(owner.userId, owner.workspaceId, row.id);
+        await server.purgeNode(owner.userId, owner.workspaceId, row.id);
+        expect(await client.rotate(shared)).toMatchObject({ rotated: 0 });
+        expect((await server.getWorkspace(owner.userId)).rotation).toBeNull();
+    });
+
     test('a look the server refuses for a while is asked again, and the change ends', async () => {
         await plant(shared, 2);
         restBetweenLooks(5);
@@ -919,6 +1023,21 @@ describe('what a key change carried, and what it froze, afterwards', () => {
 
 describe('a child wrapped under its folder’s new key with the old one’s label', () => {
     const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+    /* As a released app wrote it: under its folder's new key, with the epoch the folder had before. */
+    async function wrapAsReleased(item: NodeView, parent: NodeView) {
+        const label = (await rowNow(parent.id)).prev_key_epoch!;
+        const wrapped = await wrapNodeKey(await keyNow(item.id), await keyNow(parent.id), {
+            workspaceId: owner.workspaceId,
+            nodeId: item.id,
+            parentId: parent.id,
+            parentKeyEpoch: label,
+            keyEpoch: item.keyEpoch,
+        });
+        await db.$client.query(
+            'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
+            [item.id, Buffer.from(wrapped), label],
+        );
+    }
     /* Plans, and Drafts in it; a walk broken off once Project had new keys; Plans as a released app wrote it. */
     async function mislabeled() {
         const plans = await folder(shared, 'Plans');
@@ -930,18 +1049,7 @@ describe('a child wrapped under its folder’s new key with the old one’s labe
             reached = ids.includes(shared.id);
         };
         expect(await changeKeys(client)).toMatchObject({ message: 'Failed to fetch' });
-        const label = (await rowNow(shared.id)).prev_key_epoch!;
-        const wrapped = await wrapNodeKey(await keyNow(plans.id), await keyNow(shared.id), {
-            workspaceId: owner.workspaceId,
-            nodeId: plans.id,
-            parentId: shared.id,
-            parentKeyEpoch: label,
-            keyEpoch: plans.keyEpoch,
-        });
-        await db.$client.query(
-            'update drive_nodes set key_envelope = $2, parent_key_epoch = $3 where id = $1',
-            [plans.id, Buffer.from(wrapped), label],
-        );
+        await wrapAsReleased(plans, shared);
         return { plans, drafts };
     }
 
@@ -971,6 +1079,34 @@ describe('a child wrapped under its folder’s new key with the old one’s labe
         expect(await client.resumeRotation()).toMatchObject({ rotated: 2 });
         expect(await running()).toBeNull();
         expect(await rekeyed(plans, drafts)).toEqual(['Plans', 'Drafts']);
+    });
+
+    test('two in one folder inside it, each on a look of its own: neither is set aside', async () => {
+        const plans = await folder(shared, 'Plans');
+        const pair = [await folder(plans, 'One'), await folder(plans, 'Two')];
+        const { client, hooks } = await browser(mine, { look: true });
+        let reached = false;
+        hooks.beforeBatch = async (ids) => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = ids.includes(plans.id);
+        };
+        expect(await changeKeys(client)).toMatchObject({ message: 'Failed to fetch' });
+        for (const each of pair) await wrapAsReleased(each, plans);
+        const { client: resumed, api } = await browser(await unlocked(), { look: true });
+        const lookAt = api.lookAt.bind(api);
+        const looks: string[][] = [];
+        // As the server answers when there is too much around the rest.
+        api.lookAt = async (ws, { items, had }) => {
+            looks.push(items);
+            const page = await lookAt(ws, { items: items.slice(0, 1), had });
+            return { ...page, left: [...page.left, ...items.slice(1)] };
+        };
+        expect(await resumed.resumeRotation()).toMatchObject({ rotated: 2 });
+        expect(looks.length).toBeGreaterThan(1);
+        expect(await running()).toBeNull();
+        expect(await rekeyed(...pair)).toEqual(['One', 'Two']);
+        const { children } = await server.listChildren(owner.userId, owner.workspaceId, plans.id);
+        expect(children.filter((node) => node.frozen)).toEqual([]);
     });
 
     test('R8 a walk that may not look leaves it as it is', async () => {

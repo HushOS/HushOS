@@ -3625,8 +3625,8 @@ export function createCryptoSession() {
                     workspaceId,
                     ...keys,
                     page,
-                    // One the server sent again, something at or above it having changed, is as
-                    // whole as this page; what was found before still counts.
+                    // What is kept for a folder comes again once something at or above it changed,
+                    // so it is no more whole than this page; what was found before still counts.
                     known: [...known.values()].map((each) => ({
                         ...each,
                         whole: each.whole && !(page.cut && nodes.has(each.nodeId)),
