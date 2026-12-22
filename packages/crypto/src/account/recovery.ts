@@ -173,6 +173,7 @@ export async function openRecovery(phrase: string, userId: string, envelope: Rec
             mnemonicToEntropy(phrase.trim().toLowerCase().split(/\s+/).join(' '), wordlist),
         );
     } catch {
+        // The web's reset page reads "That is not a valid recovery phrase" to open the words for correction: keep it.
         throw new CryptoError(
             'That is not a valid recovery phrase. Check each word and try again.',
         );
