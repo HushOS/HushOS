@@ -84,7 +84,7 @@ const sealed = new Map<string, string>();
  * which the folders show before the server says it. Never before the check's state is written
  * (sync.ts keepState): a folder that state doesn't let show keeps none.
  */
-export function keepAreas(
+export async function keepAreas(
     ctx: Keeping & Pick<GroupContext, 'session'>,
     groupId: string,
     family: string,
