@@ -254,14 +254,14 @@ extension OnFakeDrive {
             var steps: [ImageDecisions.Step] = []
             editor.save(over: "opened", ask: { versions in
                 asked.append(versions)
-                return .init(audience: .unknown, versions: nil)
+                return .init(audience: .unknown, versions: nil, mayReplace: false)
             }) { steps.append($0) }
             try await until { !steps.isEmpty }
             #expect(asked == [false] && steps == [.newFile(.noLocation)])
             // The same photo without a location: nothing for the name to say.
             editor.marking.answered()
             editor.state = .on(apart: true, hasLocation: false)
-            editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil) }) { steps.append($0) }
+            editor.save(over: "opened", ask: { _ in .init(audience: .unknown, versions: nil, mayReplace: false) }) { steps.append($0) }
             try await until { steps.count == 2 }
             #expect(steps.last == .newFile(.none))
         }
