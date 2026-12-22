@@ -381,11 +381,10 @@ function useYourFamily(userId: string) {
     const served = useQuery(capabilitiesQueryOptions).data?.groups;
     const { data } = useQuery({ ...familiesQueryOptions(userId), enabled });
     const device = useDeviceFamily(userId);
-    if (enabled && data) return activeFamily(data);
+    if (served === false) return undefined;
+    if (data) return activeFamily(data);
     // Until the server lists it: as this device kept it, and nothing that takes a role.
-    return device && served !== false
-        ? { id: device.groupId, name: device.family, roles: [] }
-        : undefined;
+    return device ? { id: device.groupId, name: device.family, roles: [] } : undefined;
 }
 
 /* Collapsed, the avatar stays and the name goes; a count stays too, at the square's corner. */

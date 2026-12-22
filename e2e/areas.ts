@@ -34,7 +34,7 @@ const BROAD = [
 
 const SESSION = ['devices', 'drafts', 'recover', 'return', 'saved-unlock', 'sign-in-out'];
 const TWO_STEP = ['two-step', 'two-step-device', 'two-step-passkeys'];
-const FAMILIES = ['families', 'family-share-list', 'family-sharing'];
+const FAMILIES = ['families', 'family-fast-open', 'family-share-list', 'family-sharing'];
 const TRUST = ['contacts', 'first-use', 'integrity', 'links', 'sealed-copy', 'sharing'];
 const TABLES = ['editing-tables', 'editing-tables-move'];
 const EDITOR = [

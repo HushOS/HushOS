@@ -83,15 +83,24 @@ export function FamilySpaceScope({
                 summary={undefined}
                 detail={undefined}
                 sync={sync}
-                unanswered={families}
+                unanswered={{
+                    isError: families.isError,
+                    error: families.error,
+                    refetch: () =>
+                        Promise.all([
+                            families.refetch(),
+                            capabilities.isError && capabilities.refetch(),
+                        ]),
+                }}
                 device={device}
                 joinScreen={joinScreen}
             >
                 {children}
             </FamilySpaceView>
         );
-    if (capabilities.isPending || families.isPending) return <SkeletonRows rows={3} />;
-    if (capabilities.data?.groups !== true)
+    if (families.isPending || (capabilities.isPending && !families.data))
+        return <SkeletonRows rows={3} />;
+    if (capabilities.data && capabilities.data.groups !== true)
         return (
             <EmptyState
                 icon={UsersIcon}
