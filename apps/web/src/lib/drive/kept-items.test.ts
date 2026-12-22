@@ -1,4 +1,4 @@
-import type { KeptOptions, KeptPass } from '@hushos/drive/client';
+import type { KeptOptions, KeptPass, ReplacedOptions, ReplacedPass } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
@@ -8,7 +8,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
  * at every opening for ever; too seldom, a broken folder stays broken.
  */
 const world = vi.hoisted(() => ({
-    said: null as ((ws: string, kept: { waiting: boolean; head: number }) => void) | null,
+    said: null as
+        | ((ws: string, kept: { waiting: boolean; replaced: boolean; head: number }) => void)
+        | null,
     forgotten: null as ((ws: string) => void) | null,
     family: null as string | null,
     marksOf: [] as string[],
@@ -18,6 +20,9 @@ const world = vi.hoisted(() => ({
     passes: [] as KeptOptions[],
     walk: (async () => 'rekeyed') as () => Promise<string>,
     answer: (async () => ({})) as (options: KeptOptions) => Promise<Partial<KeptPass>>,
+    comparisons: [] as ReplacedOptions[],
+    reach: '1.1',
+    compares: (async () => ({})) as (options: ReplacedOptions) => Promise<Partial<ReplacedPass>>,
 }));
 vi.mock('@/lib/account/device-session', () => ({
     deviceSession: { onSignedOut: () => {}, open: () => world.open },
@@ -58,6 +63,18 @@ vi.mock('@/lib/drive/drive', () => ({
             const ends = { retry: false, more: false, next: undefined };
             return { ...none, leftAt, ...ends, ...(await world.answer(options)) };
         },
+        replacedReach: async () => world.reach,
+        settleReplaced: async (_: string, options: ReplacedOptions) => {
+            // As it was asked: what the looks leave goes into the same map.
+            const known = options.known && {
+                ...options.known,
+                items: new Map(options.known.items),
+            };
+            world.comparisons.push({ ...options, known });
+            const none = { confirmed: 0, restored: 0, left: 0, leftAt: new Map<string, number>() };
+            const ends = { retry: false, more: false, next: undefined, reach: world.reach };
+            return { ...none, ...ends, ...(await world.compares(options)) };
+        },
     }),
 }));
 
@@ -74,7 +91,8 @@ async function tab() {
 /* Every drive has its own name, so nothing one test left running is another's. */
 let nth = 0;
 let ws: string;
-const say = (head: number, waiting = true) => world.said!(ws, { waiting, head });
+const say = (head: number, waiting = true, replaced = false) =>
+    world.said!(ws, { waiting, replaced, head });
 const settle = (ms = 1_000) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(async () => {
@@ -84,7 +102,9 @@ beforeEach(async () => {
     held = new Set();
     queues = new Map();
     Object.assign(world, { open: true, phase: 'ready', passes: [], marksOf: [], family: null });
+    Object.assign(world, { comparisons: [], reach: '1.1' });
     world.answer = async () => ({});
+    world.compares = async () => ({});
     invalidated.mockClear();
     vi.stubGlobal('navigator', {
         locks: {
@@ -334,4 +354,58 @@ test('a family’s keys are replaced after a look that is due, and not kept wait
     expect(done).toBe(false);
     await settle(10_000);
     expect(done).toBe(true);
+});
+
+test('what a key change replaced is compared after the first look, in a family folder alone', async () => {
+    say(1, true, true);
+    await settle();
+    expect([world.passes.length, world.comparisons.length]).toEqual([1, 0]);
+    world.family = 'holm';
+    await settle(60_000);
+    say(2, true, false);
+    await settle();
+    expect([world.passes.length, world.comparisons.length]).toEqual([2, 0]);
+    await settle(150_000);
+    world.compares = async () => ({ restored: 1 });
+    say(3, true, true);
+    await settle();
+    expect([world.passes.length, world.comparisons.length]).toEqual([3, 1]);
+    expect(invalidated).toHaveBeenCalledTimes(1);
+});
+
+test('one it can do nothing about is left until it, or what this browser opens, has changed', async () => {
+    world.family = 'holm';
+    world.compares = async () => ({ left: 1, leftAt: new Map([['a', 4]]) });
+    const again = async (head: number) => {
+        await settle(120_000);
+        await tab();
+        say(head, true, true);
+        await settle();
+        return world.comparisons.length;
+    };
+    expect(await again(7)).toBe(1);
+    expect(await again(7)).toBe(1);
+    world.reach = '2.1';
+    expect(await again(7)).toBe(2);
+    expect(world.comparisons.at(-1)!.known).toMatchObject({ reach: '1.1' });
+    expect(await again(7)).toBe(2);
+    // And what was left goes along, with what could be opened when it was.
+    expect(await again(8)).toBe(3);
+    const { items, reach } = world.comparisons.at(-1)!.known!;
+    expect([Object.fromEntries(items), reach]).toEqual([{ a: 4 }, '2.1']);
+});
+
+test('no stored file is read of a drive that is being left', async () => {
+    world.family = 'holm';
+    const rests: boolean[] = [];
+    world.compares = async ({ rest }) => {
+        rests.push(await rest!());
+        world.open = false;
+        rests.push(await rest!());
+        return { left: 1 };
+    };
+    say(1, true, true);
+    await settle(5_000);
+    expect(rests).toEqual([true, false]);
+    expect(localStorage.length).toBe(0);
 });

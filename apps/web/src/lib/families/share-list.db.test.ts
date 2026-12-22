@@ -164,6 +164,10 @@ async function deviceOf(who: Person, pins: Person[]) {
         rekeysDue: asDrive((ws: string) => drive.rekeysDue(me, ws)),
         trashListing: async () => ({ items: [] }),
         kept: asDrive((ws: string, ask: never) => drive.kept(me, ws, ask)),
+        replaced: asDrive((ws: string, ask: never) => drive.replaced(me, ws, ask)),
+        confirmReplaced: asDrive((ws: string, items: never) =>
+            drive.confirmReplaced(me, ws, items),
+        ),
     } as unknown as DriveApi;
     const guard = createMemoryFamilyGuard();
     const marks = new Map<string, FamilySharesMark>();

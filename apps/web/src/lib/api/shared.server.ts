@@ -395,6 +395,11 @@ export const keptConfirmationsSchema = t.Array(
     }),
     { minItems: 1, maxItems: MAX_KEPT_CONFIRM },
 );
+/* Items whose replaced records a manager's device compared, each at its change number. */
+export const replacedConfirmationsSchema = t.Array(
+    t.Object({ id: uuidSchema, changeSeq: t.Integer({ minimum: 1 }) }),
+    { minItems: 1, maxItems: MAX_KEPT_CONFIRM },
+);
 /*
  * The seed a client-made id was derived from. Optional and loose here on
  * purpose: the domain derives the id again and answers a missing, malformed
@@ -704,6 +709,7 @@ export const rotatedNodeSchema = t.Object({
             // Null or absent: carried as it is.
             metadataEnvelope: t.Optional(t.Nullable(metadataEnvelopeSchema)),
             metadataFromKept: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+            metadataFromReplaced: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
             hold: t.Optional(t.Boolean()),
             againAt: t.Optional(t.Nullable(epochSchema)),
             // Its key wrapped as it should have been before: a holder's, for a child put right.
@@ -719,6 +725,7 @@ export const rotatedNodeSchema = t.Object({
                     signature: t.Optional(t.Nullable(signatureSchema)),
                     rekey: t.Optional(t.Nullable(rekeySchema)),
                     dropOrigin: t.Optional(t.Boolean()),
+                    fromReplaced: t.Optional(t.Boolean()),
                 }),
                 { maxItems: 1000 },
             ),
