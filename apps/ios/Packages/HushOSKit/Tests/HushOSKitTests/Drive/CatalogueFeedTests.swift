@@ -1840,6 +1840,39 @@ extension OnFakeDrive {
     }
 
     /*
+     * The server served the drive in this very session, then refuses it at a sync: what the session holds of it (its key and
+     * its open rows, not only the copy on disk) answers nothing while the next build asks for the drive again. Fails if a
+     * folder or Recent is listed from the refused drive until that answer comes.
+     */
+    @Test func aDriveRefusedAfterItWasServedIsNotListedWhileItIsAskedForAgain() async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current)))
+        }
+        let vault = try await launched(drive)
+        #expect(await vault.buildCatalogue())
+        await vault.workspaceRead()
+        #expect(await vault.contentsFromDevice(of: server.root)?.items.isEmpty == false)
+
+        drive.feed.refusal = 404
+        await #expect(throws: (any Error).self) { try await vault.sync() }
+        let held = FeedServer.Held()
+        drive.feed.workspaceHold = held
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "workspace" else { return nil }
+            return FeedServer.noDrive
+        }
+        let again = Task { await vault.buildCatalogue() }
+        await held.arrived()
+        #expect(await vault.contentsFromDevice(of: server.root) == nil, "listed from the refused drive while it is asked for again")
+        #expect(await vault.recentsFromDevice(limit: 2) == nil, "Recent from the refused drive while it is asked for again")
+        held.release()
+        #expect(await !again.value)
+    }
+
+    /*
      * A 403 or 404 that isn't the server's own answer about the drive: a hotel's sign-in page, a proxy's JSON, a server
      * without the route. It is no answer, to the workspace or to the feed: the copy goes on answering, now and at the next
      * launch. Fails if any refusal but the server's own takes someone's offline drive away.
