@@ -531,6 +531,53 @@ h2:hover > .heading-anchor,
     accent-color: var(--primary);
 }
 
+/* The planner's dots, a colour for each kind of thing, and the slider that fills them. */
+.kept {
+    --kind-0: light-dark(#2c428e, #aab8f4);
+    --kind-1: light-dark(#c2570c, #ffa037);
+    --kind-2: light-dark(#24704f, #7fd1ad);
+}
+.kept [data-kind='0'] {
+    --kind: var(--kind-0);
+}
+.kept [data-kind='1'] {
+    --kind: var(--kind-1);
+}
+.kept [data-kind='2'] {
+    --kind: var(--kind-2);
+}
+.kept .fits-range {
+    accent-color: var(--kind, var(--primary));
+}
+.kept-dot {
+    position: relative;
+    display: block;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: color-mix(in oklab, var(--foreground) 12%, transparent);
+    forced-color-adjust: none;
+}
+.kept-dot::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--kind, var(--primary));
+    opacity: 0;
+    transform: scale(0.2);
+}
+.kept-dot[data-lit]::after {
+    opacity: 1;
+    transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .kept-dot::after {
+        transition:
+            transform 260ms var(--ease-out-expo) var(--wait, 0ms),
+            opacity 180ms ease-out var(--wait, 0ms);
+    }
+}
+
 /* ── Offer ────────────────────────────────────────────────────────────── */
 
 /*

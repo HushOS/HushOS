@@ -1,13 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
+import { useRouteContext } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { type ReactNode, useEffect, useId, useState } from 'react';
+import { type CSSProperties, type ReactNode, useEffect, useId, useState } from 'react';
 import {
+    costLine,
     dotParts,
-    familyNote,
+    familyCost,
     fitAnswer,
     keptWithin,
     slidersFor,
+    DOCUMENT,
+    PHOTO,
     totalOf,
+    VIDEO_HOUR,
+    type Cost,
     type FamilyPrice,
 } from '@/components/site/pricing/fit-answer';
 import { TalkToUs, TextLink } from '@/components/site/site';
@@ -16,8 +22,8 @@ import { salesContactQueryOptions } from '@/lib/site/social';
 
 /*
  * Pricing's "What will you keep?": three sliders for the things people actually
- * store, a rough total, and the smallest plan it fits in, with a bar of dots
- * showing how full that plan would be. The sizes are typical, not measured, and
+ * store, a rough total, and the smallest plan it fits in, with its price and a field of dots
+ * showing how full that plan would be and of what. The sizes are typical, not measured, and
  * the page says so; the plans and their sizes are the catalogue's own. Where
  * family plans are offered, a fourth slider says how many people: one person is
  * answered with personal plans, two or more with family plans (fit-answer.ts).
@@ -32,18 +38,20 @@ export type FitPlan = {
     name: string;
     quotaBytes: number;
     action?: ReactNode;
-    /* What the button charges, beside it, since the planner shows no prices of its own. */
-    note?: string;
+    /* What it charges, at the interval and in the currency the cards show; Free has none. */
+    cost?: Cost;
 };
 
-/* A family plan: its note is worked out for the people chosen, from its own prices. */
-export type FitFamilyPlan = Omit<FitPlan, 'note'> & {
+/* A family plan: its cost is worked out for the people chosen, from its own prices. */
+export type FitFamilyPlan = Omit<FitPlan, 'cost' | 'action'> & {
+    /* Its button, which takes the people chosen on to the checkout. */
+    action?: (people: number) => ReactNode;
     maxMembers: number;
     price: FamilyPrice;
 };
 
 /* What the people slider shows and a screen reader hears. */
-const peopleWords = (value: number) => (value === 1 ? '1 person' : `${value} people`);
+const peopleWords = (value: number) => (value === 1 ? 'Just me' : `${value} people`);
 
 const count = new Intl.NumberFormat('en-GB');
 
@@ -66,6 +74,7 @@ export function Slider({
     max,
     step,
     unit,
+    kind,
     onChange,
 }: {
     label: string;
@@ -74,6 +83,8 @@ export function Slider({
     max: number;
     step: number;
     unit: (value: number) => string;
+    /* Which of the dots it fills, so it takes their colour. */
+    kind?: number;
     onChange: (value: number) => void;
 }) {
     const id = useId();
@@ -91,6 +102,7 @@ export function Slider({
             <input
                 id={id}
                 type="range"
+                data-kind={kind}
                 min={min}
                 max={max}
                 step={step}
@@ -165,15 +177,46 @@ export function SizeDots({ quotaBytes }: { quotaBytes: number }) {
     );
 }
 
-/* The answer's button and, beside it, what it charges. */
-function PlanAction({ plan }: { plan: FitPlan }) {
-    if (!plan.action && !plan.note) return null;
+/*
+ * The plan as a field of dots, one kind of thing after another in its slider's colour. The dots
+ * stay put; only those that change fill or empty, one after another (`--wait`, identities.css).
+ */
+const KEPT_DOTS = 288;
+const KINDS = ['Photos', 'Video', 'Documents'];
+
+function KeptDots({ shares }: { shares: readonly number[] }) {
+    const next = dotParts(shares, KEPT_DOTS);
+    const key = next.join();
+    const [shown, setShown] = useState({
+        key,
+        parts: next,
+        /* The colour each dot has or last had, so one that empties fades out in its own. */
+        kinds: next.map((part) => part ?? 0),
+        waits: new Map<number, number>(),
+    });
+    if (key !== shown.key) {
+        const changed = next.flatMap((part, index) => (part === shown.parts[index] ? [] : index));
+        // Filling runs forwards; emptying runs back from the end.
+        if (changed.every((index) => next[index] === null)) changed.reverse();
+        const step = Math.min(4, 200 / Math.max(1, changed.length));
+        setShown({
+            key,
+            parts: next,
+            kinds: next.map((part, index) => part ?? shown.kinds[index]!),
+            waits: new Map(changed.map((index, order) => [index, order * step])),
+        });
+    }
     return (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-            {plan.action}
-            {plan.note && (
-                <span className="text-sm text-muted-foreground tabular-nums">{plan.note}</span>
-            )}
+        <div aria-hidden="true" className="grid grid-cols-36 gap-[3px] sm:gap-1">
+            {next.map((part, index) => (
+                <span
+                    key={index}
+                    className={cn('kept-dot', part === null && 'fit-dot-off')}
+                    data-kind={shown.kinds[index]}
+                    data-lit={part !== null || undefined}
+                    style={{ '--wait': `${shown.waits.get(index) ?? 0}ms` } as CSSProperties}
+                />
+            ))}
         </div>
     );
 }
@@ -188,7 +231,8 @@ export function useSettled(text: string) {
     return settled;
 }
 
-const headline = 'text-[28px] leading-tight font-extrabold tracking-[-0.025em] sm:text-[36px]';
+const headline =
+    'text-[42px] leading-[1.02] font-extrabold tracking-[-0.035em] text-balance sm:text-[52px]';
 
 export function FitPlanner({
     plans,
@@ -202,10 +246,11 @@ export function FitPlanner({
     error?: { key: string; message: string } | null;
 }) {
     const [people, setPeople] = useState(1);
-    const [photos, setPhotos] = useState(8_000);
-    const [hours, setHours] = useState(5);
+    const [photos, setPhotos] = useState(20_000);
+    const [hours, setHours] = useState(15);
     const [documents, setDocuments] = useState(2_000);
     const { data: contact } = useQuery(salesContactQueryOptions);
+    const { hasSession } = useRouteContext({ from: '__root__' });
     const total = totalOf({ photos, hours, documents });
     const most = Math.max(0, ...families.map((plan) => plan.maxMembers));
     // Without family plans there is one person, whatever the slider was left at.
@@ -221,7 +266,15 @@ export function FitPlanner({
     }
     const answer = fitAnswer<FitPlan & { maxMembers?: number }>({
         personal: plans,
-        family: families.map((plan) => ({ ...plan, note: familyNote(plan.price, party) })),
+        family: families.map((plan) => ({
+            ...plan,
+            action: plan.action?.(party),
+            cost: {
+                amount: familyCost(plan.price, party),
+                currency: plan.price.currency,
+                interval: plan.price.interval,
+            },
+        })),
         people: party,
         total,
         // Sales is offered past the biggest plan only beside the family plans; without them the
@@ -238,33 +291,39 @@ export function FitPlanner({
             : 'More than any plan holds.';
     const ask = 'Tell us how much you need, and we’ll find you a plan.';
     const about = party > 1 ? `About ${amount} for ${peopleWords(party)}.` : `About ${amount}.`;
+    // The dots are the plan it names, the biggest one when nothing holds it all, none when empty.
+    const room = Number(
+        named?.quotaBytes ?? (answer.kind === 'beyond' ? answer.largest?.quotaBytes : 0) ?? 0,
+    );
+    const price = !named
+        ? ''
+        : named.cost
+          ? costLine(named.cost, party)
+          : hasSession
+            ? 'Nothing to pay.'
+            : 'Nothing to pay, no card needed.';
+    const kept = [photos * PHOTO, hours * VIDEO_HOUR, documents * DOCUMENT];
     const spoken = useSettled(
         answer.kind === 'empty'
             ? 'Nothing yet.'
             : answer.kind === 'fits'
-              ? `${about} ${answer.plan.name} fits, ${quota(answer.plan.quotaBytes)}.`
+              ? `${about} ${answer.plan.name} fits, ${quota(answer.plan.quotaBytes)}. ${price}`
               : answer.kind === 'tight'
-                ? `${about} Tight in ${answer.plan.name}, ${quota(answer.plan.quotaBytes)}.`
+                ? `${about} ${answer.plan.name} just fits, ${quota(answer.plan.quotaBytes)}. ${price}`
                 : answer.reach === 'contact'
                   ? `${about} ${more} ${ask}`
                   : `${about} More than any plan holds.`,
     );
     return (
         <section aria-labelledby="fit-title" className="mt-20">
-            <div className="id-edge grid gap-8 rounded-xl bg-[var(--id-raised,var(--card))] p-5 sm:p-8 lg:grid-cols-[5fr_6fr] lg:gap-12">
-                <div className="flex flex-col gap-6">
-                    <div className="flex flex-col gap-2">
-                        <h2
-                            id="fit-title"
-                            className="text-2xl font-extrabold tracking-[-0.02em] sm:text-[28px]"
-                        >
-                            What will you keep?
-                        </h2>
-                        <p className="text-[15px] leading-relaxed text-muted-foreground">
-                            About 3 MB a photo, 4 GB an hour of 1080p video, 512 KB a document.
-                            Yours will vary.
-                        </p>
-                    </div>
+            <div className="kept id-edge grid gap-x-14 gap-y-8 rounded-[20px] bg-[var(--id-raised,var(--card))] px-4.5 py-5.5 max-sm:rounded-2xl sm:p-9 lg:grid-cols-[5fr_6fr]">
+                <div className="flex flex-col gap-5">
+                    <h2
+                        id="fit-title"
+                        className="text-[27px] leading-[1.06] font-extrabold tracking-[-0.03em] sm:text-[32px]"
+                    >
+                        What will you keep?
+                    </h2>
                     {most > 1 && (
                         <Slider
                             label="People"
@@ -278,6 +337,7 @@ export function FitPlanner({
                     )}
                     <Slider
                         label="Photos"
+                        kind={0}
                         value={photos}
                         max={sliders.photos.max}
                         step={sliders.photos.step}
@@ -285,80 +345,91 @@ export function FitPlanner({
                         onChange={setPhotos}
                     />
                     <Slider
-                        label="Video"
+                        label="Hours of video"
+                        kind={1}
                         value={hours}
                         max={sliders.hours.max}
                         step={sliders.hours.step}
-                        unit={(value) => `${value} ${value === 1 ? 'hour' : 'hours'}`}
+                        unit={(value) => count.format(value)}
                         onChange={setHours}
                     />
                     <Slider
                         label="Documents"
+                        kind={2}
                         value={documents}
                         max={sliders.documents.max}
                         step={sliders.documents.step}
                         unit={(value) => count.format(value)}
                         onChange={setDocuments}
                     />
+                    <p className="text-[15px] leading-normal text-muted-foreground">
+                        Counting 3 MB a photo, 4 GB an hour of 1080p video and 512 KB a document.
+                        Yours will vary.
+                    </p>
                 </div>
-                <div className="flex flex-col justify-center gap-5">
+                <div className="flex flex-col justify-between gap-5">
                     {/* An output is a status region: read when it changes, not on every step. */}
                     <output className="sr-only">{spoken}</output>
-                    <p className="text-[15px] text-muted-foreground">
-                        {total ? (
+                    <div>
+                        <p className="text-muted-foreground tabular-nums">
+                            {total ? `About ${amount} in all` : 'Nothing yet'}
+                        </p>
+                        <p className={cn(headline, 'mt-1')}>
+                            {answer.kind === 'empty'
+                                ? 'Move a slider.'
+                                : answer.kind === 'fits'
+                                  ? `${answer.plan.name} fits.`
+                                  : answer.kind === 'tight'
+                                    ? `${answer.plan.name} just fits.`
+                                    : more}
+                        </p>
+                        {/* Two lines of room, so a longer price moves nothing under it. */}
+                        <p className="mt-2 min-h-[2.8em] text-[19px] leading-[1.4] font-semibold text-pretty tabular-nums sm:text-[21px]">
+                            {answer.kind === 'beyond'
+                                ? answer.reach === 'contact'
+                                    ? ask
+                                    : 'Run HushOS on your own server and set each account’s storage yourself.'
+                                : price}
+                        </p>
+                    </div>
+                    <div>
+                        <KeptDots shares={kept.map((bytes) => bytes / room)} />
+                        <ul className="mt-3.5 flex flex-wrap gap-x-4.5 gap-y-1 text-sm text-muted-foreground">
+                            {KINDS.map((kind, index) => (
+                                <li key={kind} className="flex items-center gap-1.5">
+                                    <span
+                                        aria-hidden="true"
+                                        className="kept-dot size-2.5"
+                                        data-kind={index}
+                                        data-lit
+                                    />
+                                    {kind}
+                                </li>
+                            ))}
+                            {room > 0 && <li>All the dots are {quota(room)}</li>}
+                        </ul>
+                    </div>
+                    <div className="flex min-h-11 flex-col gap-3 text-[15px] text-muted-foreground sm:flex-row sm:items-center sm:gap-5">
+                        {named ? (
                             <>
-                                About{' '}
-                                <span className="font-semibold text-foreground tabular-nums">
-                                    {amount}
-                                </span>{' '}
-                                in all
+                                {named.action}
+                                <span className="text-pretty">
+                                    {answer.kind === 'tight'
+                                        ? 'Versions and the trash use room too.'
+                                        : 'Leaves at least a tenth for versions and the trash.'}
+                                </span>
                             </>
                         ) : (
-                            'Nothing yet'
+                            answer.kind === 'beyond' &&
+                            (answer.reach === 'contact' ? (
+                                <TalkToUs subject="More storage" className="w-full sm:w-fit" />
+                            ) : (
+                                <TextLink href="https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md">
+                                    Read the self-hosting guide
+                                </TextLink>
+                            ))
                         )}
-                    </p>
-                    {answer.kind === 'empty' ? (
-                        <p className={headline}>Move a slider to start.</p>
-                    ) : answer.kind === 'fits' ? (
-                        <>
-                            <p className={headline}>{answer.plan.name} fits.</p>
-                            <Fill shares={[total / answer.plan.quotaBytes]} />
-                            <p className="text-[15px] text-muted-foreground tabular-nums">
-                                {amount} of {quota(answer.plan.quotaBytes)}, with room left for
-                                versions and Trash.
-                            </p>
-                            <PlanAction plan={answer.plan} />
-                        </>
-                    ) : answer.kind === 'tight' ? (
-                        <>
-                            <p className={headline}>Tight in {answer.plan.name}.</p>
-                            <Fill shares={[total / answer.plan.quotaBytes]} />
-                            <p className="text-[15px] text-muted-foreground tabular-nums">
-                                {amount} of {quota(answer.plan.quotaBytes)}, with little room left
-                                for versions and Trash.
-                            </p>
-                            <PlanAction plan={answer.plan} />
-                        </>
-                    ) : answer.reach === 'contact' ? (
-                        <>
-                            <p className={headline}>{more}</p>
-                            <p className="text-[15px] leading-relaxed text-muted-foreground">
-                                {ask}
-                            </p>
-                            <TalkToUs subject="More storage" className="w-full sm:w-fit" />
-                        </>
-                    ) : (
-                        <>
-                            <p className={headline}>{more}</p>
-                            <p className="text-[15px] leading-relaxed text-muted-foreground">
-                                Run HushOS on your own server and set each account’s storage
-                                yourself.
-                            </p>
-                            <TextLink href="https://github.com/HushOS/HushOS/blob/main/docs/self-hosting.md">
-                                Read the self-hosting guide
-                            </TextLink>
-                        </>
-                    )}
+                    </div>
                     {error && error.key === named?.key && (
                         <p
                             role="alert"
