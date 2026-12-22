@@ -6,8 +6,12 @@
 
 export const WORDS = 24;
 
-/* The words someone typed or pasted: lower case, any spacing, nothing empty. */
-export const wordsOf = (text: string) => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+/*
+ * The words someone typed or pasted: lower case, any spacing, nothing empty, and in NFKD as the
+ * worker reads them, so a ligature or full-width letters are the letters they stand for.
+ */
+export const wordsOf = (text: string) =>
+    text.toLowerCase().normalize('NFKD').split(/\s+/).filter(Boolean);
 
 /* A recovery word is letters only; the list itself is in the worker, which checks each at the reset. */
 export const isPlainWord = (word: string) => /^[a-z]+$/.test(word);

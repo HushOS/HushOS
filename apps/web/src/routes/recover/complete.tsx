@@ -3,7 +3,7 @@ import { PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CircleCheckIcon, FileTextIcon } from 'lucide-react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { AuthInput, StrengthHint } from '@/components/auth/auth-input';
 import {
     AuthActions,
@@ -94,10 +94,16 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
         setMode('typing');
     }
 
+    // The newest choice of where the words come from: a file still being read when another is
+    // chosen, or when typing begins, says nothing any more.
+    const choice = useRef(0);
+
     async function read(file: File) {
+        const mine = ++choice.current;
         setError('');
         // A kit is a few kilobytes; anything much larger isn't one.
         const text = file.size < 64 * 1024 ? await file.text() : '';
+        if (mine !== choice.current) return;
         const line = lineFromKit(text);
         if (!line) {
             cue('error');
@@ -263,7 +269,10 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                             <button
                                 type="button"
                                 className={cn(authLink, 'self-center text-sm')}
-                                onClick={() => setMode('typing')}
+                                onClick={() => {
+                                    choice.current++;
+                                    setMode('typing');
+                                }}
                             >
                                 Type the 24 words instead
                             </button>
@@ -284,11 +293,12 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 </span>
                                 <button
                                     type="button"
+                                    disabled={pending}
                                     onClick={() => {
                                         setKit(null);
                                         setError('');
                                     }}
-                                    className="shrink-0 cursor-pointer font-semibold text-foreground underline underline-offset-4"
+                                    className="shrink-0 cursor-pointer font-semibold text-foreground underline underline-offset-4 disabled:pointer-events-none disabled:opacity-50"
                                 >
                                     Use a different kit
                                 </button>
@@ -343,7 +353,11 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                             </p>
                             <button
                                 type="button"
-                                className={cn(authLink, 'self-start text-sm')}
+                                disabled={pending}
+                                className={cn(
+                                    authLink,
+                                    'self-start text-sm disabled:pointer-events-none disabled:opacity-50',
+                                )}
                                 onClick={() => setMode('kit')}
                             >
                                 Use your recovery kit instead
