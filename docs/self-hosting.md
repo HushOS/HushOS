@@ -2573,7 +2573,7 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
-#### Items that don't open in a key change (`20261221212545_frozen_items`)
+#### Items that don't open in a key change (`20261222002305_frozen_items`)
 
 - Adds false-by-default columns: `drive_nodes.metadata_unopened`, `file_versions.unopened`, `drive_kept_keys.frozen` and `held`, `drive_kept_names.unopened` and `held`, and `drive_rotations.frozen`. It builds no index. The defaults are constants, so nothing is rewritten; each `ALTER` takes its table for a moment, and waits at most five seconds for it.
 - A key change no longer stays open for good on one item that doesn't open: the owner's device carries a name or a version that opens under no key as it is, and freezes an item whose own key opens under none (docs/drive-design.md, "Items that don't open in a key change"). A frozen item and what is in it take no new folder, upload, name, share or move until it has new keys: 409 `frozen`.
