@@ -60,6 +60,7 @@ import {
     familyRekeysDue,
     fileVersions,
     workspaces,
+    type LinkRole,
 } from './schema';
 
 /*
@@ -72,6 +73,17 @@ import {
  */
 
 export const ROTATION_BATCH = 200;
+
+/*
+ * The kinds of link a device knows, by what it names in its request for work and in each node of a
+ * batch. View links always: the released apps name nothing and know only those. A kind this server
+ * doesn't know is passed over. A link of a kind the device doesn't know is left out of its work,
+ * and its batch neither seals nor ends it: the link stays under the old key, opening for nobody
+ * (drive.ts, linkOpens), until a device that knows it seals it again.
+ */
+export function knownLinkRoles(named: readonly string[] = []): LinkRole[] {
+    return named.includes('editor') ? ['viewer', 'editor'] : ['viewer'];
+}
 
 export type RotationRow = typeof driveRotations.$inferSelect;
 
@@ -231,7 +243,8 @@ export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffe
  * Each node with everything sealed under its key, as the rotation re-seals it:
  * its ready versions, its live shares with the grantee's identity, and its live
  * links, leaving out any share or link whose granter has left the group (the
- * rotation revokes those as unsealed). Rows in `page` order.
+ * rotation revokes those as unsealed) and any link of a kind the device doesn't
+ * know (knownLinkRoles). Rows in `page` order.
  */
 /* A share's or link's record as the walk checks it, or null for one made without (My files, or before records). */
 function recordOf(row: {
@@ -243,7 +256,11 @@ function recordOf(row: {
         ? { statement: row.record, signature: row.recordSignature, mlDsaKey: row.recordMlDsaKey }
         : null;
 }
-async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]> {
+async function workNodes(
+    tx: Tx,
+    page: SubtreeRow[],
+    linkRoles: readonly string[] = [],
+): Promise<RotationWorkNode[]> {
     const ids = page.map((row) => row.id);
     const nodes = await selectNodes(tx, ids);
     const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -320,6 +337,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                   and(
                       inArray(driveLinks.nodeId, ids),
                       isNull(driveLinks.revokedAt),
+                      inArray(driveLinks.role, knownLinkRoles(linkRoles)),
                       or(
                           isNotNull(driveLinks.record),
                           grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
@@ -386,7 +404,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
  * removal) re-keys in its own transaction, read before any Drive rotation
  * exists to list it. Null when the workspace has no root.
  */
-export async function rootWorkIn(tx: Tx, workspaceId: string) {
+export async function rootWorkIn(tx: Tx, workspaceId: string, linkRoles?: readonly string[]) {
     const [root] = await tx
         .select({ id: driveNodes.id })
         .from(driveNodes)
@@ -398,7 +416,7 @@ export async function rootWorkIn(tx: Tx, workspaceId: string) {
             ),
         );
     if (!root) return null;
-    const [node] = await workNodes(tx, [{ id: root.id, depth: 0 }]);
+    const [node] = await workNodes(tx, [{ id: root.id, depth: 0 }], linkRoles);
     return node ?? null;
 }
 
@@ -414,6 +432,8 @@ type RotationWorkInput = {
     targetEpoch: number;
     after?: { depth: number; id: string } | null;
     limit?: number;
+    /* The kinds of link the asking device names (knownLinkRoles). */
+    linkRoles?: readonly string[];
 };
 export async function listRotationWork(input: RotationWorkInput) {
     return db.transaction((tx) => rotationWorkIn(tx, input));
@@ -487,7 +507,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     `);
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
-    const nodes = await workNodes(tx, page);
+    const nodes = await workNodes(tx, page, input.linkRoles);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
@@ -610,6 +630,8 @@ export type RotatedNodeInput = {
         links: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
         /* Links the owner's device could not re-seal: revoked, since nobody could open them anyway. */
         unsealableLinks: string[];
+        /* The kinds of link the device names: it seals and ends no other (knownLinkRoles). */
+        linkRoles?: readonly string[];
     } | null;
 };
 
@@ -1290,6 +1312,8 @@ export async function rotateNodeIn(
                 ),
             );
     }
+    // Neither sealed again nor ended if it is of a kind this device doesn't know.
+    const knownLink = inArray(driveLinks.role, knownLinkRoles(rotated.linkRoles));
     for (const link of rotated.links)
         await tx
             .update(driveLinks)
@@ -1303,6 +1327,7 @@ export async function rotateNodeIn(
                 and(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
+                    knownLink,
                     or(
                         isNotNull(driveLinks.record),
                         grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
@@ -1317,10 +1342,12 @@ export async function rotateNodeIn(
                 and(
                     inArray(driveLinks.id, rotated.unsealableLinks),
                     eq(driveLinks.nodeId, item.id),
+                    knownLink,
                     isNull(driveLinks.revokedAt),
                 ),
             );
-    // Anything still sealed under the old key that the client did not re-seal is dead: revoke it.
+    // Anything still sealed under the old key that the client did not re-seal is dead: revoke it,
+    // but for the links it doesn't know.
     await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
@@ -1337,6 +1364,7 @@ export async function rotateNodeIn(
         .where(
             and(
                 eq(driveLinks.nodeId, item.id),
+                knownLink,
                 isNull(driveLinks.revokedAt),
                 sql`${driveLinks.keyEpoch} < ${epoch}`,
             ),

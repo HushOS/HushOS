@@ -607,6 +607,11 @@ export const rekeySchema = t.Object({
     originKeyEnvelope: keyEnvelopeSchema,
     signature: signatureSchema,
 });
+/*
+ * The kinds of link the asking device knows, `viewer,editor`. A device that names none knows view
+ * links only, and a kind this server doesn't know is no error (packages/db rotations.ts).
+ */
+export const linkRolesQuery = t.Optional(t.String({ maxLength: 128 }));
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({
     id: uuidSchema,
@@ -658,6 +663,8 @@ export const rotatedNodeSchema = t.Object({
             unsealableLinks: t.Array(uuidSchema, {
                 maxItems: driveRepository.MAX_LINKS_PER_NODE,
             }),
+            // The kinds of link the device knows, as `linkRolesQuery`: it ends no other.
+            linkRoles: t.Optional(t.Array(t.String({ maxLength: 16 }), { maxItems: 8 })),
         }),
     ),
 });
