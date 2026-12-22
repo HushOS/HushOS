@@ -47,13 +47,14 @@ test('everyone sees their own twelve words, and the code they come from', async 
     await expect(own.locator('[data-fingerprint]')).toHaveText(/^([0-9a-f]{4} ){9}[0-9a-f]{4}$/);
     bobFingerprint = (await own.locator('[data-fingerprint]').textContent())!.trim();
     await bob.keyboard.press('Escape');
-    // The same words from the account menu, on any page: here one outside the drive.
-    await bob.goto('/app/account', { waitUntil: 'networkidle' });
-    await expect(bob.getByRole('heading', { name: 'Account', exact: true })).toBeVisible({
+    // The same words from the command palette, on any page: here one outside the drive.
+    await bob.goto('/app/settings', { waitUntil: 'networkidle' });
+    await expect(bob.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible({
         timeout: 60_000,
     });
-    await bob.getByRole('button', { name: 'Account menu' }).click();
-    await bob.getByRole('menuitem', { name: 'Your twelve words' }).click();
+    await bob.getByRole('button', { name: 'Search' }).click();
+    await bob.getByPlaceholder(/Search files and folders/).fill('twelve words');
+    await bob.getByRole('option', { name: 'Your twelve words' }).click();
     await expect(
         bob.getByRole('dialog', { name: 'Your twelve words' }).locator('[data-fingerprint-words]'),
     ).toHaveAttribute('data-fingerprint-words', bobWords, { timeout: 60_000 });

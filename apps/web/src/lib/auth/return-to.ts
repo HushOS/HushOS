@@ -84,9 +84,15 @@ export function forgetReturn(now?: number) {
     }
 }
 
-/* Where a finished sign-in or sign-up goes: a saved return first, then `?redirect=`, then Home. */
-export function returnTarget(redirect?: string | null) {
-    return takeReturn() ?? safeReturnPath(redirect) ?? '/app';
+/*
+ * Where a finished sign-in or sign-up goes: a saved return first, then `?redirect=`, then Home.
+ * `hash` is the sign-in page's own fragment. The browser carries one over the server's redirect
+ * to it, so an emailed /app/account#devices still opens Devices; no other page's is kept.
+ */
+export function returnTarget(redirect?: string | null, hash = '') {
+    const asked = safeReturnPath(redirect);
+    const part = asked === '/app/account' && /^#(devices|two-step)$/.test(hash) ? hash : '';
+    return takeReturn() ?? (asked ? asked + part : '/app');
 }
 
 /*

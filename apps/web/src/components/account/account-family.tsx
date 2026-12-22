@@ -11,7 +11,7 @@ import {
 } from '@/lib/families/families-shell';
 
 /*
- * Account's way to Account → Family (/app/family, docs/families-shared-pool.md
+ * Settings' way to the family's page (/app/family, docs/families-shared-pool.md
  * 7.2), where the family is managed, its plan chosen and left, or, for
  * someone in none, one is created and invitations are listed. Hidden on a
  * server without families.
@@ -22,7 +22,7 @@ export function AccountFamily({ userId }: { userId: string }) {
     if (!groups) return null;
     const yours = activeFamily(families.data);
     return (
-        <SettingsGroup title="Family">
+        <SettingsGroup title="Family" outlined>
             {/* The family is the row's label, from the label column on: the group is already called Family. */}
             <Setting
                 label={

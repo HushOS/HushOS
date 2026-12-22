@@ -1587,7 +1587,7 @@ Before a checkout, HushOS reads each `unpaid`, `incomplete` or `paused` personal
 - Gone at Polar (404), or already ended, is nothing to do.
 - A family ending its owner left before it was revoked is dropped and taken over.
 
-The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, whose payment didn't go through, then opens Polar's checkout". It asks even when the person arrives from the pricing page, or from a plan chosen at sign-up.
+The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, then opens checkout". It asks even when the person arrives from the pricing page, or from a plan chosen at sign-up.
 
 When the revoke doesn't go through:
 

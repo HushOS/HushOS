@@ -1,5 +1,6 @@
 import { cn } from 'cn';
 import type { ReactNode } from 'react';
+import { PageTitle } from '@/components/app/page-title';
 import { Button } from '@/components/ui/button';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 
@@ -25,9 +26,9 @@ export function OperatorPage({
         <div className="flex flex-1 flex-col px-5 pt-4 pb-10 sm:px-8">
             <div className="flex shrink-0 flex-wrap items-end justify-between gap-x-6 gap-y-3 pb-4">
                 <div className="flex min-w-0 flex-col gap-1">
-                    <h1 className="text-[22px] leading-tight font-bold tracking-[-0.02em] wrap-anywhere">
+                    <PageTitle className="text-[22px] leading-tight font-bold tracking-[-0.02em] wrap-anywhere">
                         {title}
-                    </h1>
+                    </PageTitle>
                     {description && (
                         <p className="max-w-[53em] text-[13px] text-muted-foreground">
                             {description}
@@ -156,9 +157,9 @@ export function OperatorHeader({
             {back && <p className="pb-1 text-[13px] font-semibold text-muted-foreground">{back}</p>}
             <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
                 <div className="flex min-w-0 flex-col gap-1">
-                    <h1 className="text-[22px] leading-tight font-bold tracking-[-0.02em] wrap-anywhere">
+                    <PageTitle className="text-[22px] leading-tight font-bold tracking-[-0.02em] wrap-anywhere">
                         {title}
-                    </h1>
+                    </PageTitle>
                     {description && (
                         <p className="max-w-[53em] text-[13px] text-muted-foreground">
                             {description}

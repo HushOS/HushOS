@@ -265,7 +265,7 @@ export default function SecurityNotice({
     when = 'Today, 14:02 UTC',
     count = '2',
     method = 'Your password',
-    accountUrl = 'http://localhost:5173/app/account#devices',
+    accountUrl = 'http://localhost:5173/app/settings/devices',
     logoUrl = '/static/hushos-logo-square.png',
     marker = 'preview',
 }: {

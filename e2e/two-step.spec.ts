@@ -67,12 +67,12 @@ class Authenticator {
     }
 }
 
-/* A new account on its Account page. */
+/* A new account on its Sign-in and security page. */
 async function account(browser: Browser) {
     const page = await newPage(browser);
     const person = await registerAccount(page);
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
-    await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible();
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await expect(section(page)).toBeVisible();
     return { page, ...person };
 }
 
@@ -226,7 +226,7 @@ test('turning it on shows the codes once, and a code, a backup code or the phras
     await page.getByLabel('Backup code').fill(codes[0]!.toLowerCase());
     await page.getByLabel('Backup code').press('Enter');
     await inApp(page);
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await expect(section(page).getByText('9 of 10 left')).toBeVisible();
     await expect
         .poll(async () => (await mailSubjects(email)).join('\n'), { timeout: 30_000 })
@@ -290,7 +290,7 @@ test('changing the password asks for the step in the same dialog, keeps this bro
         page.locator('[data-slot=toast]').getByText('Password changed', { exact: true }),
     ).toBeVisible({ timeout: 90_000 });
     // This browser is still signed in and open, and was not asked for a second code.
-    await expect(page).toHaveURL(/\/app\/account/);
+    await expect(page).toHaveURL(/\/app\/settings\/security/);
     await expect(stepHeading(page)).toHaveCount(0);
     await page.reload({ waitUntil: 'networkidle' });
     await expect(section(page).locator('[data-two-step=on]')).toBeVisible({ timeout: 60_000 });
@@ -327,7 +327,7 @@ test('changing the password asks for the step in the same dialog, keeps this bro
     await otherCode.press('Enter');
     await inApp(other);
     // Both browsers are listed, and the log says how the second one got in.
-    await other.goto('/app/account', { waitUntil: 'networkidle' });
+    await other.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await expect(
         section(other).getByRole('list', { name: 'Recent security activity' }),
     ).toContainText('Signed in with your password and an authenticator code');
@@ -361,7 +361,7 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     await fresh.getByRole('button', { name: 'Done' }).click();
 
     // Deleting the account asks for the step too, and deletes nothing without it.
-    await page.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await page.goto('/app/settings/profile', { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Delete account' }).click();
     const gone = dialog(page);
     await gone.getByLabel('Password', { exact: true }).fill(PASSWORD);
@@ -375,8 +375,9 @@ test('new backup codes replace the old ones, and turning it off needs the step a
     await expect(gone.getByRole('alert')).toContainText('That code didn’t work', {
         timeout: 60_000,
     });
-    await expect(page).toHaveURL(/\/app\/account/);
+    await expect(page).toHaveURL(/\/app\/settings\/profile/);
     await gone.getByRole('button', { name: 'Cancel' }).click();
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await expect(dialog(page)).toHaveCount(0);
 
     // Turning it off: without the step nothing happens; an old backup code is no step any more.
@@ -429,8 +430,9 @@ test('a browser signed in before the step was on is asked for it when it unlocks
 
     // It is still signed in, on a session that never passed the step. Locked and unlocked
     // again, which is a sign-in, it is asked for the step in the unlock dialog itself.
-    await earlier.goto('/app/account', { waitUntil: 'networkidle' });
+    await earlier.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await expect(section(earlier).locator('[data-two-step=on]')).toBeVisible({ timeout: 60_000 });
+    await earlier.goto('/app/settings/devices', { waitUntil: 'networkidle' });
     await earlier.getByRole('button', { name: 'Lock on this browser' }).click();
     await earlier.getByRole('alertdialog').getByRole('button', { name: 'Lock' }).click();
     await earlier.getByRole('button', { name: 'Unlock on this browser' }).click();
@@ -470,10 +472,11 @@ test('a browser signed in before the step was on is asked for it when it unlocks
     });
     await expect(dialog(page).getByRole('alert')).toHaveCount(0);
     await dialog(page).getByRole('button', { name: 'Done' }).click();
+    await page.goto('/app/settings/devices', { waitUntil: 'networkidle' });
     await expect(
         page.getByRole('list', { name: 'Your devices' }).getByRole('listitem'),
     ).toHaveCount(1, { timeout: 60_000 });
-    await earlier.goto('/app/account', { waitUntil: 'networkidle' });
+    await earlier.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await expect(earlier).toHaveURL(/\/login/, { timeout: 60_000 });
     await earlier.context().close();
     await page.context().close();
@@ -731,7 +734,7 @@ test('a new recovery phrase is shown at once wherever the person lands, and is g
     await inApp(page);
 
     // Signed out a moment later, the sign-in page shows no phrase to whoever is there.
-    await page.goto('/app/account', { waitUntil: 'networkidle' });
+    await page.goto('/app/settings/security', { waitUntil: 'networkidle' });
     await signOut(page);
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
     await expect(page.locator('[data-new-phrase]')).toHaveCount(0);

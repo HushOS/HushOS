@@ -108,7 +108,7 @@ export function familyCheckoutCurrency(plan: FamilyPlan, requested: string | und
 }
 
 export type FamilyLanding =
-    | { to: '/app/billing' }
+    | { to: '/app/settings/storage' }
     | { to: '/app/family'; search?: { create: string; currency: string } };
 
 /*
@@ -129,12 +129,12 @@ export function familyLanding(input: {
     catalogue: Pick<Catalogue, 'plans' | 'families'>;
     hint: LocaleHint | null | undefined;
 }): FamilyLanding {
-    if (!input.groupsEnabled) return { to: '/app/billing' };
+    if (!input.groupsEnabled) return { to: '/app/settings/storage' };
     if (familyStanding(input.families).kind !== 'none') return { to: '/app/family' };
     const plan = input.catalogue.families.find((candidate) => candidate.id === input.tier);
     const currency =
         plan && familySignupCurrency(input.catalogue, plan, input.hint, input.currency);
-    if (!plan || !currency) return { to: '/app/billing' };
+    if (!plan || !currency) return { to: '/app/settings/storage' };
     return { to: '/app/family', search: { create: plan.id, currency } };
 }
 

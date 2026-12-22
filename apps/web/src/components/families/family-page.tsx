@@ -469,7 +469,7 @@ export function FamilyPage({
                     />
                 )}
 
-                {/* Rarely needed, so folded away as Account's Advanced is. */}
+                {/* Rarely needed, so folded away. */}
                 <SettingsDisclosure title="Technical details and leaving">
                     <>
                         {view ? (

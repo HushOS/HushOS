@@ -228,7 +228,7 @@ const TWO_STEP_NOTICES = {
     'two-step-device-removed': ['Two-step sign-in', 'Approve on another device is off.'],
 } as const;
 /* Where a tapped two-step notice opens: the account's two-step settings and security activity. */
-const TWO_STEP_URL = '/app/account#two-step';
+const TWO_STEP_URL = '/app/settings/security#two-step';
 
 /* How many backup codes are left, as a sentence. */
 function backupCodesLeft(left: number) {
@@ -246,13 +246,13 @@ async function noticeFor(id: string): Promise<Notice | null> {
             return {
                 title: 'New sign-in',
                 body: 'A new device signed in to your account.',
-                url: '/app/account#devices',
+                url: '/app/settings/devices',
             };
         case 'device-removed':
             return {
                 title: 'Device removed',
                 body: 'A device was removed from your account.',
-                url: '/app/account#devices',
+                url: '/app/settings/devices',
             };
         case 'devices-removed':
             return {
@@ -261,13 +261,13 @@ async function noticeFor(id: string): Promise<Notice | null> {
                     notification.data.count === 1
                         ? '1 device was removed from your account.'
                         : `${notification.data.count} devices were removed from your account.`,
-                url: '/app/account#devices',
+                url: '/app/settings/devices',
             };
         case 'password-attempts':
             return {
                 title: 'Password attempts',
                 body: 'Someone kept trying to confirm your password.',
-                url: '/app/account#devices',
+                url: '/app/settings/devices',
             };
         case 'two-step-on':
         case 'two-step-off':
@@ -295,7 +295,7 @@ async function noticeFor(id: string): Promise<Notice | null> {
             return {
                 title: 'Confirm it’s you',
                 body: 'Another device is asking to confirm it’s you. Open HushOS to answer.',
-                url: '/app/account#devices',
+                url: '/app/settings/devices',
             };
         case 'backup-code-used':
             return {
@@ -389,6 +389,7 @@ export async function notificationSettings() {
     return data.settings;
 }
 
-export async function saveNotificationSettings(settings: { shared: boolean; family: boolean }) {
+/* Saves the settings given; answers with both. */
+export async function saveNotificationSettings(settings: { shared?: boolean; family?: boolean }) {
     return (await unwrap(apiClient().notifications.settings.put(settings))).settings;
 }
