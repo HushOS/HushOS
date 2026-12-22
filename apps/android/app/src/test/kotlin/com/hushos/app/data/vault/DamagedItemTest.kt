@@ -298,6 +298,45 @@ class DamagedItemTest {
     }
 
     /*
+     * A kept folder or file, of this drive or of a share, that the server answers 404 for. While it refuses the drive or the
+     * shares, or any of the questions gets no answer (offline half-way), nothing says it is gone; nor when it is back by the
+     * second look. Its own 404, with what it is in served, does; so does a share the server lists no more. Fails if a refusal of
+     * the whole, or silence, deletes what is kept on the phone, or if access that ended leaves it there.
+     */
+    @Test
+    fun whatIsKeptIsGoneOnlyByItsOwnAnswer() {
+        server.pinGrace()
+        for (shared in listOf(false, true)) for (folder in listOf(true, false)) {
+            val workspace = if (shared) server.graceWorkspace else server.workspace
+            val parent = if (shared) server.graceRoot else server.root
+            val at = server.folder(parent, "Holds it")
+            val id = if (folder) server.folder(at, "Kept") else server.file(at, "kept.txt", text("kept"))
+            if (shared) server.shareWithMe(at)
+            val item = listOf("drive", "nodes", id, if (folder) "children" else "versions")
+            val refusal = 404 to JSONObject().put("code", "not-found").put("message", "Not here.")
+            val silence = { throw java.io.IOException("no answer") }
+            /* `answers`: by path, and by how many times it was asked; null is the server's own. */
+            fun gone(why: String, expected: Boolean, answers: (path: List<String>, time: Int) -> Pair<Int, JSONObject>?) {
+                val asked = HashMap<List<String>, Int>()
+                server.extraRoutes = { method, segments, _, _ -> if (method != "GET") null else answers(segments, asked.merge(segments, 1, Int::plus)!!) }
+                assertEquals("$why (shared $shared, folder $folder)", expected, runCatching { vault().keptGone(workspace, id, folder) }.getOrDefault(false))
+                server.extraRoutes = null
+            }
+            val drive = listOf("drive", "workspace")
+            val shares = listOf("drive", "shares")
+            gone("the drive refused", false) { path, _ -> refusal.takeIf { path == item || path == drive } }
+            gone("no answer for the drive", false) { path, _ -> if (path == drive) silence() else refusal.takeIf { path == item } }
+            gone("back at the second look", false) { path, time -> refusal.takeIf { path == item && time == 1 } }
+            gone("no answer the second time", false) { path, time -> if (path == item && time == 2) silence() else refusal.takeIf { path == item } }
+            gone("its own 404", true) { path, _ -> refusal.takeIf { path == item } }
+            if (!shared) continue
+            gone("the shares refused", false) { path, _ -> refusal.takeIf { path == item || path == shares } }
+            gone("no answer for the shares", false) { path, _ -> if (path == shares) silence() else refusal.takeIf { path == item } }
+            gone("the share ended", true) { path, _ -> if (path == shares) 200 to JSONObject().put("shares", org.json.JSONArray()) else refusal.takeIf { path == item } }
+        }
+    }
+
+    /*
      * A copy kept before its workspace was recorded, out of a share not opened in this run: this drive's 404 says nothing of
      * it, nor does one for a share's recorded file. One this drive holds is judged by what it holds. Fails if a share's copy is deleted on this drive's word.
      */

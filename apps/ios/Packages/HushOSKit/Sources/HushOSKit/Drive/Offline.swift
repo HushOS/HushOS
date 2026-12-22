@@ -630,8 +630,40 @@ extension Vault {
             // This drive's rows follow its feed; a share's are only as it was last listed, so its server is asked.
             if own { return false }
         }
-        do { _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId) } catch DriveAPIError.notFound, DriveAPIError.trashed { return true } catch {}
+        guard await answersGone(ref, isFolder: false) else { return false }
+        return await goneByItself(ref, isFolder: false)
+    }
+
+    /* Whether the server answers for this very item that it isn't there, or is in the Trash. No answer is none. */
+    private func answersGone(_ ref: NodeRef, isFolder: Bool) async -> Bool {
+        do {
+            if isFolder {
+                _ = try await api.children(of: ref.nodeId, workspaceId: ref.workspaceId, after: nil)
+            } else {
+                _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId)
+            }
+        } catch DriveAPIError.notFound, DriveAPIError.trashed { return true } catch {}
         return false
+    }
+
+    /*
+     * Whether an item the server just answered 404 for is gone itself. While it refuses a whole drive or share, it answers 404
+     * for everything in it. So the drive is asked for first, and the shares for an item of one: a share the server no longer
+     * lists has ended, and what was kept from it goes. Then the item once more, now that what it is in is served. Any question
+     * without an answer decides nothing, and the copy stays.
+     */
+    private func goneByItself(_ ref: NodeRef, isFolder: Bool) async -> Bool {
+        guard let own = await servedDrive() else { return false }
+        if ref.workspaceId.lowercased() != own {
+            guard let shares = try? await api.sharedWithMe() else { return false }
+            guard shares.contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { return true }
+        }
+        return await answersGone(ref, isFolder: isFolder)
+    }
+
+    /* Whether a kept folder of this drive or of a share, just answered 404 when it was listed, is gone, so that its copies go too. */
+    public func keptFolderGone(_ folder: Offline.KeptFolder) async -> Bool {
+        await goneByItself(NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id), isFolder: true)
     }
 
     /*

@@ -285,7 +285,8 @@ extension OnFakeDrive {
     /*
      * A kept file's newest row doesn't open: its copy stays, through a refresh that has the whole feed and is asked about
      * every file. The same row in the Trash takes it, and so does its tombstone. Fails if a row that doesn't open
-     * is taken for a deletion (the only good copy of the file there is, gone), or if a trashed file's copy outlives it.
+     * is taken for a deletion (the only good copy of the file there is, gone), or if a trashed file's copy outlives it; or if a
+     * file's 404 is believed while the server doesn't answer for the drive it is in.
      */
     @Test(arguments: ["trashed", "purged"]) func aKeptCopyGoesOnlyWhenTheServerSaysItsFileIsGone(how: String) async throws {
         let feed = try FeedServer(sibling: true)
@@ -308,6 +309,12 @@ extension OnFakeDrive {
             if how == "trashed" { feed.trash(server.f, at: 9) } else {
                 feed.bury(server.f, at: 9)
                 server.nodes[server.f] = nil
+                server.intercept = { _, parts, _ in parts.last == "workspace" ? (500, ["message": "busy"]) : nil }
+                _ = try await vault.sync()
+                _ = await vault.refreshOffline([server.f])
+                #expect(onDisk(server.f), "a 404 alone took a copy")
+                let served = try Self.served(server)
+                server.intercept = { _, parts, _ in parts.last == "workspace" ? (200, served) : nil }
             }
             _ = try await vault.sync()
             _ = await vault.refreshOffline([server.f, server.f2])
@@ -349,6 +356,67 @@ extension OnFakeDrive {
             _ = try await vault.listChildren(of: server.b)
             found = try await vault.filesUnder(server.a)
             #expect(await vault.leftKept(kept, found).map(\.id) == [server.f2])
+        }
+    }
+
+    /* The workspace as the server serves it to its owner: with a key for this account (which none of these tests opens). */
+    private static func served(_ server: FakeDrive) throws -> Any {
+        let grant = try workspaceGrantCreate(userId: server.session.userId, accountKey: try randomBytes(length: 32), workspaceId: server.workspace, keyVersion: 1)
+        return try JSONSerialization.jsonObject(with: JSONEncoder().encode(CatalogueFeedTests.view(server, grant)))
+    }
+
+    /* What a server answers a kept folder's three questions: the drive, the shares, and the folder; nil is no answer. */
+    private struct Answers: Sendable {
+        enum Answer: Sendable { case refuses, serves, none }
+        var drive = Answer.serves
+        var shares = Answer.serves
+        var folder = Answer.refuses
+        var listed = true
+    }
+
+    /*
+     * A kept folder, of this drive or of a share, that was answered 404 when it was listed. While the server refuses the drive
+     * or the shares, or any of the questions gets no answer (offline half-way), its copies stay; so do they when the folder is
+     * back by the second look. The folder's own 404, with what it is in served, says it is gone; so does a share the server
+     * lists no more. Fails if a refusal of the whole, or silence, deletes what is kept on the phone, or if access that ended
+     * leaves it there.
+     */
+    @Test(arguments: [false, true]) func aKeptFolderIsGoneOnlyByItsOwnAnswer(shared: Bool) async throws {
+        let server = try FakeDrive()
+        let vault = try await vault(server)
+        let theirs = UUID().uuidString.lowercased()
+        let kept = Offline.KeptFolder(id: server.a, name: "A", workspaceId: shared ? theirs : server.workspace, keptAt: "", groupId: nil)
+        let workspace = try Self.served(server)
+        let share = SharedWithMeView(id: "share-1", workspaceId: theirs, role: "viewer", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil,
+                                     createdAt: "", granter: .init(id: "eve", name: "Eve", email: "eve@example.com", encryptionPublicKey: ""), node: try #require(server.nodes[server.a]))
+        let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(share))
+        func gone(_ answers: Answers) async -> Bool {
+            server.intercept = { _, parts, _ in
+                func say(_ answer: Answers.Answer, _ body: Any) throws -> (Int, Any) {
+                    switch answer {
+                    case .refuses: return (404, ["message": "Not here.", "code": "not-found"])
+                    case .serves: return (200, body)
+                    case .none: throw URLError(.networkConnectionLost)
+                    }
+                }
+                switch parts.last {
+                case "workspace": return try say(answers.drive, workspace)
+                case "shares": return try say(answers.shares, ["shares": answers.listed ? [row] : []])
+                case "children": return answers.folder == .serves ? nil : try say(answers.folder, [:])
+                default: return nil
+                }
+            }
+            return await vault.keptFolderGone(kept)
+        }
+        #expect(await gone(Answers()), "a folder deleted for good stayed")
+        #expect(await !gone(Answers(drive: .refuses)), "the drive refused took it")
+        #expect(await !gone(Answers(drive: .none)))
+        #expect(await !gone(Answers(folder: .serves)), "a folder that is back went")
+        #expect(await !gone(Answers(folder: .none)))
+        if shared {
+            #expect(await !gone(Answers(shares: .refuses)), "the shares refused took it")
+            #expect(await !gone(Answers(shares: .none)))
+            #expect(await gone(Answers(folder: .none, listed: false)), "a share that ended left its copies")
         }
     }
 

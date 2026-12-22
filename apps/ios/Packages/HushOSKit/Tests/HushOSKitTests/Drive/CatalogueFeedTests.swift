@@ -1783,7 +1783,7 @@ extension OnFakeDrive {
      * asks for one) asks the server before anything is drawn, a launch without network draws nothing, and a drive served again
      * opens again. Fails if a build after the refusal answers from the copy, or from the tree it left, while it asks; if the
      * copy kept on disk opens the next launch; if a refusal outlasts the server's next yes; or if On this phone goes on opening
-     * what is kept through the refused tree (and not by its own record), or takes the drive's 404 for a kept folder's.
+     * what is kept through the refused tree (and not by its own record).
      */
     @Test func aDriveRefusedAfterItsBuildEndedIsNotOpenedFromTheCopyAgain() async throws {
         let drive = try await openable()
@@ -1809,9 +1809,6 @@ extension OnFakeDrive {
         }
         #expect(await vault.takeCatalogueWithdrawn())
         #expect(await vault.row(of: kept) == nil, "a kept file opened through the refused tree")
-        drive.feed.workspaceHold = nil
-        #expect(await !vault.driveServed())
-        drive.feed.workspaceHold = held
 
         let again = Task { await vault.buildCatalogue() }
         await held.arrived()
@@ -1839,7 +1836,6 @@ extension OnFakeDrive {
         await vault.buildCatalogue()
         #expect(await vault.catalogueState == .ready)
         #expect(await vault.catalogueChildren(of: server.root)?.isEmpty == false)
-        #expect(await vault.driveServed())
         #expect(await vault.row(of: kept) != nil)
     }
 

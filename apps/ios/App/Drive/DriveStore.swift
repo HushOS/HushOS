@@ -2143,8 +2143,8 @@ final class DriveStore {
         do {
             found = try await vault.filesUnder(id)
         } catch DriveAPIError.notFound {
-            // The whole drive refused, not this folder gone: what is kept of it stays.
-            if own, !(await vault.driveServed()) { return 0 }
+            // Gone itself, or its share ended. The whole drive or share refused for now takes nothing.
+            guard await vault.keptFolderGone(kept) else { return 0 }
             await Offline.apart { _ = Offline.forgetFolder(at) }
             return 0
         } catch {

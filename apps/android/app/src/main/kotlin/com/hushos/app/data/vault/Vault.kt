@@ -1870,19 +1870,28 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * Whether a kept item this device holds no opened row of is gone: in the Trash, or deleted as its tombstone said, as far as
      * this device knows, else by the server's own answer for it (`ask`), its 404 or that it is in the Trash. A row that doesn't
      * open, a listing without it and a request that failed say nothing, and what is kept stays.
+     *
+     * While the server refuses a whole drive or share, it answers 404 for everything in it. So after a first 404 the drive is
+     * asked for, and the shares for an item of one: a share the server no longer lists has ended, and what was kept from it
+     * goes. Then the item once more, now that what it is in is served. A question without an answer throws.
      */
     internal fun keptGone(workspaceId: String, id: String, folder: Boolean, ask: Boolean = true): Boolean {
         heldNode(workspaceId, id)?.let { return it.trashedAt != null }
         if (removed(workspaceId, id) || (id in cataloguePurged && workspaceId.equals(ownWorkspaceId, ignoreCase = true))) return true
-        if (!ask) return false
-        return try {
-            if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId)
-            false
-        } catch (_: NotFound) {
-            true
-        } catch (error: ApiError) {
-            if (error.status == 409 && error.code == "trashed") true else throw error
-        }
+        if (!ask || !answersGone(workspaceId, id, folder)) return false
+        val mine = workspaceId.equals(servedWorkspace().getString("workspaceId"), ignoreCase = true)
+        if (!mine && api.sharedWithMe().none { it.workspaceId.equals(workspaceId, ignoreCase = true) }) return true
+        return answersGone(workspaceId, id, folder)
+    }
+
+    /* Whether the server answers for this very item that it isn't there, or is in the Trash; any other failure throws. */
+    private fun answersGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
+        if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId)
+        false
+    } catch (_: NotFound) {
+        true
+    } catch (error: ApiError) {
+        if (error.status == 409 && error.code == "trashed") true else throw error
     }
 
     /*

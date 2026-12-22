@@ -64,8 +64,21 @@ internal fun Vault.forgetByFeed(index: AreaIndex, key: Offline.Key, folder: Bool
     true
 }
 
-/* Whether the server says a node its folder's whole feed leaves out is gone: its 404, for that workspace. Any other answer is none. */
-private fun Vault.goneByServer(index: AreaIndex, id: String, folder: Boolean): Boolean = try {
+/*
+ * Whether the server says a node its folder's whole feed leaves out is gone: its 404, for that workspace, given again once the
+ * family folder itself was served after it (one refused as a whole answers 404 for everything in it). Any other answer is none.
+ */
+private fun Vault.goneByServer(index: AreaIndex, id: String, folder: Boolean): Boolean =
+    notThere(index, id, folder) && served(index) && notThere(index, id, folder)
+
+private fun Vault.served(index: AreaIndex): Boolean = try {
+    api.changes(index.workspaceId, index.cursor, 1)
+    true
+} catch (_: NotFound) {
+    false
+}
+
+private fun Vault.notThere(index: AreaIndex, id: String, folder: Boolean): Boolean = try {
     if (folder) api.children(id, index.workspaceId, null) else api.versions(id, index.workspaceId)
     false
 } catch (_: NotFound) {

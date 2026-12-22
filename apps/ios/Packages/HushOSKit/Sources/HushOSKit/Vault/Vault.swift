@@ -614,16 +614,14 @@ public actor Vault {
         try? mirror?.removeDocument(savedWorkspaceDocument, gate: copyGate(familyWorkspace: nil))
     }
 
-    /*
-     * Whether the server serves this account its drive, asked now. While it doesn't, it answers 404 for every folder in it, so
-     * a 404 says nothing of one folder, and what is kept on this device of it stays.
-     */
-    public func driveServed() async -> Bool {
+    /* The drive the server serves this account, asked now; nil when it refuses it one, or doesn't answer. */
+    func servedDrive() async -> String? {
         do {
-            return try await api.workspace().grant != nil && !driveRefused
+            let view = try await api.workspace()
+            return view.grant == nil ? nil : view.workspaceId.lowercased()
         } catch {
             if Self.refused(error) { withdrawDrive(because: error) }
-            return false
+            return nil
         }
     }
 
