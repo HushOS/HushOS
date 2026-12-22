@@ -1,0 +1,55 @@
+apps/web/src/lib/api/add-links-off.test.ts
+  s_4677cab5ae2f49::t_65e283ff543f3a 51
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_801ebc662a20e4 447-460,567,573-576
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_86f139f5b97ba6 22,232-241
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_14e3873dc11b6b 927-941
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_aaf2446e73042c 10,1748
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_343ddbb7aa0ec1 319,595-601
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_15d344eabc04af 2611-2616
+packages/db/drizzle/20261222210136_others_seq/migration.sql
+  s_4677cab5ae2f49::t_2760147aa4bfd9 1-40
+packages/db/drizzle/20261222210136_others_seq/snapshot.json
+  s_4677cab5ae2f49::t_62a66afae70927 1-63
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_6207d2976cd133 1629,1644,4248
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_d06653acef274b 41,1355-1380,1385,1420-1458
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_59d57fac8b135c 6
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_10318ab38791e9 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_6566cdaadee584 117-125
+packages/db/src/undo-link.test.ts
+  s_4677cab5ae2f49::t_36766ba27ff14e 1-316
+packages/db/src/undo-link.ts
+  s_4677cab5ae2f49::t_54a9e4cf7cedfa 1-135
+packages/db/test/taking.ts
+  s_4677cab5ae2f49::t_d7abcce32cddcd 1-98
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_dfbc6e7ccddcff 3-10,155-159,162-170,232-248
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_4ce1b8f8305164 946-965
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9866edd84c98b0cf6bd6ae8f516d7af4f7499534",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
