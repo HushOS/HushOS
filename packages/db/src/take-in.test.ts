@@ -354,16 +354,14 @@ describe('is never signed as its maker’s own writing', () => {
         expect((await signed.takeIn(input)).status).toBe('ok');
     });
 
-    test('by a copy, or a copy of that one', async () => {
+    test('by a copy; what no link brought is taken as it is signed, as released apps may sign it', async () => {
         const file = await takenIn(await waiting(await link()));
         for (const forms of own) expect(await copy(file, forms)).toEqual(refused);
-        const first = await copy(file, SAVED);
-        if (first.status !== 'ok') throw new Error(first.status);
-        for (const forms of own) expect(await copy(first.node, forms)).toEqual(refused);
-        // One that an app couldn't check goes along as nobody's too, and stays it.
-        const second = await copy(first.node, { name: 'resealed', version: 'resealed' });
-        if (second.status !== 'ok') throw new Error(second.status);
-        for (const forms of own) expect(await copy(second.node, forms)).toEqual(refused);
+        const copied = await copy(file, SAVED);
+        if (copied.status !== 'ok') throw new Error(copied.status);
+        expect((await copy(copied.node)).status).toBe('ok');
+        expect((await rename(copied.node, 1)).status).toBe('ok');
+        expect(await rekeyed(copied.node, {})).toBe('ok');
     });
 
     test('by a new name, on its own or with a new version', async () => {
@@ -411,14 +409,18 @@ describe('is never signed as its maker’s own writing', () => {
         expect(await rekeyed(file, SAVED, 1)).toBe('ok');
     });
 
-    test('once the signature on it says nothing any more: the version still came through a link', async () => {
+    test('once the signatures on it say nothing any more: it still came through a link', async () => {
         const file = await takenIn(await waiting(await link()));
         await db
             .update(fileVersions)
             .set({ signature: randomBytes(64) })
             .where(eq(fileVersions.id, file.currentVersion!.id));
-        expect(await copy(file, own[1])).toEqual(refused);
-        expect(await rekeyed(file, own[1]!)).toBe('unsupported');
+        await db
+            .update(driveNodes)
+            .set({ metadataSignature: randomBytes(64) })
+            .where(eq(driveNodes.id, file.id));
+        for (const forms of own) expect(await copy(file, forms)).toEqual(refused);
+        for (const forms of own) expect(await rekeyed(file, forms)).toBe('unsupported');
     });
 });
 

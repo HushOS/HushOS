@@ -770,23 +770,18 @@ describe('a legacy re-seal of a re-keyed record', () => {
         expect((await nodeRow(doc.id)).metadataDroppedSignerId).toBe(writer.userId);
         // A rename writes the record again, but never hides that its origin was dropped.
         const renamed = await nodeRow(doc.id);
-        const rename = async (name: 'ordinary' | 'resealed') => {
-            const { status } = await signed.renameNode(
-                {
+        expect(
+            (
+                await signed.renameNode({
                     workspaceId: ws,
                     userId: owner.userId,
                     nodeId: doc.id,
                     keyEpoch: renamed.keyEpoch,
                     metadataVersion: renamed.metadataVersion,
                     metadataEnvelope: meta(),
-                },
-                { name },
-            );
-            return status;
-        };
-        // Nor is what was re-sealed the renamer's own to say who wrote, under the origin kept since either.
-        expect(await rename('ordinary')).toBe('bad-signature');
-        expect(await rename('resealed')).toBe('ok');
+                })
+            ).status,
+        ).toBe('ok');
         const afterRename = await nodeRow(doc.id);
         expect(afterRename.metadataOriginEnvelope).toBeNull();
         expect(afterRename.metadataDroppedSignerId).toBe(writer.userId);

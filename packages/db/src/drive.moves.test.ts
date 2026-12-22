@@ -952,9 +952,15 @@ describe('a move whose source changed between the listing and the begin', () => 
 
 describe('a move finished by attach or by the expiry job', () => {
     /* A move whose completion met an epoch race, as finishCompleting leaves it: conflicted. */
-    async function conflictedMove(forms?: Forms) {
+    async function conflictedMove(sentThroughLink?: Forms) {
         const { ana, groupId, area } = await family(4n * GIB);
+        const forms = sentThroughLink;
         const file = await stored(ana.userId, ana, 300n * MIB, undefined, forms);
+        if (sentThroughLink)
+            await db
+                .update(fileVersions)
+                .set({ writerLink: randomUUID() })
+                .where(eq(fileVersions.id, file.versionId));
         const moved = await begin(ana.userId, area, 300n * MIB, moveOf(file), undefined, forms);
         if (moved.result.status !== 'ok') throw new Error(moved.result.status);
         const uploadId = moved.result.uploadId;
@@ -995,7 +1001,7 @@ describe('a move finished by attach or by the expiry job', () => {
         expect(await exactUsage(groupId)).toEqual(before);
     });
 
-    test('one saved from a link is signed as nobody’s own writing where it goes, attached too', async () => {
+    test('one a stranger sent through a link isn’t signed as the mover’s own writing, attached or not', async () => {
         const saved = { name: 'saved', version: 'saved' } as const;
         const { ana, area, file, sibling } = await conflictedMove(saved);
         for (const claims of [{ name: 'ordinary' }, { version: 'ordinary' }] as const) {
