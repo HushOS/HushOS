@@ -172,7 +172,7 @@ const faq = [
     },
     {
         q: READ_QUESTION,
-        a: 'No. Your files and their names are locked on your device before they’re uploaded. What we can see is your email, roughly how much space you use, when things are saved, and which accounts you share with. If someone you shared a file with reports it, that one file is opened to us.',
+        a: 'No. Your files and their names are locked on your device before they’re uploaded. What we can see is your email, roughly how much space you use, when things are saved, and which accounts you share with. If someone who can open an item reports it, we can open that item too: its name and what’s in it.',
     },
     {
         q: 'Can I share with people who don’t use HushOS?',
@@ -241,7 +241,7 @@ const known = [
     { what: 'Which accounts you share with.', text: 'That you share, not what.' },
     {
         what: 'Never a file name, a folder name, or what’s inside.',
-        text: 'Or your password: signing in proves you know it without sending it.',
+        text: 'Unless someone who can open it reports it. And never your password: signing in proves you know it without sending it.',
     },
 ];
 

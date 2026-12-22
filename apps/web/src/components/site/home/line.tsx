@@ -1,4 +1,3 @@
-import { paddedLength } from '@hushos/crypto/padding';
 import { ChevronsLeftRightIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { dotsPath } from '@/components/site/dots';
@@ -15,8 +14,11 @@ import { useTheme } from '@/components/theme/theme-provider';
 
 const REST = 56;
 
-/* The photos in the picture (drive-grid.png and ios-folder.png), by the size the app shows, in KB. */
-const SIZES = [318, 220, 207, 177, 288, 626, 194, 206, 204, 254, 332, 364];
+/*
+ * What our server holds for each photo in the picture (drive-grid.png and ios-folder.png), in KB:
+ * the photo (e2e/fixtures/photos) and the thumbnail the app makes of it, padded together and locked.
+ */
+const HELD = [376, 248, 232, 200, 328, 688, 224, 224, 228, 288, 376, 416];
 /* Ids as our server makes them, made up. */
 const IDS = [
     '0192f3a1c07e',
@@ -32,9 +34,6 @@ const IDS = [
     '0192f3a1f0d3',
     '0192f3a1f58e',
 ];
-/* What a photo's size is on our side: padded, as every file is before it is sent. */
-const heldSize = (index: number) =>
-    `about ${Math.round(paddedLength(SIZES[index]! * 1024) / 1024)} KB`;
 
 /* Four fields of dots, each also used upside down, so twelve photos don't look alike. */
 const FIELD = { cols: 24, rows: 18 };
@@ -65,13 +64,13 @@ function Photo({
                 {IDS[index]}…
             </text>
             <text x={x + 4} y={y + height + 42} fontSize={12.5} className="fill-muted-foreground">
-                {heldSize(index)}
+                about {HELD[index]} KB
             </text>
         </>
     );
 }
 
-const WIDE = SIZES.map((_, index) => ({
+const WIDE = HELD.map((_, index) => ({
     x: [273, 471, 670, 868, 1067][index % 5]!,
     y: 183 + Math.floor(index / 5) * 204,
 }));
