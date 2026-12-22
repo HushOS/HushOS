@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router';
 import { FolderXIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
 import { FamilyAreaProvider, type FamilyArea } from '@/components/drive/family-area';
@@ -9,6 +9,7 @@ import { FolderView } from '@/components/drive/folder-view';
 import { FamilySpaceScope } from '@/components/families/family-space';
 import { Button } from '@/components/ui/button';
 import { driveError, driveKeys } from '@/lib/drive/drive';
+import { markOpen } from '@/lib/drive/open-marks';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families';
 import { areaOf, membersById, openArea, useAreaFeed, useFamilySpace } from '@/lib/families/spaces';
 import { errorCopy } from '@/lib/groups/copy';
@@ -98,6 +99,11 @@ function FamilyFolderPage() {
     });
     useAreaFeed(opened.data ?? null, state?.workspaceId ?? '', space.recheck);
     const members = useMemo(() => membersById(space.members), [space.members]);
+    // Nothing here opens before the family's sync was accepted, so an open folder is a ready one.
+    const ready = opened.data !== undefined;
+    useEffect(() => {
+        if (ready) markOpen('open:family-ready');
+    }, [ready]);
 
     // Found, but its key did not open on this device: nothing to list it with.
     if (state && state.opened === null)
