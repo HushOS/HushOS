@@ -502,10 +502,20 @@ Each fails on something a person, an operator or an attacker would notice.
 
     Beside it, by itself: the sentence about the link password on the security page.
 
+    **Built in #705.** What differs from the plan, or wasn't in it:
+
+    - Pausing came with this step, not with step 5. The server gives nothing through a link that is still under an older key than its item, whatever its kind. `drive_links.role` came with it too: `viewer` for every link, `editor` allowed and never written.
+    - A paused link takes no new password until it is resumed, since the seal would be for a key the row doesn't name. It can be turned off or given an end date, by the released apps too. So a new password for a paused edit link (section 6) has to resume it first.
+    - "Who can open" doesn't count a paused link. The owner's list and the list a family's managers see still show it.
+    - A link on a frozen item (#679) isn't paused: the item kept its key, so the link goes on opening. It takes no change but being turned off.
+
 2. **Add files, keys:** the box, the secret, the seed, the drop and the writing proof, in TypeScript and Rust, with fixtures.
 3. **Add files, server:** the link's kind, tickets, waiting files, allowance and limits, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
 4. **Add files, every client:** the visitor's page in the browser, and on the web, iPhone and Android making and managing, taking in, the notice, undo, the question before files that can run. Security page, terms and roadmap with it.
 5. **Reading what a link wrote, every client:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record, renewing statements, and resuming a paused link. From here a device says it knows edit links. One release ahead of 7.
+
+    To settle first: a device that says it knows edit links still ends every one it leaves out of its batch, as with view links. Only the maker's devices can seal an edit link (section 6), so another family member's new app would end the maker's link where the plan says it is paused. The server needs a way for such a device to leave one paused.
+
 6. **Edit, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
 7. **Edit, every client:** the visitor's page, changing a link, Turn off and undo. Security page and roadmap with it.
 8. **After:** images, replacing with a file, any family member's device taking files in.
