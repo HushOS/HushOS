@@ -76,9 +76,10 @@ import com.hushos.app.data.trust.GranterTrust
 import com.hushos.app.data.drive.LinkView
 import com.hushos.app.data.trust.Outgoing
 import com.hushos.app.data.trust.OwnedShare
+import com.hushos.app.data.trust.opensStill
 import com.hushos.app.data.trust.outgoingItems
+import com.hushos.app.data.trust.sharedWith
 import com.hushos.app.data.trust.shortName
-import com.hushos.app.data.trust.whoCanOpen
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -321,7 +322,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         Sheet(onDismissRequest = { outgoing = null }) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
                 // Everyone, not the row's first two: this is where the whole of it is read.
-                ItemHeader(model, state, item, subtitle = whoCanOpen(row.shares, row.links, most = Int.MAX_VALUE, day = ::longDate), open = row.links.isNotEmpty())
+                ItemHeader(model, state, item, subtitle = sharedWith(row.shares, row.links, most = Int.MAX_VALUE, day = ::longDate), open = row.links.any { opensStill(it) })
                 HorizontalDivider(color = alpine.divider)
                 for (link in row.links) SheetRow(if (row.links.size == 1) "Copy link" else "Copy link · ${linkIs(link)}", Icons.Outlined.Link) {
                     outgoing = null
@@ -485,7 +486,7 @@ private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing,
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { if (item != null) Mark(item, bitmap) else Icon(Icons.Outlined.Link, null, tint = alpine.inkMuted) }
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp)) {
             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AccessText(whoCanOpen(row.shares, row.links, day = ::longDate), linked = row.links.isNotEmpty(), maxLines = 2)
+            AccessText(sharedWith(row.shares, row.links, day = ::longDate), linked = row.links.any { opensStill(it) }, maxLines = 2)
         }
         if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
     }

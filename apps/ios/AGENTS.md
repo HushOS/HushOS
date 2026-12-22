@@ -227,7 +227,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 
 ### Tags
 
-- One list over every place (`DriveStore.tagPlaces`), a tag's items behind a tap, and New tag, which asks what the tag is for: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
+- One list over every place (`DriveStore.tagPlaces`), a tag's items behind a tap, and New tag, which asks where it is used: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
 - From an item's own tag sheet it opens in a sheet with `browse: false`: a tap there would lead away from the item.
 
 ### Files

@@ -297,14 +297,14 @@ private struct NewTagSheet: View {
                 }
                 if places.count > 1 || place == nil {
                     Section {
-                        Picker("For", selection: $chosen) {
+                        Picker("Used in", selection: $chosen) {
                             if place == nil { Text("Choose").tag(chosen) }
                             ForEach(places) { place in Text(place.title).tag(place.id) }
                         }
                         .foregroundStyle(Alpine.ink).alpineRow()
                     } footer: {
                         if let place { Text(place.workspace == nil ? "Only you see it." : "Everyone in the family sees it.").foregroundStyle(Alpine.inkMuted) }
-                        else { Text("Choose where it’s for.").foregroundStyle(Alpine.danger) }
+                        else { Text("You can’t add tags there now. Choose another place.").foregroundStyle(Alpine.danger) }
                     }
                 }
                 Section {

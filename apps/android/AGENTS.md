@@ -176,7 +176,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 ### Home and Files
 
 - Home has search and a tags row; Manage, its last chip, opens `TagsScreen` (screen "tags").
-    - One list over every place (`FamiliesModel.tagPlaces`), a tag's items behind a tap, and New tag, which asks what the tag is for: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
+    - One list over every place (`FamiliesModel.tagPlaces`), a tag's items behind a tap, and New tag, which asks where it is used: the place chosen decides who sees it, so one that goes while the sheet is open leaves nothing chosen, never another place.
     - From an item's own tag sheet it opens in a sheet with `browse = false`: a tap there would lead away from the item.
     - A row leads with where it is (`DriveViewModel.placeOf`, search's words) and says nothing of it until the folder's name is known, never "In Files" for a folder it can't name.
     - On this phone is there once something is kept.

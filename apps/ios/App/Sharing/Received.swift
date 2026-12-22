@@ -312,7 +312,7 @@ struct SharedView: View {
                     if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(1)
-                        AccessText.line(row.whoCanOpen(day: day), link: !row.links.isEmpty).font(Theme.Text.footnote).lineLimit(2)
+                        AccessText.line(row.sharedWith(day: day), link: row.linked).font(Theme.Text.footnote).lineLimit(2)
                     }
                     Spacer(minLength: 0)
                     if ending { Underway(turningOff ? "Turning off" : "Stopping") }

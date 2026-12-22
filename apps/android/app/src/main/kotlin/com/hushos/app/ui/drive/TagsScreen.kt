@@ -283,12 +283,12 @@ private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: T
             )
             if (places.size > 1 || place == null) Box {
                 OutlinedTextField(
-                    value = place?.name.orEmpty(), onValueChange = {}, readOnly = true, singleLine = true, label = { Text("For") }, isError = place == null,
-                    supportingText = { Text(if (place == null) "Choose where it’s for." else if (place.workspace == null) "Only you see it." else "Everyone in the family sees it.") },
+                    value = place?.name.orEmpty(), onValueChange = {}, readOnly = true, singleLine = true, label = { Text("Used in") }, isError = place == null,
+                    supportingText = { Text(if (place == null) "You can’t add tags there now. Choose another place." else if (place.workspace == null) "Only you see it." else "Everyone in the family sees it.") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = picking) }, modifier = Modifier.fillMaxWidth(),
                 )
                 // Over the field, so a tap anywhere on it opens the list (a read-only field takes no taps of its own).
-                Box(Modifier.matchParentSize().clickable(role = Role.DropdownList, onClickLabel = "Choose where it’s for") { picking = true })
+                Box(Modifier.matchParentSize().clickable(role = Role.DropdownList, onClickLabel = "Choose a place") { picking = true })
                 DropdownMenu(expanded = picking, onDismissRequest = { picking = false }, containerColor = alpine.menu, modifier = Modifier.fillMaxWidth(0.86f)) {
                     for (option in places) DropdownMenuItem(
                         text = { Text(option.name) }, trailingIcon = if (option == place) ({ Icon(Icons.Outlined.Check, null) }) else null,
