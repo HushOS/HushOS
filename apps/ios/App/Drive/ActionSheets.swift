@@ -600,7 +600,10 @@ struct InfoSheet: View {
                     if item.isFolder, let count = store.folders[item.id].map({ $0.count + (store.unreadable[item.id]?.count ?? 0) }) { fact("Size", count == 1 ? "1 item" : "\(count) items") }
                     // Said as the rows and the web's details say it: "Today, 11:17 AM", "Yesterday", "6 Oct".
                     if let changed = changedLabel(item.modified) { fact("Changed", changed) }
-                    if let created = changedLabel(parseDate(item.node.createdAt)) { fact("Added", created) }
+                    let added = changedLabel(parseDate(item.node.createdAt))
+                    if let added { fact("Added", added) }
+                    // What Recent goes by (a rename, a move), said only when neither date above is it.
+                    if let when = changedLabel(item.recentAt ?? item.changed), when != changedLabel(item.modified), when != added { fact("Changed in HushOS", when) }
                     // Written by someone this person's devices first saw and nobody checked (6.4): no mark, and the way to check.
                     if let seen = store.seenBy(of: item) { addedBy(seen) }
                     // A family folder's item: who wrote it and who vouched, as the web's Info says (details-panel.tsx).

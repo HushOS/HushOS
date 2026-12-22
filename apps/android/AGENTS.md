@@ -177,6 +177,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
 - Home has search and a tags row (Manage is its last chip), with a tag manager offering presets plus any hex colour.
     - A row leads with where it is (`DriveViewModel.placeOf`, search's words) and says nothing of it until the folder's name is known, never "In Files" for a folder it can't name.
     - On this phone is there once something is kept.
+    - Upload files stands in for all of it only for someone with nothing anywhere (`DriveState.nothingYet`): never with an empty drive and something kept, or a tag. Tests: `OnThisPhoneTest`.
 - Tags come from two kinds of list (`data/drive/Tags.kt`): this account's, under its workspace key and kept sealed in the mirror, and each family folder's own, the family's, sealed and opened only by the area ledger (`seal_document`, `open_document`: the folder's write and read key versions, never an older key) and never kept on the phone.
     - A family tag write is a family write (`writing`, `familyTarget`, the final gate): refused before any request while the folder can't be written here. One that meets a key change this phone hasn't caught up with throws `TagKeysMoved`; `DriveViewModel.editTags` syncs the family once and tries once more.
     - Home's tags row and the tag manager group the lists by place ("My files", "<family> › <folder>"); same-named tags in two places stay two tags. Tests: `FamilyTagsTest`.
@@ -194,7 +195,7 @@ The same four tabs as iOS: Home, Files, Shared and Account.
     - A photo or a scan has no pick: it goes up as before, unchecked.
 - Keep downloaded lives in `data/drive/Offline.kt` (private storage, one folder per version), with an Offline section on Home.
     - The item sheet scrolls; Keep downloaded sits right under Rename, so it is reachable without scrolling.
-    - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection.
+    - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection. A file there has no removal of its own (`removedAlone`), since that would take the whole folder; the folder's is in the page's bar.
     - Family folders: [Kept files of family folders](docs/families.md#kept-files-of-family-folders).
 
 ### New folders and uploads on screen

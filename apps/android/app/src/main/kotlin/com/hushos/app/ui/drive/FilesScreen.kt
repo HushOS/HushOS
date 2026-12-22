@@ -520,7 +520,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 EmptyState("No results for “${query.trim()}”", "Check the spelling, or try fewer words.", modifier = Modifier.padding(top = 48.dp))
                             }
                             folderId != null && folderId in state.failedFolders && !loaded -> item(key = "failed") {
-                                EmptyState("This folder couldn’t be opened", "Check your connection.", modifier = Modifier.padding(top = 96.dp)) {
+                                EmptyState("This folder couldn’t be opened", modifier = Modifier.padding(top = 96.dp)) {
                                     Button(onClick = { model.refresh(folderId) }) { Text("Try again") }
                                 }
                             }

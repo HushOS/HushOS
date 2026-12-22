@@ -57,9 +57,19 @@ struct HomeView: View {
         return "Recent"
     }
 
-    private var kept: [Offline.Entry] {
+    /* What is kept here, read from the phone's record once for a drawing (`body`) and passed on: a kept folder may hold thousands. */
+    private struct Kept {
+        let files: Set<String>
+        let count: Int
+        let folders: Int
+        var isEmpty: Bool { count == 0 && folders == 0 }
+        var label: String { count == 0 ? OnThisPhoneView.folders(folders) : OnThisPhoneView.files(count) }
+    }
+
+    private var keptNow: Kept {
         _ = store.offlineVersion
-        return Offline.entries()
+        let files = Offline.entries()
+        return Kept(files: Set(files.map(\.id)), count: files.count, folders: Offline.keptFolders().count)
     }
 
     /* The tag Recent is narrowed to, as its list holds it now. */
@@ -74,12 +84,13 @@ struct HomeView: View {
     }
 
     /* A brand-new account: nothing recent, nothing in the top folder, no tags (a family's included), nothing kept. */
-    private var firstRun: Bool {
-        guard loaded, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, Offline.keptFolders().isEmpty, let root = store.rootId else { return false }
+    private func firstRun(_ kept: Kept) -> Bool {
+        guard loaded, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, let root = store.rootId else { return false }
         return store.folders[root]?.isEmpty == true && store.unreadable[root] == nil
     }
 
     var body: some View {
+        let kept = keptNow
         NavigationStack {
             List {
                 // Another device is asking this one to confirm it's you: said first, with the way to answer.
@@ -88,7 +99,7 @@ struct HomeView: View {
                         ApprovalRow(text: StepWords.approvalWaiting) { ApprovalInbox.shared.answer(asked) }
                     }
                 }
-                if firstRun {
+                if firstRun(kept) {
                     Section {
                         EmptyStateView(title: "Nothing here yet") {
                             Button { showingImporter = true } label: { Label("Upload files", systemImage: "doc.badge.plus").frame(maxWidth: .infinity) }
@@ -102,10 +113,9 @@ struct HomeView: View {
                         if store.offline { top }
                     }
                 } else {
-                    let anyKept = !kept.isEmpty || !Offline.keptFolders().isEmpty
-                    if anyKept {
+                    if !kept.isEmpty {
                         Section {
-                            NavigationLink { OnThisPhoneView() } label: { onThisPhone }.itemRow()
+                            NavigationLink { OnThisPhoneView() } label: { onThisPhone(kept) }.itemRow()
                         } header: {
                             // Only with something in it: an empty header would push the first card down past the
                             // list's own first-section margin, which Files, Shared and Account start at.
@@ -113,11 +123,11 @@ struct HomeView: View {
                         }
                     }
                     Section {
-                        ForEach(rows) { item in row(item) }
+                        ForEach(rows) { item in row(item, kept: kept) }
                         if loaded && rows.isEmpty { emptyRecent.bareRow(top: Alpine.Space.s4) }
                     } header: {
                         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-                            if store.offline && !anyKept { OfflineCapsule() }
+                            if store.offline && kept.isEmpty { OfflineCapsule() }
                             recentHeader
                         }
                         .textCase(nil)
@@ -255,7 +265,7 @@ struct HomeView: View {
     }
 
     /* Once something is kept here: how many files. What they add up to is on its page (`OnThisPhoneView.total`). */
-    private var onThisPhone: some View {
+    private func onThisPhone(_ kept: Kept) -> some View {
         HStack(spacing: Alpine.Space.s3) {
             Image(systemName: "iphone").font(.system(size: 17, weight: .medium)).foregroundStyle(Alpine.onTint)
                 .frame(width: Theme.mark, height: Theme.mark).background(Alpine.tint, in: Circle())
@@ -265,7 +275,7 @@ struct HomeView: View {
             layout {
                 Text("On this phone").font(Theme.Text.body).foregroundStyle(Alpine.ink)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: Alpine.Space.s2) }
-                Text(kept.isEmpty ? OnThisPhoneView.folders(Offline.keptFolders().count) : OnThisPhoneView.files(kept.count))
+                Text(kept.label)
                     .font(Theme.Text.body).foregroundStyle(Alpine.inkMuted)
             }
         }
@@ -280,9 +290,9 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func row(_ item: Opened) -> some View {
+    @ViewBuilder private func row(_ item: Opened, kept: Kept) -> some View {
         // Offline, a file that isn't on this phone won't open: it dims and says so.
-        let away = store.offline && !item.isFolder && !kept.contains { $0.id == item.id }
+        let away = store.offline && !item.isFolder && !kept.files.contains(item.id)
         if item.isFolder {
             NavigationLink(value: item) { NodeRow(item: item, recent: true) }
                 .nodeActions(item, action: $action, store: store)

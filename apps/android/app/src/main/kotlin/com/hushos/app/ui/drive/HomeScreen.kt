@@ -215,9 +215,9 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty()) OpenMarks.firstRows("Recent") }
     val loading = "recents" in state.loading
     val looking = filterTag != null && tagged == null
-    // A brand-new account: nothing anywhere yet, so Home offers the way to start instead of an empty Recent. A drive's own
-    // top folder is among its rows, and is not something the person has.
-    val firstRun = !loading && state.recents.isEmpty() && model.searchesEverything() && model.searchable().none { it.node.parentId != null }
+    // The tags row stays away until there is a tag to show.
+    val placesWithTags = tagPlaces.filter { state.tagsIn(it.workspaceId)?.tags?.isNotEmpty() == true }
+    val firstRun = !loading && model.searchesEverything() && state.nothingYet(model.searchable(), tagged = placesWithTags.isNotEmpty())
     val heading = filterTag?.name ?: "Recent"
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -245,14 +245,13 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                         }
                         return@LazyColumn
                     }
-                    if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty()) item(key = "phone") { OnThisPhoneRow(state) { go("phone") } }
                     // Recent is the page's section, at the Title size; its tags sit under it.
                     item(key = "heading") {
+                        // In the heading's item: as one of its own, the first time something is kept it would land above the list's first row, out of view.
+                        if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty()) OnThisPhoneRow(state) { go("phone") }
                         Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S3))
                     }
-                    // The tags row stays away until there is a tag to show.
-                    val placesWithTags = tagPlaces.filter { state.tagsIn(it.workspaceId)?.tags?.isNotEmpty() == true }
                     if (state.tags.tags.isNotEmpty() || placesWithTags.isNotEmpty()) item(key = "tags") {
                         // One row that scrolls to the screen's edges, Manage its last chip.
                         Row(
@@ -293,6 +292,18 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     selected?.let { item -> ItemActions(model, state, item) { selected = null; model.refreshAccess() } }
     if (managingTags) TagManagerSheet(model, state) { managingTags = false }
 }
+
+/*
+ * A brand-new account: nothing anywhere yet, so Home offers the way to start instead of an empty Recent. `items` is what is
+ * known here; a drive's own top folder is among them, and is not something the person has. Someone whose own drive is empty
+ * may still have files kept from a share or a family folder, or tags (`tagged`: a family's): Home then shows as ever, since
+ * On this phone and Manage are nowhere else. iOS's `HomeView.firstRun` leaves out the same.
+ */
+internal fun DriveState.nothingYet(items: Collection<Opened>, tagged: Boolean): Boolean =
+    recents.isEmpty() && offline.isEmpty() && keptFolders.isEmpty() && tags.tags.isEmpty() && !tagged && items.none { it.node.parentId != null }
+
+/* Whether a kept file goes from this phone by itself. One that came with a kept folder goes only with that folder, so its row never offers to. */
+internal fun DriveState.removedAlone(entry: Offline.Entry): Boolean = keptFolders.none { it.key.brought(entry) }
 
 /*
  * The items the chosen tag names (`tag`; `carrying`: the ids its list gives it, null before that list is here): looked for
@@ -449,7 +460,9 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles)) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
-        DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() })
+        DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {
+            held?.let { RemoveKept(it.name) { removingFolder = it } }
+        }
         if (state.unreachable) OfflineCapsule()
         if (state.offline.isEmpty() && state.keptFolders.isEmpty()) {
             EmptyState("Nothing on this phone yet", "Choose Keep on this phone in a file’s menu.", modifier = Modifier.padding(top = 120.dp))
@@ -482,9 +495,8 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
             items(looseFiles, key = { it.key.text }) { entry ->
                 val item = rowOf(entry.key)
                 val size = entry.size?.let { formatBytes(it) } ?: item?.size?.let { formatBytes(it) }
-                // One that came with a folder goes with that folder, never on its own.
-                val remove = { if (held != null) removingFolder = held else removing = entry }
-                if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove, onMore = { selected = item })
+                val remove = { removing = entry }.takeIf { state.removedAlone(entry) }
+                if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove ?: { selected = item }, onMore = { selected = item })
                 else Row(
                     // A kept file this session cannot name in the tree yet: its name and size, nothing more.
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).combinedClickable(onClick = { open(entry) }, onLongClick = remove).padding(horizontal = AlpineSpace.S4),
@@ -495,7 +507,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                         Text(entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         size?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
                     }
-                    RemoveKept(entry.name, remove)
+                    remove?.let { RemoveKept(entry.name, it) }
                 }
             }
         }

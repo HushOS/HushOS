@@ -34,19 +34,22 @@ struct NodeRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let provenance = familyVerified == nil ? store.provenance(of: item) : nil
         HStack(spacing: Alpine.Space.s3) {
             if let selected { SelectCheck(on: selected) }
             FileMark(item: item)
             VStack(alignment: .leading, spacing: 2) {
                 // A long name gets a second line at the largest text sizes before it is cut, as on Android.
                 Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                HStack(spacing: 6) {
-                    subtitleView.font(Theme.Text.footnote)
-                    let tags = store.tagRegistry(of: item).tags(of: item.id)
-                    if !tags.isEmpty {
-                        HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
-                            .accessibilityLabel("Tags: " + tags.map(\.name).joined(separator: ", "))
+                if let provenance, markInLine(provenance) {
+                    // Behind the line, or under it when it doesn't fit, never taking the name's room. Its touch area is taller than its words.
+                    let mark = UnverifiedMark(provenance: provenance).padding(.vertical, typeSize.isAccessibilitySize ? 0 : -6)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { line; mark }
+                        VStack(alignment: .leading, spacing: 1) { line; mark }
                     }
+                } else {
+                    line
                 }
             }
             Spacer(minLength: 0)
@@ -56,7 +59,7 @@ struct NodeRow: View {
                     Text("\(LineIcon.text("exclamationmark.shield", colour: Alpine.warning, label: "")) \(Text("Unverified").fontWeight(.semibold))")
                         .font(Theme.Text.footnote).foregroundStyle(Alpine.warning)
                 }
-            } else if let provenance = store.provenance(of: item) {
+            } else if let provenance, !markInLine(provenance) {
                 UnverifiedMark(provenance: provenance)
             }
             if working {
@@ -66,6 +69,8 @@ struct NodeRow: View {
                 ProgressView(value: fraction).progressViewStyle(.circular).controlSize(.small)
             }
         }
+        // Room above and below a line that wraps (a long place), as on Android; a row of two lines stays 56pt.
+        .padding(.vertical, 6)
         .frame(minHeight: Theme.row)
         .onAppear { if access { store.rowsOnScreen.insert(item.ref) } }
         .onDisappear { store.rowsOnScreen.remove(item.ref) }
@@ -74,6 +79,21 @@ struct NodeRow: View {
         .accessibilityAddTraits(selected == true ? .isSelected : [])
         // Asked again when the row shows another version (a replaced picture comes back new) or under a new session.
         .task(id: "\(item.node.currentVersion?.id ?? "")-\(store.sessionKey.hashValue)") { store.thumbnail(for: item) }
+    }
+
+    /* A check that couldn't run (offline, every row's), and any mark at the largest text, goes with the line: at the row's end it took the name's room. */
+    private func markInLine(_ provenance: Provenance) -> Bool { provenance.retryable || typeSize.isAccessibilitySize }
+
+    /* The line under the name, then its tags' dots. */
+    private var line: some View {
+        HStack(spacing: 6) {
+            subtitleView.font(Theme.Text.footnote)
+            let tags = store.tagRegistry(of: item).tags(of: item.id)
+            if !tags.isEmpty {
+                HStack(spacing: 3) { ForEach(tags.prefix(3)) { tag in TagDot(tag: tag) } }
+                    .accessibilityLabel("Tags: " + tags.map(\.name).joined(separator: ", "))
+            }
+        }
     }
 
     /*

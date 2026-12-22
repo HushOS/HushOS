@@ -36,6 +36,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Arrangement
@@ -60,7 +61,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -331,7 +335,8 @@ fun keepProblemOf(model: DriveViewModel, state: DriveState, item: Opened, note: 
 
 /*
  * The muted line under a name, for a row and a tile alike. While a file is fetched to open, it says so.
- * Where it is (`place`, on Home) leads it.
+ * Where it is (`place`, on Home) leads it; when the whole line has no room for it, it is cut on lines of its own and what
+ * follows (who can open it, not on this phone, couldn't be kept) is always shown whole.
  * The link icon (Hush blue) first when anyone with the link can open it, then who can open it, then a small phone
  * (kept on this phone, as Home's row) before `time`, all in the muted colour. One line when it fits;
  * otherwise it wraps up to `maxLines` (large font sizes), breaking only between the "·" parts: each part stays whole.
@@ -350,7 +355,7 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     val tags = state.tagsOf(item)
     val unverified = !opening && model.marked(item, state)
     if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified && restored == null) return
-    val text = androidx.compose.ui.text.buildAnnotatedString {
+    fun text(place: String?, restored: String?) = androidx.compose.ui.text.buildAnnotatedString {
         val whole = { part: String -> part.replace(' ', '\u00A0').replace('\u202F', '\u00A0') }
         val parts = { part: String -> part.split(" · ").joinToString(" · ") { whole(it) } }
         if (opening) append(line) else {
@@ -368,18 +373,31 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
             pushStyle(androidx.compose.ui.text.SpanStyle(color = alpine.danger, fontWeight = FontWeight.SemiBold)); append(keepProblem); pop()
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (unverified) UnverifiedMark(model, state, item)
-        if (text.isNotEmpty()) Text(
-            text, style = MaterialTheme.typography.bodyMedium, maxLines = if (restored != null) maxOf(maxLines, 4) else maxLines, overflow = TextOverflow.Ellipsis, color = color,
-            inlineContent = mapOf("link" to subtitleGlyph(Icons.Outlined.Link, alpine.primary), "phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted)),
+    val words = @Composable { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val style = MaterialTheme.typography.bodyMedium
+        val glyphs = mapOf("link" to subtitleGlyph(Icons.Outlined.Link, alpine.primary), "phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted))
+        val whole = text(place, restored)
+        // Worked out again for another line, width or text size.
+        var apart by remember(whole, androidx.compose.ui.platform.LocalConfiguration.current) { mutableStateOf(false) }
+        if (apart && place != null && !opening) Column(Modifier.weight(1f, fill = false)) {
+            restored?.let { Text(it, style = style, color = color) }
+            Text(place, style = style, maxLines = maxLines - 1, overflow = TextOverflow.Ellipsis, color = color)
+            Text(text(null, null), style = style, color = color, inlineContent = glyphs)
+        } else if (whole.isNotEmpty()) Text(
+            whole, style = style, maxLines = if (restored != null) maxOf(maxLines, 4) else maxLines, overflow = TextOverflow.Ellipsis, color = color, inlineContent = glyphs,
+            onTextLayout = { if (place != null && it.hasVisualOverflow) apart = true },
             modifier = Modifier.weight(1f, fill = false),
         )
         if (tags.isNotEmpty()) Row(
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "Tags: " + tags.joinToString(", ") { it.name } },
         ) { tags.take(3).forEach { TagDot(it.colour, dark = alpine.dark) } }
-    }
+    } }
+    // The mark leads the line; when both don't fit side by side (large text, a long place), the line goes under it at full width.
+    if (unverified) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        UnverifiedMark(model, state, item)
+        words()
+    } else words()
 }
 
 /* The longest place kept on one line of its own; past this it wraps like any text. */

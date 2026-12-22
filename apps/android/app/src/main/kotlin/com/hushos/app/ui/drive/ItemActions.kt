@@ -835,6 +835,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             item.size?.let { Fact("Size", formatBytes(it)) }
             whenText(item.modifiedMillis)?.let { Fact("Changed", it) }
             created?.let { Fact("Added", it) }
+            // What Recent goes by (a rename, a move), said only when neither date above is it.
+            whenText(item.recentMillis ?: item.changedMillis)?.takeIf { it != whenText(item.modifiedMillis) && it != created }?.let { Fact("Changed in HushOS", it) }
             folder?.let { Fact("Folder", it, primary = true) }
             familyVerdict?.changedBy?.let { (label, words) -> Fact(label, words) }
             familyVerdict?.writtenBy?.let { Fact("Written by", it) }

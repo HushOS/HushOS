@@ -491,8 +491,8 @@ struct FolderView: View {
     @ViewBuilder private var problemState: some View {
         switch store.folderProblems[folderId] {
         case .failed:
-            EmptyStateView(title: "This folder couldn’t be opened",
-                           message: "Check your connection.") {
+            // No reason given: without a connection it is `.notOnPhone`, and this may be a folder deleted, or access ended.
+            EmptyStateView(title: "This folder couldn’t be opened") {
                 Button("Try again") { Task { await store.refresh(folder: folderId) } }.buttonStyle(PrimaryCapsuleStyle())
             }
         case .notOnPhone:

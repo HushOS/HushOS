@@ -226,11 +226,13 @@ private struct Raised<S: InsettableShape>: ViewModifier {
 
 /* "You're offline. Showing what's on this phone.": a quiet capsule at the top of a list, not a full-width bar. */
 struct OfflineCapsule: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         HStack(spacing: Alpine.Space.s2) {
             Image(systemName: "icloud.slash").font(.subheadline).foregroundStyle(Alpine.inkMuted)
             Text("You’re offline. Showing what’s on this phone.").font(Theme.Text.callout).foregroundStyle(Alpine.ink)
-                .lineLimit(2).minimumScaleFactor(0.9)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.9)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
