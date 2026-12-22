@@ -232,6 +232,10 @@ async function browser(
             asked('items', id, server.rotationItems(owner.userId, ws, id, items)),
         allocateEpochs: (_ws: string, count: number) =>
             asked('epochs', ws, server.allocateEpochs(owner.userId, ws, count)),
+        createLink: (_ws: string, id: string, input: Parameters<typeof server.createLink>[3]) =>
+            asked('link', id, server.createLink(owner.userId, ws, id, input)),
+        nodeLinks: (_ws: string, id: string) =>
+            asked('links', id, server.listNodeLinks(owner.userId, ws, id)),
         rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
             await hooks.beforeBatch(nodes.map((node) => node.id));
             return asked('rotate', id, server.rotateNodes(owner.userId, ws, id, nodes));
@@ -1115,6 +1119,88 @@ describe('a child wrapped under its folder’s new key with the old one’s labe
         const { client } = await browser(await unlocked());
         await client.resumeRotation().catch(() => null);
         expect((await rowNow(plans.id)).key_epoch).toBe(before.key_epoch);
+    });
+});
+
+describe('a link whose secret opens with no key of its item as it is now', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+    const links: Record<string, string> = {};
+    const ledger: SharingLedger = {
+        read: async () => ({ shares: {}, links: { ...links } }),
+        addShare: async () => {},
+        removeShare: async () => {},
+        addLink: async (linkId, nodeId) => void (links[linkId] = nodeId),
+        removeLink: async () => {},
+    };
+    const looking = (call: Call) => browser(call, { look: true, client: { ledger } });
+    /* The editor's move of an item to where it is, with `key` for the item's. */
+    async function swaps(node: NodeView, key: Uint8Array) {
+        await server.moveNode(editor.userId, owner.workspaceId, node.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEpoch: node.keyEpoch,
+            keyEnvelope: b64(
+                await wrapNodeKey(key, await keyNow(shared.id), {
+                    workspaceId: owner.workspaceId,
+                    nodeId: node.id,
+                    parentId: shared.id,
+                    parentKeyEpoch: shared.keyEpoch,
+                    keyEpoch: node.keyEpoch,
+                }),
+            ),
+        });
+    }
+    /* A link the owner makes on another device: its address. */
+    async function link(node: NodeView) {
+        const { client } = await looking(await unlocked());
+        const { folder: row } = await client.listFolder(node.id);
+        const { secret, token } = await client.createLink(row, { password: null, expiresAt: null });
+        return `https://hushos.test/s/${token}#${secret}`;
+    }
+    async function urls(node: NodeView) {
+        const { client } = await looking(await unlocked());
+        const { folder: row } = await client.listFolder(node.id);
+        const found = await client.nodeLinks(row);
+        return Promise.all(found.map((each) => client.linkUrl(row, each, 'https://hushos.test')));
+    }
+
+    test('stands where a key kept for the item opens it, though the item itself is healthy', async () => {
+        const plans = await folder(shared, 'Plans');
+        const right = await keyNow(plans.id);
+        await swaps(plans, crypto.getRandomValues(new Uint8Array(32)));
+        const url = await link(plans);
+        await swaps(plans, right);
+
+        // A look that isn't answered ends nothing: the change waits, and the link stands.
+        const { client, api } = await looking(await unlocked());
+        const lookAt = api.lookAt.bind(api);
+        api.lookAt = async () => {
+            throw new DriveApiError('Try later.', 'unavailable', 503);
+        };
+        expect(await changeKeys(client)).toMatchObject({ status: 503 });
+        expect((await api.nodeLinks(owner.workspaceId, plans.id)).links).toHaveLength(1);
+
+        api.lookAt = lookAt;
+        const { client: later } = await looking(await unlocked());
+        expect(await later.resumeRotation()).toMatchObject({ rotated: 1 });
+        expect(await running()).toBeNull();
+        expect(await urls(plans)).toEqual([url]);
+        expect(await rekeyed(plans)).toEqual(['Plans']);
+    });
+
+    test('ends where nothing does, after one look, and the change finishes', async () => {
+        const plans = await folder(shared, 'Plans');
+        await link(plans);
+        await db.$client.query('update drive_links set secret_envelope = $1 where node_id = $2', [
+            randomBytes(136),
+            plans.id,
+        ]);
+        const { client, requests } = await looking(await unlocked());
+        expect(await changeKeys(client)).toMatchObject({ rotated: 2 });
+        expect(await running()).toBeNull();
+        expect(await urls(plans)).toEqual([]);
+        expect(await rekeyed(plans)).toEqual(['Plans']);
+        expect(requests.filter(({ what }) => what === 'look')).toHaveLength(1);
     });
 });
 

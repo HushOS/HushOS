@@ -5068,6 +5068,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const putBackAs = new Map<string, SignatureForm>();
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
         let extra: RotationWorkNode[] = [];
+        /* Items with a link whose secret opened with no key here, looked at for that once: see below. */
+        const linksLooked = new Set<string>();
         /* Items to look at, by id, at their change numbers. */
         const toLook = new Map<string, number>();
         /* A folder above the change's own item opens for nobody as it is, and no ordinary move puts it right. */
@@ -5508,6 +5510,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                             pages.shut(source, result.unopened, result);
                             toLook.set(source.id, source.changeSeq ?? 0);
                         }
+                        continue;
+                    }
+                    // A link's secret that opens with no key here may open with one kept for the item,
+                    // healthy otherwise: made on a device that had a swapped key, say. Sent as it is,
+                    // the server would end the link for good, so the item waits for a look first.
+                    const at = `${source.id}:${source.changeSeq ?? 0}`;
+                    if (
+                        canLook &&
+                        result.links.some((link) => 'unopened' in link) &&
+                        !lookedAt.has(at) &&
+                        !linksLooked.has(at)
+                    ) {
+                        linksLooked.add(at);
+                        toLook.set(source.id, source.changeSeq ?? 0);
                         continue;
                     }
                     const signed = result.metadataSignature || result.metadataRekey;

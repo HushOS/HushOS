@@ -293,7 +293,12 @@ describe('rotation', () => {
         expect(rotatedB.shares[0]!.prevShareEnvelope).toBeUndefined();
         expect(rotatedB.links[0]!.unsealable).toBeUndefined();
         expect(rotatedB.links[1]).toEqual({ id: OLDER_LINK, unsealable: true });
-        expect(rotatedB.links[2]).toEqual({ id: 'link-damaged', unsealable: true });
+        // Its secret is there and opens with nothing here: said apart, for a kept key to be looked for.
+        expect(rotatedB.links[2]).toEqual({
+            id: 'link-damaged',
+            unsealable: true,
+            unopened: true,
+        });
 
         // C, wrapped under B's old key, still opens here: the worker kept B's previous key.
         const openedC = (await owner('driveOpenNodes', {
