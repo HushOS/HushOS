@@ -2244,7 +2244,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun openOwnWords() { showingOwnWords = true }
     fun closeOwnWords() { showingOwnWords = false }
 
-    fun startRecovery() { recovery = RecoveryFlow(RecoveryStep.EMAIL) }
+    /* `email`: what was typed at sign-in, so it isn't typed twice. */
+    fun startRecovery(email: String = "") { recovery = RecoveryFlow(RecoveryStep.EMAIL, email = email.trim()) }
 
     /* Sent from a file picker's sign-in screen: recovery starts once the gate says signed out (not over one under way). */
     fun recoverWhenSignedOut(origin: String? = null) = viewModelScope.launch {

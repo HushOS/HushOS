@@ -730,7 +730,7 @@ private struct ArchivePasswordCard: View {
             Text(ArchiveWords.passwordTitle(name)).font(.title3.weight(.bold)).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
             VStack(alignment: .leading, spacing: Alpine.Space.s1) {
                 Text(ArchiveWords.passwordLabel).font(Theme.Text.callout.weight(.medium)).foregroundStyle(Alpine.ink)
-                RevealingSecureField(placeholder: ArchiveWords.passwordLabel, text: $password, content: nil, submit: submit)
+                RevealingSecureField(label: ArchiveWords.passwordLabel, placeholder: ArchiveWords.passwordLabel, text: $password, content: nil, submit: submit)
                     .padding(.horizontal, Alpine.Space.s3).frame(minHeight: 44)
                     .background(Alpine.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(wrong ? Alpine.danger : Alpine.rule))

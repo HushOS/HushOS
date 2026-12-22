@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.AnimatedVisibility
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
 import com.hushos.app.data.account.PlanDisplay
+import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.DestinationBar
@@ -512,18 +514,22 @@ private fun StorageRow(label: String, value: String, colour: androidx.compose.ui
     }
 }
 
-/* A password field with the eye, as on sign-in. */
+/* A password field with the eye, as on sign-in; `says`: Show and Hide in words, where the password is typed only once. `note` goes beneath when there is no error. */
 @Composable
-fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null, hint: String? = null, enabled: Boolean = true, placeholder: String? = null, onGo: (() -> Unit)? = null) {
+fun PasswordField(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, error: String? = null, hint: String? = null, enabled: Boolean = true, placeholder: String? = null, says: Boolean = false, note: (@Composable () -> Unit)? = null, onGo: (() -> Unit)? = null) {
     var shown by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true, enabled = enabled, isError = error != null,
         placeholder = placeholder?.let { { Text(it) } },
-        supportingText = (error ?: hint)?.let { { Text(it) } },
+        supportingText = (error ?: hint)?.let { { Text(it) } } ?: note,
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Default),
         keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }),
-        trailingIcon = { IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (shown) "Hide password" else "Show password") } },
+        trailingIcon = {
+            val names = if (shown) "Hide password" else "Show password"
+            if (says) TextButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = names }) { Text(if (shown) "Hide" else "Show") }
+            else IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, names) }
+        },
         modifier = modifier.fillMaxWidth(),
     )
 }
@@ -547,12 +553,13 @@ private fun PasswordScreen(model: DriveViewModel, onBack: () -> Unit) {
     AccountPage("Change password", onBack = if (pending) null else onBack) {
         Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             PasswordField(current, { current = it; error = null }, "Current password", error = error, enabled = !pending)
-            PasswordField(new, { new = it }, "New password", hint = "At least 12 characters. A few unrelated words work well.", enabled = !pending)
+            PasswordField(new, { new = it }, "New password", hint = "At least 12 characters. A few unrelated words work well.",
+                error = if (new.length > SignupRules.PASSWORD_MAX) SignupRules.password(new) else null, enabled = !pending)
             PasswordField(repeat, { repeat = it }, "Repeat new password", error = if (mismatch) "The new passwords don’t match." else null, enabled = !pending)
             StepUpFields(step, enabled = !pending)
             Text("Your other devices will be signed out.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             Button(
-                enabled = !pending && !step.asking && current.isNotEmpty() && new.length >= 12 && new == repeat,
+                enabled = !pending && !step.asking && current.isNotEmpty() && SignupRules.password(new) == null && new == repeat,
                 onClick = {
                     // A passkey or security key, when it is the step's way, is asked by this press; the change goes once it answered.
                     scope.withStep(step, sheet) { twoStep ->

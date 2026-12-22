@@ -261,6 +261,21 @@ pub fn share_context(value: &Value) -> Option<ShareContext> {
     })
 }
 
+pub fn recovery_envelope(value: &Value) -> Option<RecoveryEnvelope> {
+    object(value)?;
+    Some(RecoveryEnvelope {
+        version: small(value, "version")?,
+        key_version: number(value, "keyVersion")?,
+        recovery_version: number(value, "recoveryVersion")?,
+        wrapping_salt: text(value, "wrappingSalt")?,
+        wrapping_nonce: text(value, "wrappingNonce")?,
+        encrypted_key: text(value, "encryptedKey")?,
+        backup_nonce: text(value, "backupNonce")?,
+        encrypted_recovery_key: text(value, "encryptedRecoveryKey")?,
+        public_key: text(value, "publicKey")?,
+    })
+}
+
 pub fn key_seal_context(value: &Value) -> Option<GroupKeySealContext> {
     object(value)?;
     Some(GroupKeySealContext {

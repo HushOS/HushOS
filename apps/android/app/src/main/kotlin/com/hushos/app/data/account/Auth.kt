@@ -313,7 +313,7 @@ object Auth {
     }
 
     const val PHRASE_REFUSED = "These words didn’t open your account. Check you used your newest kit."
-    const val PHRASE_UNCHECKED = "These words couldn’t be checked. Check you used your newest kit, then try again."
+    const val PHRASE_UNCHECKED = "These words couldn’t be checked. Try again."
 
     private class Reply(val body: JSONObject, val cookie: String?, val enrollment: String? = null, val text: String = "")
 

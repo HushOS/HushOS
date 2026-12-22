@@ -862,6 +862,21 @@ export function documents(target: Target): Uint8Array[] {
                     f.rotations.flatMap((k: Json) => k.rekeyedInputs.map(json)),
                 ),
             ];
+        case 'recovery_phrase': {
+            const phrase: string = c.recovery.phrase;
+            const words = phrase.split(' ');
+            return [
+                phrase,
+                ` ${phrase.toUpperCase().replaceAll(' ', '\n\t')}\r\n`,
+                // Another account's, one word short, one over, one misspelt and two swapped.
+                c.signup.phrase,
+                words.slice(1).join(' '),
+                `${phrase} zoo`,
+                phrase.replace(words[3]!, `${words[3]}x`),
+                [words[1], words[0], ...words.slice(2)].join(' '),
+                '',
+            ].map(utf8);
+        }
         case 'origin_open': {
             const r = c.rekeyed.metadata;
             const theirs = w.rekeyed.metadata;
@@ -886,6 +901,16 @@ export function fuzzerSeeds(target: Target): Uint8Array[] {
         return Array.from({ length: 16 }, (_, i) =>
             Uint8Array.from({ length: 64 }, (_, j) => (i * 37 + j * 11) & 0xff),
         );
+    if (target === 'recovery_phrase') {
+        // What only the phones forgive too: the core's reader is held to its opening on these.
+        const words: string[] = core().recovery.phrase.split(' ');
+        return [
+            ...documents(target),
+            utf8(words.join(', ')),
+            utf8(words.map((word, i) => `${i + 1}. ${word}`).join('\n')),
+            utf8(words.map((word) => `${word[0]}\u0301${word.slice(1)}`).join('\u00a0')),
+        ];
+    }
     return documents(target);
 }
 
