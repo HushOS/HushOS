@@ -1,0 +1,21 @@
+apps/web/src/components/drive/file-list.tsx
+  s_93412a627d8526::t_b68f22bf7fc586 441
+apps/web/src/components/drive/recent-tiles.tsx
+  s_93412a627d8526::t_3dd3dbdab77e84 12,165-166,171,186-188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "36661c79639f765077fe7fe75c2b745cc0329c68",
+  "prompts": {},
+  "sessions": {
+    "s_93412a627d8526": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b82-184e-7cc0-a931-80bf0270de6c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
