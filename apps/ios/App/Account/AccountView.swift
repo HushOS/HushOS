@@ -664,8 +664,9 @@ struct PasswordHint {
 
     init(_ password: String) {
         if password.isEmpty { (label, hint, score) = ("", "At least 12 characters. A few unrelated words work well.", 0); return }
-        if password.count < 12 {
-            let left = 12 - password.count
+        // Counted as the rule counts (SignupRules), so the hint and the refusal never disagree.
+        if password.utf16.count < SignupRules.passwordMin {
+            let left = SignupRules.passwordMin - password.utf16.count
             (label, hint, score) = ("Too short", "\(left) more \(left == 1 ? "character" : "characters") to go.", 0)
             return
         }
@@ -766,28 +767,43 @@ struct PasswordField: View {
     @Binding var text: String
     /* Nil for a password typed only to confirm (Rotate account key, Delete account): not a sign-in, so nothing to save. */
     var content: UITextContentType? = .password
+    /* A new password typed only once: Show and Hide are written out, and the label has the room to stay on one line. */
+    var once = false
+    var wrong = false
+    var submit: (() -> Void)? = nil
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        HStack {
-            Text(label).foregroundStyle(Alpine.ink).frame(width: 90, alignment: .leading)
-            RevealingSecureField(placeholder: "Required", text: $text, content: content)
+        let field = RevealingSecureField(label: label, placeholder: "Required", text: $text, content: content, submit: submit, says: once)
+        if once, size.isAccessibilitySize {
+            VStack(alignment: .leading) { Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink); field }
+        } else {
+            HStack {
+                Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink).frame(width: once ? nil : 90, alignment: .leading)
+                field
+            }
         }
     }
 }
 
 /* A password field with the eye at its end, as on sign-in: ShowablePasswordField shows the characters in place. */
 struct RevealingSecureField: View {
+    /* What VoiceOver calls it. */
+    var label = "Password"
     let placeholder: String
     @Binding var text: String
     var content: UITextContentType? = .password
     var submit: (() -> Void)? = nil
+    /* Show and Hide in words rather than the eye. */
+    var says = false
     @State private var shown = false
 
     var body: some View {
         HStack {
-            ShowablePasswordField(placeholder: placeholder, text: $text, shown: shown, content: content, submit: submit)
+            ShowablePasswordField(label: label, placeholder: placeholder, text: $text, shown: shown, content: content, submit: submit)
             Button { shown.toggle() } label: {
-                Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted)
+                if says { Text(shown ? "Hide" : "Show").fontWeight(.semibold).foregroundStyle(Alpine.primary) }
+                else { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted) }
             }
             .buttonStyle(.plain).accessibilityLabel(shown ? "Hide password" : "Show password")
         }

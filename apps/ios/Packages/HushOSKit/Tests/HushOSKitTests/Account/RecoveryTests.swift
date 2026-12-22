@@ -102,6 +102,106 @@ struct RecoveryTests {
     }
 }
 
+/*
+ * What the word box says, with the core's own list and checksum. A word called right that isn't sends someone who is
+ * locked out to look for another kit; a right one called wrong keeps them out.
+ */
+struct TypedPhraseTests {
+    // The BIP-39 reference phrase for 32 bytes of 0x7f: a real one, so its checksum holds.
+    let real = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+
+    /* The first `a` made `b`. */
+    private func with(_ a: String, _ b: String) -> String { real.replacingCharacters(in: real.range(of: a)!, with: b) }
+
+    @Test func aWrongWordIsNamedByItsPlaceAndNothingIsCalledRight() {
+        let typed = with("sausage", "sausge")
+        let phrase = TypedPhrase(typed)
+        #expect(phrase.problem(typingAt: nil) == "Word 6, “sausge”, isn’t a recovery word.")
+        #expect(phrase.refusal == phrase.problem(typingAt: nil))
+        #expect(phrase.known == 23)
+        #expect(!phrase.valid)
+        #expect(phrase.wrong(typingAt: nil).map { (typed as NSString).substring(with: $0) } == ["sausge"])
+        #expect(TypedPhrase("legl" + typed.dropFirst(5)).problem(typingAt: nil) == "Words 1 and 6 aren’t recovery words.")
+        #expect(TypedPhrase(Array(repeating: "zz", count: 24).joined(separator: " ")).problem(typingAt: nil) == "Words 1, 2, 3 and 21 more aren’t recovery words.")
+    }
+
+    @Test func theRightWordsInTheWrongOrderAreRefusedBeforeAnythingIsSent() {
+        let phrase = TypedPhrase(with("winner thank", "thank winner"))
+        #expect(phrase.known == 24)
+        #expect(!phrase.valid)
+        #expect(phrase.refusal == TypedPhrase.mixedUp)
+    }
+
+    @Test func spacesCapitalsAccentsAndTheKitsNumbersAreForgiven() {
+        let words = real.split(separator: " ")
+        for typed in ["  " + real.replacingOccurrences(of: " ", with: "  \n ") + " ", real.uppercased(), real.replacingOccurrences(of: "e", with: "é"),
+                      words.enumerated().map { "\($0 + 1). \($1)" }.joined(separator: "   "), words.joined(separator: ",")] {
+            let phrase = TypedPhrase(typed)
+            #expect(phrase.refusal == nil)
+            #expect(phrase.valid)
+            // What goes to the reset is the 24 words, and the core still reads them as the same phrase.
+            #expect(phrase.words.count == 24)
+            #expect(TypedPhrase(phrase.words.joined(separator: " ")).valid)
+        }
+    }
+
+    @Test func aWordIsNotCalledWrongWhileItMayStillBecomeOne() {
+        #expect(TypedPhrase("legal winn").problem(typingAt: 10) == nil)
+        // Left there, or with the cursor in another word, it is finished, and wrong.
+        #expect(TypedPhrase("legal winn").problem(typingAt: nil) == "Word 2, “winn”, isn’t a recovery word.")
+        #expect(TypedPhrase("legal winn").problem(typingAt: 2) == "Word 2, “winn”, isn’t a recovery word.")
+        // No word starts like this one: wrong at once.
+        #expect(TypedPhrase("legal wimn").problem(typingAt: 10) == "Word 2, “wimn”, isn’t a recovery word.")
+        // 24 real words whose last, "act", may be on its way to "action": no verdict on the whole yet.
+        let almost = real.dropLast("title".count) + "act"
+        #expect(TypedPhrase(String(almost)).problem(typingAt: almost.count) == nil)
+        #expect(TypedPhrase(String(almost)).problem(typingAt: nil) == TypedPhrase.mixedUp)
+    }
+
+    @Test func missingWordsAreCountedOnResetAndTooManyAtOnce() {
+        let short = TypedPhrase(String(real.dropLast(" title".count)))
+        #expect(short.problem(typingAt: nil) == nil)
+        #expect(short.refusal == "1 word missing.")
+        #expect(TypedPhrase(" ").refusal == "24 words missing.")
+        #expect(TypedPhrase(real + " zoo").problem(typingAt: nil) == "Too many words. A recovery phrase has 24.")
+    }
+
+    @Test func aWordOfferedReplacesTheOneAtTheCursorAndNoOther() {
+        let phrase = TypedPhrase("legal  wint thank")
+        #expect(phrase.completions(at: 11) == ["winter"])
+        let made = phrase.completed(with: "winter", at: 11)
+        #expect(made.text == "legal  winter thank")
+        #expect(made.cursor == 14)
+        #expect(phrase.completions(at: 6) == [])
+        #expect(phrase.completions(at: nil) == [])
+    }
+}
+
+/* The letter a word or password box lost with an accessibility tool on: SwiftUI handing back the text of a moment ago. */
+struct TypedEchoTests {
+    @Test func aLateEchoNeverTakesALetterAway() {
+        var echo = TypedEcho()
+        echo.typed("o")
+        echo.typed("ol")
+        // The update for "o" arrives after "ol" was typed.
+        #expect(!echo.writes("o", over: "ol"))
+        #expect(!echo.writes("ol", over: "ol"))
+    }
+
+    @Test func aTextFromElsewhereIsStillWritten() {
+        var echo = TypedEcho()
+        echo.typed("wint")
+        // A word offered under the box, tapped before the last echo.
+        #expect(echo.writes("winter ", over: "wint"))
+        // Emptied by its screen, after everything typed was seen back.
+        echo.typed("winter a")
+        #expect(!echo.writes("winter a", over: "winter a"))
+        #expect(echo.writes("", over: "winter a"))
+        // And back to something typed before: from elsewhere now, not an echo.
+        #expect(echo.writes("winter a", over: ""))
+    }
+}
+
 extension AppLinksTests {
     @Test func theEmailedRecoveryLinkOpensTheResetWithItsToken() {
         #expect(parse("https://hushos.com/recover/complete#verify=\(token)") == .success(.recover(token: token)))

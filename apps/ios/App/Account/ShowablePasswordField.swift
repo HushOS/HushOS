@@ -1,3 +1,4 @@
+import HushOSKit
 import SwiftUI
 import UIKit
 
@@ -13,6 +14,8 @@ import UIKit
  * Writing Tools, smart punctuation or capitals.
  */
 struct ShowablePasswordField: UIViewRepresentable {
+    /* What VoiceOver calls it: the label beside a UIKit field isn't read with it. */
+    let label: String
     let placeholder: String
     @Binding var text: String
     let shown: Bool
@@ -52,8 +55,10 @@ struct ShowablePasswordField: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
-        if field.text != text { field.text = text }
+        // Never what was typed a moment ago (TypedEcho): a letter typed since would be gone, unseen behind the dots.
+        if context.coordinator.echo.writes(text, over: field.text ?? "") { field.text = text }
         field.placeholder = placeholder
+        field.accessibilityLabel = label
         field.textContentType = content
         field.returnKeyType = returnKey
         field.isEnabled = context.environment.isEnabled
@@ -85,10 +90,13 @@ struct ShowablePasswordField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: ShowablePasswordField
+        var echo = TypedEcho()
         init(_ parent: ShowablePasswordField) { self.parent = parent }
 
         @objc func changed(_ field: UITextField) {
-            if parent.text != field.text ?? "" { parent.text = field.text ?? "" }
+            let typed = field.text ?? ""
+            echo.typed(typed)
+            if parent.text != typed { parent.text = typed }
         }
 
         /*
@@ -128,8 +136,8 @@ struct ShowablePasswordField: UIViewRepresentable {
  * copy, cut, share, look up or translate, which would put it on the shared, syncing pasteboard
  * or hand it to another app.
  */
-private final class PasswordTextField: UITextField {
-    private static let allowed: Set<Selector> = [
+final class PasswordTextField: UITextField {
+    static let allowed: Set<Selector> = [
         #selector(UIResponderStandardEditActions.paste(_:)),
         #selector(UIResponderStandardEditActions.select(_:)),
         #selector(UIResponderStandardEditActions.selectAll(_:)),
