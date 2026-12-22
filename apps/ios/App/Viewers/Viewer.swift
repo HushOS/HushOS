@@ -43,6 +43,9 @@ struct FileViewer: View {
     @State private var readAsText: String?
     /* The file on screen, once a loaded listing of its folder showed it: only then can that listing say it's gone. */
     @State private var seenListed: NodeRef?
+    /* The file on screen, once what is shared with this account held it, and whether a copy is kept here: only then can an answer end it. */
+    @State private var seenShared: (ref: NodeRef, kept: Bool)?
+    @State private var shareEnded = false
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
         self.items = items.isEmpty ? [start] : items
@@ -213,6 +216,21 @@ struct FileViewer: View {
         .onChange(of: movedAway) { _, gone in
             if gone, editing == nil, imageEditing == nil { dismiss() }
         }
+        // Its share ended: the person's text in an open editor stays, as when the file was moved.
+        .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
+            guard received != nil || seenShared?.ref == current.ref else { return }
+            let item = current
+            let through = await store.throughShare(item)
+            guard !Task.isCancelled else { return }
+            if through {
+                seenShared = (item.ref, Offline.isKept(store.keptID(item)))
+            } else if let seen = seenShared, seen.ref == item.ref {
+                // What was kept is told of as it is removed (DriveStore.dropUnshared).
+                if !seen.kept { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
+                shareEnded = true
+                if editing == nil, imageEditing == nil { dismiss() }
+            }
+        }
         // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
         .onChange(of: familyGone) { _, gone in
             guard gone else { return }
@@ -346,7 +364,7 @@ struct FileViewer: View {
      * listing older than the file, paged to) says nothing, nor does a folder whose listing was merely
      * let go of (a rotation's failure clears them), nor a family whose state isn't known yet.
      */
-    private var removed: Bool { movedAway || familyGone }
+    private var removed: Bool { movedAway || familyGone || shareEnded }
 
     /* Moved or deleted by someone (its folder's listing no longer shows it): the editor, if open, keeps its text. */
     private var movedAway: Bool {

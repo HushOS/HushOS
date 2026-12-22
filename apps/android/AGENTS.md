@@ -1252,4 +1252,5 @@ Rules that hold wherever you are:
 - Every folder handed to another app through `FileProvider` must be listed in `res/xml/shared_paths.xml`.
     - Today: `opened/` and `links/` under cache, `offline/` under files.
     - A missing entry crashes with "Failed to find configured root".
+- What was opened from a share goes with the share (`DriveViewModel.dropOpened`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `KeepRules.within` says which are in a share still listed. Copies the Files app made (`files/`) stay until the day's sweep.
 - Compose, emulator and provider gotchas sit with their topics: [Design rules](#design-rules), [Emulators](#emulators), [Provider rules](#provider-rules).

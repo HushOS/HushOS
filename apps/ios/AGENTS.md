@@ -150,6 +150,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - The temporary folder is never backed up and needs no mark.
 - Group folders and the mirror are `completeUntilFirstUserAuthentication`: background transfers need them while locked.
 - `TemporaryCopies.sweep` runs in the app and the Files extension.
+- What was opened from a share goes with the share (`DriveStore.dropOpenedCopies`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `Vault.within` says which are in a share still listed.
 
 ### Errors people read
 

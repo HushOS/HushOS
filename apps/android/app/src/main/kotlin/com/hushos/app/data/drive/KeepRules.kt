@@ -81,4 +81,17 @@ object KeepRules {
             entry.family == null && entry.via == null && drive != null && !drive.equals(own, ignoreCase = true) && entry.id !in received &&
                 (received.values.none { it.equals(drive, ignoreCase = true) } || gone(entry))
         }
+
+    /*
+     * Whether `item` is one of `roots` (what the server just listed as shared with this account) or in one, by the folders
+     * `parent` knows. One whose folders aren't known isn't.
+     */
+    fun within(roots: Set<ShareCopies.Place>, item: ShareCopies.Place, parent: (ShareCopies.Place) -> String?): Boolean {
+        var cursor = item
+        repeat(256) {
+            if (cursor in roots) return true
+            cursor = ShareCopies.Place(item.workspaceId, parent(cursor) ?: return false)
+        }
+        return false
+    }
 }

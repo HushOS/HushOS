@@ -525,6 +525,8 @@ final class DriveStore {
     @ObservationIgnored private var sharesListed = false
     var mountsError: String?
     var mountsLoaded = false
+    /* Moved on by each answer of what is shared with this account. */
+    private(set) var mountsSeen = 0
     var busy = false
     /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
     @ObservationIgnored let pendingFolders = PendingFolders()
@@ -1181,13 +1183,15 @@ final class DriveStore {
         guard let session = beginSession() else { return nil }
         // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
         let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
+        let copies = TemporaryCopies.shareCopies()
         var look: SharesLook?
         do {
             let found = try await session.owner.mountShares()
             guard current(session) else { return nil }
             mounts = found
             mountsError = nil
-            look = SharesLook(session: session, mounts: found, kept: kept)
+            mountsSeen += 1
+            look = SharesLook(session: session, mounts: found, kept: kept, copies: copies)
         } catch {
             // Left before it answered (Shared's task ends with the tab): what was shown stays.
             guard current(session), let words = ErrorWords.say(error) else { return nil }
@@ -1200,11 +1204,17 @@ final class DriveStore {
         return look
     }
 
-    /* The shares as the server listed them, the session they were asked for in, and what this phone kept before that. */
+    /* Whether `item` is what one of the shares just listed names, or in it. */
+    func throughShare(_ item: Opened) async -> Bool {
+        !(await vault.within(Set(mounts.map(\.place)), [item.ref])).isEmpty
+    }
+
+    /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
     struct SharesLook {
         let session: Session
         let mounts: [ShareMount]
         let kept: Set<Offline.KeptID>
+        let copies: Set<NodeRef>
     }
 
     /*
@@ -2344,13 +2354,15 @@ final class DriveStore {
     func syncKeptNow() async {
         sayFamilyRemovals()
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
-                || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace }) else { return }
+                || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
+                || !TemporaryCopies.shareCopies().isEmpty else { return }
         if let look = await refreshMounts() { await settleKeptShares(look) }
         refreshKeptFolders(includingShares: true)
     }
 
     /* The shares were listed, by Shared or the tick: what an ended one left on this phone goes, and a replaced file is fetched. */
     func settleKeptShares(_ look: SharesLook) async {
+        await dropOpenedCopies(look)
         await dropUnshared(look)
         guard current(look.session) else { return }
         await refreshKeptShareFiles()
@@ -2371,6 +2383,16 @@ final class DriveStore {
             if await vault.keptVersionMissing(entry.id) { due.insert(entry.id) }
         }
         if !due.isEmpty { refreshKept(due) }
+    }
+
+    /*
+     * What was opened from a share that ended goes from the temporary copies too: of those here before the shares were asked
+     * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again.
+     */
+    private func dropOpenedCopies(_ look: SharesLook) async {
+        guard !look.copies.isEmpty, current(look.session) else { return }
+        let gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
+        await Offline.apart { [copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
