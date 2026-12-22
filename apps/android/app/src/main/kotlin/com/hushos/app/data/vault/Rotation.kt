@@ -635,7 +635,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                         val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
                         val outcomes = api.rotateNodes(ws, rootId, part)
                         // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
-                        if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This change was not signed by your keys. Sign in again and retry.")
+                        if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
                         applied += kept.size
                         change.done += kept.size

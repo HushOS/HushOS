@@ -2401,7 +2401,7 @@ describe('writer signatures', () => {
                 signers: { [INTRUDER]: { current: 'not a key', retired: [] } },
                 nodes: [file],
             }),
-        ).rejects.toThrow(/could not be read/);
+        ).rejects.toThrow(/couldn’t read the keys of someone you trust/);
     });
 
     test('a copy of a record nobody verified is signed re-sealed, so copying never launders it', async () => {

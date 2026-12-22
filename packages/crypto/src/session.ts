@@ -1513,7 +1513,7 @@ export function createCryptoSession() {
                 });
             } catch {
                 throw new CryptoError(
-                    'A key of someone you trust could not be read, so nothing was checked.',
+                    'HushOS couldn’t read the keys of someone you trust, so nothing was checked.',
                 );
             }
         const own = self ?? ownSigner();
@@ -2573,7 +2573,7 @@ export function createCryptoSession() {
                     throw new RefusedError(
                         error instanceof CryptoError
                             ? error.message
-                            : 'That recovery phrase didn’t work. Check each word and try again.',
+                            : 'That phrase didn’t work. Check each word and try again.',
                     );
                 } finally {
                     key?.fill(0);
@@ -2853,7 +2853,7 @@ export function createCryptoSession() {
                 // nothing else.
                 if (!message.input.granteeKemPublicKey)
                     throw new CryptoError(
-                        'They haven’t got post-quantum keys yet, so nothing was shared.',
+                        'Nothing was shared. They need to sign in to HushOS once more first.',
                     );
                 const record = await signShareRecord(
                     groups.familyChainOf(workspaceId),

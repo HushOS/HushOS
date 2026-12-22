@@ -319,7 +319,7 @@ export function checkClient(
             status: 426,
             message:
                 client.name === 'web'
-                    ? 'This version of HushOS is out of date. Reload the page to update.'
+                    ? 'Reload the page to update HushOS.'
                     : // The phones say these words themselves; ones from before they did show the server's.
                       'Update HushOS to keep using it.',
         };

@@ -422,11 +422,11 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
         PushEventKind::AccountKeyRotated => two_step("Account key", "Your account key was rotated."),
         PushEventKind::StepFailed => two_step(
             "Sign-in attempt",
-            "Someone signed in with your password but did not pass the second step.",
+            "Someone used your password but didn’t pass the second step.",
         ),
         PushEventKind::ChangeStepFailed => two_step(
             "Change attempt",
-            "Someone tried to change your account and did not pass the second step.",
+            "Someone tried to change your account but didn’t pass the second step.",
         ),
         PushEventKind::TotpFrozen => two_step(
             "Authenticator app paused",
@@ -449,7 +449,7 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
         // where the person answers (Account, Your devices).
         PushEventKind::ApprovalRequest => notice(
             "Confirm it’s you",
-            "Another device is asking to confirm it’s you. Open HushOS to answer.".to_owned(),
+            "Is it you? Open HushOS to answer.".to_owned(),
             PushChannel::Security,
             PushOpen::Devices,
         ),
@@ -744,13 +744,13 @@ mod tests {
                 "step-failed",
                 "{}",
                 "Sign-in attempt",
-                "Someone signed in with your password but did not pass the second step.",
+                "Someone used your password but didn’t pass the second step.",
             ),
             (
                 "change-step-failed",
                 "{}",
                 "Change attempt",
-                "Someone tried to change your account and did not pass the second step.",
+                "Someone tried to change your account but didn’t pass the second step.",
             ),
             (
                 "totp-frozen",
@@ -802,7 +802,7 @@ mod tests {
                 (notice.title.as_str(), notice.body.as_str(), notice.channel, notice.open),
                 (
                     "Confirm it’s you",
-                    "Another device is asking to confirm it’s you. Open HushOS to answer.",
+                    "Is it you? Open HushOS to answer.",
                     PushChannel::Security,
                     PushOpen::Devices,
                 )

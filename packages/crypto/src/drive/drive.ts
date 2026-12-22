@@ -202,9 +202,7 @@ export function checkName(name: string) {
         throw new CryptoError('Names cannot contain "/" or be "." or "..".');
     // Sealed, it would be written as an escape no reader opens (ambiguousJson): refused here instead.
     if (LONE_SURROGATE.test(name))
-        throw new CryptoError(
-            'This name has a character that can’t be saved. Type the name again.',
-        );
+        throw new CryptoError('This name has a character that can’t be saved. Try another.');
     for (const character of name) {
         const point = character.codePointAt(0) ?? 0;
         if (point < 0x20 || point === 0x7f)

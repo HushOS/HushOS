@@ -798,7 +798,7 @@ internal fun Vault.endGrant(workspaceId: String, nodeId: String, grantee: String
 }
 
 /* An end whose removal from the family's list is still owed. */
-const val END_UNLISTED = "Ended, but your family’s list of shares didn’t update yet. HushOS tries again the next time it checks your family."
+const val END_UNLISTED = "Ended, but your family’s list still shows it. HushOS tries again by itself."
 
 /*
  * A walk's carry of one batch: the folder's list as served when it was built (what a replacement is written over), what it
@@ -1251,11 +1251,11 @@ fun familyShareMark(verified: Boolean?): String? = if (verified == false) "Unver
 
 /* The server's refusals of a family share that are the person's to read (409 `member`, `shared-by-other`). */
 const val SHARE_TO_MEMBER = "They’re in your family, so they can already open this."
-const val SHARED_BY_OTHER = "Someone else in your family already shared this with them. Only they can change it, or a family manager can end it."
+const val SHARED_BY_OTHER = "Someone in your family already shared this with them. Only they or a family manager can change it."
 
 /* The server's caps on one item: 1,000 active shares and 1,000 active links (409 `too-many-shares`, `too-many-links`). */
-const val TOO_MANY_SHARES = "This item is shared with as many people as it can be. Stop sharing with someone to add another."
-const val TOO_MANY_LINKS = "This item has as many links as it can have. Stop a link to make another."
+const val TOO_MANY_SHARES = "It’s shared with as many people as it can be. Stop sharing with someone first."
+const val TOO_MANY_LINKS = "This has as many links as it can have. Turn one off first."
 
 fun familyShareRefusal(error: ApiError): Exception? = when {
     error.status != 409 -> null
