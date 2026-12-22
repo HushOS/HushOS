@@ -1,0 +1,31 @@
+apps/web/src/components/site/family/seats.tsx
+  s_53a3f33e2f60ea::t_e527b576fc5997 49,109-110
+apps/web/src/routes/family-cloud-storage/route.tsx
+  s_53a3f33e2f60ea::t_f95d66354dd176 142
+apps/web/src/routes/index.tsx
+  s_8edc29829df00e::t_87dbed89b8c58e 302-304,465,567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "06669d25fdaca282d0214523e6532c1776d40ea3",
+  "prompts": {},
+  "sessions": {
+    "s_53a3f33e2f60ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "02abd143-4565-4920-b34f-0acf9ebeead5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8edc29829df00e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad09dfaa726b1579b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
