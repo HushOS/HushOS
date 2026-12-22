@@ -380,8 +380,7 @@ test('a move whose file was renamed since it was listed is refused before anythi
     ).rejects.toMatchObject({
         code: 'stale',
         status: 409,
-        message:
-            'Another upload of this file was still running, so it stayed where it was. Try again once that has finished.',
+        message: 'This file is still uploading, so it wasn’t moved. Try again soon.',
         data: { move: 'busy' },
     });
 });

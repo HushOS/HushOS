@@ -334,7 +334,7 @@ describe('signing in to an account with the step on', () => {
         const old = await edge.signIn(who);
         expect(old.status).toBe(409);
         expect(old.body).toEqual({
-            message: 'Update HushOS to sign in. This account asks for a second step.',
+            message: 'Update HushOS to sign in.',
             code: 'update-required',
         });
         expect(old.session).toBeUndefined();

@@ -501,7 +501,7 @@ function requireOwnNumber(access: { shareId: string | null }, changeSeq: number 
 const ownerFirst = () =>
     new DriveError(
         'owner-first',
-        'This can’t be moved or renamed again until its owner or a family manager opens the latest HushOS.',
+        'Its owner or a family manager needs to open the latest HushOS before this can move.',
         409,
     );
 /* In something set aside as a key change went by, since nothing opened its key (isFrozen in packages/db/src/kept.ts). */
@@ -524,11 +524,10 @@ const familySharing = () =>
 const notYours = () =>
     new DriveError(
         'forbidden',
-        'Only the person who shared this or a family manager can change it.',
+        'Only whoever shared this, or a family manager, can change it.',
         403,
     );
-const badRecord = () =>
-    new DriveError('invalid', 'This share’s record doesn’t match. Refresh and try again.', 400);
+const badRecord = () => new DriveError('invalid', 'This item changed. Refresh and try again.', 400);
 /* A family share's or link's record as a client sends it (Base64url), or none. */
 function recordInput(record: ShareRecordView | null | undefined) {
     if (!record) return null;
@@ -565,13 +564,13 @@ const notManagerToName = () =>
 const parentTrashedOnRestore = () =>
     new DriveError(
         'parent-trashed',
-        'The folder this was in is still in the trash. Restore it to the top folder instead.',
+        'Its folder is still in the Trash. Restore it to the top folder instead.',
         409,
     );
 const removedByOperator = () =>
     new DriveError(
         'forbidden',
-        'This item was removed by the operator of this instance and cannot be restored.',
+        'Whoever runs this HushOS removed this item. It can’t be restored.',
         403,
     );
 const parentTrashed = () =>
@@ -600,17 +599,12 @@ const moveStale = () =>
 const moveBusy = () =>
     new DriveError(
         'stale',
-        'Another upload of this file was still running, so it stayed where it was. Try again once that has finished.',
+        'This file is still uploading, so it wasn’t moved. Try again soon.',
         409,
         { move: 'busy' },
     );
 const stale = (data?: unknown) =>
-    new DriveError(
-        'stale',
-        'This item changed since you last saw it. Refresh and try again.',
-        409,
-        data,
-    );
+    new DriveError('stale', 'This item changed. Refresh and try again.', 409, data);
 
 /* The personal workspace: its id, the member's grant, and the root if it exists. */
 export async function getWorkspace(userId: string) {
@@ -837,7 +831,7 @@ export async function moveNode(
     ]);
     // An editor holds no key outside the share: both ends must lie inside the same one.
     if (source.shareId !== destination.shareId)
-        throw forbidden('Move it within the shared folder, or ask its owner to move it out.');
+        throw forbidden('Move it within the shared folder, or ask its owner.');
     requireOwnNumber(source, input.changeSeq);
     const view = viewFor(source);
     const result = await driveRepository.moveNode({
@@ -939,11 +933,7 @@ async function busyAsConflict<T>(pending: Promise<T>) {
         return await pending;
     } catch (error) {
         if (error instanceof driveRepository.BatchBusyError)
-            throw new DriveError(
-                'conflict',
-                'Too many changes are being made here at once. Please try again.',
-                409,
-            );
+            throw new DriveError('conflict', 'Too many tries. Wait a minute, then try again.', 409);
         throw error;
     }
 }
@@ -1135,11 +1125,7 @@ async function overQuota(userId: string, workspaceId: string, free: bigint, mess
 }
 
 const unavailable = () =>
-    new DriveError(
-        'conflict',
-        'This file is unavailable: its data could not be found in storage.',
-        409,
-    );
+    new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
 
 export type CopyInput = {
     sourceVersionId: string;
@@ -1196,7 +1182,7 @@ export async function copyNode(
                 userId,
                 workspaceId,
                 result.free,
-                'Not enough storage for a copy. Free some space or upgrade your plan.',
+                'Not enough storage. Free some up or upgrade your plan.',
             );
         case 'not-found':
             throw notFound();
@@ -1271,7 +1257,7 @@ export async function discardVersion(
         case 'moved':
             throw new DriveError(
                 'stale',
-                'Someone saved a newer version, so the earlier versions were kept.',
+                'Someone saved a newer version, so the earlier ones were kept.',
                 409,
                 { currentVersionId: result.currentVersionId },
             );
@@ -1282,7 +1268,7 @@ export async function discardVersion(
         case 'current':
             throw new DriveError(
                 'conflict',
-                'The current version cannot be discarded. Upload a new one or move the file to the trash.',
+                'You can’t delete the current version. Move the file to Trash instead.',
                 409,
             );
     }
@@ -1312,7 +1298,7 @@ export async function removeUnsharedCopy(
         case 'changed':
             throw new DriveError(
                 'stale',
-                'This file was changed, moved or shared since, so it was kept.',
+                'This file changed or was shared meanwhile, so it was kept.',
                 409,
             );
         case 'deleted':
@@ -1416,13 +1402,13 @@ export async function shareNode(
         case 'too-many-shares':
             throw new DriveError(
                 'too-many-shares',
-                'This item is shared with as many people as it can be. Stop sharing with someone to add another.',
+                'It’s shared with as many people as it can be. Stop sharing with someone first.',
                 409,
             );
         case 'shared-by-other':
             throw new DriveError(
                 'conflict',
-                'Someone else in your family already shared this with them. Only they can change it, or a family manager can end it.',
+                'Someone in your family already shared this with them. Only they or a family manager can change it.',
                 409,
             );
         case 'unsupported':
@@ -1885,7 +1871,7 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
                     userId,
                     workspaceId,
                     result.free,
-                    'Not enough storage for this file. Free some space or upgrade your plan.',
+                    'Not enough storage. Free some up or upgrade your plan.',
                 );
             case 'not-found':
                 throw notFound();
@@ -2040,11 +2026,7 @@ export async function completeUpload(
             });
         case 'size-mismatch':
             await store.abortMultipart(row.objectKey, row.multipartId).catch(() => {});
-            throw new DriveError(
-                'invalid',
-                'The uploaded data did not match its expected size. Upload it again.',
-                409,
-            );
+            throw new DriveError('invalid', 'This didn’t upload whole. Upload it again.', 409);
         case 'purged':
             throw new DriveError(
                 'not-found',
@@ -2281,7 +2263,7 @@ async function presignDownload(workspaceId: string, versionId: string, ttl: numb
         throw new DriveError(
             'conflict',
             result.objectStatus === 'missing'
-                ? 'This file is unavailable: its data could not be found in storage.'
+                ? 'This file’s data couldn’t be found on the server.'
                 : 'This file is still being uploaded.',
             409,
         );
@@ -2386,7 +2368,7 @@ export async function createLink(
         case 'too-many-links':
             throw new DriveError(
                 'too-many-links',
-                'This item has as many links as it can have. Stop a link to make another.',
+                'This has as many links as it can have. Turn one off first.',
                 409,
             );
         case 'family-sharing':
@@ -2859,7 +2841,7 @@ export async function fileReport(
         case 'operators-changed':
             throw new DriveError(
                 'stale',
-                'The operators of this instance changed while you were writing. Please try again.',
+                'Something changed while you were writing. Try again.',
                 409,
             );
         case 'conflict':
@@ -3239,7 +3221,7 @@ export async function startRotation(
     // A group's area keys move through its rosters: only a `members` holder starts a rotation
     // there, or any member for an item whose family share ended (its new keys are owed).
     if (!(await driveRepository.mayStartRotation(userId, workspaceId, nodeId)))
-        throw forbidden('Only someone who manages the group can rotate keys in its folders.');
+        throw forbidden('Only someone who manages the family can do that.');
     // A family folder's top folder is re-keyed only with its area key, on the roster that commits
     // to its new key (groups design 2.10): a Drive rotation there would leave the roster naming
     // a key the folder no longer has.
@@ -3268,7 +3250,7 @@ export async function startRotation(
                 };
             throw new DriveError(
                 'rotating',
-                'Another rotation is still running in this workspace. Let it finish first.',
+                'This drive is being updated. Try again in a moment.',
                 409,
             );
         case 'ok':

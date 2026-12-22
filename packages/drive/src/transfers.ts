@@ -239,7 +239,7 @@ const KEY_MOVED = 'This file’s keys changed while it was saving. Try again.';
 
 export class StaleVersionError extends Error {
     constructor(readonly currentVersionId: string | null) {
-        super('Someone else saved a newer version of this file, so this one wasn’t saved.');
+        super('Someone saved a newer version, so this one wasn’t saved.');
         this.name = 'StaleVersionError';
     }
 }
@@ -565,7 +565,7 @@ const STALE_LOOK_MS = 1_000;
 /* How often an upload waiting for a family folder's key change looks the folder up again. */
 const KEY_CHANGE_RECHECK_MS = 5_000;
 export const KEY_CHANGE_GAVE_UP =
-    'The family folder’s key change hasn’t finished, so this file wasn’t uploaded. Retry later.';
+    'This folder is being updated, so this wasn’t uploaded. Retry later.';
 
 /* The server refused because a family folder's key change has not reached the folder (or the file). */
 function isRotating(error: unknown) {
@@ -605,7 +605,7 @@ function abortSettled(failure: unknown) {
  * some other folder) never becomes the upload's destination, sealed for its members.
  */
 export const DESTINATION_CHANGED =
-    'HushOS answered with a different folder than the one this was going to. Nothing was uploaded there.';
+    'HushOS answered with a different folder, so nothing was uploaded.';
 function sameDestination(
     row: JournalEntry | QueuedEntry,
     looked: { parent: DriveNode; replaces?: DriveNode; unopened?: boolean },
@@ -637,8 +637,7 @@ function moveRefused(error: unknown) {
 /* A new version that waited out a key change, while someone else's version became current. */
 /* A replacement brought back after a reload whose file left its folder, or whose chosen version isn't known. */
 export const REPLACED_GONE = 'The file this was going to replace is gone.';
-export const CHOOSE_AGAIN =
-    'A file with this name is already there. Upload it again to choose what to do.';
+export const CHOOSE_AGAIN = 'A file with this name is already there. Add it again to choose.';
 export const VERSION_MOVED =
     'This file changed before it was uploaded. Upload it again to replace the newer version.';
 
@@ -739,8 +738,7 @@ function ownedPiece(bytes: Uint8Array) {
  */
 export const FEED_WINDOW_BYTES = 4 * CHUNK_SIZE;
 /* What a fed file says when it would have to be read again from its start. */
-export const FEED_RESTART =
-    'This file was saved as it was read, so it can’t be started again. Try again.';
+export const FEED_RESTART = 'This couldn’t be restarted. Start it again.';
 
 /* How long sign-out waits for the server to hear of each stopped upload before it forgets them anyway. */
 const FORGET_TIMEOUT_MS = 5_000;
@@ -1298,7 +1296,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      * again. The row stays in the list as failed, without a retry.
      */
     async function lost(u: Internal) {
-        await endForGood(u, 'This copy did not finish before the page closed. Save it again.');
+        await endForGood(u, 'This copy didn’t finish. Save it again.');
         options.onEvent?.({ type: 'lost', item: u.item });
     }
     /*
@@ -2859,7 +2857,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             case 'completing':
                 // The server is still finishing it; a retry reconciles again. Starting
                 // over here would upload a duplicate beside the one about to appear.
-                fail(u, 'This upload is still being finished on the server. Retry in a moment.');
+                fail(u, 'This upload is still finishing. Retry in a moment.');
                 return true;
             default:
                 return false;
