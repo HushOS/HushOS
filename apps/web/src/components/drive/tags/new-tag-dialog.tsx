@@ -135,7 +135,10 @@ export function NewTagDialog({
                             </label>
                             <Select
                                 value={at === undefined ? null : (at ?? MINE)}
-                                onValueChange={(next) => {
+                                onValueChange={(next, { reason }) => {
+                                    // When the place chosen goes, the select picks another by
+                                    // itself. Only the person's own choice counts.
+                                    if (at === undefined && reason !== 'item-press') return;
                                     setChosen(next === MINE ? null : (next as string));
                                     setError('');
                                 }}
