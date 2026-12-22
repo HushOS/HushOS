@@ -14,6 +14,7 @@ use hkdf::Hkdf;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use std::fmt;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization as _};
 use zeroize::Zeroizing;
 
 const WORDLIST: &str = include_str!("../bip39-english.txt");
@@ -76,20 +77,84 @@ pub(crate) fn phrase_from_entropy(entropy: &[u8]) -> String {
         .join(" ")
 }
 
-/* The inverse: refuses unknown words, wrong counts and a bad checksum. */
-pub(crate) fn entropy_from_phrase(phrase: &str) -> CoreResult<Zeroizing<Vec<u8>>> {
-    let words = words();
-    let given: Vec<&str> = phrase.split_whitespace().collect();
-    if given.len() != 24 {
-        return Err(input("Enter your 24-word recovery phrase."));
+/// How many words a recovery phrase has.
+const PHRASE_WORDS: usize = 24;
+
+/// One word of a phrase as someone typed it: where it is, and whether the list has it. The
+/// word itself is not here, so nothing that prints or keeps a reading holds the phrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PhraseWord {
+    /// Where the word starts and ends in what was typed, in UTF-16 units (what Swift's
+    /// `NSRange` and Kotlin's strings count in).
+    pub start: u32,
+    pub end: u32,
+    /// Whether it is one of the 2048 recovery words.
+    pub known: bool,
+    /// Whether a longer recovery word starts with it: typed so far, it may yet become one.
+    pub begins: bool,
+}
+
+/// What `recovery_phrase_read` made of a typed phrase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PhraseReading {
+    /// Every word, in the order typed.
+    pub words: Vec<PhraseWord>,
+    /// Whether these are 24 recovery words whose checksum holds: a phrase HushOS could have
+    /// given. False with every word known means one was swapped for another or is out of place.
+    pub valid: bool,
+}
+
+/* A word as the list writes it: lower case, no accents, and nothing invisible a paste brought along. */
+fn plain(word: &str) -> Zeroizing<String> {
+    Zeroizing::new(
+        word.nfkd()
+            .filter(|c| {
+                !is_combining_mark(*c)
+                    && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
+            })
+            .flat_map(char::to_lowercase)
+            .collect(),
+    )
+}
+
+/*
+ * The words in what someone typed or pasted, with their byte ranges. Any spacing, commas and
+ * full stops between them, and the numbers a kit prints before its words ("12. leisure"), are
+ * not part of them. The list has only the letters a to z, so nothing dropped here could have
+ * told two phrases apart.
+ */
+fn typed_words(typed: &str) -> Vec<(usize, usize, Zeroizing<String>)> {
+    let mut found = Vec::new();
+    let between = |c: char| c.is_whitespace() || matches!(c, ',' | ';' | '|');
+    let mut at = 0;
+    for piece in typed.split_inclusive(between) {
+        let start = at;
+        at += piece.len();
+        // "12.leisure": the number goes only with the mark after it, so "0kay" stays a word to put right.
+        let unnumbered = piece.trim_start_matches(|c: char| c.is_ascii_digit());
+        let word = if unnumbered.starts_with(['.', ')', ':']) { unnumbered } else { piece };
+        let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let from = start + piece.len() - word.len();
+        let word = word.trim_end_matches(|c: char| !c.is_alphanumeric() && !is_combining_mark(c));
+        if word.is_empty() || word.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        found.push((from, from + word.len(), plain(word)));
     }
+    found
+}
+
+/* The secret 24 listed words stand for; none when one is unknown, the count is off or the checksum fails. */
+fn entropy_of(given: &[(usize, usize, Zeroizing<String>)]) -> Option<Zeroizing<Vec<u8>>> {
+    if given.len() != PHRASE_WORDS {
+        return None;
+    }
+    let words = words();
     let mut bits = Zeroizing::new(Vec::with_capacity(264));
-    for word in given {
-        let lower = word.to_lowercase();
-        let index = words
-            .iter()
-            .position(|w| *w == lower)
-            .ok_or_else(|| input("That is not a valid recovery phrase. Check each word and try again."))?;
+    for (_, _, word) in given {
+        let index = words.binary_search(&word.as_str()).ok()?;
         for i in (0..11).rev() {
             bits.push(((index >> i) & 1) as u8);
         }
@@ -97,10 +162,59 @@ pub(crate) fn entropy_from_phrase(phrase: &str) -> CoreResult<Zeroizing<Vec<u8>>
     let entropy: Zeroizing<Vec<u8>> =
         Zeroizing::new(bits[..256].chunks(8).map(|c| c.iter().fold(0u8, |acc, b| (acc << 1) | b)).collect());
     let checksum = bits[256..].iter().fold(0u8, |acc, b| (acc << 1) | b);
-    if checksum != Sha256::digest(&entropy)[0] {
-        return Err(input("That is not a valid recovery phrase. Check each word and try again."));
+    (checksum == Sha256::digest(&entropy)[0]).then_some(entropy)
+}
+
+/* The inverse: refuses unknown words, wrong counts and a bad checksum. Reads what was typed as
+ * `recovery_phrase_read` does, so a phrase that one calls valid is never refused here. */
+pub(crate) fn entropy_from_phrase(phrase: &str) -> CoreResult<Zeroizing<Vec<u8>>> {
+    let given = typed_words(phrase);
+    if given.len() != PHRASE_WORDS {
+        return Err(input("Enter your 24-word recovery phrase."));
     }
-    Ok(entropy)
+    entropy_of(&given)
+        .ok_or_else(|| input("That is not a valid recovery phrase. Check each word and try again."))
+}
+
+/// A recovery phrase as someone types it: which words are recovery words, and whether all of
+/// it is a phrase. Made on the device from the word list alone; nothing here knows an account,
+/// so a valid phrase may still be another account's, or an older one.
+///
+/// Capitals, accents, spacing, commas and the kit's own numbers are forgiven, here and when
+/// the phrase is used (`recovery_open`, `recovery_reset_sign`, `two_step_phrase_sign`).
+///
+/// ```
+/// use hushos_core::recovery_phrase_read;
+/// let read = recovery_phrase_read("Crop, od pro".into());
+/// let seen: Vec<_> = read.words.iter().map(|w| (w.start, w.end, w.known, w.begins)).collect();
+/// assert_eq!(seen, [(0, 4, true, false), (6, 8, false, false), (9, 12, false, true)]);
+/// assert!(!read.valid);
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn recovery_phrase_read(typed: String) -> PhraseReading {
+    let typed = Zeroizing::new(typed);
+    let list = words();
+    let given = typed_words(&typed);
+    let mut byte = 0;
+    let mut unit = 0;
+    let mut units = |to: usize| {
+        unit += typed[byte..to].encode_utf16().count() as u32;
+        byte = to;
+        unit
+    };
+    let read = given
+        .iter()
+        .map(|(start, end, word)| {
+            let after = list.partition_point(|listed| *listed <= word.as_str());
+            PhraseWord {
+                start: units(*start),
+                end: units(*end),
+                known: after > 0 && list[after - 1] == word.as_str(),
+                begins: list.get(after).is_some_and(|next| next.starts_with(word.as_str())),
+            }
+        })
+        .collect();
+    PhraseReading { words: read, valid: entropy_of(&given).is_some() }
 }
 
 fn derive(secret: &[u8], salt: &[u8], purpose: &str) -> CoreResult<Zeroizing<[u8; KEY_BYTES]>> {
@@ -447,6 +561,99 @@ mod tests {
         );
         assert!(matches!(entropy_from_phrase("legal winner"), Err(CoreError::Input(_))));
         assert!(matches!(entropy_from_phrase(&phrase.replace("legal", "legalx")), Err(CoreError::Input(_))));
+    }
+
+    /* A real phrase (the reference vector above), typed the ways people type and paste one. */
+    const REAL: &str = "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title";
+
+    #[test]
+    fn a_wrong_word_is_the_one_named_and_the_phrase_is_not_valid() {
+        let typed = REAL.replacen("sausage", "sausge", 1);
+        let read = recovery_phrase_read(typed.clone());
+        assert!(!read.valid);
+        assert_eq!(read.words.len(), 24);
+        let wrong: Vec<_> = read.words.iter().enumerate().filter(|(_, word)| !word.known).collect();
+        assert_eq!(wrong.len(), 1);
+        let (index, word) = wrong[0];
+        assert_eq!((index, &typed[word.start as usize..word.end as usize]), (5, "sausge"));
+        assert!(!word.begins, "no word of the list starts with it, so it is wrong already");
+        // One real word for another: nothing to name, and still not the phrase.
+        let swapped = recovery_phrase_read(REAL.replacen("sausage", "satisfy", 1));
+        assert!(swapped.words.iter().all(|word| word.known) && !swapped.valid);
+    }
+
+    #[test]
+    fn the_right_words_in_the_wrong_order_are_not_valid() {
+        let read = recovery_phrase_read(REAL.replacen("winner thank", "thank winner", 1));
+        assert_eq!(read.words.len(), 24);
+        assert!(read.words.iter().all(|word| word.known));
+        assert!(!read.valid);
+        assert!(recovery_phrase_read(REAL.into()).valid);
+    }
+
+    #[test]
+    fn a_word_short_or_over_is_not_valid() {
+        assert!(!recovery_phrase_read(REAL.rsplit_once(' ').unwrap().0.into()).valid);
+        assert!(!recovery_phrase_read(format!("{REAL} zoo")).valid);
+        assert_eq!(recovery_phrase_read(String::new()), PhraseReading { words: vec![], valid: false });
+    }
+
+    #[test]
+    fn spacing_capitals_accents_and_a_kits_numbers_are_forgiven_and_open_the_same_key() {
+        let account_key = random(32);
+        let made = recovery_create("u".into(), account_key.clone(), 1, 1).unwrap();
+        let words: Vec<&str> = made.phrase.split(' ').collect();
+        let numbered = |between: &str| {
+            words.iter().enumerate().map(|(i, w)| format!("{}{between}{w}", i + 1)).collect::<Vec<_>>()
+        };
+        let ways = [
+            ("extra spaces", format!("  \n{}\t ", words.join(" \u{a0}\r\n  "))),
+            ("capitals", made.phrase.to_uppercase()),
+            // An accent on every vowel, as one character and as two.
+            ("accents", made.phrase.replace('a', "\u{e1}").replace('e', "e\u{301}").replace('o', "\u{d6}")),
+            ("commas", format!("{}.", words.join(","))),
+            ("the kit's grid", numbered(". ").join("     ")),
+            ("numbers against the words", numbered(".").join(" ")),
+            ("an invisible character", made.phrase.replace(' ', "\u{200b} ") + "\u{feff}"),
+            // Inside a word, as copied out of a page that may break it there.
+            ("a soft hyphen", format!("{}\u{ad}{}", &made.phrase[..2], &made.phrase[2..])),
+        ];
+        for (way, typed) in ways {
+            let read = recovery_phrase_read(typed.clone());
+            assert!(read.valid, "{way}");
+            assert_eq!(read.words.len(), 24, "{way}");
+            // What is called valid is what opens the account.
+            assert_eq!(
+                recovery_open("u".into(), typed, made.envelope.clone()).unwrap(),
+                account_key,
+                "{way}"
+            );
+        }
+        // A digit in a word is a mistake to name, not a number to drop.
+        let digit = recovery_phrase_read("0act 7 act".into());
+        assert_eq!(digit.words.iter().map(|word| word.known).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn a_words_place_is_counted_as_the_phones_count_it() {
+        // An emoji is two UTF-16 units and four bytes; an accented letter is one unit and two bytes.
+        let read = recovery_phrase_read("\u{1f511} \u{e1}ct od".into());
+        let places: Vec<_> = read.words.iter().map(|word| (word.start, word.end, word.known)).collect();
+        assert_eq!(places, [(3, 6, true), (7, 9, false)]);
+    }
+
+    #[test]
+    fn a_word_still_being_typed_is_told_from_a_wrong_one() {
+        let of = |typed: &str| {
+            let word = recovery_phrase_read(typed.into()).words[0];
+            (word.known, word.begins)
+        };
+        assert_eq!(of("insi"), (false, true));
+        assert_eq!(of("insd"), (false, false));
+        assert_eq!(of("act"), (true, true), "a word, and the start of action");
+        assert_eq!(of("inside"), (true, false));
+        assert_eq!(of("zoo"), (true, false), "the list's last word");
+        assert_eq!(of("zz"), (false, false));
     }
 
     #[test]
