@@ -64,7 +64,11 @@ export async function settlePin(
     ctx: GroupContext,
     groupId: string,
     accepted: Pick<Accepted, 'pin'> & Partial<Vouched>,
-    options: { opened?: readonly OpenedArea[]; reaccept: () => Promise<Reaccepted> },
+    options: {
+        /* The areas opened under the acceptance settled so far: asked again after each `reaccept`. */
+        opened?: () => readonly OpenedArea[];
+        reaccept: () => Promise<Reaccepted>;
+    },
 ): Promise<Settled> {
     const checked = accepted.created
         ? { how: 'created' as const, rosterVersion: 1 }
@@ -82,7 +86,7 @@ export async function settlePin(
         const current = settings.groups?.[groupId] ?? null;
         // An acceptance that wrote no pin has none to save.
         if (!pin) return { status: 'settled', pin: current };
-        const merged = mergePin(groupId, current, pin, options.opened);
+        const merged = mergePin(groupId, current, pin, options.opened?.());
         if (merged === null || merged === 'conflict') {
             // Another device holds a higher or another mark: accept again against it.
             const fork = await again();

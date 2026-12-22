@@ -897,6 +897,56 @@ export const linkResponse = t.Object({
     changeSeq: t.Nullable(t.Integer()),
 });
 
+/* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
+const addLink = t.Object({
+    id: t.String(),
+    nodeId: t.String(),
+    madeById: t.String(),
+    hasPassword: t.Boolean(),
+    spaceLimit: t.Nullable(t.String()),
+    expiresAt: t.String(),
+    useCount: t.Integer(),
+    lastUsedAt: t.Nullable(t.String()),
+    createdAt: t.String(),
+    /* Null to everyone but its maker. */
+    maker: t.Nullable(
+        t.Object({
+            generation: t.Integer(),
+            salt: t.String(),
+            title: t.String(),
+            record: t.String(),
+        }),
+    ),
+});
+/* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
+export const addLinkResponse = t.Object({ link: addLink });
+/* GET /drive/nodes/:id/add-links. */
+export const addLinksResponse = t.Object({ links: t.Array(addLink) });
+
+/* GET /drive/add-links/open: what a token names, to whoever has it. Nothing of the folder or its maker. */
+export const openAddLinkResponse = t.Object({
+    link: t.Object({
+        id: t.String(),
+        workspaceId: t.String(),
+        hasPassword: t.Boolean(),
+        salt: t.String(),
+        box: t.String(),
+        title: t.String(),
+    }),
+});
+/* POST /drive/add-links/visits. */
+export const addVisitResponse = t.Object({ ticket: t.String(), endsAt: t.String() });
+/* POST /drive/add-links/files: an upload and its first part URLs. */
+export const beginSentFileResponse = t.Object({
+    id: t.String(),
+    expiresAt: t.String(),
+    ...partUrlsFields,
+});
+/* POST /drive/add-links/files/:id/complete. */
+export const receivedResponse = t.Object({ received: t.Boolean() });
+/* DELETE /drive/add-links/files/:id. */
+export const cancelledResponse = t.Object({ cancelled: t.Boolean() });
+
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
 export const putDocumentResponse = t.Object({
     document: t.Object({

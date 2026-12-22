@@ -12,6 +12,7 @@ import {
     IDBTransaction,
     IDBVersionChangeEvent,
 } from 'fake-indexeddb';
+import { openDB } from 'idb';
 import {
     AREA_MIRROR_PREFIX,
     areaMirrors,
@@ -19,8 +20,8 @@ import {
     createMemoryGroupStore,
     deleteAreaMirrors,
     deleteGroupDevice,
+    type StateRow,
 } from './store';
-import { openDB } from 'idb';
 import { createIndexedDbMirror } from '@hushos/drive/mirror';
 
 /*
@@ -156,14 +157,16 @@ describe('the device record', () => {
         await store.putRemoval({ ...at, id: 'r' });
         await store.putRemoval({ ...at, id: 's', groupId: 'other' });
         await store.putHolds({ ...at, groupId: 'other' });
+        await store.putState('u', 'g', async () => ({ folders: [], envelope: 'x' }));
         await store.forgetGroup('u', 'g');
         expect([
             await store.chain('u', 'g'),
             await store.join('u', 'g'),
             await store.holds('u', 'g'),
+            await store.state('u', 'g'),
             ...(await store.outbox('u', 'g')),
             ...(await store.removals('u', 'g')),
-        ]).toEqual([null, null, null]);
+        ]).toEqual([null, null, null, null]);
         expect(await store.holds('u', 'other')).not.toBeNull();
         expect(await store.removals('u', 'other')).toHaveLength(1);
     });
@@ -171,22 +174,61 @@ describe('the device record', () => {
     /* The browsers that already hold families: their database is the version before removals were kept. */
     test('a database from before gains the removals and keeps every row', async () => {
         const name = `hushos-groups-test-${Math.random()}`;
-        const before = await openDB(name, 2, {
+        const before = await openDB(name, 3, {
             upgrade: (db) => {
                 db.createObjectStore('chains', { keyPath: 'key' });
                 db.createObjectStore('outbox', { keyPath: 'id' }).createIndex('group', 'group');
                 db.createObjectStore('joins', { keyPath: 'key' });
                 db.createObjectStore('holds', { keyPath: 'key' });
+                db.createObjectStore('states', { keyPath: 'key' });
             },
         });
         const at = { userId: 'u', groupId: 'g', envelope: 'x' };
         await before.put('outbox', { ...at, id: 'o', group: 'u:g' });
+        const state = { userId: 'u', groupId: 'g', folders: ['a'], envelope: 'y' };
+        await before.put('states', { ...state, key: 'u:g' });
         before.close();
         const store = createIndexedDbGroupStore(name);
         await store.putRemoval({ ...at, id: 'r' });
         expect(await store.removals('u', 'g')).toEqual([{ ...at, id: 'r' }]);
         expect(await store.removals('someone-else', 'g')).toEqual([]);
         expect((await store.outbox('u')).map((row) => row.id)).toEqual(['o']);
+        expect(await store.state('u', 'g')).toEqual(state);
+    });
+
+    test('one made by an earlier version keeps its records, and takes the states beside them', async () => {
+        const name = `hushos-groups-test-${Math.random()}`;
+        const old = await openDB(name, 2, {
+            upgrade: (db) => {
+                for (const store of ['chains', 'joins', 'holds'])
+                    db.createObjectStore(store, { keyPath: 'key' });
+                db.createObjectStore('outbox', { keyPath: 'id' }).createIndex('group', 'group');
+            },
+        });
+        const row = { userId: 'u', groupId: 'g', envelope: 'kept', rosterVersion: 4, areas: [] };
+        await old.put('chains', { ...row, key: 'u:g' });
+        old.close();
+        const store = createIndexedDbGroupStore(name);
+        await store.putState('u', 'g', async () => ({ folders: ['a'], envelope: '' }));
+        expect(await store.chain('u', 'g')).toEqual(row);
+        // Two changes at once, each sealed while the other is: both are kept.
+        const adding = (what: string) => async (now: StateRow | null) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return now && { folders: now.folders, envelope: `${now.envelope}${what}` };
+        };
+        await Promise.all([
+            store.putState('u', 'g', adding('x')),
+            store.putState('u', 'g', adding('y')),
+        ]);
+        const kept = await store.state('u', 'g');
+        expect(kept).toEqual({
+            userId: 'u',
+            groupId: 'g',
+            folders: ['a'],
+            envelope: expect.any(String),
+        });
+        expect(kept!.envelope!.split('').sort()).toEqual(['x', 'y']);
+        expect(await store.state('someone', 'g')).toBeNull();
     });
 
     test('a browser that lists no databases still says which folders have a mirror here, and gains none by being asked', async () => {

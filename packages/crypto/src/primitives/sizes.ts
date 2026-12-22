@@ -118,6 +118,22 @@ export const SIZES = {
         '87-768': hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_87)),
         '65-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_65)),
     },
+    /*
+     * Version 2 of the group seals, by the same pairs, apart from `group` above for the same reason. The seed of a group
+     * key with ML-DSA-87 has the length it has with 65.
+     */
+    groupV2: {
+        keySeal: {
+            '87-1024': hybridSealLength(ML_KEM_1024, GROUP_SEED, hybridSignature(ML_DSA_87)),
+            '87-768': hybridSealLength(ML_KEM_768, GROUP_SEED, hybridSignature(ML_DSA_87)),
+            '65-1024': hybridSealLength(ML_KEM_1024, GROUP_SEED, hybridSignature(ML_DSA_65)),
+        },
+        areaGrant: {
+            '87-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_87)),
+            '87-768': hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_87)),
+            '65-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_65)),
+        },
+    },
     reportV3: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
     /*
      * A link that lets people add files (drive/add-files.ts): its public keys, and what is sealed of it and for it. A sent
@@ -134,6 +150,8 @@ export const SIZES = {
     keyEnvelope: sealed(KEY),
     /* A version's envelope by content suite: the content key, and from suite 2 on the file's size (8) and its thumbnail's (4). */
     versionEnvelope: { 1: sealed(KEY), 2: sealed(KEY + 8 + 4), 3: sealed(KEY + 8 + 4) },
+    /* Suite 4's adds the sealed thumbnail's hash and the chunk's size (4). Apart from the row above, whose lengths the database takes. */
+    versionEnvelopeV4: sealed(KEY + 8 + 4 + DIGEST + 4),
     /* What a file's record says of its bytes (drive/photo.ts), by the value's version: one length whatever it says. */
     photo: { 1: sealed(131) },
     /* What a writer signs a file's or a folder's records with, by the statement's version. */

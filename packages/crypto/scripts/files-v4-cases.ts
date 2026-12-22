@@ -1,0 +1,755 @@
+import { writeFile } from 'node:fs/promises';
+import sodium from 'libsodium-wrappers';
+import { chunkHash, contentRoot } from '../src/drive/content-root';
+import {
+    encryptSignedChunk,
+    sealSignedVersion,
+    signedContentLength,
+    signedVersionContext,
+} from '../src/drive/content-v4';
+import {
+    contentKeyContext,
+    metadataContext,
+    originOpeningKey,
+    rekeyEnvelope,
+    sealMetadata,
+    sealVersion,
+    wrapOriginKey,
+} from '../src/drive/drive';
+import {
+    recordStatement,
+    type KeptOrigin,
+    type SignedAs,
+    type SignedRecord,
+} from '../src/drive/signed-records';
+import { encode } from '../src/primitives/keys';
+import { mlDsa87Keypair } from '../src/primitives/pq-v3';
+import { signBatch, type BatchProof, type Writer } from '../src/primitives/signature-batch';
+import { metadataStatements, signStatement, versionStatements } from '../src/primitives/signatures';
+
+/*
+ * What a reader makes of records signed in version 2, and of a stored chunk, for both twins:
+ * `src/drive/files-v4-cases.test.ts` and `crates/hushos-core/tests/files_v4_cases.rs` read the same file
+ * (docs/identity-v3-design.md 4 and 5). Every expected answer is stated here by hand and never taken from the
+ * code under test. An answer that differs would blame a writer on one device and clear them on another.
+ * `bun run fixtures:files-v4` at the root writes it; seals use fresh randomness, so a run changes the whole file.
+ */
+
+await sodium.ready;
+const id = (digit: number) => [8, 4, 4, 4, 12].map((length) => `${digit}`.repeat(length)).join('-');
+const uuid = (digit: number) =>
+    `${id(digit).slice(0, 14)}4${id(digit).slice(15, 19)}8${id(digit).slice(20)}`;
+const [workspaceId, nodeId, versionId, objectId] = [uuid(1), uuid(2), uuid(3), uuid(4)];
+const bytes = (length: number, fill: number) => new Uint8Array(length).fill(fill);
+
+const pair = (writer: Writer, seed: number) => {
+    const ed25519 = sodium.crypto_sign_seed_keypair(bytes(32, seed));
+    const mlDsa = mlDsa87Keypair(bytes(32, seed));
+    return {
+        writer,
+        signingPublicKey: ed25519.publicKey,
+        signingKey: ed25519.privateKey,
+        mlDsaPublicKey: mlDsa.publicKey,
+        mlDsaSecretKey: mlDsa.secretKey,
+    };
+};
+const keys = {
+    sam: pair({ kind: 'account', userId: uuid(5), keyVersion: 3 }, 1),
+    samBefore: pair({ kind: 'account', userId: uuid(5), keyVersion: 2 }, 2),
+    maya: pair({ kind: 'account', userId: uuid(6), keyVersion: 1 }, 3),
+    mayaBefore: pair({ kind: 'account', userId: uuid(6), keyVersion: 7 }, 4),
+    /* The very keys Sam has. */
+    link: pair({ kind: 'link', linkId: uuid(5), generation: 3 }, 1),
+};
+type Name = keyof typeof keys;
+/* Whose keys a reader goes by: the present pair, and the replaced ones. */
+type Trust = { current: Name; retired: Name[]; seen: boolean } | null;
+const sam: Trust = { current: 'sam', retired: ['samBefore'], seen: false };
+const maya: Trust = { current: 'maya', retired: ['mayaBefore'], seen: false };
+const link: Trust = { current: 'link', retired: [], seen: false };
+const seen = (trust: Trust): Trust => trust && { ...trust, seen: true };
+
+type Halves = { signature: Uint8Array; proof: BatchProof };
+async function sign(signed: SignedRecord, as: SignedAs, by: Name): Promise<Halves> {
+    const message = await recordStatement(signed, as);
+    const batch = await signBatch([message], as.writer, keys[by].mlDsaSecretKey);
+    return {
+        signature: await signStatement(message, keys[by].signingKey),
+        proof: { ...batch.places[0]!, signature: batch.signature },
+    };
+}
+
+/* Everything binary as base64url, the rest as it is. A lattice signature is long: each is written once, and named by its place. */
+const LATTICE_SIGNATURE_BYTES = 4627;
+const latticeSignatures: string[] = [];
+const json = (value: unknown): unknown => {
+    if (value instanceof Uint8Array && value.length === LATTICE_SIGNATURE_BYTES) {
+        const at = latticeSignatures.indexOf(encode(value));
+        return at < 0 ? latticeSignatures.push(encode(value)) - 1 : at;
+    }
+    if (value instanceof Uint8Array) return encode(value);
+    if (Array.isArray(value)) return value.map(json);
+    if (value && typeof value === 'object')
+        return Object.fromEntries(Object.entries(value).map(([key, of]) => [key, json(of)]));
+    return value;
+};
+
+/* ------------------------------------------------------------------------- */
+/* Records                                                                    */
+/* ------------------------------------------------------------------------- */
+
+const name: SignedRecord = {
+    record: 'metadata',
+    statement: { workspaceId, nodeId, kind: 'file', metadataVersion: 4 },
+    envelope: bytes(100, 1),
+};
+const root = encode(bytes(32, 7));
+const version: SignedRecord = {
+    record: 'version',
+    statement: { workspaceId, nodeId, versionId, objectId, contentSuite: 4 },
+    envelope: bytes(120, 1),
+    bytes: { root },
+};
+/* A file by an app newer than this one. */
+const later: SignedRecord = { ...version, statement: { ...version.statement, contentSuite: 5 } };
+const written = (by: Name): SignedAs => ({ form: 'written', writer: keys[by].writer });
+const kept: KeptOrigin = {
+    writer: keys.sam.writer,
+    envelope: bytes(100, 2),
+    signature: bytes(64, 3),
+    keyEpoch: 7,
+    keyEnvelope: bytes(72, 4),
+    held: true,
+};
+const lockedBy = (by: Name): SignedAs => ({
+    form: 'rekeyed',
+    writer: keys[by].writer,
+    origin: kept,
+});
+
+const records: unknown[] = [];
+/* `listed` is the answer to the Ed25519 half alone, `whole` the one to both. */
+function record(
+    title: string,
+    signed: SignedRecord,
+    as: SignedAs,
+    halves: { signature: Uint8Array | null; proof: BatchProof | null },
+    trusted: Trust,
+    listed: string,
+    whole: string,
+) {
+    records.push({ name: title, signed, as, ...halves, trusted, listed, whole });
+}
+const good = await sign(name, written('sam'), 'sam');
+const other = await sign(version, written('sam'), 'sam');
+const before = await sign(name, written('samBefore'), 'samBefore');
+record('both halves good', name, written('sam'), good, sam, 'verified', 'verified');
+record('a file, both halves good', version, written('sam'), other, sam, 'verified', 'verified');
+record('under keys nobody compared', name, written('sam'), good, seen(sam), 'seen', 'seen');
+record(
+    'under a pair since replaced',
+    name,
+    written('samBefore'),
+    before,
+    sam,
+    'retired-key',
+    'retired-key',
+);
+for (const [form, verdict] of [
+    ['saved', 'saved-from-link'],
+    ['resealed', 'resealed'],
+] as const) {
+    const as: SignedAs = { form, writer: keys.sam.writer };
+    record(`signed as ${form}`, name, as, await sign(name, as, 'sam'), sam, verdict, verdict);
+}
+record(
+    'nothing signed',
+    name,
+    written('sam'),
+    { signature: null, proof: null },
+    sam,
+    'unsigned',
+    'unsigned',
+);
+record(
+    'only the lattice half',
+    name,
+    written('sam'),
+    { ...good, signature: null },
+    sam,
+    'unsigned',
+    'unsigned',
+);
+record(
+    'the lattice half held back',
+    name,
+    written('sam'),
+    { ...good, proof: null },
+    sam,
+    'verified',
+    'unchecked',
+);
+record(
+    'the lattice half of another record',
+    name,
+    written('sam'),
+    { ...good, proof: other.proof },
+    sam,
+    'verified',
+    'bad-signature',
+);
+record(
+    'the Ed25519 half of another record, the lattice half good',
+    name,
+    written('sam'),
+    { ...good, signature: other.signature },
+    sam,
+    'bad-signature',
+    'bad-signature',
+);
+/* Sam's version 2, signed with the keys of his version 3: neither half is tried under another version than the one it names. */
+const mixed = await sign(name, written('samBefore'), 'sam');
+record(
+    'one version of Sam’s keys, signed with another',
+    name,
+    written('samBefore'),
+    mixed,
+    sam,
+    'bad-signature',
+    'bad-signature',
+);
+record(
+    'the lattice half by another version of Sam’s keys',
+    name,
+    written('samBefore'),
+    { ...before, proof: mixed.proof },
+    sam,
+    'retired-key',
+    'bad-signature',
+);
+record(
+    'another envelope',
+    { ...name, envelope: bytes(100, 9) },
+    written('sam'),
+    good,
+    sam,
+    'bad-signature',
+    'bad-signature',
+);
+record(
+    'by somebody the reader doesn’t know',
+    name,
+    written('maya'),
+    await sign(name, written('maya'), 'maya'),
+    sam,
+    'unknown-signer',
+    'unknown-signer',
+);
+record(
+    'nobody’s keys at hand',
+    name,
+    written('sam'),
+    good,
+    null,
+    'unknown-signer',
+    'unknown-signer',
+);
+record(
+    'under a version of Sam’s keys the reader doesn’t have',
+    name,
+    { form: 'written', writer: { kind: 'account', userId: uuid(5), keyVersion: 9 } },
+    good,
+    sam,
+    'unknown-signer',
+    'unknown-signer',
+);
+record(
+    'by a link with Sam’s keys',
+    name,
+    written('link'),
+    await sign(name, written('link'), 'link'),
+    link,
+    'verified',
+    'verified',
+);
+record(
+    'by a link, said to be Sam',
+    name,
+    written('sam'),
+    await sign(name, written('link'), 'link'),
+    sam,
+    'bad-signature',
+    'bad-signature',
+);
+/* A writer who can't be named is nobody, not somebody whose signature is wrong. */
+for (const [title, writer] of [
+    ['a writer with key version 0', { kind: 'account', userId: uuid(5), keyVersion: 0 }],
+    ['a writer without an id', { kind: 'account', userId: '', keyVersion: 3 }],
+    ['a link of generation 0', { kind: 'link', linkId: uuid(5), generation: 0 }],
+] as [string, Writer][])
+    record(title, name, { form: 'written', writer }, good, sam, 'unknown-signer', 'unknown-signer');
+/* Locked again: its signer vouches for that, and is never shown as who wrote it. */
+const locked = await sign(name, lockedBy('maya'), 'maya');
+record('locked again', name, lockedBy('maya'), locked, maya, 'rekeyed', 'rekeyed');
+record(
+    'locked again, under keys nobody compared',
+    name,
+    lockedBy('maya'),
+    locked,
+    seen(maya),
+    'rekeyed',
+    'rekeyed',
+);
+record(
+    'locked again, under a pair since replaced',
+    name,
+    lockedBy('mayaBefore'),
+    await sign(name, lockedBy('mayaBefore'), 'mayaBefore'),
+    maya,
+    'rekeyed',
+    'rekeyed',
+);
+record(
+    'locked again, the lattice half held back',
+    name,
+    lockedBy('maya'),
+    { ...locked, proof: null },
+    maya,
+    'rekeyed',
+    'unchecked',
+);
+record(
+    'locked again, with a signature over something else',
+    name,
+    lockedBy('maya'),
+    good,
+    maya,
+    'bad-signature',
+    'bad-signature',
+);
+record(
+    'locked again by somebody the reader doesn’t know',
+    name,
+    lockedBy('maya'),
+    locked,
+    sam,
+    'unknown-signer',
+    'unknown-signer',
+);
+/* A newer app's file: whatever is served with it, nobody is blamed. */
+record('a suite this app doesn’t know', later, written('sam'), good, sam, 'newer-app', 'newer-app');
+record(
+    'a suite this app doesn’t know, nothing signed',
+    later,
+    written('sam'),
+    { signature: null, proof: null },
+    sam,
+    'newer-app',
+    'newer-app',
+);
+record(
+    'a suite this app doesn’t know, by nobody the reader knows',
+    later,
+    written('maya'),
+    good,
+    sam,
+    'newer-app',
+    'newer-app',
+);
+record(
+    'a suite this app doesn’t know, locked again',
+    later,
+    lockedBy('maya'),
+    locked,
+    maya,
+    'newer-app',
+    'newer-app',
+);
+record(
+    'a file in suite 4 that names no bytes',
+    { ...version, bytes: 'unread' },
+    written('sam'),
+    other,
+    sam,
+    'bad-signature',
+    'bad-signature',
+);
+
+/* ------------------------------------------------------------------------- */
+/* Records a key change locked again                                          */
+/* ------------------------------------------------------------------------- */
+
+const oldKey = bytes(32, 11);
+const nodeKey = bytes(32, 12);
+const place = { workspaceId, nodeId, versionId, objectId };
+const called = (of: string) => ({ name: of, mime: null, size: 5, modified: null });
+const file = (key: number) => ({
+    contentKey: bytes(32, key),
+    plaintextSize: 5,
+    thumbnailBytes: 0,
+    thumbnailHash: null,
+});
+const older = (key: number) => ({
+    contentKey: bytes(32, key),
+    plaintextSize: 5,
+    thumbnailBytes: 0,
+});
+const nameAt = { workspaceId, nodeId, metadataVersion: 4 };
+const kinds = {
+    name: {
+        base: name,
+        aad: metadataContext(nameAt),
+        wrote: await sealMetadata(called('Plan.pdf'), oldKey, nameAt),
+        else: await sealMetadata(called('Else.pdf'), nodeKey, nameAt),
+        at: { kind: 'metadata', metadataVersion: 4 } as const,
+    },
+    file: {
+        base: version,
+        aad: signedVersionContext(place),
+        wrote: await sealSignedVersion(file(13), oldKey, place),
+        else: await sealSignedVersion(file(14), nodeKey, place),
+        at: { kind: 'version', versionId } as const,
+    },
+    'file in suite 3': {
+        base: {
+            ...version,
+            statement: { ...version.statement, contentSuite: 3 },
+            bytes: 'unread',
+        } as SignedRecord,
+        aad: contentKeyContext({ ...place, suite: 3 }),
+        wrote: await sealVersion(older(13), oldKey, { ...place, suite: 3 }),
+        else: await sealVersion(older(14), nodeKey, { ...place, suite: 3 }),
+        at: { kind: 'version', versionId } as const,
+    },
+};
+
+type Changes = {
+    writer?: Writer;
+    /* Who signed the kept record, and in which form; `form` is what the server says of it. */
+    by?: Name;
+    form?: 'written' | 'resealed' | null;
+    versionOne?: 'ordinary' | 'saved' | 'resealed';
+    garbled?: boolean;
+    else?: boolean;
+    rekeyer?: Name;
+};
+/* A row as a key change by Maya leaves it, Sam's record beside it. */
+async function row(of: keyof typeof kinds, changes: Changes = {}) {
+    const { base, aad, wrote, at, ...kind } = kinds[of];
+    const by = changes.by ?? 'sam';
+    const writer = changes.writer ?? keys[by].writer;
+    const form = changes.versionOne ? null : (changes.form ?? 'written');
+    const own: SignedRecord = { ...base, envelope: wrote };
+    let signature: Uint8Array;
+    let proof: BatchProof | null = null;
+    if (changes.versionOne) {
+        const forms =
+            own.record === 'version'
+                ? await versionStatements(own.statement, own.envelope)
+                : await metadataStatements(own.statement, own.envelope);
+        const message = forms[changes.versionOne];
+        signature = await signStatement(message, keys[by].signingKey);
+    } else ({ signature, proof } = await sign(own, { form: form!, writer: keys[by].writer }, by));
+    const context = { workspaceId, nodeId, keyEpoch: 7, record: at, originEnvelope: wrote };
+    const origin: KeptOrigin = {
+        writer,
+        envelope: wrote,
+        signature,
+        keyEpoch: 7,
+        keyEnvelope: changes.garbled
+            ? bytes(72, 0)
+            : await wrapOriginKey(originOpeningKey(wrote, oldKey), nodeKey, context),
+        held: true,
+    };
+    const signed: SignedRecord = {
+        ...base,
+        envelope: changes.else ? kind.else : await rekeyEnvelope(wrote, oldKey, nodeKey, aad),
+    };
+    const rekeyer = changes.rekeyer ?? 'maya';
+    const as: SignedAs = { form: 'rekeyed', writer: keys[rekeyer].writer, origin };
+    // A change that names nobody can't be signed: its signature is over something else.
+    const halves = await sign(signed, as, rekeyer).catch(() => good);
+    return {
+        signed,
+        writer: as.writer,
+        signature: halves.signature as Uint8Array | null,
+        origin,
+        form,
+        proofs: { rekeyer: halves.proof, origin: proof } as
+            | { rekeyer: BatchProof | null; origin: BatchProof | null }
+            | 'not asked',
+    };
+}
+
+const keptRows: unknown[] = [];
+type Row = Awaited<ReturnType<typeof row>>;
+const both: { rekeyer: Trust; origin: Trust } | null = { rekeyer: maya, origin: sam };
+function keptRow(
+    title: string,
+    served: Row,
+    expected: [origin: string, rekeyer: string, bound: boolean | null],
+    reader: { nodeKey?: Uint8Array | null; trust?: typeof both } = {},
+) {
+    const [origin, rekeyer, bound] = expected;
+    keptRows.push({
+        name: title,
+        row: served,
+        nodeKey: reader.nodeKey === undefined ? nodeKey : reader.nodeKey,
+        trust: reader.trust === undefined ? both : reader.trust,
+        expected: { origin, rekeyer, bound },
+    });
+}
+for (const of of ['name', 'file'] as const) {
+    const whole = await row(of);
+    const proofs = whole.proofs as Exclude<Row['proofs'], string>;
+    const garbled = await row(of, { garbled: true });
+    keptRow(`a ${of}, everything good`, whole, ['verified', 'verified', true]);
+    keptRow(`a ${of}, listed`, { ...whole, proofs: 'not asked' }, ['verified', 'verified', true]);
+    keptRow(
+        `a ${of}, Sam’s lattice half held back`,
+        { ...whole, proofs: { ...proofs, origin: null } },
+        ['unchecked', 'verified', true],
+    );
+    keptRow(
+        `a ${of}, Maya’s lattice half held back`,
+        { ...whole, proofs: { ...proofs, rekeyer: null } },
+        ['verified', 'unchecked', true],
+    );
+    keptRow(
+        `a ${of}, the two lattice halves exchanged`,
+        { ...whole, proofs: { rekeyer: proofs.origin, origin: proofs.rekeyer } },
+        ['bad-signature', 'bad-signature', true],
+    );
+    keptRow(`a ${of}, the change not signed`, { ...whole, signature: null }, [
+        'verified',
+        'unsigned',
+        true,
+    ]);
+    keptRow(`a ${of} that holds something else now`, await row(of, { else: true }), [
+        'bad-signature',
+        'verified',
+        false,
+    ]);
+    keptRow(`a ${of} whose kept key doesn’t open, as Maya signed`, garbled, [
+        'bad-signature',
+        'verified',
+        false,
+    ]);
+    keptRow(
+        `a ${of} whose kept key doesn’t open, by nobody the reader knows`,
+        garbled,
+        ['unchecked', 'unknown-signer', null],
+        { trust: { rekeyer: null, origin: sam } },
+    );
+    keptRow(
+        `a ${of} whose kept key doesn’t open, Maya’s lattice half held back`,
+        { ...garbled, proofs: { ...proofs, rekeyer: null } },
+        ['unchecked', 'unchecked', null],
+    );
+    keptRow(
+        `a ${of} whose kept key doesn’t open, by a pair Maya has replaced`,
+        await row(of, { garbled: true, rekeyer: 'mayaBefore' }),
+        ['unchecked', 'retired-key', null],
+    );
+    keptRow(`a ${of}, no key to it`, whole, ['unchecked', 'unchecked', null], { nodeKey: null });
+    keptRow(`a ${of}, the key from before the change`, whole, ['unchecked', 'verified', null], {
+        nodeKey: oldKey,
+    });
+    keptRow(`a ${of}, nobody’s keys loaded`, whole, ['unchecked', 'unchecked', null], {
+        trust: null,
+    });
+    keptRow(`a ${of} by keys Sam has replaced`, await row(of, { by: 'samBefore' }), [
+        'retired-key',
+        'verified',
+        true,
+    ]);
+    keptRow(`a ${of} by keys nobody compared`, whole, ['seen', 'verified', true], {
+        trust: { rekeyer: maya, origin: seen(sam) },
+    });
+    keptRow(
+        `a ${of} by somebody the reader doesn’t know`,
+        whole,
+        ['unknown-signer', 'verified', true],
+        { trust: { rekeyer: maya, origin: maya } },
+    );
+    keptRow(
+        `a ${of} the change says a link wrote`,
+        await row(of, { writer: keys.link.writer }),
+        ['bad-signature', 'verified', true],
+        { trust: { rekeyer: maya, origin: link } },
+    );
+    keptRow(
+        `a ${of} the change names nobody for`,
+        await row(of, { writer: { kind: 'account', userId: uuid(5), keyVersion: 0 } }),
+        ['unknown-signer', 'bad-signature', true],
+    );
+    keptRow(`a ${of} locked again before, too`, await row(of, { form: 'resealed' }), [
+        'resealed',
+        'verified',
+        true,
+    ]);
+    keptRow(`a ${of} said to be signed in version 1`, { ...whole, form: null }, [
+        'bad-signature',
+        'verified',
+        true,
+    ]);
+}
+/* Version 1 on the kept record has no lattice half to hold back. */
+for (const of of ['name', 'file in suite 3'] as const) {
+    const signedOnce = await row(of, { versionOne: 'ordinary' });
+    keptRow(`a ${of}, signed in version 1`, signedOnce, ['verified', 'verified', true]);
+    keptRow(
+        `a ${of}, signed in version 1 by keys nobody compared`,
+        signedOnce,
+        ['seen', 'verified', true],
+        { trust: { rekeyer: maya, origin: seen(sam) } },
+    );
+    keptRow(
+        `a ${of}, signed in version 1 by somebody the reader doesn’t know`,
+        signedOnce,
+        ['unknown-signer', 'verified', true],
+        { trust: { rekeyer: maya, origin: null } },
+    );
+    keptRow(
+        `a ${of}, signed in version 1 and said to be in version 2`,
+        { ...signedOnce, form: 'written' },
+        ['bad-signature', 'verified', true],
+    );
+    keptRow(`a ${of}, saved from a link in version 1`, await row(of, { versionOne: 'saved' }), [
+        'saved-from-link',
+        'verified',
+        true,
+    ]);
+    keptRow(`a ${of}, locked again in version 1`, await row(of, { versionOne: 'resealed' }), [
+        'resealed',
+        'verified',
+        true,
+    ]);
+    keptRow(
+        `a ${of}, signed in version 1 by keys Sam has replaced`,
+        await row(of, { versionOne: 'ordinary', by: 'samBefore' }),
+        ['retired-key', 'verified', true],
+    );
+    keptRow(
+        `a ${of}, signed in version 1 by other keys than the change names`,
+        await row(of, { versionOne: 'ordinary', by: 'samBefore', writer: keys.sam.writer }),
+        ['bad-signature', 'verified', true],
+    );
+}
+keptRow('a file in suite 4 signed in version 1', await row('file', { versionOne: 'ordinary' }), [
+    'bad-signature',
+    'verified',
+    true,
+]);
+const cut = await row('name');
+keptRow(
+    'a name cut short',
+    {
+        ...cut,
+        signed: { ...cut.signed, envelope: cut.signed.envelope.subarray(1) } as SignedRecord,
+    },
+    ['unchecked', 'bad-signature', null],
+);
+const laterRow = await row('file');
+keptRow(
+    'a file in a suite this app doesn’t know',
+    { ...laterRow, signed: { ...laterRow.signed, statement: later.statement } as SignedRecord },
+    ['newer-app', 'newer-app', null],
+);
+
+/* ------------------------------------------------------------------------- */
+/* Writers as they are served                                                 */
+/* ------------------------------------------------------------------------- */
+
+const SAM = uuid(5);
+/* The writer it is, null for a kind this app doesn't know, or refused. */
+const writers = [
+    { served: `["account","${SAM}",3]`, is: keys.sam.writer },
+    { served: `["link","${SAM}",3]`, is: keys.link.writer },
+    { served: `["device","${SAM}",3]`, is: null },
+    { served: `["device","${SAM}",3.0,"more"]`, is: null },
+    ...[
+        `["account","${SAM}",3.0]`,
+        `["account","${SAM}",3e0]`,
+        `["account", "${SAM}",3]`,
+        `["account","${SAM.replaceAll('5', '\\u0035')}",3]`,
+        `["account","${uuid(5).replace('4555', '4ABC')}",3]`,
+        `["account","${SAM}",0]`,
+        `["account","${SAM}",-1]`,
+        `["account","${SAM}",1.5]`,
+        `["account","${SAM}","3"]`,
+        `["account","${SAM}",9007199254740992]`,
+        `["account","",3]`,
+        `["account","${SAM}"]`,
+        `["account","${SAM}",3,"more"]`,
+        `{"kind":"account"}`,
+        `[3]`,
+        `[]`,
+        `null`,
+        `account`,
+        ``,
+    ].map((served) => ({ served, is: 'refused' })),
+];
+
+/* ------------------------------------------------------------------------- */
+/* A stored chunk                                                             */
+/* ------------------------------------------------------------------------- */
+
+const contentKey = bytes(32, 21);
+const contentNonce = bytes(16, 22);
+const chunk = {
+    workspaceId,
+    objectId,
+    index: 0,
+    chunkCount: 1,
+    plaintextSize: 32,
+    thumbnailBytes: 0,
+};
+/* Both sealed with the file's key at the same place, which every viewer of the file could do. */
+const filled = (fill: number) => {
+    const padded = new Uint8Array(signedContentLength(32, 0));
+    return padded.fill(fill, 0, 32);
+};
+const part = await encryptSignedChunk(filled(23), contentKey, contentNonce, chunk);
+const another = await encryptSignedChunk(filled(24), contentKey, contentNonce, chunk);
+const object = { objectId, contentNonce, objectBytes: part.length };
+const chunks = [
+    { name: 'the one its writer stored', part, hashes: await chunkHash(part), opens: true },
+    {
+        name: 'another, sealed with the file’s key',
+        part: another,
+        hashes: await chunkHash(part),
+        opens: false,
+    },
+    {
+        name: 'another, with its own hash beside it',
+        part: another,
+        hashes: await chunkHash(another),
+        opens: false,
+    },
+];
+
+const fixture = json({
+    keys: Object.fromEntries(
+        Object.entries(keys).map(([of, { writer, signingPublicKey, mlDsaPublicKey }]) => [
+            of,
+            { writer, signingPublicKey, mlDsaPublicKey },
+        ]),
+    ),
+    writers,
+    records,
+    kept: keptRows,
+    chunk: {
+        contentKey,
+        object,
+        plaintext: bytes(32, 23),
+        workspaceId,
+        root: await contentRoot(object, await chunkHash(part)),
+        parts: chunks,
+    },
+}) as object;
+await writeFile(
+    new URL('../../../crates/hushos-core/fixtures/files-v4-cases.json', import.meta.url),
+    `${JSON.stringify({ ...fixture, latticeSignatures }, null, 4)}\n`,
+);
+console.log('Wrote crates/hushos-core/fixtures/files-v4-cases.json');

@@ -79,12 +79,11 @@ import {
     type WriterPin,
 } from './group-trust';
 import {
-    AREA_GRANT_BYTES,
-    GROUP_KEY_SEAL_BYTES,
     activeWith,
     areaWriteVersion,
     areasToRotate,
     groupKeyPair,
+    groupKeySet,
     groupWords,
     memberRecipient,
     newGroupSeed,
@@ -146,7 +145,8 @@ import {
     type OpenedArea,
     type PinKeys,
 } from '../trust/pins';
-import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
+import type { MemberLink } from '../account/identity-v3';
+import { decodeMlDsaPublicKey, isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { GROUP_OPERATIONS } from '../protocol';
 import type { GranteeSecrets } from '../primitives/sealing';
 import type {
@@ -350,7 +350,7 @@ export type GroupWriter = {
     userId: string;
     pinned: WriterPin | null;
     served: ServedKeys | null;
-    links: SuccessionLink[] | null;
+    links: MemberLink[] | null;
     personal: { current: string; retired: string[]; seen?: boolean } | null;
 };
 /* driveRotateNodes in a group's area: whose roster judges each record before it is signed again. */
@@ -456,7 +456,7 @@ export type GroupStageOp =
     | { kind: 'roles'; userId: string; roles: GroupRole[] }
     | {
           kind: 'foldIn';
-          members: { userId: string; served: ServedIdentity; links: SuccessionLink[] }[];
+          members: { userId: string; served: ServedIdentity; links: MemberLink[] }[];
           /* The account's earlier identities, for one's own fold-in signed with the keys the old entry names. */
           history?: IdentityEnvelope[];
           /*
@@ -525,13 +525,13 @@ type GrantInput = {
 
 /* Records the data layer keeps sealed in its own IndexedDB stores. */
 /*
- * The data layer's own stores: roster calls not known to have landed, and the removals a manager
- * confirmed that haven't ended. `joins` (the compared code) and `holds` (the
+ * The data layer's own stores: roster calls not known to have landed, the removals a manager
+ * confirmed that haven't ended, and where the account stands with a family. `joins` (the compared code) and `holds` (the
  * join's escalation) are this worker's alone, as `chains` is: a joins record
  * the data layer could seal would commit a family nobody compared.
  */
-export type DeviceStore = 'outbox' | 'removals';
-const DATA_LAYER_STORES: readonly string[] = ['outbox', 'removals'] satisfies DeviceStore[];
+export type DeviceStore = 'outbox' | 'removals' | 'states';
+const DEVICE_STORES: readonly string[] = ['outbox', 'removals', 'states'] satisfies DeviceStore[];
 
 export type GroupRequests = {
     /*
@@ -1163,7 +1163,10 @@ export type GroupHost = {
     randomUint32?: () => number;
     /* The account, with a copy of its root the caller zeroes. */
     unlocked(): { userId: string; root: Uint8Array<ArrayBuffer>; keyVersion: number };
-    /* The open version 2 identity and the earlier version 2 ones, as proven when opened. */
+    /*
+     * The open version 2 identity and the earlier version 2 ones, as proven when opened: `served` is
+     * the public half of the keys this device opened, in the shape a server serves, never what it served.
+     */
     identity(): { userId: string; served: ServedIdentity; history: ServedIdentity[] };
     hybridKeys(): HybridSigningKey;
     granteeSecrets(keyVersion: number): GranteeSecrets;
@@ -1207,7 +1210,7 @@ export type GroupHost = {
  * verifies from version 1 against the settings pin alone (a family with no pin
  * either is then unchecked on this device).
  * `chains` (the cache and the device pin) and `staged` (a roster call's
- * secrets) are opened only here; `outbox` and `removals` are the data layer's.
+ * secrets) are opened only here; `outbox`, `removals`, `joins` and `states` are the data layer's.
  */
 const STORE_INFO = 'hushos/group/device-store/v1';
 const STORE_DOMAIN = 'hushos/group/device-store';
@@ -1453,6 +1456,16 @@ function unwire(value: SignedStatementWire): SignedGroupStatement {
         throw new CryptoError('The server sent a member list this device cannot read.');
     }
 }
+/*
+ * The set of a family key this device makes: the larger one once the identity
+ * it opened (GroupHost.identity) has it, and never a smaller one than the key it replaces
+ * (docs/identity-v3-design.md 3). It waits for no other manager: each gets it
+ * sealed to the keys they have.
+ */
+function newGroupKeySet(own: ServedIdentity, replaced: GroupPublicKey | null = null) {
+    if (replaced && groupKeySet(replaced) === 'ml-dsa-87') return 'ml-dsa-87';
+    return isMlDsa87PublicKey(own.mlDsaPublicKey) ? 'ml-dsa-87' : 'ml-dsa-65';
+}
 function atRoster(chain: AcceptedRosters) {
     return { rosterVersion: chain.roster.rosterVersion, rosterDigest: chain.rosterDigest };
 }
@@ -1489,15 +1502,13 @@ async function entryNames(entry: RosterMember | undefined, keys: ServedKeys) {
     return (
         entry.encryptionPublicKey === keys.encryptionPublicKey &&
         entry.signingPublicKey === keys.signingPublicKey &&
-        entry.mlDsaPublicKeyDigest ===
-            (await digest(decode(keys.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES)))
+        entry.mlDsaPublicKeyDigest === (await digest(decodeMlDsaPublicKey(keys.mlDsaPublicKey)))
     );
 }
 async function mlDsaKeysOf(identities: ServedKeys[]) {
     const out: Record<string, string> = {};
     for (const identity of identities)
-        out[await digest(decode(identity.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES))] =
-            identity.mlDsaPublicKey;
+        out[await digest(decodeMlDsaPublicKey(identity.mlDsaPublicKey))] = identity.mlDsaPublicKey;
     return out;
 }
 function folderMetadata(name: string): NodeMetadata {
@@ -2186,7 +2197,7 @@ export function createGroupSession(host: GroupHost) {
             if (keys.has(grant.workspaceKeyVersion)) continue;
             try {
                 const key = await openEarlierAreaGrant(
-                    decode(grant.envelope, AREA_GRANT_BYTES),
+                    decode(grant.envelope),
                     {
                         groupId: chain.groupId,
                         workspaceId,
@@ -2616,7 +2627,7 @@ export function createGroupSession(host: GroupHost) {
             }
             const seed = newGroupSeed();
             secrets.seed = seed;
-            pair = await groupKeyPair(seed);
+            pair = await groupKeyPair(seed, newGroupKeySet(me.served));
             const group = await newId('group', userId);
             const area = await newId('workspace', group.id);
             const areaKey = generateKey();
@@ -2920,7 +2931,10 @@ export function createGroupSession(host: GroupHost) {
                 try {
                     if (!secrets.seed)
                         throw new CryptoError('This saved change did not create the family.');
-                    const pair = await groupKeyPair(secrets.seed);
+                    const pair = await groupKeyPair(
+                        secrets.seed,
+                        groupKeySet(input.served.firstKeys),
+                    );
                     zeroPair(pair);
                     // Only the keys this device made: served first keys that are not the seed's are refused.
                     if (!sameGroupKey(pair.publicKey, input.served.firstKeys))
@@ -3310,7 +3324,7 @@ export function createGroupSession(host: GroupHost) {
         const me = host.identity();
         const { seal } = input;
         const seed = await openGroupKey(
-            decode(seal.envelope, GROUP_KEY_SEAL_BYTES),
+            decode(seal.envelope),
             {
                 groupId: chain.groupId,
                 groupKeyVersion: seal.groupKeyVersion,
@@ -3322,7 +3336,7 @@ export function createGroupSession(host: GroupHost) {
             },
             {
                 chain,
-                sealerMlDsaPublicKey: decode(input.sealerMlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
+                sealerMlDsaPublicKey: decodeMlDsaPublicKey(input.sealerMlDsaPublicKey),
                 sealerHistory: input.sealerHistory ?? null,
                 reader: { userId: me.userId, keyVersion: seal.holderKeyVersion },
                 holder: host.granteeSecrets(seal.holderKeyVersion),
@@ -3385,7 +3399,7 @@ export function createGroupSession(host: GroupHost) {
                 if (!input.granterMlDsaPublicKey)
                     throw new CryptoError('This grant needs the key of the person who made it.');
                 key = await openAreaGrant(
-                    decode(grant.envelope, AREA_GRANT_BYTES),
+                    decode(grant.envelope),
                     {
                         groupId,
                         workspaceId,
@@ -3399,10 +3413,7 @@ export function createGroupSession(host: GroupHost) {
                     {
                         chain,
                         areaIdSeed: input.idSeed,
-                        granterMlDsaPublicKey: decode(
-                            input.granterMlDsaPublicKey,
-                            ML_DSA_PUBLIC_KEY_BYTES,
-                        ),
+                        granterMlDsaPublicKey: decodeMlDsaPublicKey(input.granterMlDsaPublicKey),
                         granterHistory: input.granterHistory ?? null,
                         reader: { userId, keyVersion: grant.granteeKeyVersion },
                         grantee: host.granteeSecrets(grant.granteeKeyVersion),
@@ -3814,7 +3825,7 @@ export function createGroupSession(host: GroupHost) {
             if (op.kind === 'admit')
                 for (const workspaceId of Object.keys(chain.areaKeys).sort())
                     if (!chain.retiredAreas.includes(workspaceId)) currentArea(chain, workspaceId);
-            pair = await groupKeyPair(seed);
+            pair = await groupKeyPair(seed, groupKeySet(chain.groupKey));
             const signed = await signRoster(roster, pair, signer.keys);
             signer.zero();
             // A roster that takes a holder away is the last under its key: the succession rides with it.
@@ -3826,7 +3837,10 @@ export function createGroupSession(host: GroupHost) {
             let succession: SignedGroupStatement | null = null;
             if (drops) {
                 secrets.successor = newGroupSeed();
-                successorPair = await groupKeyPair(secrets.successor);
+                successorPair = await groupKeyPair(
+                    secrets.successor,
+                    newGroupKeySet(me.served, chain.groupKey),
+                );
                 succession = await signGroupSuccession(
                     {
                         groupId,
@@ -4108,7 +4122,10 @@ export function createGroupSession(host: GroupHost) {
             if (rows.length !== secrets.areaKeys.size)
                 throw new CryptoError('This saved change does not match its member list.');
             if (secrets.successor) {
-                const pair = await groupKeyPair(secrets.successor);
+                const pair = await groupKeyPair(
+                    secrets.successor,
+                    groupKeySet(stagedChain.groupKey),
+                );
                 zeroPair(pair);
                 if (!sameGroupKey(pair.publicKey, stagedChain.groupKey))
                     throw new CryptoError('This saved change does not match its member list.');
@@ -4423,7 +4440,7 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function storeSeal(input: GroupRequests['groupStoreSeal']) {
-        if (!DATA_LAYER_STORES.includes(input.store))
+        if (!DEVICE_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
         const { userId, root } = host.unlocked();
         try {
@@ -4442,7 +4459,7 @@ export function createGroupSession(host: GroupHost) {
         }
     }
     async function storeOpen(input: GroupRequests['groupStoreOpen']) {
-        if (!DATA_LAYER_STORES.includes(input.store))
+        if (!DEVICE_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
         const { userId, root } = host.unlocked();
         try {

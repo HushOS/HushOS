@@ -151,19 +151,33 @@ public enum Offline {
         }
     }
 
+    /* What an ended share took off this phone, for the notice: a kept folder, or a file kept on its own. */
+    public struct Unshared: Sendable, Equatable {
+        public let id: String
+        public let name: String
+    }
+
     /*
      * Kept copies from shares that are no longer shared with this account: the folder and
      * every file kept from that workspace go. `own` is this account's workspace; `shared`
-     * the workspaces shares still open. A family's are no share's and stay. Returns the
-     * folders removed, for the notice.
+     * the workspaces shares still open; `ended` the files kept on their own that no share reaches
+     * any more although their workspace still shares something (Vault.endedShareFiles). A family's
+     * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, from a newer
+     * share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
+     * files not counted apart. `session`: the one the shares were asked for in; nothing goes once it has ended.
      */
     @discardableResult
-    public static func forgetUnshared(own: String, shared: Set<String>) -> [KeptFolder] {
-        changing { () -> [KeptFolder] in
-            let gone = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) }
-            for folder in gone { forget(folder: folder) }
-            for entry in entries() where entry.groupId == nil && entry.workspaceId.map({ $0 != own && !shared.contains($0) }) == true { forget(entry) }
-            return gone
+    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = [], among: Set<KeptID>? = nil, session: CopySession? = nil) -> [Unshared] {
+        if let session { return session.whileOpen { forgetUnshared(own: own, shared: shared, ended: ended, among: among) } ?? [] }
+        return changing { () -> [Unshared] in
+            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) && among?.contains($0.keptID) != false }
+            for folder in folders { forget(folder: folder) }
+            let files = entries().filter { entry in
+                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own, among?.contains(entry.keptID) != false else { return false }
+                return !shared.contains(workspace) || ended.contains(entry.keptID)
+            }
+            for entry in files { forget(entry) }
+            return folders.map { Unshared(id: $0.id, name: $0.name) } + files.map { Unshared(id: $0.id, name: $0.name) }
         } ?? []
     }
 
@@ -401,6 +415,27 @@ public enum Offline {
     public static func localCopy(of item: Opened, family groupId: String? = nil) -> URL? {
         guard let url = file(for: item, family: groupId), FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url
+    }
+
+    /* The record of a kept file replaced since, while the copy it was kept as is still on this phone. */
+    public static func outdatedCopy(of item: Opened, family groupId: String? = nil) -> Entry? {
+        guard let version = item.node.currentVersion?.id, let entry = entry(KeptID(item, family: groupId)), entry.versionId.lowercased() != version.lowercased(),
+              FileManager.default.fileExists(atPath: file(for: entry).path) else { return nil }
+        return entry
+    }
+
+    /*
+     * The older copy that may open in place of a version this phone hasn't got: only when `error`, what asking the server for
+     * that version came to, is that the server couldn't be reached. Any answer (refused, gone, signed out) opens nothing.
+     */
+    public static func olderCopy(of item: Opened, family groupId: String? = nil, after error: Error) -> Entry? {
+        isUnreachable(error) ? outdatedCopy(of: item, family: groupId) : nil
+    }
+
+    static func isUnreachable(_ error: Error) -> Bool {
+        if case DriveAPIError.transport = error { return true }
+        if case AuthError.message(let text) = error { return text == AuthError.unreachable }
+        return false
     }
 
     /*
@@ -669,6 +704,22 @@ extension Vault {
      */
     public func keptFolderGone(_ folder: Offline.KeptFolder) async -> Bool {
         await goneByItself(NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id), isFolder: true)
+    }
+
+    /*
+     * The files kept on their own out of a share that ended while its owner still shares something else: their workspace
+     * alone doesn't tell. One shared by itself stands while `roots`, the shares the server just listed, names it; one from
+     * inside a shared folder is asked about, and only an answer that it is gone ends it (`isGone`).
+     */
+    public func endedShareFiles(roots: Set<String>, shared: Set<String>) async -> Set<Offline.KeptID> {
+        guard let own = try? await workspaceId().lowercased() else { return [] }
+        let (roots, shared) = (Set(roots.map { $0.lowercased() }), Set(shared.map { $0.lowercased() }))
+        var ended: Set<Offline.KeptID> = []
+        for entry in Offline.entries() where entry.groupId == nil && entry.folderId == nil {
+            guard let drive = entry.workspaceId?.lowercased(), drive != own, shared.contains(drive), !roots.contains(entry.id.lowercased()) else { continue }
+            if await isGone(NodeRef(workspaceId: drive, nodeId: entry.id)) { ended.insert(entry.keptID) }
+        }
+        return ended
     }
 
     /*

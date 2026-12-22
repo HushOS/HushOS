@@ -914,6 +914,41 @@ export type LinkView = {
     /* In a family folder, the record itself: what a client takes it off the folder's list by. */
     record?: ShareRecordView | null;
 };
+/*
+ * A link that lets whoever has it add files to a folder (docs/editable-links-design.md 3). Every
+ * member of the drive sees that it is there; `maker` is only for whoever made it.
+ */
+export type AddLinkView = {
+    id: string;
+    nodeId: string;
+    madeById: string;
+    hasPassword: boolean;
+    /* Bytes, as a decimal string; null for no limit of its own. */
+    spaceLimit: string | null;
+    expiresAt: string;
+    useCount: number;
+    lastUsedAt: string | null;
+    createdAt: string;
+    maker: {
+        /* The password it is on, from 1: bound into `record`, and named by every change. */
+        generation: number;
+        salt: string;
+        title: string;
+        record: string;
+    } | null;
+};
+/* What its token opens, for anyone: sealed, but for whether there is a password. */
+export type OpenAddLinkView = {
+    link: {
+        id: string;
+        workspaceId: string;
+        hasPassword: boolean;
+        salt: string;
+        box: string;
+        title: string;
+    };
+};
+
 /* What a visitor holding the token receives; the fragment secret opens the envelope on their device. */
 export type OpenedLink = {
     link: {
@@ -975,6 +1010,8 @@ export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; c
 
 export type PartUrl = { partNumber: number; length: number; url: string };
 export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string };
+/* A file begun through a link that lets people add files. */
+export type SentFileBegun = PartUrls & { id: string; expiresAt: string };
 export type StoredPart = { partNumber: number; etag: string; size: number };
 
 export interface DriveApi {

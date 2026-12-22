@@ -17,6 +17,8 @@ export const familyKeys = {
     user: (userId: string) => ['families', userId] as const,
     list: (userId: string) => ['families', userId, 'list'] as const,
     family: (userId: string, groupId: string) => ['families', userId, 'family', groupId] as const,
+    familySyncs: (userId: string, groupId: string) =>
+        ['families', userId, 'family', groupId, 'sync'] as const,
     familySync: (userId: string, groupId: string, signature: string) =>
         ['families', userId, 'family', groupId, 'sync', signature] as const,
     invitations: (userId: string, groupId: string) =>

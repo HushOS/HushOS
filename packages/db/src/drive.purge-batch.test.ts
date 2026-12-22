@@ -4,6 +4,7 @@ import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+    addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestFamily,
@@ -11,6 +12,7 @@ import {
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
+import { createAddLink } from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import {
@@ -622,6 +624,11 @@ describe('deleting what was made, and nothing else', () => {
         ['a share on a file', ({ deep }) => ok(share(deep))],
         ['a link to a folder inside', ({ inner }) => ok(link(inner))],
         [
+            'a link that lets people add files to a folder inside',
+            ({ inner }) =>
+                ok(createAddLink(addLinkInput({ ...at(inner.id), makerUserId: owner.userId }))),
+        ],
+        [
             'one file swapped for another',
             async ({ near, inner }) => {
                 await ok(move(near, root));
@@ -783,12 +790,15 @@ describe('deleting what was made, and nothing else', () => {
                 const asked = args[0] as { text?: string };
                 if (!asked.text?.startsWith('update "drive_nodes"'))
                     return original.apply(this, args);
-                return (original.call(this, 'show enable_seqscan') as Promise<pg.QueryResult>).then(
-                    ({ rows: [row] }) => {
-                        scans.push(row.enable_seqscan);
-                        return original.apply(this, args);
-                    },
-                );
+                return (
+                    original.call(
+                        this,
+                        "select current_setting('enable_seqscan') scan, current_setting('jit') jit",
+                    ) as Promise<pg.QueryResult>
+                ).then(({ rows: [row] }) => {
+                    scans.push(`${row.scan} ${row.jit}`);
+                    return original.apply(this, args);
+                });
             },
         });
         try {
@@ -798,7 +808,7 @@ describe('deleting what was made, and nothing else', () => {
         } finally {
             Object.defineProperty(proto, 'query', query);
         }
-        expect(scans).toEqual(['on']);
+        expect(scans).toEqual(['on on']);
     });
 });
 

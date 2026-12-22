@@ -11,7 +11,8 @@
 //! - `emailDigest` is SHA-256 of the address trimmed and lowercased, base64url;
 //! - `roles` strictly ascending, each a role some group can have;
 //! - signed with the inviter's hybrid identity signature (Ed25519 and
-//!   ML-DSA-65, context `hushos/identity/v1`);
+//!   ML-DSA-65, context `hushos/identity/v1`, or ML-DSA-87 under
+//!   `hushos/identity/v3` once they are on identity version 3);
 //! - `expiresAt` is when the invitation expires, whole seconds since the
 //!   epoch: the server makes the invitation expire then and refuses another,
 //!   and an admitting device applies nothing from a statement past it, so an
@@ -21,17 +22,16 @@
 //! statement on the member list it committed ([`group_invited_roles_on`]):
 //! the server's word on an invitation's roles stays only its word.
 
-use crate::account::identity::IdentityKeys;
-use crate::groups::groups::{GroupKind, GroupRole, Roster};
+use crate::account::identity::{IdentityKeys, SuccessionSigner};
+use crate::account::identity_v3::{upgrade_verify, UpgradeLink};
+use crate::groups::groups::{GroupKind, GroupRole, Roster, RosterMember};
 use crate::primitives::bytes::{decode, encode};
 use crate::primitives::canonical::{
     ascending, digest_of, encode_statement, integer, number, parse_statement, require_canonical, text, uuid,
 };
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
-use crate::primitives::signatures::{
-    digest, sign_hybrid, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES,
-};
+use crate::primitives::identity_signatures::{decode_ml_dsa_public_key, sign_identity, verify_identity};
+use crate::primitives::signatures::{digest, HybridPublicKey};
 use serde_json::json;
 
 const INVITE_DOMAIN: &str = "hushos/group/invite";
@@ -153,11 +153,8 @@ pub(crate) fn sign_invitation(
     invitation: &GroupInvitation,
     signer: &IdentityKeys,
 ) -> CoreResult<SignedInvitation> {
-    if signer.ml_dsa_seed.len() != crate::primitives::pq::ML_DSA_SEED_BYTES {
-        return Err(input("Your keys need upgrading first. Unlock again and retry."));
-    }
     let statement = invitation_bytes(invitation)?;
-    let signature = sign_hybrid(&signer.signing_seed, &signer.ml_dsa_seed, &statement)?;
+    let signature = sign_identity(signer, &statement)?;
     Ok(SignedInvitation { statement: encode(&statement), signature: encode(&signature) })
 }
 
@@ -170,14 +167,24 @@ pub(crate) fn sign_invitation(
 /// Never an error: anything that does not hold is `None`, a plain member.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn group_invited_roles_on(roster: Roster, invitation: AdmitInvitation) -> Option<Vec<GroupRole>> {
-    invited_roles_on(&roster, &invitation)
+    invited_roles_on(&roster, &invitation, None)
 }
 
-pub(crate) fn invited_roles_on(roster: &Roster, given: &AdmitInvitation) -> Option<Vec<GroupRole>> {
+/*
+ * [`group_invited_roles_on`], with one exception to the key version: `upgrade`,
+ * the link with which the inviter upgraded their identity to the keys their
+ * entry names, lets the keys it replaced count as well
+ * (docs/identity-v3-design.md 3), since nobody chose to give those up. Keys
+ * they replaced themselves never count.
+ */
+pub(crate) fn invited_roles_on(
+    roster: &Roster,
+    given: &AdmitInvitation,
+    upgrade: Option<&UpgradeLink>,
+) -> Option<Vec<GroupRole>> {
     let statement = decode("statement", &given.statement, None).ok()?;
-    let signature = decode("signature", &given.signature, Some(HYBRID_SIGNATURE_BYTES)).ok()?;
-    let ml_dsa =
-        decode("mlDsaPublicKey", &given.inviter_ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)).ok()?;
+    let signature = decode("signature", &given.signature, None).ok()?;
+    let ml_dsa = decode_ml_dsa_public_key(&given.inviter_ml_dsa_public_key).ok()?;
     let invitation = parse_invitation(&statement).ok()?;
     if invitation.group_id != roster.group_id
         || invitation.invitation_id != given.invitation_id.to_lowercase()
@@ -196,18 +203,50 @@ pub(crate) fn invited_roles_on(roster: &Roster, given: &AdmitInvitation) -> Opti
         return None;
     }
     let inviter = roster.entry(&invitation.inviter_user_id)?;
-    if !inviter.active_with(Some(GroupRole::Members)) || inviter.key_version != invitation.inviter_key_version
-    {
+    if !inviter.active_with(Some(GroupRole::Members)) {
         return None;
     }
-    if digest(&ml_dsa) != inviter.ml_dsa_public_key_digest {
+    let keys = if inviter.key_version != invitation.inviter_key_version {
+        before_upgrade(inviter, &invitation, upgrade?)?
+    } else if digest(&ml_dsa) == inviter.ml_dsa_public_key_digest {
+        HybridPublicKey {
+            signing_public_key: decode("signingPublicKey", &inviter.signing_public_key, Some(32)).ok()?,
+            ml_dsa_public_key: ml_dsa,
+        }
+    } else {
         return None;
-    }
-    let keys = HybridPublicKey {
-        signing_public_key: decode("signingPublicKey", &inviter.signing_public_key, Some(32)).ok()?,
-        ml_dsa_public_key: ml_dsa,
     };
-    verify_hybrid(&keys, &statement, &signature).then_some(invitation.roles)
+    verify_identity(&keys, &statement, &signature).then_some(invitation.roles)
+}
+
+/*
+ * The keys `upgrade` replaced, if the invitation was signed at their version
+ * and the link leads to exactly the keys the inviter's entry names. The link
+ * is signed by those too, so it is their word that the old ones were theirs.
+ */
+fn before_upgrade(
+    entry: &RosterMember,
+    invitation: &GroupInvitation,
+    upgrade: &UpgradeLink,
+) -> Option<HybridPublicKey> {
+    let names = |key: &str, at: &str| decode("key", key, None).is_ok_and(|key| digest(&key) == at);
+    let leads_to_entry = upgrade.old_key_version == invitation.inviter_key_version
+        && upgrade.new_key_version == entry.key_version
+        && upgrade.signing_public_key == entry.signing_public_key
+        && upgrade.new_encryption_public_key == entry.encryption_public_key
+        && names(&upgrade.new_ml_dsa_public_key, &entry.ml_dsa_public_key_digest)
+        && names(&upgrade.new_kem_public_key, &entry.kem_public_key_digest);
+    let old = SuccessionSigner {
+        signing_public_key: upgrade.signing_public_key.clone(),
+        ml_dsa_public_key: upgrade.old_ml_dsa_public_key.clone(),
+    };
+    if !leads_to_entry || !upgrade_verify(entry.user_id.clone(), upgrade.clone(), old) {
+        return None;
+    }
+    Some(HybridPublicKey {
+        signing_public_key: decode("signingPublicKey", &upgrade.signing_public_key, Some(32)).ok()?,
+        ml_dsa_public_key: decode_ml_dsa_public_key(&upgrade.old_ml_dsa_public_key).ok()?,
+    })
 }
 
 #[cfg(test)]

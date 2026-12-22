@@ -1,0 +1,318 @@
+import type { GroupPin } from '@hushos/crypto';
+import { describe, expect, test } from 'vitest';
+import { familyState, leaveFamily, syncAll, syncGroup, wipeGroup } from './sync';
+import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
+
+/*
+ * What this device remembers of where the account stands with a family (store.ts FamilyState):
+ * nothing of the family may be shown from the device alone while it says otherwise, so a refusal,
+ * a leave or a removal has to be written down before a crash or a restart can forget it.
+ */
+
+const listed = [{ id: GROUP, state: 'active' }] as never;
+
+/* A family synced once: this account active in it, the folders of `list` on its member list and served with a key that opens. */
+async function synced(list: Record<string, number> = { [AREA]: 1 }, options = {}) {
+    const h = harness({ head: 6, ...options });
+    h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };
+    const family = { areas: list, selfGrants: false };
+    const accept = h.results.groupAccept!;
+    h.results.groupAccept = (input) => {
+        const result = accept(input) as { view: object };
+        const members = [{ userId: USER, status: 'active', roles: [] }];
+        return { ...result, view: { ...result.view, areas: { ...family.areas }, members } };
+    };
+    h.results.groupOpenArea = ({ workspaceId }) => ({
+        version: 1,
+        writable: false,
+        reason: 'root-unknown',
+        selfGrantToStore: family.selfGrants
+            ? ({ for: workspaceId, roster: h.server.head } as never)
+            : null,
+        pinArea: { groupId: GROUP, workspaceId, version: 1 },
+    });
+    Object.assign(h.ctx.api, {
+        spaces: async () => ({
+            spaces: [
+                {
+                    space: { kind: 'group', groupId: GROUP },
+                    areas: Object.keys(family.areas).map((workspaceId) => ({
+                        workspaceId,
+                        idSeed: 'seed',
+                        workspaceKeyVersion: 1,
+                        changeSeq: 1,
+                        root: null,
+                        rotation: null,
+                        grant: null,
+                        selfGrant: null,
+                    })),
+                },
+            ],
+        }),
+    });
+    expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+    return { ...h, family, state: () => familyState(h.ctx, GROUP) };
+}
+
+const offline = async () => {
+    throw noAnswer();
+};
+
+/* As the worker marks a refusal of what was served, across its boundary (packages/auth). */
+const refused = (words: string) => Object.assign(new Error(words), { refusedChain: true });
+
+describe('a family whose history is refused', () => {
+    test.each([
+        ['a member list that doesn’t verify', () => refused('This member list is not signed.')],
+        ['another one at the version checked', () => refused('shown differently')],
+    ])(
+        '%s suspends it until one is accepted, whatever fails to answer between',
+        async (_, error) => {
+            const h = await synced();
+            expect(await h.state()).toMatchObject({ membership: 'member', trust: 'ok' });
+            const accept = h.results.groupAccept!;
+            h.results.groupAccept = () => {
+                throw error();
+            };
+            // Told apart from a check that got no answer: what is on screen goes.
+            expect((await syncAll(h.ctx, listed)).get(GROUP)).toMatchObject({
+                status: 'failed',
+                refused: true,
+            });
+            expect(await h.state()).toMatchObject({ trust: 'suspended', membership: 'member' });
+            h.results.groupAccept = accept;
+            const { rosters } = h.ctx.api;
+            Object.assign(h.ctx.api, { rosters: offline });
+            expect((await syncAll(h.ctx, listed)).get(GROUP)).not.toHaveProperty('refused');
+            expect((await h.state())?.trust).toBe('suspended');
+            Object.assign(h.ctx.api, { rosters });
+            expect((await syncAll(h.ctx, listed)).get(GROUP)?.status).toBe('accepted');
+            expect((await h.state())?.trust).toBe('ok');
+        },
+    );
+
+    test('a fork suspends it, one the settings pin brings after the acceptance too', async () => {
+        const fork = { status: 'fork', fork: { status: 'fork', of: 'roster', version: 5 } };
+        const h = await synced();
+        const accept = h.results.groupAccept!;
+        h.results.groupAccept = () => fork;
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('fork');
+        expect((await h.state())?.trust).toBe('suspended');
+
+        h.results.groupAccept = accept;
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+        // Another device saved a later pin: accepted again against it, and it is another history.
+        h.settings.doc.groups![GROUP] = pinAt(9);
+        let runs = 0;
+        h.results.groupAccept = (input) => (runs++ ? fork : accept(input));
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('fork');
+        expect((await h.state())?.trust).toBe('suspended');
+    });
+
+    test('no answer, a locked account, a failing worker and a guard that can’t be read suspend nothing', async () => {
+        for (const break_ of [
+            (h: Awaited<ReturnType<typeof synced>>) =>
+                Object.assign(h.ctx.api, { rosters: offline }),
+            (h: Awaited<ReturnType<typeof synced>>) =>
+                h.failNext.set('groupAccept', new Error('Unlock your account first.')),
+            // The worker failing at anything but what was served, said as it says one it doesn't know.
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                h.results.groupAccept = () => {
+                    throw new Error('Something went wrong on this device. Please try again.');
+                };
+            },
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                h.ctx.guard.read = async () => {
+                    throw new Error('The disk failed.');
+                };
+                h.results.groupAccept = ({ guard }) => {
+                    if (guard === 'unreadable')
+                        throw new Error('HushOS couldn’t check this right now.');
+                };
+            },
+        ]) {
+            const h = await synced();
+            break_(h);
+            const result = (await syncAll(h.ctx, listed)).get(GROUP);
+            expect(result?.status).toBe('failed');
+            expect(result).not.toHaveProperty('refused');
+            expect((await h.state())?.trust).toBe('ok');
+        }
+    });
+});
+
+describe('the state as it is kept', () => {
+    test('is sealed: only its folders’ ids are readable, and one put in its place says nothing until the next check', async () => {
+        const h = await synced();
+        const row = (await h.store.state(USER, GROUP))!;
+        expect(row).toEqual({
+            userId: USER,
+            groupId: GROUP,
+            folders: [AREA],
+            envelope: expect.stringMatching(/^sealed:/),
+        });
+        const open = h.results.groupStoreOpen!;
+        h.results.groupStoreOpen = (input) =>
+            input.store === 'states' && input.envelope.startsWith('sealed:')
+                ? open(input)
+                : { unreadable: true as const };
+        await h.store.putState(USER, GROUP, async () => ({ ...row, envelope: 'put there' }));
+        expect(await h.state()).toBeNull();
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+        expect(await h.state()).toMatchObject({ trust: 'ok', folders: { [AREA]: 'open' } });
+    });
+
+    test('a removal, a leave or a refusal heard as the account locks closes it, with its folders still known', async () => {
+        for (const close of [
+            (h: Awaited<ReturnType<typeof synced>>) => wipeGroup(h.ctx, GROUP),
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                Object.assign(h.ctx.api, { leave: offline });
+                return leaveFamily(h.ctx, GROUP, {});
+            },
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                h.results.groupAccept = () => {
+                    throw refused('This member list is not signed.');
+                };
+                return syncGroup(h.ctx, GROUP);
+            },
+        ]) {
+            const h = await synced();
+            h.ctx.forgetFolders = offline;
+            const { groupStoreOpen } = h.results;
+            h.results.groupStoreOpen = () => {
+                throw new Error('Unlock your account first.');
+            };
+            await expect(close(h)).rejects.toThrow();
+            h.results.groupStoreOpen = groupStoreOpen;
+            expect(await h.state()).toBeNull();
+            expect((await h.store.state(USER, GROUP))?.folders).toEqual([AREA]);
+        }
+    });
+});
+
+describe('leaving a family', () => {
+    test('is noted before it is asked, under the family’s lock, and then nothing of it is left', async () => {
+        const h = await synced();
+        let asked: unknown;
+        Object.assign(h.ctx.api, {
+            leave: async () => {
+                asked = await h.state();
+                await expect(h.ctx.lock(GROUP, async () => {})).rejects.toThrow('taken twice');
+            },
+        });
+        expect(await leaveFamily(h.ctx, GROUP, {})).toEqual({ wiped: true });
+        expect(asked).toMatchObject({ leaving: true, membership: 'member' });
+        expect(await h.state()).toBeNull();
+        expect(h.mirrorsDeleted).toEqual([[AREA]]);
+    });
+
+    test('a refusal takes the note back; no answer leaves it, until a check says this account is still in', async () => {
+        const h = await synced();
+        const leave = (error: Error) => {
+            Object.assign(h.ctx.api, {
+                leave: async () => {
+                    throw error;
+                },
+            });
+            return expect(leaveFamily(h.ctx, GROUP, {})).rejects.toBe(error);
+        };
+        await leave(refusal(409, 'ends-lapsed'));
+        expect((await h.state())?.leaving).toBe(false);
+        for (const lost of [noAnswer(), refusal(503, 'unavailable'), refusal(404, 'not-member')]) {
+            await leave(lost);
+            expect((await h.state())?.leaving).toBe(true);
+        }
+        const { rosters } = h.ctx.api;
+        Object.assign(h.ctx.api, { rosters: offline });
+        await syncAll(h.ctx, listed);
+        expect((await h.state())?.leaving).toBe(true);
+        Object.assign(h.ctx.api, { rosters });
+        await syncAll(h.ctx, listed);
+        expect((await h.state())?.leaving).toBe(false);
+    });
+});
+
+test('a removal is written down before anything is deleted, and its folders are named by what opened here', async () => {
+    const h = await synced({ [AREA]: 1, [AREA_2]: 1 });
+    // The record went in another tab, and the pin was never saved: only the state still names them.
+    await h.store.deleteChain(USER, GROUP);
+    h.settings.doc.groups = {};
+    Object.assign(h.ctx.api, {
+        rosters: async () => {
+            throw refusal(404, 'not-member');
+        },
+    });
+    const before = { ...h.ctx };
+    h.ctx.forgetFolders = async () => {
+        throw new Error('Device storage is busy in another tab.');
+    };
+    expect((await syncAll(h.ctx, [])).get(GROUP)?.status).toBe('failed');
+    expect((await h.state())?.membership).toBe('removed');
+    // Held here until all of it is gone, so the next pass asks again and finishes.
+    h.ctx.forgetFolders = (areas) => before.forgetFolders(areas);
+    expect((await syncAll(h.ctx, [])).get(GROUP)).toEqual({ status: 'wiped' });
+    expect(h.mirrorsDeleted).toEqual([[AREA, AREA_2]]);
+    expect(await h.state()).toBeNull();
+});
+
+describe('the folders kept of a family', () => {
+    test('one deleted from the family leaves the device, and stays known until its copy has gone', async () => {
+        const h = await synced({ [AREA]: 1, [AREA_2]: 1 });
+        const before = { ...h.ctx };
+        h.ctx.forgetCopies = async () => {
+            throw new Error('Device storage is busy in another tab.');
+        };
+        h.family.areas = { [AREA_2]: 1 };
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+        expect((await h.state())?.folders).toEqual({ [AREA]: 'retired', [AREA_2]: 'open' });
+        h.ctx.forgetCopies = (areas) => before.forgetCopies(areas);
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+        expect(h.copiesDeleted).toEqual([[AREA]]);
+        expect((await h.state())?.folders).toEqual({ [AREA_2]: 'open' });
+    });
+
+    test('one whose key never opened here isn’t one of them, and one the server only leaves out stays', async () => {
+        const h = await synced({ [AREA]: 1 });
+        h.family.areas = { [AREA]: 1, [AREA_2]: 1 };
+        const open = h.results.groupOpenArea!;
+        h.results.groupOpenArea = (input) => {
+            if (input.workspaceId === AREA_2) throw new Error('This folder isn’t the family’s.');
+            return open(input);
+        };
+        await syncGroup(h.ctx, GROUP);
+        expect((await h.state())?.folders).toEqual({ [AREA]: 'open' });
+        Object.assign(h.ctx.api, { spaces: async () => ({ spaces: [] }) });
+        await syncGroup(h.ctx, GROUP);
+        expect((await h.state())?.folders).toEqual({ [AREA]: 'open' });
+        expect(h.copiesDeleted).toEqual([]);
+    });
+});
+
+test('a self-grant is stored once the settings pin is settled, and only the settled acceptance’s', async () => {
+    const h = await synced();
+    h.family.selfGrants = true;
+    h.server.head = 7;
+    const stored: { grant: unknown; pinned: GroupPin | undefined }[] = [];
+    Object.assign(h.ctx.api, {
+        putSelfGrant: async (_group: string, _workspace: string, grant: unknown) => {
+            stored.push({ grant, pinned: h.settings.doc.groups?.[GROUP] });
+        },
+    });
+    // Another device saves while the folders are opened: what was opened under the first acceptance
+    // is opened again under the second, which reached a later member list.
+    const open = h.results.groupOpenArea!;
+    let first = true;
+    h.results.groupOpenArea = (input) => {
+        const opened = open(input);
+        if (first) {
+            first = false;
+            h.server.head = 8;
+            h.settings.doc.groups![GROUP] = pinAt(8);
+        }
+        return opened;
+    };
+    expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+    expect(stored).toMatchObject([
+        { grant: { for: AREA, roster: 8 }, pinned: { rosterVersion: 8, areas: { [AREA]: 1 } } },
+    ]);
+});

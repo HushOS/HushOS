@@ -7,22 +7,29 @@ import { granteeKeysDigest, shareRecordStatement } from '@hushos/crypto/family-s
 import { signHybrid } from '@hushos/crypto/signatures';
 import { person, type Person } from '../../crypto/src/groups/group-testkit';
 import {
+    addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    heldByAddLink,
     lockObserver,
     resetDatabase,
+    sentFileInput,
 } from '../test/helpers';
 import * as signed from '../test/signed';
+import { createAddLink, listAddLinks, stopAddLink, updateAddLink } from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import { listFamilyShares, listRekeysDue } from './family-shares';
 import * as groups from './groups';
 import { scopedId } from './ids';
 import * as rotations from './rotations';
+import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
 import {
+    driveAddLinks,
     driveLinks,
     driveNodes,
+    driveSentFiles,
     driveShares,
     groupHolds,
     users,
@@ -1218,5 +1225,167 @@ describe('a link’s maker whom a manager paused', () => {
         expect(await drive.revokeLink(f.areaId, linkId, f.member.userId)).toMatchObject({
             id: linkId,
         });
+    });
+});
+
+/* Links that let people add files (add-links.ts): a family's setting and its members decide them too. */
+describe('a link that lets people add files to a family folder', () => {
+    const make = (f: Family, who: { userId: string }) =>
+        createAddLink(
+            addLinkInput({ workspaceId: f.areaId, nodeId: f.root.id, makerUserId: who.userId }),
+        );
+    async function made(f: Family, who: { userId: string }) {
+        const result = await make(f, who);
+        if (result.status !== 'ok') throw new Error(result.status);
+        return result.link;
+    }
+    const liveIds = async (f: Family) =>
+        (await listAddLinks(f.areaId, f.root.id, f.creator.userId)).map(({ id }) => id).sort();
+    const change = (f: Family, who: { userId: string }, linkId: string) =>
+        updateAddLink({
+            userId: who.userId,
+            workspaceId: f.areaId,
+            linkId,
+            generation: 1,
+            spaceLimit: null,
+        });
+
+    test('is made by whom the setting lets share, on the family’s top folder too', async () => {
+        const off = await familyOf('off');
+        for (const who of [off.creator, off.member])
+            expect(await make(off, who)).toEqual({ status: 'family-sharing' });
+        const managers = await familyOf('managers');
+        expect(await make(managers, managers.member)).toEqual({ status: 'family-sharing' });
+        expect((await make(managers, managers.creator)).status).toBe('ok');
+        const everyone = await familyOf('everyone');
+        expect((await make(everyone, everyone.member)).status).toBe('ok');
+        // Someone outside the family, whatever its setting.
+        expect(await make(everyone, everyone.outsider)).toEqual({ status: 'family-sharing' });
+    });
+
+    test('is seen by every member, and what opens its address by its maker alone', async () => {
+        const f = await familyOf('everyone');
+        const link = await made(f, f.member);
+        const seenBy = async (who: { userId: string }) =>
+            (await listAddLinks(f.areaId, f.root.id, who.userId))[0]!;
+        expect(await seenBy(f.member)).toMatchObject({
+            id: link.id,
+            maker: { generation: 1, makerRecord: link.makerRecord, title: link.title },
+        });
+        // A manager sees that it is there and whose, and is given nothing sealed.
+        const managers = await seenBy(f.creator);
+        expect(managers).toMatchObject({ makerUserId: f.member.userId, maker: null });
+        expect(Object.values(managers).some((value) => Buffer.isBuffer(value))).toBe(false);
+    });
+
+    test('is changed by its maker alone, and stopped by its maker or a manager', async () => {
+        const f = await familyOf('everyone');
+        const members = await made(f, f.member);
+        const managers = await made(f, f.creator);
+        expect(await change(f, f.creator, members.id)).toEqual({ status: 'forbidden' });
+        expect((await change(f, f.member, members.id)).status).toBe('ok');
+        expect(await stopAddLink(f.areaId, managers.id, f.member.userId)).toBe('forbidden');
+        expect(await stopAddLink(f.areaId, managers.id, f.outsider.userId)).toBe('forbidden');
+        expect(await liveIds(f)).toEqual([members.id, managers.id].sort());
+        expect(await stopAddLink(f.areaId, members.id, f.creator.userId)).toBe('ok');
+        expect(await stopAddLink(f.areaId, managers.id, f.creator.userId)).toBe('ok');
+        for (const { id } of [members, managers]) expect(await heldByAddLink(id)).toEqual([]);
+    });
+
+    test('a member a manager paused makes and changes none, and may still stop theirs', async () => {
+        const f = await familyOf('everyone');
+        const link = await made(f, f.member);
+        await db.insert(groupHolds).values({
+            groupId: f.groupId,
+            userId: f.member.userId,
+            expiresAt: new Date(Date.now() + 86_400_000),
+        });
+        await expect(make(f, f.member)).rejects.toThrow(drive.AccessEndedError);
+        await expect(change(f, f.member, link.id)).rejects.toThrow(drive.AccessEndedError);
+        expect(await stopAddLink(f.areaId, link.id, f.member.userId)).toBe('ok');
+    });
+
+    test('ends as its maker leaves, everyone else’s staying, and the folder needs no new keys for it', async () => {
+        const f = await familyOf('everyone');
+        const [theirs, kept] = [await made(f, f.member), await made(f, f.creator)];
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        expect(await liveIds(f)).toEqual([kept.id]);
+        expect(await heldByAddLink(theirs.id)).toEqual([]);
+        expect(await listRekeysDue(f.areaId)).toEqual([]);
+    });
+
+    test('what was sent goes with a maker who leaves, and waits for one the setting stops', async () => {
+        const f = await familyOf('everyone');
+        const send = async (link: Awaited<ReturnType<typeof made>>) => {
+            const [row] = await db
+                .select()
+                .from(driveAddLinks)
+                .where(eq(driveAddLinks.id, link.id));
+            const input = sentFileInput({
+                id: link.id,
+                workspaceId: f.areaId,
+                tokenHash: row!.tokenHash!,
+            });
+            expect(await beginSentFile(input)).toEqual({ status: 'ok' });
+            const started = await startReceiving(input.visit, input.id);
+            if (started.status !== 'ok') throw new Error(started.status);
+            const { ciphertextSize } = started.row;
+            expect((await finishReceiving(started.row, ciphertextSize)).status).toBe('received');
+            return input;
+        };
+        const waits = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id);
+        const used = async () => (await drive.getStorage(f.areaId))!.used;
+        const link = await made(f, f.member);
+        const sent = await send(link);
+        const kept = await send(await made(f, f.creator));
+        const before = await used();
+
+        expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
+        // Still a member, who may put files in the folder: only the link is over, and at once.
+        expect(await beginSentFile({ ...sent, id: randomUUID() })).toEqual({ status: 'gone' });
+        expect((await waits()).sort()).toEqual([sent.id, kept.id].sort());
+        expect((await heldByAddLink(link.id)).sort()).toEqual(['makerRecord', 'waiting']);
+
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        expect(await waits()).toEqual([kept.id]);
+        expect(await heldByAddLink(link.id)).toEqual([]);
+        expect(before - (await used())).toBe(sent.object.ciphertextSize);
+    });
+
+    test('ends as the setting no longer allows its maker, in the roster’s transaction', async () => {
+        const f = await familyOf('everyone');
+        const [members, managers] = [await made(f, f.member), await made(f, f.creator)];
+        // A roster that is refused ends none.
+        await f.next([{ name: 'sharing', value: 'off' }], {
+            expectedRevision: f.head().revision - 1,
+        });
+        expect(await liveIds(f)).toEqual([members.id, managers.id].sort());
+        expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
+        expect(await liveIds(f)).toEqual([managers.id]);
+        expect(await heldByAddLink(members.id)).toEqual([]);
+        expect((await f.next([{ name: 'sharing', value: 'off' }])).status).toBe('ok');
+        expect(await liveIds(f)).toEqual([]);
+        expect(await heldByAddLink(managers.id)).toEqual([]);
+        expect(await listRekeysDue(f.areaId)).toEqual([]);
+    });
+
+    test('made while a roster turns sharing off, it waits for the roster and is refused', async () => {
+        const f = await familyOf('everyone');
+        const off = await f.restated([{ name: 'sharing', value: 'off' }]);
+        const other = lockObserver();
+        try {
+            await other.query('begin');
+            await other.query('select 1 from groups where id = $1 for update', [f.groupId]);
+            await other.query(
+                'update group_rosters set statement = $1 where group_id = $2 and version = $3',
+                [off, f.groupId, f.head().rosterVersion],
+            );
+            const making = make(f, f.member);
+            await expect.poll(() => other.waitingOn('groups'), { timeout: 10_000 }).toBe(true);
+            await other.query('commit');
+            expect(await making).toEqual({ status: 'family-sharing' });
+        } finally {
+            await other.end();
+        }
     });
 });

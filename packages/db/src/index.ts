@@ -1,5 +1,15 @@
 export { db, endPools } from './client';
 export * as adminRepository from './admin';
+export * as addLinksRepository from './add-links';
+export * as sentFilesRepository from './sent-files';
+export { endExpiredAddLinks } from './add-links-end';
+export {
+    ADD_TICKET_LENGTH,
+    ADD_TICKET_MS,
+    openAddTicket,
+    sealAddTicket,
+    visitOfTicket,
+} from './add-ticket';
 export * as accountKeysRepository from './account-keys';
 export * as authRepository from './auth';
 export * as billingRepository from './billing';

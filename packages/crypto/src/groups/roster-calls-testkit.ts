@@ -699,7 +699,7 @@ export async function verdict(doc: Json, route: Json, body: RosterCallBody) {
                 holder: holder.secrets,
             },
         );
-        const pair = await groupKeyPair(seed);
+        const pair = await groupKeyPair(seed, 'ml-dsa-65');
         if (!sameGroupKey(pair.publicKey, after.groupKey))
             throw new Error('the seal is not of the key after the call');
         return holder.userId;

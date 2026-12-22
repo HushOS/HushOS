@@ -58,6 +58,13 @@ const PUBLIC = new Map<string, string[]>([
     ['GET /drive/links/versions/:versionId/url', []],
     ['POST /drive/links/versions/urls', []],
     ['GET /drive/links/thumbnails', []],
+    // The same for a link that lets people add files; what it answers with is sealed.
+    ['GET /drive/add-links/open', []],
+    ['POST /drive/add-links/visits', []],
+    ['POST /drive/add-links/files', []],
+    ['POST /drive/add-links/files/:id/parts', []],
+    ['POST /drive/add-links/files/:id/complete', []],
+    ['DELETE /drive/add-links/files/:id', []],
     // Retired paths that carried the token: 410 so an old client says why.
     ['GET /drive/links/:id/open', []],
     ['GET /drive/links/:id/nodes/:nodeId/children', []],

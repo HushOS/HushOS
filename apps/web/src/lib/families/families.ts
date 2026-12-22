@@ -2,13 +2,19 @@ import type { GroupRole } from '@hushos/crypto';
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { checkingFamily, familiesSyncAllKey, familySynced } from '@/lib/families/families-keys';
+import {
+    checkingFamily,
+    familiesSyncAllKey,
+    checksAnnounced,
+    familySynced,
+} from '@/lib/families/families-keys';
 import { canManage, familyKeys } from '@/lib/families/families-shell';
 import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api';
 import { groupContext } from '@/lib/groups/client';
 import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
+import type { FailedSync } from '@/lib/groups/refused';
 import { syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
@@ -74,8 +80,10 @@ export function useUnlocked(userId: string) {
 }
 
 export type FamiliesSync = {
-    results: Map<string, SyncResult | { status: 'failed'; error: string }>;
+    results: Map<string, SyncResult | FailedSync>;
     notices: GroupNotice[];
+    /* The checks of each family announced before this pass asked anything (`checksAnnounced`). */
+    checksBefore: ReadonlyMap<string, number>;
 };
 
 /*
@@ -112,6 +120,7 @@ export async function syncFamilies(
     } = {},
 ): Promise<FamiliesSync> {
     const ctx = familyContext(userId);
+    const checksBefore = checksAnnounced();
     const { resumed, groups, results } = await checkingFamily(null, async () => {
         const resumed = await resumeOutbox(ctx);
         const { groups } = await ctx.api.listGroups();
@@ -146,7 +155,7 @@ export async function syncFamilies(
         )
     )
         options.onGone?.();
-    return { results, notices };
+    return { results, notices, checksBefore };
 }
 /*
  * Folders this family's member list names that aren't its own (the worker's area ledger,
@@ -188,6 +197,38 @@ export const familiesSyncQueryOptions = (userId: string) =>
     });
 
 /*
+ * The app-wide pass's answer for a family, for a page opened while that pass is still running (a
+ * reload, a link): both ask the server the same questions, the page's own only once the pass lets
+ * go of the family's lock, so a folder waited for two whole checks. Only the page's first answer:
+ * what is asked again later is asked because something changed, and a pass under way may have
+ * looked before it did. And only a pass that accepted the family, at the member list the page
+ * knows of or a later one, with no other check of it announced here since the pass began (an
+ * upload's, a walk's: it may have found this person removed after the pass had asked); anything else, and the page checks for
+ * itself. The pass has told the folders' clients, started what is due and holds its own notices,
+ * so none of it is done twice.
+ */
+async function fromPass(queryClient: QueryClient, userId: string, summary: GroupSummary) {
+    const synced = queryClient.getQueriesData({
+        queryKey: familyKeys.familySyncs(userId, summary.id),
+    });
+    if (synced.some(([, data]) => data !== undefined)) return null;
+    const pass = queryClient.getQueryCache().find<FamiliesSync>({
+        queryKey: familiesSyncKey(userId),
+    });
+    if (pass?.state.fetchStatus !== 'fetching') return null;
+    const answer = await pass.promise?.catch(() => null);
+    const result = answer?.results.get(summary.id);
+    const since =
+        (checksAnnounced().get(summary.id) ?? 0) - (answer?.checksBefore.get(summary.id) ?? 0);
+    return result?.status === 'accepted' &&
+        since === 1 &&
+        summary.state === 'active' &&
+        result.view.rosterVersion >= summary.rosterVersion
+        ? result
+        : null;
+}
+
+/*
  * One family synced (after the outbox), keyed by its state and member list
  * version. `pollWhileWalking` syncs again that often while a key change walks
  * one of its folders (a family space does, so its pages see the walk end;
@@ -221,12 +262,13 @@ export function useFamilySync(
         queryKey: familyKeys.familySync(userId, groupId, signature ?? ''),
         queryFn: async () => {
             const ctx = familyContext(userId);
+            const passed = summary ? await fromPass(queryClient, userId, summary) : null;
             const { dropped, resumed, result } = await checkingFamily(groupId, async () => ({
                 dropped: await dropHeldBack(ctx, groupId),
-                resumed: await resumeOutbox(ctx),
-                result: await syncGroup(ctx, groupId, { state: summary?.state }),
+                resumed: passed ? { notices: [] } : await resumeOutbox(ctx),
+                result: passed ?? (await syncGroup(ctx, groupId, { state: summary?.state })),
             }));
-            familySynced(groupId, result);
+            if (!passed) familySynced(groupId, result);
             const walking =
                 result.status === 'accepted' &&
                 result.areas.some((area) => area.view.rotation !== null);
@@ -237,7 +279,7 @@ export function useFamilySync(
                     ? walkPollDelay(walkingSince.current, now, options.pollWhileWalking)
                     : false;
             // What is due, and the walks, in the background (lib/families/family-work.ts, family pages only).
-            if (result.status === 'accepted' && summary?.state === 'active') {
+            if (!passed && result.status === 'accepted' && summary?.state === 'active') {
                 void import('@/lib/families/family-work').then(({ startFamilyWork }) =>
                     startFamilyWork(userId, groupId, result, {
                         manager: canManage(summary.roles),
@@ -254,7 +296,7 @@ export function useFamilySync(
                 ...resumed.notices.filter(
                     (notice) => !('groupId' in notice) || notice.groupId === groupId,
                 ),
-                ...('notices' in result ? result.notices : []),
+                ...(!passed && 'notices' in result ? result.notices : []),
             ];
             return { result, notices };
         },

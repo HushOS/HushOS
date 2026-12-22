@@ -46,6 +46,7 @@ const rpc: typeof client.rpc = (operation, input, options) =>
     pastGuard(
         () => client.rpc(operation, input, options),
         () => client.store.getState().locks,
+        { once: Boolean(options?.transfer?.length) },
     );
 export const authClient = { ...client, rpc };
 

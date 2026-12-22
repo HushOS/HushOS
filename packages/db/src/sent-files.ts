@@ -1,0 +1,318 @@
+import { and, asc, eq, lte, or, sql, type SQL } from 'drizzle-orm';
+import { addLinkOpen } from './add-links';
+import { dropSentFiles } from './add-links-end';
+import type { AddTicket } from './add-ticket';
+import { db } from './client';
+import { adjustStorage, freeBytes, lockForRevocation, type Tx } from './drive';
+import { GIB, settlingPool } from './pool';
+import { driveAddLinks, driveObjects, driveSentFiles } from './schema';
+
+/*
+ * Files sent through a link that lets people add files (docs/editable-links-design.md 3, 5 and 7),
+ * from the first byte until they wait for the maker: an upload that belongs to a visit and makes no
+ * item. The bytes are reserved and counted in the drive the folder is in.
+ *
+ * The whole of a visitor's standing is asked in the transaction that acts, and again when an upload
+ * ends: a link that stopped, changed its password or lost its folder in between takes nothing.
+ */
+
+/* The most files of one link that are here at once, whole or on their way. */
+export const MAX_SENT_FILES = 1000;
+export const MAX_OPEN_SENDS_PER_LINK = 20;
+export const MAX_OPEN_SENDS_PER_VISIT = 5;
+
+/*
+ * What a link leaves free for the drive's own people, whatever its limit: a tenth of the storage it
+ * draws from, 10 GB at most. So nobody who sends can stop an upload or a backup of the owner's.
+ */
+export const reserveOf = (allowance: bigint) =>
+    allowance / 10n < 10n * GIB ? allowance / 10n : 10n * GIB;
+
+/* What a request shows: the token it names and the ticket it was given for that link. */
+export type Visit = Pick<AddTicket, 'linkId' | 'generation' | 'visitId'> & { tokenHash: Buffer };
+
+/*
+ * The link a visit is on, if it still takes files, asked by the token and compared with the ticket:
+ * a ticket for one link says nothing with the token of another. `changed`: under a new password.
+ */
+async function visited(tx: Tx, visit: Visit) {
+    const link = await addLinkOpen(tx, eq(driveAddLinks.tokenHash, visit.tokenHash));
+    if (!link || link.id !== visit.linkId) return { status: 'gone' as const };
+    if (link.generation !== visit.generation) return { status: 'changed' as const };
+    return { status: 'ok' as const, link };
+}
+/*
+ * The same for a request that writes: under the drive's lock, then the link's, the order in which
+ * every act that ends one takes them. So two uploads never both take the last of the space.
+ */
+async function visitedLocked(tx: Tx, visit: Visit) {
+    const [on] = await tx
+        .select({ workspaceId: driveAddLinks.workspaceId })
+        .from(driveAddLinks)
+        .where(eq(driveAddLinks.id, visit.linkId));
+    if (!on || !(await lockLink(tx, on.workspaceId, visit.linkId)))
+        return { status: 'gone' as const };
+    return visited(tx, visit);
+}
+async function lockLink(tx: Tx, workspaceId: string, linkId: string) {
+    if (!(await lockForRevocation(tx, workspaceId))) return false;
+    await tx
+        .select({ id: driveAddLinks.id })
+        .from(driveAddLinks)
+        .where(eq(driveAddLinks.id, linkId))
+        .for('update');
+    return true;
+}
+
+const columns = {
+    workspaceId: driveSentFiles.workspaceId,
+    linkId: driveSentFiles.linkId,
+    generation: driveSentFiles.generation,
+    status: driveSentFiles.status,
+    multipartId: driveSentFiles.multipartId,
+    expiresAt: driveSentFiles.expiresAt,
+    objectId: driveSentFiles.objectId,
+    objectKey: driveObjects.objectKey,
+    chunkCount: driveObjects.chunkCount,
+    ciphertextSize: driveObjects.ciphertextSize,
+};
+export type SentFileRow = Awaited<ReturnType<typeof read>>[number];
+function read(tx: Tx | typeof db, which: SQL) {
+    return tx
+        .select(columns)
+        .from(driveSentFiles)
+        .innerJoin(driveObjects, eq(driveObjects.id, driveSentFiles.objectId))
+        .where(which)
+        .$dynamic();
+}
+/* A visit's own: another visitor neither finds it nor learns that it is there. */
+const ofVisit = (visit: Visit, id: string) =>
+    and(
+        eq(driveSentFiles.id, id),
+        eq(driveSentFiles.linkId, visit.linkId),
+        eq(driveSentFiles.visitId, visit.visitId),
+    )!;
+
+/* What a link has here, whole or on its way. */
+async function held(tx: Tx, linkId: string, visitId: string | null) {
+    const unfinished = sql`${driveSentFiles.status} <> 'waiting'`;
+    const [row] = await tx
+        .select({
+            files: sql<number>`count(*)::int`,
+            bytes: sql<string>`coalesce(sum(${driveObjects.ciphertextSize}), 0)::text`,
+            open: sql<number>`(count(*) filter (where ${unfinished}))::int`,
+            openInVisit: sql<number>`(count(*) filter (where ${unfinished} and ${driveSentFiles.visitId} = ${visitId}))::int`,
+        })
+        .from(driveSentFiles)
+        .innerJoin(driveObjects, eq(driveObjects.id, driveSentFiles.objectId))
+        .where(eq(driveSentFiles.linkId, linkId));
+    return { ...row!, bytes: BigInt(row!.bytes) };
+}
+
+export type BeginSentFile = {
+    visit: Visit;
+    id: string;
+    keyEnvelope: Buffer;
+    body: Buffer;
+    object: {
+        id: string;
+        objectKey: string;
+        contentSuite: number;
+        chunkSize: number;
+        chunkCount: number;
+        contentNonce: Buffer;
+        ciphertextSize: bigint;
+    };
+    multipartId: string;
+    expiresAt: Date;
+};
+
+/*
+ * Begins one: its bytes reserved, its rows there. `full` is one answer for the link's own limit, its
+ * number of files and the drive's room, since how full somebody's drive is isn't a sender's to know.
+ */
+export async function beginSentFile(input: BeginSentFile) {
+    return settlingPool(() =>
+        db.transaction(async (tx) => {
+            const { visit, object } = input;
+            const found = await visitedLocked(tx, visit);
+            if (found.status !== 'ok') return found;
+            const { link } = found;
+            const size = object.ciphertextSize;
+            const has = await held(tx, link.id, visit.visitId);
+            if (has.open >= MAX_OPEN_SENDS_PER_LINK || has.openInVisit >= MAX_OPEN_SENDS_PER_VISIT)
+                return { status: 'busy' as const };
+            if (has.files >= MAX_SENT_FILES) return { status: 'full' as const };
+            if (link.spaceLimit !== null && has.bytes + size > link.spaceLimit)
+                return { status: 'full' as const };
+            const storage = await freeBytes(tx, link.workspaceId);
+            if (!storage || storage.free - size < reserveOf(storage.allowance))
+                return { status: 'full' as const };
+            const [made] = await tx
+                .insert(driveObjects)
+                .values({ ...object, workspaceId: link.workspaceId, status: 'pending' })
+                .onConflictDoNothing()
+                .returning({ id: driveObjects.id });
+            // Before the bytes are reserved: nothing here is to be undone when an id is taken.
+            if (!made) return { status: 'conflict' as const };
+            const [row] = await tx
+                .insert(driveSentFiles)
+                .values({
+                    id: input.id,
+                    workspaceId: link.workspaceId,
+                    linkId: link.id,
+                    generation: link.generation,
+                    visitId: visit.visitId,
+                    objectId: object.id,
+                    multipartId: input.multipartId,
+                    keyEnvelope: input.keyEnvelope,
+                    body: input.body,
+                    expiresAt: input.expiresAt,
+                })
+                .onConflictDoNothing()
+                .returning({ id: driveSentFiles.id });
+            if (!row) {
+                await tx.delete(driveObjects).where(eq(driveObjects.id, object.id));
+                return { status: 'conflict' as const };
+            }
+            await adjustStorage(tx, link.workspaceId, 0n, size);
+            return { status: 'ok' as const };
+        }),
+    );
+}
+
+/* The link a visit is on, before anything is opened at the store for it. */
+export const visitedLink = (visit: Visit) => db.transaction((tx) => visited(tx, visit));
+
+/* A visit's upload as it stands, for more of its addresses at the store. */
+export async function getSentFile(visit: Visit, id: string) {
+    return db.transaction(async (tx) => {
+        const found = await visited(tx, visit);
+        if (found.status !== 'ok') return found;
+        const [row] = await read(tx, ofVisit(visit, id));
+        return row ? { status: 'ok' as const, row } : { status: 'not-found' as const };
+    });
+}
+
+/*
+ * Step one of ending an upload: `completing`, while the store puts the parts together. Asked again
+ * it answers as the first time, also for a file that waits already: that answer may have been lost.
+ */
+export async function startReceiving(visit: Visit, id: string) {
+    return db.transaction(async (tx) => {
+        const found = await visitedLocked(tx, visit);
+        if (found.status !== 'ok') return found;
+        const [row] = await read(tx, ofVisit(visit, id)).for('update', { of: driveSentFiles });
+        if (!row) return { status: 'not-found' as const };
+        if (row.status === 'open') {
+            if (row.expiresAt!.getTime() <= Date.now()) return { status: 'expired' as const };
+            await tx
+                .update(driveSentFiles)
+                .set({ status: 'completing', completingAt: new Date() })
+                .where(eq(driveSentFiles.objectId, row.objectId));
+        }
+        return { status: 'ok' as const, row };
+    });
+}
+
+/*
+ * The last step, by the request or by the clean-up when that was cut off: whole at the store at the
+ * size it was begun with, the file waits for the maker. The link is asked all over again, by its id:
+ * stopped, under another password or with less space since, it takes nothing and the bytes go.
+ */
+export async function finishReceiving(at: SentFileRow, storedSize: bigint | null) {
+    return db.transaction(async (tx) => {
+        if (!(await lockLink(tx, at.workspaceId, at.linkId))) return { status: 'gone' as const };
+        const [row] = await read(tx, eq(driveSentFiles.objectId, at.objectId)).for('update', {
+            of: driveSentFiles,
+        });
+        if (!row) return { status: 'gone' as const };
+        if (row.status === 'waiting') return { status: 'received' as const };
+        if (row.status !== 'completing') return { status: 'not-completing' as const };
+        const refuse = async <S extends string>(status: S) => {
+            await dropSentFiles(tx, eq(driveSentFiles.objectId, row.objectId));
+            return { status };
+        };
+        if (storedSize !== row.ciphertextSize) return refuse('size-mismatch');
+        const link = await addLinkOpen(tx, eq(driveAddLinks.id, row.linkId));
+        if (!link) return refuse('gone');
+        if (link.generation !== row.generation) return refuse('changed');
+        if (link.spaceLimit !== null && (await held(tx, link.id, null)).bytes > link.spaceLimit)
+            return refuse('full');
+        const now = new Date();
+        await tx
+            .update(driveObjects)
+            .set({ status: 'ready', readyAt: now })
+            .where(eq(driveObjects.id, row.objectId));
+        await adjustStorage(tx, row.workspaceId, row.ciphertextSize, -row.ciphertextSize);
+        await tx
+            .update(driveSentFiles)
+            .set({
+                status: 'waiting',
+                receivedAt: now,
+                multipartId: null,
+                expiresAt: null,
+                completingAt: null,
+            })
+            .where(eq(driveSentFiles.objectId, row.objectId));
+        return { status: 'received' as const };
+    });
+}
+
+/* Called off by the visit that began it, while its parts are still coming. */
+export async function cancelSentFile(visit: Visit, id: string) {
+    return db.transaction(async (tx) => {
+        const found = await visitedLocked(tx, visit);
+        if (found.status !== 'ok') return found;
+        const [row] = await read(tx, ofVisit(visit, id));
+        if (!row) return { status: 'not-found' as const };
+        if (row.status !== 'open') return { status: 'too-late' as const };
+        await dropSentFiles(tx, eq(driveSentFiles.objectId, row.objectId));
+        return { status: 'ok' as const, row };
+    });
+}
+
+/*
+ * What the clean-up looks at: uploads past their time, those of a link that ended (nothing of theirs
+ * can land), and any the store has been putting together for an hour, whose request was cut off.
+ */
+export async function listUnfinishedSentFiles(limit = 200) {
+    const now = new Date();
+    return db
+        .select(columns)
+        .from(driveSentFiles)
+        .innerJoin(driveObjects, eq(driveObjects.id, driveSentFiles.objectId))
+        .innerJoin(driveAddLinks, eq(driveAddLinks.id, driveSentFiles.linkId))
+        .where(
+            or(
+                and(
+                    eq(driveSentFiles.status, 'open'),
+                    or(
+                        lte(driveSentFiles.expiresAt, now),
+                        sql`${driveAddLinks.revokedAt} is not null`,
+                    ),
+                ),
+                and(
+                    eq(driveSentFiles.status, 'completing'),
+                    lte(driveSentFiles.completingAt, new Date(now.getTime() - 3_600_000)),
+                ),
+            ),
+        )
+        .orderBy(asc(driveSentFiles.expiresAt))
+        .limit(limit);
+}
+
+/* Lets go of one the clean-up found, unless it became whole meanwhile. */
+export async function releaseSentFile(at: SentFileRow) {
+    return db.transaction(async (tx) => {
+        if (!(await lockLink(tx, at.workspaceId, at.linkId))) return false;
+        const dropped = await dropSentFiles(
+            tx,
+            and(
+                eq(driveSentFiles.objectId, at.objectId),
+                sql`${driveSentFiles.status} <> 'waiting'`,
+            )!,
+        );
+        return dropped > 0;
+    });
+}
