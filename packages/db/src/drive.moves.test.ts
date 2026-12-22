@@ -998,10 +998,18 @@ describe('a move finished by attach or by the expiry job', () => {
     test('one saved from a link is signed as nobody’s own writing where it goes, attached too', async () => {
         const saved = { name: 'saved', version: 'saved' } as const;
         const { ana, area, file, sibling } = await conflictedMove(saved);
+        const [source] = await db
+            .select({ changeSeq: driveNodes.changeSeq })
+            .from(driveNodes)
+            .where(eq(driveNodes.id, file.nodeId));
+        const seen = { ...moveOf(file), changeSeq: source!.changeSeq! };
         for (const claims of [{ name: 'ordinary' }, { version: 'ordinary' }] as const) {
             const forms = { ...saved, ...claims };
-            const begun = await begin(ana.userId, area, MIB, moveOf(file), undefined, forms);
-            expect(begun.result).toEqual({ status: 'bad-signature' });
+            const begun = async (of: typeof seen | ReturnType<typeof moveOf>) =>
+                (await begin(ana.userId, area, MIB, of, undefined, forms)).result;
+            expect(await begun(seen)).toEqual({ status: 'bad-signature' });
+            // From an app that names no change number, it may have changed since it was read.
+            expect(await begun(moveOf(file))).toEqual({ status: 'move-stale' });
             expect(await sibling(forms)).toEqual({ status: 'bad-signature' });
         }
         expect((await node(file.nodeId))?.purgedAt).toBeNull();

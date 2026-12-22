@@ -58,6 +58,7 @@ import {
 } from './signatures';
 import {
     accountIdentities,
+    accountIdentityHistory,
     driveAddLinks,
     driveKeptNames,
     driveLinks,
@@ -1044,15 +1045,15 @@ async function overclaims(
     tx: Tx,
     userId: string,
     sent: { name?: SignedStatement; version?: SignedStatement },
-    /* `metadataVersion`: the name's as the app saw it. With another there now, the write is stale. */
-    from: { nodeId: string; versionId?: string; metadataVersion?: number },
+    /* `metadataVersion`, `keyEpoch`: the name's as the app saw it. With another there now, the write is stale. */
+    from: { nodeId: string; versionId?: string; metadataVersion?: number; keyEpoch?: number },
 ) {
     const key = await currentSigningKey(tx, userId);
     const claimed = (signed?: SignedStatement) =>
         !!key && !!signed && signedForm(key, signed) === 'ordinary';
     if (claimed(sent.name)) {
         if ((await broughtByLink(tx, [from.nodeId])).size) return true;
-        if (!(await nameVouchedFor(tx, from.nodeId, from.metadataVersion))) return true;
+        if (!(await nameVouchedFor(tx, from))) return true;
     }
     return (
         claimed(sent.version) && !!from.versionId && !(await versionVouchedFor(tx, from.versionId))
@@ -1066,42 +1067,64 @@ export type StoredSignature = {
     originEnvelope: Buffer | null;
     originSignature: Buffer | null;
 };
+/* A signer's keys, the present one first; those they replaced once they were needed. */
+export type SignerKeys = Map<string, { present: Uint8Array | null; earlier?: Uint8Array[] }>;
+async function formBySigner(tx: Tx, signerId: string, signed: SignedStatement, known: SignerKeys) {
+    let keys = known.get(signerId);
+    if (!keys) {
+        const [signer] = await tx
+            .select({ key: accountIdentities.signingPublicKey })
+            .from(accountIdentities)
+            .where(eq(accountIdentities.userId, signerId));
+        keys = { present: signer?.key ?? null };
+        known.set(signerId, keys);
+    }
+    const form = keys.present && signedForm(keys.present, signed);
+    if (form) return form;
+    keys.earlier ??= (
+        await tx
+            .selectDistinct({ key: accountIdentityHistory.signingPublicKey })
+            .from(accountIdentityHistory)
+            .where(eq(accountIdentityHistory.userId, signerId))
+    ).map(({ key }) => key);
+    for (const key of keys.earlier) {
+        const held = signedForm(key, signed);
+        if (held) return held;
+    }
+    return null;
+}
 /*
  * Whether its signer wrote it, for all the server can tell: by the record a key change kept of the
- * writer's, if one did. Only what can be told is held against it: a record with no signature, or one
- * under a key since replaced, says nothing here.
+ * writer's, if one did, and under the signer's earlier keys as well. Only what can be told is held
+ * against it.
  */
 export async function vouchedFor(
     tx: Tx,
     record: StoredSignature,
     signed: (envelope: Buffer, signature: Buffer) => SignedStatement,
-    /* A signer whose key is at hand already. */
-    known?: { userId: string; key: Uint8Array },
+    known: SignerKeys = new Map(),
 ) {
     const [signerId, envelope, signature] = record.originSignature
         ? [record.originSignerId, record.originEnvelope, record.originSignature]
         : [record.signerId, record.envelope, record.signature];
     if (!signerId || !envelope || !signature) return true;
-    const [signer] =
-        signerId === known?.userId
-            ? [known]
-            : await tx
-                  .select({ key: accountIdentities.signingPublicKey })
-                  .from(accountIdentities)
-                  .where(eq(accountIdentities.userId, signerId));
-    const form = signer?.key ? signedForm(signer.key, signed(envelope, signature)) : null;
+    const form = await formBySigner(tx, signerId, signed(envelope, signature), known);
     return form === null || form === 'ordinary';
 }
 /*
  * The name an item has, or one that is kept of it (kept.ts): an app puts such a one back by a rename
  * and signs it by what that one was, whatever the name in its place is.
  */
-async function nameVouchedFor(tx: Tx, nodeId: string, seen?: number) {
+async function nameVouchedFor(
+    tx: Tx,
+    { nodeId, ...seen }: { nodeId: string; metadataVersion?: number; keyEpoch?: number },
+) {
     const [node] = await tx
         .select({
             workspaceId: driveNodes.workspaceId,
             kind: driveNodes.kind,
             metadataVersion: driveNodes.metadataVersion,
+            keyEpoch: driveNodes.keyEpoch,
             signerId: driveNodes.metadataSignerId,
             envelope: driveNodes.metadataEnvelope,
             signature: driveNodes.metadataSignature,
@@ -1111,14 +1134,21 @@ async function nameVouchedFor(tx: Tx, nodeId: string, seen?: number) {
         })
         .from(driveNodes)
         .where(eq(driveNodes.id, nodeId));
-    if (!node || (seen !== undefined && seen !== node.metadataVersion)) return true;
+    if (!node) return true;
+    const { metadataVersion = node.metadataVersion, keyEpoch = node.keyEpoch } = seen;
+    if (metadataVersion !== node.metadataVersion || keyEpoch !== node.keyEpoch) return true;
     const { workspaceId, kind } = node;
+    const known: SignerKeys = new Map();
     const vouched = (name: StoredSignature & { metadataVersion: number }) =>
-        vouchedFor(tx, name, (metadataEnvelope, metadataSignature) =>
-            metadataSigned(workspaceId, nodeId, kind, name.metadataVersion, {
-                metadataEnvelope,
-                metadataSignature,
-            }),
+        vouchedFor(
+            tx,
+            name,
+            (metadataEnvelope, metadataSignature) =>
+                metadataSigned(workspaceId, nodeId, kind, name.metadataVersion, {
+                    metadataEnvelope,
+                    metadataSignature,
+                }),
+            known,
         );
     if (await vouched(node)) return true;
     const kept = await tx
@@ -1516,8 +1546,13 @@ export async function renameNode(input: {
             return { status: 'stale' as const, node: current! };
         }
         if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
-        if (await overclaims(tx, input.userId, { name }, input))
-            return { status: 'bad-signature' as const };
+        if (await overclaims(tx, input.userId, { name }, input)) {
+            // An app that put back a kept name, and named the change it saw: that name can be settled
+            // meanwhile without a new number (kept-repair.ts, confirmKept), so it looks again.
+            if (input.changeSeq === undefined) return { status: 'bad-signature' as const };
+            const [current] = await selectNodes(tx, [input.nodeId]);
+            return { status: 'stale' as const, node: current! };
+        }
         const { workspaceId, nodeId, userId: writer } = input;
         if (
             !(await keepName(tx, {
@@ -2668,8 +2703,11 @@ async function beginUploadOnce(input: UploadBegin) {
             const source = await moveSourceAtBegin(tx, { ...input, moveOf: input.moveOf });
             if ('status' in source) return { status: source.status };
             const [version, name] = statements;
+            // Named by its version alone, it may have been signed anew since the app read it.
             if (await overclaims(tx, input.userId, { name, version }, source))
-                return { status: 'bad-signature' as const };
+                return {
+                    status: input.moveOf.changeSeq === undefined ? 'move-stale' : 'bad-signature',
+                } as const;
             move = source;
         }
         const storage = await freeBytes(tx, input.workspaceId);
@@ -2965,7 +3003,7 @@ export async function startCompleting(
                         tx,
                         by,
                         { name: statement },
-                        { nodeId: upload.nodeId, metadataVersion: name.metadataVersion },
+                        { ...name, nodeId: upload.nodeId },
                     ))
                 )
                     return { status: 'bad-signature' as const };
@@ -4453,11 +4491,12 @@ async function copyFileOnce(input: CopyFile) {
             return { status: 'invalid' as const };
         const statements = fileStatements(input, version.objectId, version.contentSuite);
         const from = { nodeId: input.sourceNodeId, versionId: version.id };
-        if (
-            !(await signedBy(tx, input.userId, [statements.name, statements.version])) ||
-            (await overclaims(tx, input.userId, statements, from))
-        )
+        if (!(await signedBy(tx, input.userId, [statements.name, statements.version])))
             return { status: 'bad-signature' as const };
+        // The source is named by its version alone: its records may have been signed anew since the
+        // app read them. Every app says that it changed, and copying it again works.
+        if (await overclaims(tx, input.userId, statements, from))
+            return { status: 'stale' as const };
         const cost = version.ciphertextSize;
         const storage = await freeBytes(tx, input.workspaceId);
         if (!storage) return { status: 'not-found' as const };

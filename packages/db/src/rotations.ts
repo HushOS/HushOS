@@ -26,6 +26,7 @@ import {
     type NodeRow,
     type Signer,
     type SignedStatement,
+    type SignerKeys,
     type Tx,
     type StoredSignature,
     type VersionRow,
@@ -861,9 +862,10 @@ type Claim = {
     signed: (envelope: Buffer, signature: Buffer) => SignedStatement;
 };
 async function overclaimed(tx: Tx, claims: Claim[], by: { userId: string; key: Uint8Array }) {
+    const known: SignerKeys = new Map([[by.userId, { present: by.key }]]);
     let records = 0;
     for (const { stored, signed } of claims)
-        if (!(await vouchedFor(tx, stored, signed, by))) records++;
+        if (!(await vouchedFor(tx, stored, signed, known))) records++;
     return records;
 }
 
