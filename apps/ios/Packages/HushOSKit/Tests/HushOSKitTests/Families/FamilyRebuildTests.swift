@@ -11,7 +11,7 @@ import Testing
 extension OnFakeDrive {
     @Suite struct FamilyRebuildTests {
         typealias Managed = FamilyManageTests.Managed
-        private static let tagsCleared = "A family folder’s tags couldn’t be opened while its keys were replaced, and started again empty."
+        private static let tagsCleared = "A family folder’s tags couldn’t be opened during a key change, and are now empty."
         /* Longer than any empty list's envelope, so a call that carries it can be told from one that carries none. */
         private static let list = #"{"version":2,"tags":[{"id":"t1","name":"\#(String(repeating: "Recipes ", count: 60))"}],"items":{}}"#
 

@@ -74,7 +74,7 @@ public enum ManageWords {
 
     /* A folder's document that didn't open while its keys were replaced (the web's and Android's words). */
     static func cleared(_ kind: String) -> String {
-        "A family folder’s \(kind == "tags" ? "tags" : "settings") couldn’t be opened while its keys were replaced, and started again empty."
+        "A family folder’s \(kind == "tags" ? "tags" : "settings") couldn’t be opened during a key change, and are now empty."
     }
 
     static func changesLost(_ family: String) -> String {
