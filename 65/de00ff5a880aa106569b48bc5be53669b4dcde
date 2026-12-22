@@ -1,0 +1,63 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_67c19db68a2e96 196
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_136e8f541ecfdc 68,81-118,182-196,458,479
+crates/hushos-core/fixtures/kept-reply.json
+  s_4677cab5ae2f49::t_0308e6b22c8c15 1-15
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_b0b080a6a6ea86 184-190
+crates/hushos-core/fuzz/fuzz_targets/kept.rs
+  s_4677cab5ae2f49::t_163f0d5f06fb26 1-3
+crates/hushos-core/fuzz/src/lib.rs
+  s_4677cab5ae2f49::t_dd4773ee4f9c94 31-35
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_a0d500f53f994e 39,61,1633-1660,2544-2561
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_4b4e06df614046 1,8
+crates/hushos-core/src/drive/drive.rs
+  s_4677cab5ae2f49::t_d7b1e0c4b5f915 663-723,2114-2145
+crates/hushos-core/src/drive/kept.rs
+  s_4677cab5ae2f49::t_9c55cef4c2668d 1-1294
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_0d8b32b914ca9b 55,64,345-346,927-928,1235-1237,1244-1245,1249-1267,1270-1276,1278,1296-1299,1320-1322,1392,1840,1866-1887,1890-1961,1964,1967-1970,2360-2454,2472,2482,3818-3820,4337-4500
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_2995ea57702daf 35,387-394,398
+crates/hushos-core/src/groups/rotation_records.rs
+  s_4677cab5ae2f49::t_340244ab06280b 295,323,341-343,368-395,418,549,560-569,579-586
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_28eabf45d04508 36
+crates/hushos-core/tests/common/kept.rs
+  s_4677cab5ae2f49::t_becdad7b6303e4 1-78
+crates/hushos-core/tests/kept_cases.rs
+  s_4677cab5ae2f49::t_6d311a08ac6b9f 1-107
+packages/crypto/fuzz/fixtures.ts
+  s_4677cab5ae2f49::t_a10cb9b92c6ec3 52-53
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_0a851bab1eb6fa 36
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_1753d1bcaad148 110-111
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_e13b657738d90f 16,846-850
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_5d2f65b7ad2f78 54,177,2140-2141,2165-2176,2179-2191,2193-2207,2216-2295
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_9337bd00581b10 50-59,422
+packages/drive/src/server.kept-reply.test.ts
+  s_4677cab5ae2f49::t_f8b4070b2e6c00 1-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "65de00ff5a880aa106569b48bc5be53669b4dcde",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
