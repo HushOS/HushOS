@@ -88,7 +88,8 @@ extension OnFakeDrive {
             #expect(try await check().sharesAsOf == before.sharesAsOf, "nothing changed")
             server.lock.withLock { server.areaChangeSeq += 1 }
             let after = try await check()
-            #expect(!(before.areas + after.areas).contains(where: \.rotating), "a check saw it running")
+            let running = (before.areas + after.areas).filter(\.rotating)
+            #expect(running.isEmpty, "a check saw it running")
             #expect(before.rosterDigest == after.rosterDigest)
             #expect(before.sharesAsOf != after.sharesAsOf, "the ended share stays on the page")
         }
