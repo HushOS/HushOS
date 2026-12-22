@@ -5082,6 +5082,20 @@ export async function createShare(input: CreateShare) {
 }
 
 /*
+ * Whether a link opens anything now, for a query that joins its item: not turned off, not past its
+ * end date, and sealed under the item's present key. One under an older key was left behind by a
+ * key change on a device that doesn't know its kind (rotations.ts, knownLinkRoles). It opens for
+ * nobody until it is sealed again, or the key change would not have shut its visitors out.
+ */
+function linkOpens() {
+    return and(
+        isNull(driveLinks.revokedAt),
+        or(isNull(driveLinks.expiresAt), gt(driveLinks.expiresAt, new Date())),
+        eq(driveLinks.keyEpoch, driveNodes.keyEpoch),
+    );
+}
+
+/*
  * Every live share and link in a workspace, by item: who it is shared with, and each link's end
  * date. What a family folder's Who can open column is drawn from, for any member, who sees the
  * same of each item in its Info (docs/family-sharing-design.md, "Members see outside shares").
@@ -5099,13 +5113,8 @@ export async function listWorkspaceGrants(workspaceId: string) {
     const links = await db
         .select({ nodeId: driveLinks.nodeId, expiresAt: driveLinks.expiresAt })
         .from(driveLinks)
-        .where(
-            and(
-                eq(driveLinks.workspaceId, workspaceId),
-                isNull(driveLinks.revokedAt),
-                or(isNull(driveLinks.expiresAt), sql`${driveLinks.expiresAt} > now()`),
-            ),
-        );
+        .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
+        .where(and(eq(driveLinks.workspaceId, workspaceId), linkOpens()));
     return { shares, links };
 }
 
@@ -5635,9 +5644,10 @@ export async function updateLink(input: {
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
         if (await inFrozen(tx, link.nodeId)) return { status: 'frozen' as const };
-        if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
-        // A link still under an older key (linkByToken) keeps the seal it has: a new password's seal
+        // Every app names the epoch the link is sealed under, as it was served. A link a key change
+        // left behind (linkOpens) takes an end date under its own, but no new seal: a password's
         // would stand under the old epoch, which no device could open or seal again.
+        if (link.keyEpoch !== input.keyEpoch) return { status: 'stale' as const };
         if (input.seal && link.keyEpoch !== chain.node.key_epoch)
             return { status: 'stale' as const };
         const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
@@ -5693,38 +5703,21 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
 }
 
 /*
- * The link a visitor's token names, if it opens anything now: not turned off, not past its end
- * date, and sealed under its item's present key. One under an older key was left behind by a key
- * change on a device that doesn't know its kind (rotations.ts, knownLinkRoles): until it is sealed
- * again it opens for nobody, or the key change would not have shut its visitors out.
- */
-async function linkByToken(tx: Tx, tokenHash: Buffer) {
-    const [link] = await tx
-        .select({
-            ...linkColumns,
-            linkEnvelope: driveLinks.linkEnvelope,
-            linkSalt: driveLinks.linkSalt,
-        })
-        .from(driveLinks)
-        .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
-        .where(
-            and(
-                eq(driveLinks.tokenHash, tokenHash),
-                isNull(driveLinks.revokedAt),
-                eq(driveLinks.keyEpoch, driveNodes.keyEpoch),
-            ),
-        );
-    return link && !(link.expiresAt && link.expiresAt.getTime() <= Date.now()) ? link : null;
-}
-
-/*
  * What a visitor with the token gets: the link and its node, when the link is
  * live, unexpired, and the node still exists outside the trash. Anything else
  * is the same absence, so a token cannot be probed for why it stopped working.
  */
 export async function resolveLink(tokenHash: Buffer) {
     return db.transaction(async (tx) => {
-        const link = await linkByToken(tx, tokenHash);
+        const [link] = await tx
+            .select({
+                ...linkColumns,
+                linkEnvelope: driveLinks.linkEnvelope,
+                linkSalt: driveLinks.linkSalt,
+            })
+            .from(driveLinks)
+            .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
+            .where(and(eq(driveLinks.tokenHash, tokenHash), linkOpens()));
         if (!link) return null;
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged || chain.trashed) return null;
@@ -5754,7 +5747,17 @@ export async function touchLink(linkId: string) {
  */
 export async function authorizeLink(tokenHash: Buffer, nodeId: string) {
     return db.transaction(async (tx) => {
-        const link = await linkByToken(tx, tokenHash);
+        // Only these: a page of thumbnails asks once for each item, and a family link's record is
+        // several kilobytes.
+        const [link] = await tx
+            .select({
+                id: driveLinks.id,
+                nodeId: driveLinks.nodeId,
+                workspaceId: driveLinks.workspaceId,
+            })
+            .from(driveLinks)
+            .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
+            .where(and(eq(driveLinks.tokenHash, tokenHash), linkOpens()));
         if (!link) return null;
         const chain = await walk(tx, nodeId);
         if (!chain || chain.purged || chain.trashed || chain.node.workspace_id !== link.workspaceId)

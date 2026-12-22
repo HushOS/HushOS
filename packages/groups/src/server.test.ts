@@ -3153,7 +3153,8 @@ describe('the root a roster rotation re-keys (route 29)', () => {
                     links: served.links.map((link) => ({
                         id: link.id,
                         linkEnvelope: b64(randomBytes(72)),
-                        secretEnvelope: b64(randomBytes(104)),
+                        // What every app seals now, whatever length it was handed.
+                        secretEnvelope: b64(randomBytes(136)),
                     })),
                 },
             },
@@ -3372,7 +3373,7 @@ describe('the root a roster rotation re-keys (route 29)', () => {
                     keyEpoch: node.keyEpoch,
                     linkEnvelope: randomBytes(72),
                     linkSalt: randomBytes(16),
-                    secretEnvelope: randomBytes(104),
+                    secretEnvelope: randomBytes(136),
                     record: randomBytes(200),
                     recordSignature: randomBytes(3373),
                     recordMlDsaKey: randomBytes(1952),

@@ -320,18 +320,21 @@ describe('updating a link', () => {
                 workspaceId: owner.workspaceId,
                 userId: owner.userId,
                 linkId: made.link.id,
-                keyEpoch: now,
+                keyEpoch: project.keyEpoch,
                 ...input,
             });
-        expect(
-            await change({
-                seal: {
-                    linkEnvelope: randomBytes(72),
-                    linkSalt: randomBytes(16),
-                    hasPassword: true,
-                },
-            }),
-        ).toEqual({ status: 'stale' });
+        // Named under its own epoch, as every app names it, or under the item's present one.
+        for (const keyEpoch of [project.keyEpoch, now])
+            expect(
+                await change({
+                    keyEpoch,
+                    seal: {
+                        linkEnvelope: randomBytes(72),
+                        linkSalt: randomBytes(16),
+                        hasPassword: true,
+                    },
+                }),
+            ).toEqual({ status: 'stale' });
         const [row] = await db.select().from(driveLinks).where(eq(driveLinks.id, made.link.id));
         expect(row).toEqual(made.link);
         const ends = new Date(Date.now() + 86_400_000);

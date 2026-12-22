@@ -1,9 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { metadataStatement } from '@hushos/crypto/signatures';
 import type { driveRepository } from '@hushos/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
-import type * as signatures from '../../../../../packages/db/src/signatures';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -17,6 +17,9 @@ import { loadEdge, type Edge } from '@/test/auth-edge.server';
  *   `runRotation` in packages/drive/src/client.ts.
  * - iPhone: `rotationWork`, `rotateNodes` and the batch in HushOSKit's Vault/Vault+Rotation.swift.
  * - Android: data/drive/DriveApi.kt and data/vault/Rotation.kt.
+ * - A link's end date: `updateLink` in the web's client.ts and Android's data/vault/Vault.kt, and
+ *   `changeLink` in HushOSKit's Drive/Links.swift.
+ * Statements are signed as @hushos/crypto writes them for the apps, not as the server does.
  * A key change of a family's top folder travels in a roster: packages/groups/src/server.test.ts.
  */
 
@@ -68,7 +71,6 @@ let edge: Edge;
 let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
-let metadataStatement: typeof signatures.metadataStatement;
 
 beforeAll(async () => {
     edge = await loadEdge();
@@ -76,7 +78,6 @@ beforeAll(async () => {
     ({ driveRepository: drive } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
-    ({ metadataStatement } = await import('../../../../../packages/db/src/signatures'));
 });
 beforeEach(() => edge.resetDatabase());
 afterAll(() => edge.closeDatabase());
@@ -122,7 +123,7 @@ async function folderWithLinks() {
     if (made.status !== 'created') throw new Error(made.status);
     const folder = made.nodes[0]!;
 
-    async function link(role: 'viewer' | 'editor') {
+    async function link(role: 'viewer' | 'editor', secretBytes: 104 | 136) {
         const token = b64(randomBytes(32));
         const created = await drive.createLink({
             id: randomUUID(),
@@ -133,7 +134,7 @@ async function folderWithLinks() {
             keyEpoch: folder.keyEpoch,
             linkEnvelope: randomBytes(72),
             linkSalt: randomBytes(16),
-            secretEnvelope: randomBytes(104),
+            secretEnvelope: randomBytes(secretBytes),
             hasPassword: false,
             expiresAt: null,
         });
@@ -143,8 +144,9 @@ async function folderWithLinks() {
         await edge.db.execute(`update drive_links set role = '${role}' where id = '${id}'`);
         return { id, token };
     }
-    const view = await link('viewer');
-    const edit = await link('editor');
+    // The view link is from before the password key was kept: a shorter seal, made longer again.
+    const view = await link('viewer', 104);
+    const edit = await link('editor', 136);
 
     const path = `/nodes/${folder.id}/rotation`;
     /* One app's requests over this folder. `linkRoles`: what it says it knows, for a newer one. */
@@ -171,25 +173,38 @@ async function folderWithLinks() {
                 expect(status).toBe(200);
                 return body;
             },
+            /* A link's end date or password changed: each names the epoch the link was served under. */
+            change(link: { id: string; keyEpoch: number }, change: object) {
+                return edge.call(
+                    'PATCH',
+                    `/links/${link.id}`,
+                    { workspaceId, keyEpoch: link.keyEpoch, ...change },
+                    as,
+                );
+            },
             async send(node: ServedNode, links: string[], unsealableLinks: string[] = []) {
                 const metadataEnvelope = randomBytes(296);
                 const rotated = RELEASED[app]({
                     metadataEnvelope: b64(metadataEnvelope),
                     metadataSignature: b64(
                         helpers.signerFor(who.userId).sign(
-                            metadataStatement({
-                                workspaceId,
-                                nodeId: node.id,
-                                kind: 'folder',
-                                metadataVersion: 1,
-                                metadataEnvelope,
-                            }),
+                            Buffer.from(
+                                await metadataStatement(
+                                    {
+                                        workspaceId,
+                                        nodeId: node.id,
+                                        kind: 'folder',
+                                        metadataVersion: 1,
+                                    },
+                                    metadataEnvelope,
+                                ),
+                            ),
                         ),
                     ),
                     links: links.map((id) => ({
                         id,
                         linkEnvelope: b64(randomBytes(72)),
-                        secretEnvelope: b64(randomBytes(104)),
+                        secretEnvelope: b64(randomBytes(136)),
                     })),
                     unsealableLinks,
                 });
@@ -217,6 +232,29 @@ async function folderWithLinks() {
             },
         };
     }
+    const owner = { cookie, api: '/api/drive', headers: { 'hushos-client': 'web/1.15.1' } };
+    /* The links the owner is listed on the folder, with the epoch each is served under. */
+    const listed = async (): Promise<{ id: string; keyEpoch: number }[]> =>
+        (
+            await edge.call(
+                'GET',
+                `/nodes/${folder.id}/links?workspaceId=${workspaceId}`,
+                undefined,
+                owner,
+            )
+        ).body.links;
+    /* How many links "Who can open" counts on the folder. */
+    const opening = async () => {
+        const { status, body } = await edge.call(
+            'GET',
+            `/workspaces/${workspaceId}/grants`,
+            undefined,
+            owner,
+        );
+        expect(status).toBe(200);
+        return (body.links as { nodeId: string }[]).filter((one) => one.nodeId === folder.id)
+            .length;
+    };
     const row = async (id: string) => {
         const { keyEpoch, revokedAt } = (await edge.db.select().from(driveLinks)).find(
             (link) => link.id === id,
@@ -234,7 +272,7 @@ async function folderWithLinks() {
             (await edge.call('GET', `/nodes/${folder.id}/children`, undefined, as)).status,
         ];
     };
-    return { who, workspaceId, folder, view, edit, device, row, visit };
+    return { folder, view, edit, device, row, visit, listed, opening };
 }
 
 const live = (keyEpoch: number) => ({ keyEpoch, revokedAt: null });
@@ -253,6 +291,11 @@ describe.each(APPS)('the released %s app changes a folder’s keys', (app) => {
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
         expect(await f.visit(f.view.token)).toEqual([200, 200]);
         expect(await f.visit(f.edit.token)).toEqual([404, 404]);
+        // Nobody can open it, so it isn't counted among who can; its owner still has it listed.
+        expect(await f.opening()).toBe(1);
+        expect((await f.listed()).map((link) => link.id).sort()).toEqual(
+            [f.view.id, f.edit.id].sort(),
+        );
         // The link it wasn't told of doesn't keep the change from finishing.
         expect(await device.work()).toMatchObject({ nodes: [], done: true });
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
@@ -279,6 +322,40 @@ describe.each(APPS)('the released %s app changes a folder’s keys', (app) => {
         expect(await f.visit(f.edit.token)).toEqual([404, 404]);
     });
 });
+
+test.each(APPS)(
+    'the released %s app gives a link that was left behind an end date, but no new password',
+    async (app) => {
+        const f = await folderWithLinks();
+        expect(await f.opening()).toBe(2);
+        const device = f.device(app);
+        await device.start();
+        const { nodes } = await device.work();
+        await device.send(nodes[0]!, ids(nodes[0]!));
+        const left = (await f.listed()).find((link) => link.id === f.edit.id)!;
+        // To the second, as the iPhone writes one.
+        const expiresAt = `${new Date(Date.now() + 86_400_000).toISOString().slice(0, 19)}Z`;
+        expect(await device.change(left, { expiresAt })).toMatchObject({
+            status: 200,
+            body: { link: { id: f.edit.id, keyEpoch: f.folder.keyEpoch } },
+        });
+        const now = (await edge.db.select().from(edge.schema.driveLinks)).find(
+            (link) => link.id === f.edit.id,
+        )!;
+        expect(now.expiresAt).toEqual(new Date(expiresAt));
+        const seal = {
+            linkEnvelope: b64(randomBytes(72)),
+            linkSalt: b64(randomBytes(16)),
+            hasPassword: true,
+            secretEnvelope: b64(randomBytes(136)),
+        };
+        expect((await device.change(left, { seal })).status).toBe(409);
+        const after = (await edge.db.select().from(edge.schema.driveLinks)).find(
+            (link) => link.id === f.edit.id,
+        );
+        expect(after).toEqual(now);
+    },
+);
 
 describe('an app that says which kinds of link it knows', () => {
     test('it is handed both, and one it seals again opens again after an older app left it behind', async () => {

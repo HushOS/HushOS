@@ -79,7 +79,7 @@ export const ROTATION_BATCH = 200;
  * batch. View links always: the released apps name nothing and know only those. A kind this server
  * doesn't know is passed over. A link of a kind the device doesn't know is left out of its work,
  * and its batch neither seals nor ends it: the link stays under the old key, opening for nobody
- * (drive.ts, linkByToken), until a device that knows it seals it again.
+ * (drive.ts, linkOpens), until a device that knows it seals it again.
  */
 export function knownLinkRoles(named: readonly string[] = []): LinkRole[] {
     return named.includes('editor') ? ['viewer', 'editor'] : ['viewer'];

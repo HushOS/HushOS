@@ -1496,7 +1496,7 @@ Which shares and links a rotation seals again is not the server's to say.
     - it is a password link sealed before the password key was kept, which can't be sealed again without the password.
 - A key change never ends a link of a kind the device doesn't know (`rotations.ts`, `knownLinkRoles`). A device may name the kinds it knows: `linkRoles` on the request for work (route 29 of the groups API too) and in each rotated node. One that names none, as no app does yet, is taken to know view links only.
     - Any other link is left out of its work, and its batch neither seals nor ends it.
-    - That link stays under the old key and opens for nobody, until a device that knows its kind seals it again. Its owner can still give it an end date or turn it off.
+    - That link stays under the old key and opens for nobody, until a device that knows its kind seals it again. Its owner still sees it listed, and can give it an end date or turn it off; Who can open leaves it out.
     - Every link is a view link today (`drive_links.role`); this comes first so that no app already out ends the next kind.
 
 ### What a rotation must visit
