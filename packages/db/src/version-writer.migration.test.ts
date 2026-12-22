@@ -13,7 +13,7 @@ import { driveRotations, fileVersions, workspaces } from './schema';
  */
 
 const fill = readFileSync(
-    new URL('../drizzle/20261221230549_version_writer/migration.sql', import.meta.url),
+    new URL('../drizzle/20261222061902_version_writer/migration.sql', import.meta.url),
     'utf8',
 )
     .split('--> statement-breakpoint')
