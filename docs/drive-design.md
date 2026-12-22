@@ -126,7 +126,7 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
         - an operator with no KEM key yet is refused rather than sealed to. The 112-byte box to the X25519 key alone (suite 1) is no longer made or taken: the server answers a new one with 409 "Update HushOS to report this". One stored before still opens for its operator.
     - The report snapshots the reported subtree (up to 2,000 live nodes), so it outlives the owner's deletions.
     - The deletion outbox skips objects an open or held report names.
-    - An operator's removal trashes the node beyond the owner's restore. It covers everything in it: none of it can be restored on its own, no share or link opens any of it, and the shares and links on any of it end.
+    - An operator's removal trashes the node beyond the owner's restore. It covers everything in it: none of it can be restored on its own, no share or link opens any of it, and the shares and links on any of it end. The server still gives the owner, or a family's members, its files and their versions, as for anything in the Trash.
     - Suspension ends the uploader's sessions.
     - The worker copies reported objects to an optional evidence bucket, and deletes those copies after a dismissal without a hold.
     - The copy is verified:
