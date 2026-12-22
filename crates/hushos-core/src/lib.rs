@@ -25,6 +25,7 @@ pub use account::device_record::*;
 pub use account::devices::*;
 pub use account::drafts::*;
 pub use account::identity::*;
+pub use account::identity_v3::*;
 pub use account::notifications::*;
 pub use account::opaque::*;
 pub use account::recovery::*;
@@ -59,6 +60,7 @@ pub use primitives::bytes::*;
 pub use primitives::error::*;
 pub use primitives::ids::*;
 pub use primitives::signatures::*;
+pub use primitives::signatures_v3::*;
 pub use tools::archive::{
     zip_entries_max, zip_entry_asks_first, zip_entry_preview_limits, ArchiveEntry, ArchiveError,
     ArchiveFolders, EntrySink, PreviewLimits, ZipArchiveSession,

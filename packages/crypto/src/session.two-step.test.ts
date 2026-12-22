@@ -93,7 +93,8 @@ async function waitingAtTheStep() {
             stepToken: STEP_TOKEN,
         }) as Promise<{ signature: string }>;
     const unlock = () => call('unlock', { userId: USER, envelope });
-    return { sign, unlock, made };
+    const read = (words: string[]) => call('phraseRead', { words });
+    return { sign, unlock, read, made };
 }
 
 describe('answering the second step with the recovery phrase', () => {
@@ -118,6 +119,13 @@ describe('answering the second step with the recovery phrase', () => {
             await expect(sign(typed)).rejects.toBeInstanceOf(RefusedError);
         }
         expect((await sign(made.phrase)).signature).toMatch(/^[A-Za-z0-9_-]{86}$/);
+        await expect(unlock()).resolves.toEqual({ userId: USER });
+    });
+
+    test('the phrase read as it is typed leaves the waiting sign-in as it was', async () => {
+        const { read, unlock, made } = await waitingAtTheStep();
+        expect(await read(made.phrase.split(' '))).toMatchObject({ valid: true });
+        expect(await read(['not', 'recoveryword'])).toMatchObject({ valid: false });
         await expect(unlock()).resolves.toEqual({ userId: USER });
     });
 

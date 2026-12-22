@@ -1,5 +1,6 @@
 export * from './protocol';
 export { CryptoError, RefusedError, SavedAccessError } from './primitives/errors';
+export type { PhraseReading } from './account/recovery';
 export {
     createCryptoSession,
     type CryptoRequests,

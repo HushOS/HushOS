@@ -129,11 +129,11 @@ export type SuccessionStatement = {
     newKemPublicKey: string;
 };
 
-function text(value: string, what: string) {
+export function text(value: string, what: string) {
     if (typeof value !== 'string' || value.length === 0) throw new CryptoError(`Invalid ${what}.`);
     return value.toLowerCase();
 }
-function count(value: number, what: string) {
+export function count(value: number, what: string) {
     if (!Number.isSafeInteger(value) || value < 1) throw new CryptoError(`Invalid ${what}.`);
     return value;
 }
@@ -143,7 +143,7 @@ function suite(value: number) {
         throw new CryptoError('Invalid content suite.');
     return value;
 }
-function statement(parts: unknown[]) {
+export function statement(parts: unknown[]) {
     return new TextEncoder().encode(JSON.stringify(parts));
 }
 
@@ -424,7 +424,7 @@ export async function shareStatement(ctx: ShareStatement, sealed: Uint8Array) {
 }
 
 /* Canonical base64url of the right length, or refused: decode checks both. */
-function key(value: string, length: number) {
+export function key(value: string, length: number) {
     decode(value, length);
     return value;
 }

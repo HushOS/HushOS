@@ -43,6 +43,9 @@ vi.mock('@/lib/auth/auth-client', () => ({
         store: locks,
         login: (...args: Parameters<typeof login>) => login(...args),
         answerStep: (answer: unknown) => answerStep(answer),
+        // The worker's own reading of a phrase being typed.
+        readPhrase: async (words: string[]) =>
+            (await import('@hushos/crypto/recovery')).readPhrase(words),
         // Leaving the form lets go of a sign-in waiting at its second step.
         cancelStep: (owner?: object) => cancelStep(owner),
         askAnotherDevice: (challenge: { token: string }, purpose: string) =>

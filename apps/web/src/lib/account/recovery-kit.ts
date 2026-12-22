@@ -13,7 +13,7 @@ export const WORDS = 24;
 export const wordsOf = (text: string) =>
     text.toLowerCase().normalize('NFKD').split(/\s+/).filter(Boolean);
 
-/* A recovery word is letters only; the list itself is in the worker, which checks each at the reset. */
+/* A recovery word is letters only; the list itself is in the worker (`useTypedPhrase`). */
 export const isPlainWord = (word: string) => /^[a-z]+$/.test(word);
 
 /*
@@ -85,8 +85,8 @@ export function kitText(
         '',
         'WHEN THIS KIT STOPS WORKING',
         'Resetting your password with this phrase, making a new recovery phrase,',
-        'or rotating the account key in Account makes a new phrase. Save a new kit then.',
-        'Changing your password in Account keeps this phrase as it is.',
+        'or rotating the account key in Settings makes a new phrase. Save a new kit then.',
+        'Changing your password in Settings keeps this phrase as it is.',
         '',
         'FOR RECOVERY TOOLS',
         'The block below is your account key, locked with the phrase above. You do',
