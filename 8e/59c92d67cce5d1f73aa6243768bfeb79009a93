@@ -1,0 +1,25 @@
+.github/workflows/try.yml
+  s_4677cab5ae2f49::t_6bab7217924817 71-72
+apps/android/app/build.gradle.kts
+  s_4677cab5ae2f49::t_6a673481a41de4 282
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_4677cab5ae2f49::t_96178f772ff78b 214
+scripts/try-rules.py
+  s_4677cab5ae2f49::t_b5ce43e6d919e4 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e59c92d67cce5d1f73aa6243768bfeb79009a93",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
