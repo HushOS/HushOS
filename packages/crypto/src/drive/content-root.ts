@@ -59,7 +59,7 @@ const DAMAGED = 'This file could not be opened. It may be damaged.';
 class HashList {
     readonly #hashes: Uint8Array;
     constructor(hashes: Uint8Array) {
-        this.#hashes = hashes.slice();
+        this.#hashes = hashes;
     }
 
     /* Whether `part` is chunk `index` as its writer stored it. */
@@ -82,12 +82,14 @@ export async function checkedHashes(
     root: string,
 ): Promise<CheckedHashes> {
     decode(root, CHUNK_HASH_BYTES);
+    // A copy of its own, taken first: what is checked is what is kept, whatever becomes of the caller's.
+    const list = hashes.slice();
     let found: string;
     try {
-        found = await contentRoot(object, hashes);
+        found = await contentRoot(object, list);
     } catch {
         throw new CryptoError(DAMAGED);
     }
     if (found !== root) throw new CryptoError(DAMAGED);
-    return new HashList(hashes);
+    return new HashList(list);
 }

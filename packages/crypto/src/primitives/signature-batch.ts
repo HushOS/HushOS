@@ -56,7 +56,7 @@ export function readWriter(served: string): Writer | null {
         throw new CryptoError('Invalid writer.');
     const [kind, id, version] = value as [string, unknown, unknown];
     if (!Object.hasOwn(CONTEXTS, kind)) return null;
-    if (value.length !== 3 || typeof id !== 'string' || typeof version !== 'number')
+    if (typeof id !== 'string' || typeof version !== 'number')
         throw new CryptoError('Invalid writer.');
     const writer: Writer =
         kind === 'account'

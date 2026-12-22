@@ -123,6 +123,14 @@ describe('a stored file', () => {
         expect(await list.holds(last, parts[last]!.subarray(0, -1))).toBe(false);
     });
 
+    it('is held to the list that was checked, whatever becomes of the caller’s copy', async () => {
+        const { parts, hashes, object, root } = await store(CHUNK_SIZE + 1, null);
+        const checking = checkedHashes(object, hashes, root);
+        hashes.fill(0);
+        const list = await checking;
+        expect(await list.holds(0, parts[0]!)).toBe(true);
+    });
+
     it('is refused with a list, a nonce, a size or an object that isn’t the one signed', async () => {
         const { hashes, object, root } = await store(CHUNK_SIZE + 1, null);
         const flipped = hashes.slice();
