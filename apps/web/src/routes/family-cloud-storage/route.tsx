@@ -268,7 +268,7 @@ function FamilyComparePage() {
                                 Members can check each other with twelve words, any time, from the
                                 family page: until two people have, whoever runs the server could
                                 hand in keys of its own when someone joins.{' '}
-                                <Link to="/security" hash="sees" className="text-link">
+                                <Link to="/security/exact" hash="sees" className="text-link">
                                     How that works
                                 </Link>
                                 .

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AuthInput } from '@/components/auth/auth-input';
 import { AuthNote } from '@/components/auth/auth-layout';
 import { SignInStep } from '@/components/auth/sign-in-step';
+import { Steps } from '@/components/auth/steps';
 import { Button } from '@/components/ui/button';
 import { authClient } from '@/lib/auth/auth-client';
 import { authError } from '@/lib/platform/form';
@@ -75,91 +76,102 @@ export function UnlockDevice({
             }
         },
     });
-    if (step)
-        return (
-            <div className={className}>
-                <div className="flex flex-col gap-4">
-                    <p className="text-sm text-muted-foreground">
-                        This account has two-step sign-in on.
-                    </p>
-                    <SignInStep
-                        key={step.token}
-                        challenge={step}
-                        owner={owner}
-                        size={onCancel ? 'default' : 'lg'}
-                        onSignedIn={async () => {
-                            await onUnlocked?.();
-                            setStep(null);
-                            form.reset();
-                        }}
-                        onOver={(reason) => {
-                            setStep(null);
-                            setError(reason);
-                            form.reset();
-                        }}
-                    />
-                </div>
-            </div>
-        );
     return (
-        <form
-            className={className}
-            onSubmit={(event) => {
-                event.preventDefault();
-                // Sign in, Unlock and Try again: always as this device.
-                void form.handleSubmit({ asNewDevice: false });
-            }}
-            aria-busy={pending}
-            noValidate
-        >
-            <div className="flex flex-col gap-4">
-                {error && <AuthNote tone="danger">{error}</AuthNote>}
-                <form.Field name="password">
-                    {(field) => (
-                        <AuthInput
-                            label="Password"
-                            hint={user.email}
-                            id="unlock-password"
-                            name={field.name}
-                            type="password"
-                            autoComplete="current-password"
-                            value={field.state.value}
-                            onChange={(event) => field.handleChange(event.target.value)}
-                            onBlur={field.handleBlur}
-                            errors={field.state.meta.errors}
-                            disabled={pending}
-                            required
-                            maxLength={128}
-                        />
-                    )}
-                </form.Field>
-                <div className="flex justify-end gap-2">
-                    {onCancel && (
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={pending}
-                            onClick={onCancel}
-                        >
-                            Cancel
-                        </Button>
-                    )}
-                    {offerNewDevice && (
-                        <Button
-                            type="button"
-                            variant="outline"
+        <div className={className}>
+            <Steps step={step ? 'step' : 'password'} at={step ? 1 : 0}>
+                {step ? (
+                    <div className="flex flex-col gap-4">
+                        <p className="text-sm text-muted-foreground">
+                            This account has two-step sign-in on.
+                        </p>
+                        <SignInStep
+                            key={step.token}
+                            challenge={step}
+                            owner={owner}
                             size={onCancel ? 'default' : 'lg'}
-                            disabled={pending}
-                            onClick={() => void form.handleSubmit({ asNewDevice: true })}
-                        >
-                            Unlock as a new device
-                        </Button>
-                    )}
-                    <Button type="submit" size={onCancel ? 'default' : 'lg'} disabled={pending}>
-                        {pending ? 'Unlocking…' : offerNewDevice ? 'Try again' : 'Unlock'}
-                    </Button>
-                </div>
-            </div>
-        </form>
+                            onSignedIn={async () => {
+                                await onUnlocked?.();
+                                setStep(null);
+                                form.reset();
+                            }}
+                            onOver={(reason) => {
+                                setStep(null);
+                                setError(reason);
+                                form.reset();
+                            }}
+                        />
+                    </div>
+                ) : (
+                    <form
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            // Sign in, Unlock and Try again: always as this device.
+                            void form.handleSubmit({ asNewDevice: false });
+                        }}
+                        aria-busy={pending}
+                        noValidate
+                    >
+                        <div className="flex flex-col gap-4">
+                            {error && <AuthNote tone="danger">{error}</AuthNote>}
+                            <form.Field name="password">
+                                {(field) => (
+                                    <AuthInput
+                                        label="Password"
+                                        hint={user.email}
+                                        id="unlock-password"
+                                        name={field.name}
+                                        type="password"
+                                        autoComplete="current-password"
+                                        value={field.state.value}
+                                        onChange={(event) => field.handleChange(event.target.value)}
+                                        onBlur={field.handleBlur}
+                                        errors={field.state.meta.errors}
+                                        disabled={pending}
+                                        required
+                                        maxLength={128}
+                                    />
+                                )}
+                            </form.Field>
+                            <div className="flex justify-end gap-2">
+                                {onCancel && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        disabled={pending}
+                                        onClick={onCancel}
+                                    >
+                                        Cancel
+                                    </Button>
+                                )}
+                                {offerNewDevice && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size={onCancel ? 'default' : 'lg'}
+                                        disabled={pending}
+                                        onClick={() =>
+                                            void form.handleSubmit({ asNewDevice: true })
+                                        }
+                                    >
+                                        Unlock as a new device
+                                    </Button>
+                                )}
+                                <Button
+                                    type="submit"
+                                    size={onCancel ? 'default' : 'lg'}
+                                    disabled={pending}
+                                >
+                                    {pending
+                                        ? 'Unlocking…'
+                                        : offerNewDevice
+                                          ? 'Try again'
+                                          : 'Unlock'}
+                                </Button>
+                            </div>
+                        </div>
+                    </form>
+                )}
+            </Steps>
+        </div>
     );
 }

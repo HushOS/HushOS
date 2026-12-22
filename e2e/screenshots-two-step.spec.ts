@@ -36,7 +36,10 @@ const FIREFOX =
 
 const dialog = (p: Page) => p.locator('[data-slot=dialog-content]');
 const section = (p: Page) => p.getByRole('region', { name: 'Two-step sign-in' });
-const stepHeading = (p: Page) => p.getByRole('heading', { name: 'One more step' });
+const stepHeading = (p: Page) =>
+    p.getByRole('heading', {
+        name: /^(Use your passkey|Enter your app’s code|Approve on another device)$/,
+    });
 const waiting = (p: Page) => p.locator('[data-approval]');
 const answer = (p: Page) => p.locator('[data-approval-answer]');
 const toasts = (p: Page) => p.locator('[data-slot=toast]');
@@ -161,12 +164,13 @@ test('two-step sign-in: the settings, the step, and a sign-in approved on anothe
     const { email } = await registerAccount(laptop, 'Maya Lindqvist');
     await openAccount(laptop);
     await passkey(laptop);
-    await section(laptop).getByRole('button', { name: 'Add passkey or security key' }).click();
+    await section(laptop).getByRole('button', { name: 'Turn on two-step sign-in' }).click();
+    await dialog(laptop).getByRole('button', { name: 'Passkey', exact: true }).click();
     await dialog(laptop).getByLabel('Password', { exact: true }).fill(PASSWORD);
     await dialog(laptop).getByRole('button', { name: 'Continue' }).click();
-    await expect(
-        dialog(laptop).getByRole('heading', { name: 'Add your passkey or security key' }),
-    ).toBeVisible({ timeout: 60_000 });
+    await expect(dialog(laptop).getByRole('heading', { name: 'Add your passkey' })).toBeVisible({
+        timeout: 60_000,
+    });
     await dialog(laptop).getByLabel('Name').fill('MacBook Air');
     await dialog(laptop).getByRole('button', { name: 'Add and turn on' }).click();
     await expect(
@@ -191,17 +195,16 @@ test('two-step sign-in: the settings, the step, and a sign-in approved on anothe
     await app.getByLabel('Code from your authenticator app').fill(totp(secret));
     await app.getByRole('button', { name: 'Add app', exact: true }).click();
     await expect(dialog(laptop)).toHaveCount(0, { timeout: 60_000 });
-    await expect(section(laptop).locator('[data-two-step-app]')).not.toContainText('Not added');
+    await expect(section(laptop).locator('[data-two-step-app]')).not.toContainText('None');
 
     // A second browser signs in with the next code, so it is another device that passed the step.
     const second = await (await context(browser, FIREFOX)).newPage();
     await enterPassword(second, email);
     await second.getByRole('button', { name: 'Use another way' }).click();
-    await second.getByRole('button', { name: 'Use your authenticator app' }).click();
+    await second.getByRole('button', { name: 'Authenticator app', exact: true }).click();
     await second
         .getByLabel('Code from your authenticator app')
         .fill(totp(secret, Math.floor(Date.now() / 30_000) + 1));
-    await second.getByLabel('Code from your authenticator app').press('Enter');
     await expect(second).toHaveURL(/\/app/, { timeout: 60_000 });
 
     // Approve on another device, turned on from the laptop and approved by the second browser.
@@ -210,9 +213,14 @@ test('two-step sign-in: the settings, the step, and a sign-in approved on anothe
         .getByRole('button', { name: 'Turn on Approve on another device' })
         .click();
     const setup = dialog(laptop);
-    const choices = setup.getByRole('group', { name: 'Device that will approve' });
+    const choices = setup.getByRole('radiogroup', { name: 'Device that will approve' });
     await choices.getByRole('radio').first().check();
-    const approver = (await choices.locator('label').first().innerText()).trim();
+    const approver = await choices
+        .getByRole('radio')
+        .first()
+        .evaluate((radio) =>
+            document.getElementById(radio.getAttribute('aria-labelledby')!)!.innerText.trim(),
+        );
     await setup.getByLabel('Password', { exact: true }).fill(PASSWORD);
     await expect(setup.getByText('Passkey or security key', { exact: true })).toBeVisible({
         timeout: 60_000,
@@ -235,10 +243,10 @@ test('two-step sign-in: the settings, the step, and a sign-in approved on anothe
     });
     await second.context().close();
 
-    // Picture 1: the three ways, the passkey marked Default.
+    // Picture 1: the three ways, the passkey marked Asked first.
     await openAccount(laptop);
     await expect(
-        section(laptop).locator('[data-two-step-keys]').getByText('Default', { exact: true }),
+        section(laptop).locator('[data-two-step-keys]').getByText('Asked first', { exact: true }),
     ).toBeVisible();
     await section(laptop).scrollIntoViewIfNeeded();
     await shoot(browser, laptop, section(laptop), 'two-step-settings');
@@ -252,17 +260,21 @@ test('two-step sign-in: the settings, the step, and a sign-in approved on anothe
         })
     ).newPage();
     await enterPassword(visitor, email);
-    await expect(visitor.getByRole('button', { name: 'Use your passkey' })).toBeVisible();
+    await expect(visitor.getByRole('heading', { name: 'Use your passkey' })).toBeVisible();
 
     // Picture 2: the step, opened on the default, with Use another way beneath it. (This browser
     // has no key: the sheet the step opened by itself waits, and choosing another way closes it.)
-    const card = visitor.getByRole('region', { name: 'One more step' });
+    const card = visitor.getByRole('region', {
+        name: /^(Use your passkey|Enter your app’s code|Approve on another device)$/,
+    });
     await shoot(browser, visitor, card, 'two-step-step', 32);
     await visitor.getByRole('button', { name: 'Use another way' }).click();
-    await expect(visitor.getByRole('button', { name: 'Use another device' })).toBeVisible();
+    await expect(
+        visitor.getByRole('button', { name: 'Another device', exact: true }),
+    ).toBeVisible();
 
     // It asks another device. The laptop is asked, and opens the request.
-    await visitor.getByRole('button', { name: 'Use another device' }).click();
+    await visitor.getByRole('button', { name: 'Another device', exact: true }).click();
     const idle = visitor.locator('[data-device-ask=idle]').getByRole('button', {
         name: 'Use another device',
     });

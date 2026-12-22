@@ -675,6 +675,8 @@ describe('other replies that say a change was made', () => {
         ['a success flag the server never sends here', { success: true }],
         ['codes beside something else', { backupCodes: ['CODE0-AAAAA'], error: 'x' }],
         ['codes that are not codes', { backupCodes: 'CODE0-AAAAA' }],
+        ['a count that is not one', { backupCodes: ['CODE0-AAAAA'], devicesRemoved: '2' }],
+        ['a replacement that says devices went', { replaced: true, devicesRemoved: 2 }],
     ])('a 200 with %s is not a confirmed authenticator app', async (_name, reply) => {
         const { client } = setup({ twoStepConfirmTotp: async () => reply });
         await expect(client.confirmAuthenticator('app', '123456')).rejects.toBeInstanceOf(

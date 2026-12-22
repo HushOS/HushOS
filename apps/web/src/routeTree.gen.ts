@@ -28,7 +28,6 @@ import { Route as RecoverRouteRouteImport } from './routes/recover/route'
 import { Route as RegisterRouteRouteImport } from './routes/register/route'
 import { Route as RoadmapRouteRouteImport } from './routes/roadmap/route'
 import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
-import { Route as SecurityRouteRouteImport } from './routes/security/route'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SupportRouteRouteImport } from './routes/support/route'
 import { Route as TeamsRouteRouteImport } from './routes/teams/route'
@@ -51,6 +50,8 @@ import { Route as RegisterIndexRouteImport } from './routes/register/index'
 import { Route as RegisterCheckEmailRouteImport } from './routes/register/check-email'
 import { Route as RegisterCompleteRouteImport } from './routes/register/complete'
 import { Route as STokenRouteImport } from './routes/s/$token'
+import { Route as SecurityIndexRouteImport } from './routes/security/index'
+import { Route as SecurityExactRouteImport } from './routes/security/exact'
 import { Route as VsSlugRouteImport } from './routes/vs/$slug'
 import { Route as AuthenticatedAppDriveRouteImport } from './routes/_authenticated/app/_drive'
 import { Route as AuthenticatedAppAccountRouteImport } from './routes/_authenticated/app/account'
@@ -86,6 +87,7 @@ import { Route as AuthenticatedAppAdminAccountsIndexRouteImport } from './routes
 import { Route as AuthenticatedAppAdminAccountsAccountIdRouteImport } from './routes/_authenticated/app/admin/accounts/$accountId'
 import { Route as AuthenticatedAppAdminReportsIndexRouteImport } from './routes/_authenticated/app/admin/reports/index'
 import { Route as AuthenticatedAppSettingsSecurityIndexRouteImport } from './routes/_authenticated/app/settings/security/index'
+import { Route as AuthenticatedAppSettingsSecurityActivityRouteImport } from './routes/_authenticated/app/settings/security/activity'
 import { Route as AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport } from './routes/_authenticated/app/settings/security/recovery-phrase'
 import { Route as AuthenticatedAppDriveAdminReportsReportIdRouteImport } from './routes/_authenticated/app/_drive/admin.reports.$reportId'
 import { Route as AuthenticatedAppDriveDriveFFolderIdRouteImport } from './routes/_authenticated/app/_drive/drive/f.$folderId'
@@ -189,11 +191,6 @@ const RoadmapRouteRoute = RoadmapRouteRouteImport.update({
 const RobotsDottxtRoute = RobotsDottxtRouteImport.update({
   id: '/robots.txt',
   path: '/robots.txt',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SecurityRouteRoute = SecurityRouteRouteImport.update({
-  id: '/security',
-  path: '/security',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
@@ -307,6 +304,16 @@ const RegisterCompleteRoute = RegisterCompleteRouteImport.update({
 const STokenRoute = STokenRouteImport.update({
   id: '/s/$token',
   path: '/s/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityIndexRoute = SecurityIndexRouteImport.update({
+  id: '/security/',
+  path: '/security/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityExactRoute = SecurityExactRouteImport.update({
+  id: '/security/exact',
+  path: '/security/exact',
   getParentRoute: () => rootRouteImport,
 } as any)
 const VsSlugRoute = VsSlugRouteImport.update({
@@ -513,6 +520,12 @@ const AuthenticatedAppSettingsSecurityIndexRoute =
     path: '/security/',
     getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
   } as any)
+const AuthenticatedAppSettingsSecurityActivityRoute =
+  AuthenticatedAppSettingsSecurityActivityRouteImport.update({
+    id: '/security/activity',
+    path: '/security/activity',
+    getParentRoute: () => AuthenticatedAppSettingsRouteRoute,
+  } as any)
 const AuthenticatedAppSettingsSecurityRecoveryPhraseRoute =
   AuthenticatedAppSettingsSecurityRecoveryPhraseRouteImport.update({
     id: '/security/recovery-phrase',
@@ -589,7 +602,6 @@ export interface FileRoutesByFullPath {
   '/recover': typeof RecoverRouteRouteWithChildren
   '/register': typeof RegisterRouteRouteWithChildren
   '/roadmap': typeof RoadmapRouteRoute
-  '/security': typeof SecurityRouteRoute
   '/support': typeof SupportRouteRoute
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
@@ -613,10 +625,12 @@ export interface FileRoutesByFullPath {
   '/register/check-email': typeof RegisterCheckEmailRoute
   '/register/complete': typeof RegisterCompleteRoute
   '/s/$token': typeof STokenRoute
+  '/security/exact': typeof SecurityExactRoute
   '/vs/$slug': typeof VsSlugRoute
   '/blog/': typeof BlogIndexRoute
   '/recover/': typeof RecoverIndexRoute
   '/register/': typeof RegisterIndexRoute
+  '/security/': typeof SecurityIndexRoute
   '/app/settings': typeof AuthenticatedAppSettingsRouteRouteWithChildren
   '/app/account': typeof AuthenticatedAppAccountRoute
   '/app/billing': typeof AuthenticatedAppBillingRoute
@@ -643,6 +657,7 @@ export interface FileRoutesByFullPath {
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -673,7 +688,6 @@ export interface FileRoutesByTo {
   '/pricing': typeof PricingRouteRoute
   '/privacy': typeof PrivacyRouteRoute
   '/roadmap': typeof RoadmapRouteRoute
-  '/security': typeof SecurityRouteRoute
   '/support': typeof SupportRouteRoute
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
@@ -697,10 +711,12 @@ export interface FileRoutesByTo {
   '/register/check-email': typeof RegisterCheckEmailRoute
   '/register/complete': typeof RegisterCompleteRoute
   '/s/$token': typeof STokenRoute
+  '/security/exact': typeof SecurityExactRoute
   '/vs/$slug': typeof VsSlugRoute
   '/blog': typeof BlogIndexRoute
   '/recover': typeof RecoverIndexRoute
   '/register': typeof RegisterIndexRoute
+  '/security': typeof SecurityIndexRoute
   '/app/account': typeof AuthenticatedAppAccountRoute
   '/app/billing': typeof AuthenticatedAppBillingRoute
   '/app/recovery-key': typeof AuthenticatedAppRecoveryKeyRoute
@@ -724,6 +740,7 @@ export interface FileRoutesByTo {
   '/app/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/app/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/app/drive': typeof AuthenticatedAppDriveDriveIndexRoute
   '/app/families': typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -756,7 +773,6 @@ export interface FileRoutesById {
   '/recover': typeof RecoverRouteRouteWithChildren
   '/register': typeof RegisterRouteRouteWithChildren
   '/roadmap': typeof RoadmapRouteRoute
-  '/security': typeof SecurityRouteRoute
   '/support': typeof SupportRouteRoute
   '/teams': typeof TeamsRouteRoute
   '/terms': typeof TermsRouteRoute
@@ -781,10 +797,12 @@ export interface FileRoutesById {
   '/register/check-email': typeof RegisterCheckEmailRoute
   '/register/complete': typeof RegisterCompleteRoute
   '/s/$token': typeof STokenRoute
+  '/security/exact': typeof SecurityExactRoute
   '/vs/$slug': typeof VsSlugRoute
   '/blog/': typeof BlogIndexRoute
   '/recover/': typeof RecoverIndexRoute
   '/register/': typeof RegisterIndexRoute
+  '/security/': typeof SecurityIndexRoute
   '/_authenticated/app/settings': typeof AuthenticatedAppSettingsRouteRouteWithChildren
   '/_authenticated/app/_drive': typeof AuthenticatedAppDriveRouteWithChildren
   '/_authenticated/app/account': typeof AuthenticatedAppAccountRoute
@@ -813,6 +831,7 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/admin/affiliates': typeof AuthenticatedAppDriveAdminAffiliatesRoute
   '/_authenticated/app/_drive/tags/$tagId': typeof AuthenticatedAppDriveTagsTagIdRoute
   '/_authenticated/app/admin/accounts/$accountId': typeof AuthenticatedAppAdminAccountsAccountIdRoute
+  '/_authenticated/app/settings/security/activity': typeof AuthenticatedAppSettingsSecurityActivityRoute
   '/_authenticated/app/settings/security/recovery-phrase': typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   '/_authenticated/app/_drive/drive/': typeof AuthenticatedAppDriveDriveIndexRoute
   '/_authenticated/app/_drive/families/': typeof AuthenticatedAppDriveFamiliesIndexRoute
@@ -847,7 +866,6 @@ export interface FileRouteTypes {
     | '/recover'
     | '/register'
     | '/roadmap'
-    | '/security'
     | '/support'
     | '/teams'
     | '/terms'
@@ -871,10 +889,12 @@ export interface FileRouteTypes {
     | '/register/check-email'
     | '/register/complete'
     | '/s/$token'
+    | '/security/exact'
     | '/vs/$slug'
     | '/blog/'
     | '/recover/'
     | '/register/'
+    | '/security/'
     | '/app/settings'
     | '/app/account'
     | '/app/billing'
@@ -901,6 +921,7 @@ export interface FileRouteTypes {
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
+    | '/app/settings/security/activity'
     | '/app/settings/security/recovery-phrase'
     | '/app/drive/'
     | '/app/families/'
@@ -931,7 +952,6 @@ export interface FileRouteTypes {
     | '/pricing'
     | '/privacy'
     | '/roadmap'
-    | '/security'
     | '/support'
     | '/teams'
     | '/terms'
@@ -955,10 +975,12 @@ export interface FileRouteTypes {
     | '/register/check-email'
     | '/register/complete'
     | '/s/$token'
+    | '/security/exact'
     | '/vs/$slug'
     | '/blog'
     | '/recover'
     | '/register'
+    | '/security'
     | '/app/account'
     | '/app/billing'
     | '/app/recovery-key'
@@ -982,6 +1004,7 @@ export interface FileRouteTypes {
     | '/app/admin/affiliates'
     | '/app/tags/$tagId'
     | '/app/admin/accounts/$accountId'
+    | '/app/settings/security/activity'
     | '/app/settings/security/recovery-phrase'
     | '/app/drive'
     | '/app/families'
@@ -1013,7 +1036,6 @@ export interface FileRouteTypes {
     | '/recover'
     | '/register'
     | '/roadmap'
-    | '/security'
     | '/support'
     | '/teams'
     | '/terms'
@@ -1038,10 +1060,12 @@ export interface FileRouteTypes {
     | '/register/check-email'
     | '/register/complete'
     | '/s/$token'
+    | '/security/exact'
     | '/vs/$slug'
     | '/blog/'
     | '/recover/'
     | '/register/'
+    | '/security/'
     | '/_authenticated/app/settings'
     | '/_authenticated/app/_drive'
     | '/_authenticated/app/account'
@@ -1070,6 +1094,7 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/admin/affiliates'
     | '/_authenticated/app/_drive/tags/$tagId'
     | '/_authenticated/app/admin/accounts/$accountId'
+    | '/_authenticated/app/settings/security/activity'
     | '/_authenticated/app/settings/security/recovery-phrase'
     | '/_authenticated/app/_drive/drive/'
     | '/_authenticated/app/_drive/families/'
@@ -1103,7 +1128,6 @@ export interface RootRouteChildren {
   RecoverRouteRoute: typeof RecoverRouteRouteWithChildren
   RegisterRouteRoute: typeof RegisterRouteRouteWithChildren
   RoadmapRouteRoute: typeof RoadmapRouteRoute
-  SecurityRouteRoute: typeof SecurityRouteRoute
   SupportRouteRoute: typeof SupportRouteRoute
   TeamsRouteRoute: typeof TeamsRouteRoute
   TermsRouteRoute: typeof TermsRouteRoute
@@ -1123,8 +1147,10 @@ export interface RootRouteChildren {
   OgKeyRoute: typeof OgKeyRoute
   RCodeRoute: typeof RCodeRoute
   STokenRoute: typeof STokenRoute
+  SecurityExactRoute: typeof SecurityExactRoute
   VsSlugRoute: typeof VsSlugRoute
   BlogIndexRoute: typeof BlogIndexRoute
+  SecurityIndexRoute: typeof SecurityIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1260,13 +1286,6 @@ declare module '@tanstack/react-router' {
       path: '/robots.txt'
       fullPath: '/robots.txt'
       preLoaderRoute: typeof RobotsDottxtRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/security': {
-      id: '/security'
-      path: '/security'
-      fullPath: '/security'
-      preLoaderRoute: typeof SecurityRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sitemap.xml': {
@@ -1421,6 +1440,20 @@ declare module '@tanstack/react-router' {
       path: '/s/$token'
       fullPath: '/s/$token'
       preLoaderRoute: typeof STokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security/': {
+      id: '/security/'
+      path: '/security'
+      fullPath: '/security/'
+      preLoaderRoute: typeof SecurityIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security/exact': {
+      id: '/security/exact'
+      path: '/security/exact'
+      fullPath: '/security/exact'
+      preLoaderRoute: typeof SecurityExactRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/vs/$slug': {
@@ -1668,6 +1701,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppSettingsSecurityIndexRouteImport
       parentRoute: typeof AuthenticatedAppSettingsRouteRoute
     }
+    '/_authenticated/app/settings/security/activity': {
+      id: '/_authenticated/app/settings/security/activity'
+      path: '/security/activity'
+      fullPath: '/app/settings/security/activity'
+      preLoaderRoute: typeof AuthenticatedAppSettingsSecurityActivityRouteImport
+      parentRoute: typeof AuthenticatedAppSettingsRouteRoute
+    }
     '/_authenticated/app/settings/security/recovery-phrase': {
       id: '/_authenticated/app/settings/security/recovery-phrase'
       path: '/security/recovery-phrase'
@@ -1781,6 +1821,7 @@ interface AuthenticatedAppSettingsRouteRouteChildren {
   AuthenticatedAppSettingsProfileRoute: typeof AuthenticatedAppSettingsProfileRoute
   AuthenticatedAppSettingsStorageRoute: typeof AuthenticatedAppSettingsStorageRoute
   AuthenticatedAppSettingsIndexRoute: typeof AuthenticatedAppSettingsIndexRoute
+  AuthenticatedAppSettingsSecurityActivityRoute: typeof AuthenticatedAppSettingsSecurityActivityRoute
   AuthenticatedAppSettingsSecurityRecoveryPhraseRoute: typeof AuthenticatedAppSettingsSecurityRecoveryPhraseRoute
   AuthenticatedAppSettingsSecurityIndexRoute: typeof AuthenticatedAppSettingsSecurityIndexRoute
 }
@@ -1796,6 +1837,8 @@ const AuthenticatedAppSettingsRouteRouteChildren: AuthenticatedAppSettingsRouteR
     AuthenticatedAppSettingsProfileRoute: AuthenticatedAppSettingsProfileRoute,
     AuthenticatedAppSettingsStorageRoute: AuthenticatedAppSettingsStorageRoute,
     AuthenticatedAppSettingsIndexRoute: AuthenticatedAppSettingsIndexRoute,
+    AuthenticatedAppSettingsSecurityActivityRoute:
+      AuthenticatedAppSettingsSecurityActivityRoute,
     AuthenticatedAppSettingsSecurityRecoveryPhraseRoute:
       AuthenticatedAppSettingsSecurityRecoveryPhraseRoute,
     AuthenticatedAppSettingsSecurityIndexRoute:
@@ -1980,7 +2023,6 @@ const rootRouteChildren: RootRouteChildren = {
   RecoverRouteRoute: RecoverRouteRouteWithChildren,
   RegisterRouteRoute: RegisterRouteRouteWithChildren,
   RoadmapRouteRoute: RoadmapRouteRoute,
-  SecurityRouteRoute: SecurityRouteRoute,
   SupportRouteRoute: SupportRouteRoute,
   TeamsRouteRoute: TeamsRouteRoute,
   TermsRouteRoute: TermsRouteRoute,
@@ -2001,8 +2043,10 @@ const rootRouteChildren: RootRouteChildren = {
   OgKeyRoute: OgKeyRoute,
   RCodeRoute: RCodeRoute,
   STokenRoute: STokenRoute,
+  SecurityExactRoute: SecurityExactRoute,
   VsSlugRoute: VsSlugRoute,
   BlogIndexRoute: BlogIndexRoute,
+  SecurityIndexRoute: SecurityIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

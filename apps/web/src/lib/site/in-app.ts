@@ -6,7 +6,13 @@ import { useRouterState } from '@tanstack/react-router';
  * refuse apps that reach a purchase page from inside them. Links between
  * these pages keep the flag; links anywhere else become plain text.
  */
-export const IN_APP_PAGES = ['/privacy', '/terms', '/support', '/security'] as const;
+export const IN_APP_PAGES = [
+    '/privacy',
+    '/terms',
+    '/support',
+    '/security',
+    '/security/exact',
+] as const;
 
 export type InAppPage = (typeof IN_APP_PAGES)[number];
 

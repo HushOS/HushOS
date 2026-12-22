@@ -30,7 +30,13 @@ import { hash, noticeWhen, randomToken, serverSetup, supportedEnvelope } from '.
 import { requestLocation } from './location';
 import { afterReply } from './after-reply';
 import { notify } from './notifications';
-import { consumeBoundAttempt, normalizeDeviceName, requireSession, startLogin } from './server';
+import {
+    consumeBoundAttempt,
+    normalizeDeviceName,
+    notifyDevices,
+    requireSession,
+    startLogin,
+} from './server';
 import { AuthError, SESSION_IDLE_SECONDS, TOKEN_PATTERN } from './tokens';
 import { twoStepKeyringFromEnv, type TwoStepKeyring } from './two-step-keys';
 import {
@@ -240,6 +246,26 @@ function notice(userId: string, kind: StepNotice, extra: { count?: number; metho
             auth: { notice: kind, failure: error instanceof Error ? error.name : typeof error },
         }),
     );
+}
+
+/*
+ * What a confirmation that turned the step on says of the other devices it was asked to remove,
+ * and the notice of it. Removing devices asks for the password: the setup being confirmed was
+ * opened with it, and its key, token or code is held by nobody else.
+ */
+function othersRemoved(userId: string, asked: boolean | undefined, removed: number) {
+    if (!asked) return {};
+    if (removed > 0)
+        afterReply(notifyDevices(userId, 'devices-removed', removed), (error: unknown) =>
+            serverLog.error({
+                message: 'Security notice failed.',
+                auth: {
+                    notice: 'devices-removed',
+                    failure: error instanceof Error ? error.name : typeof error,
+                },
+            }),
+        );
+    return { devicesRemoved: removed };
 }
 
 /* The notice a rotation sends of itself: the phrase replaced, or the account key rotated with it. */
@@ -1186,12 +1212,14 @@ async function freshBackupCodes(userId: string) {
 
 /*
  * Confirms the pending app with a current code. The account's first method turns the step
- * on: its backup codes are made here and returned once.
+ * on: its backup codes are made here and returned once, and with `removeOthers` the account's
+ * other devices go in the same change.
  */
 export async function confirmTotpEnrolment(
     sessionToken: string | null,
     factorId: string,
     code: string,
+    removeOthers?: boolean,
 ) {
     const { user, token } = await requireSession(
         sessionToken,
@@ -1226,6 +1254,7 @@ export async function confirmTotpEnrolment(
             sessionTokenHash: hash(token),
             credentialVersion: user.credentialVersion,
             backupCodes,
+            removeOthers,
         });
     let fresh = (await twoStepRepository.hasTwoStep(user.id))
         ? null
@@ -1256,17 +1285,23 @@ export async function confirmTotpEnrolment(
     // One of two answers, each saying what happened: the codes when this turned the step on,
     // `replaced` when it took over from an earlier app. Never an empty reply, which a client
     // could not tell from a proxy's.
-    return result.turnedOn && fresh ? { backupCodes: fresh.codes } : { replaced: true as const };
+    return result.turnedOn && fresh
+        ? {
+              backupCodes: fresh.codes,
+              ...othersRemoved(user.id, removeOthers, result.devicesRemoved),
+          }
+        : { replaced: true as const };
 }
 
 /*
  * Removes a method: the password and, for a confirmed one, the step, by any method, the one
- * being removed included. Removing the last turns the step off.
+ * being removed included. Removing the last turns the step off; a client that told the person it
+ * stays on says so (`stepStays`), and is refused when that is no longer true.
  */
 export async function removeTwoStepMethod(
     sessionToken: string | null,
     factorId: string,
-    input: TwoStepChange,
+    input: TwoStepChange & { stepStays?: boolean },
 ) {
     const { user, token } = await requireChange(sessionToken, input);
     const before = await twoStepRepository.getTwoStep(user.id);
@@ -1284,11 +1319,23 @@ export async function removeTwoStepMethod(
             userId: user.id,
             factorId,
             step: checked ? { sessionTokenHash: hash(token), ...checked.proof } : undefined,
+            stepStays: input.stepStays,
         }),
     );
     await settleChangeStep(checked, removed, removed.status === 'ok', {
         codesGone: removed.status === 'ok' && removed.turnedOff,
     });
+    if (removed.status === 'last') {
+        // Asked again once they know: the slot goes back too, or on the token's last one the
+        // press that agrees would find the step over.
+        if (checked)
+            await quietly('last-method', () => twoStepRepository.returnStepAnswer(checked.attempt));
+        throw new AuthError(
+            'This is your only method now, so removing it turns two-step sign-in off.',
+            409,
+            { code: 'last-method' },
+        );
+    }
     if (removed.status !== 'ok') throw new AuthError('This method isn’t on your account.', 404);
     if (removed.turnedOff) {
         await record({ userId: user.id, kind: 'two-step-off', method: removed.kind });
@@ -1381,7 +1428,12 @@ export async function startKeyEnrolment(sessionToken: string | null, input: TwoS
  */
 export async function finishKeyEnrolment(
     sessionToken: string | null,
-    input: { registrationToken: string; name?: string; response: unknown },
+    input: {
+        registrationToken: string;
+        name?: string;
+        response: unknown;
+        removeOthers?: boolean;
+    },
 ) {
     const { user, token } = await requireSession(
         sessionToken,
@@ -1428,6 +1480,7 @@ export async function finishKeyEnrolment(
             // Synced, it is a passkey; bound to one device or key, a security key.
             name: chosen ?? (key.backupState ? 'Passkey' : 'Security key'),
             backupCodes,
+            removeOthers: input.removeOthers,
             ...key,
         });
     let fresh = (await twoStepRepository.hasTwoStep(user.id))
@@ -1462,7 +1515,12 @@ export async function finishKeyEnrolment(
     }
     return {
         method: encodeMethod(result.method),
-        ...(result.turnedOn && fresh ? { backupCodes: fresh.codes } : {}),
+        ...(result.turnedOn && fresh
+            ? {
+                  backupCodes: fresh.codes,
+                  ...othersRemoved(user.id, input.removeOthers, result.devicesRemoved),
+              }
+            : {}),
     };
 }
 
@@ -2022,7 +2080,7 @@ export async function startDeviceEnrolment(sessionToken: string | null, input: T
 export async function confirmDeviceEnrolment(
     sessionToken: string | null,
     factorId: string,
-    input: { token: string; requestId: string; code: string },
+    input: { token: string; requestId: string; code: string; removeOthers?: boolean },
 ) {
     const { user, token } = await requireSession(
         sessionToken,
@@ -2043,6 +2101,7 @@ export async function confirmDeviceEnrolment(
             requestId: input.requestId,
             code,
             backupCodes,
+            removeOthers: input.removeOthers,
         });
     // Asked without codes first: making ten slow hashes is not worth it until a device approved.
     let fresh: Awaited<ReturnType<typeof freshBackupCodes>> | null = null;
@@ -2073,5 +2132,10 @@ export async function confirmDeviceEnrolment(
         await record({ userId: user.id, kind: 'method-added', method: 'device' });
         notice(user.id, 'two-step-device-added');
     }
-    return result.turnedOn && fresh ? { backupCodes: fresh.codes } : { added: true as const };
+    return result.turnedOn && fresh
+        ? {
+              backupCodes: fresh.codes,
+              ...othersRemoved(user.id, input.removeOthers, result.devicesRemoved),
+          }
+        : { added: true as const };
 }

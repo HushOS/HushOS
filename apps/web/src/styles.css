@@ -604,6 +604,42 @@
 }
 
 /*
+ * A six-digit code (components/auth/code-field.tsx): wrong, its cells shake once; right, the
+ * digits settle, one after the other. Neither runs under reduced motion.
+ */
+@media (prefers-reduced-motion: no-preference) {
+    [data-code-wrong] {
+        animation: code-shake 0.36s ease-out;
+    }
+
+    [data-code-done] > * > * {
+        animation: code-settle 0.28s cubic-bezier(0.19, 1, 0.22, 1) backwards;
+        animation-delay: calc(var(--i, 0) * 28ms);
+    }
+}
+
+@keyframes code-shake {
+    20% {
+        translate: -6px 0;
+    }
+
+    45% {
+        translate: 5px 0;
+    }
+
+    70% {
+        translate: -3px 0;
+    }
+}
+
+@keyframes code-settle {
+    from {
+        translate: 0 -4px;
+        opacity: 0.4;
+    }
+}
+
+/*
  * Dragging rows (FolderView's DragCard): the rows being dragged fade back, and the
  * folder they are over takes its own colour (folderTint; the plain folder colour when
  * it has none) in place of the accent. The card lifts in, its marks fanned with a

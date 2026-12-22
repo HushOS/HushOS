@@ -12,6 +12,7 @@ import {
     ne,
     sql,
 } from 'drizzle-orm';
+import { revokeOthersIn } from './auth';
 import { db } from './client';
 import {
     accountDevices,
@@ -366,7 +367,7 @@ async function writeBackupCodes(tx: Tx, userId: string, set: BackupCodeSet) {
 
 export type ConfirmTotpResult =
     /* `turnedOn`: this was the account's first method, so the step is now on and the codes were stored. */
-    | { status: 'ok'; turnedOn: boolean; replaced: boolean }
+    | { status: 'ok'; turnedOn: boolean; replaced: boolean; devicesRemoved: number }
     | { status: 'session' | 'missing' | 'codes-required' | 'step' };
 
 /*
@@ -385,7 +386,9 @@ export type ConfirmTotpResult =
  *   having passed the step, makes the app the account's default, and deletes every other
  *   pending method of the account, a key being added included: one started while the step
  *   was off could otherwise be confirmed later without the step. A set passed when the step
- *   is already on is ignored.
+ *   is already on is ignored;
+ * - `removeOthers`: when this turns the step on, every other device of the account is removed
+ *   with it, in the same transaction. The person chose it with the password the setup asked for.
  * Once the step is on, a pending app exists only because `startTotpFactor` passed the step.
  */
 export async function confirmTotpFactor(input: {
@@ -395,6 +398,7 @@ export async function confirmTotpFactor(input: {
     sessionTokenHash: Buffer;
     credentialVersion: number;
     backupCodes?: BackupCodeSet;
+    removeOthers?: boolean;
 }): Promise<ConfirmTotpResult> {
     if (!Number.isSafeInteger(input.step) || input.step <= 0) return { status: 'step' };
     const codes = input.backupCodes ? checkedSet(input.backupCodes) : null;
@@ -422,6 +426,12 @@ export async function confirmTotpFactor(input: {
         const confirmed = await confirmedFactors(tx, input.userId);
         const turnedOn = confirmed.length === 0;
         if (turnedOn && !codes) return { status: 'codes-required' };
+        // With the change or not at all, so nothing is left to do once the codes are on screen.
+        const others =
+            turnedOn && input.removeOthers
+                ? await revokeOthersIn(tx, input)
+                : { status: 'ok' as const, removed: 0 };
+        if (others.status !== 'ok') return { status: 'session' };
         const replaced = confirmed.some((factor) => factor.kind === 'totp');
         if (replaced) {
             await tx
@@ -480,7 +490,7 @@ export async function confirmTotpFactor(input: {
                     ),
                 );
         }
-        return { status: 'ok', turnedOn, replaced };
+        return { status: 'ok', turnedOn, replaced, devicesRemoved: others.removed };
     });
 }
 
@@ -496,7 +506,8 @@ export type RemoveFactorResult =
           turnedOff: boolean;
           defaultKind?: TwoStepDefaultKind;
       }
-    | { status: 'missing' }
+    /* `stepStays` was asked for, and this is the only confirmed method: nothing was removed. */
+    | { status: 'missing' | 'last' }
     | TwoStepRefusal;
 
 /*
@@ -509,11 +520,15 @@ export type RemoveFactorResult =
  * Removing the app while other methods stay lifts its freeze, which has nothing left to freeze.
  * Removing the last method of the default's kind clears the default in the same transaction,
  * so an old choice never comes back when that kind is added again (docs/two-step-design.md 12).
+ * `stepStays`: the person was told the step stays on. If the other methods went meanwhile the
+ * removal is refused (`last`), counted under the account's lock and before the answer is spent,
+ * so the same answer serves once they have been told what it does now.
  */
 export async function removeFactor(input: {
     userId: string;
     factorId: string;
     step?: SessionStep;
+    stepStays?: boolean;
 }): Promise<RemoveFactorResult> {
     return gated<RemoveFactorResult>(async (tx) => {
         if (!(await lockAccount(tx, input.userId))) return { status: 'missing' };
@@ -525,6 +540,12 @@ export async function removeFactor(input: {
             )
             .for('update');
         if (!factor) return { status: 'missing' };
+        if (
+            input.stepStays &&
+            factor.confirmedAt &&
+            (await confirmedFactors(tx, input.userId)).length === 1
+        )
+            return { status: 'last' };
         if (factor.confirmedAt)
             await passStepIfOn(tx, {
                 userId: input.userId,
@@ -735,7 +756,7 @@ type StoredMethod = {
 };
 export type AddKeyResult =
     /* `turnedOn`: this was the account's first method, so the step is now on and the codes were stored. */
-    | { status: 'ok'; turnedOn: boolean; method: StoredMethod }
+    | { status: 'ok'; turnedOn: boolean; method: StoredMethod; devicesRemoved: number }
     | { status: 'session' | 'missing' | 'codes-required' | 'limit' | 'exists' };
 
 /*
@@ -749,7 +770,7 @@ export type AddKeyResult =
  * - the account's first method turns the step on, exactly as an app's does: it needs
  *   `backupCodes` (`codes-required` without them, with nothing changed and the registration
  *   kept), stores them, stamps the session, makes the key the account's default and deletes
- *   every other pending method.
+ *   every other pending method, and with `removeOthers` the account's other devices too.
  * The key is confirmed as it is stored: its registration was the proof it answers.
  */
 export async function addWebauthnFactor(
@@ -760,6 +781,7 @@ export async function addWebauthnFactor(
         registrationTokenHash: Buffer;
         name: string;
         backupCodes?: BackupCodeSet;
+        removeOthers?: boolean;
     } & WebauthnCredential,
 ): Promise<AddKeyResult> {
     const codes = input.backupCodes ? checkedSet(input.backupCodes) : null;
@@ -776,6 +798,13 @@ export async function addWebauthnFactor(
         const confirmed = await confirmedFactors(tx, input.userId);
         const turnedOn = confirmed.length === 0;
         if (turnedOn && !codes) return { status: 'codes-required' };
+        // Before the registration is used up: a session refused here can sign in and use it still.
+        // With the change or not at all, so nothing is left to do once the codes are on screen.
+        const others =
+            turnedOn && input.removeOthers
+                ? await revokeOthersIn(tx, input)
+                : { status: 'ok' as const, removed: 0 };
+        if (others.status !== 'ok') return { status: 'session' };
         await tx.delete(twoStepKeyRegistrations).where(registration);
         if (confirmed.filter(({ kind }) => kind === 'webauthn').length >= WEBAUTHN_KEY_LIMIT)
             return { status: 'limit' };
@@ -841,7 +870,12 @@ export async function addWebauthnFactor(
                     ),
                 );
         }
-        return { status: 'ok', turnedOn, method: { ...method, synced: method.synced === true } };
+        return {
+            status: 'ok',
+            turnedOn,
+            method: { ...method, synced: method.synced === true },
+            devicesRemoved: others.removed,
+        };
     });
 }
 

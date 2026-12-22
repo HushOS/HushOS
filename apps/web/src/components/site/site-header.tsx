@@ -1,40 +1,51 @@
 import { Link, useLocation, useRouteContext, type LinkProps } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { CheckIcon, MenuIcon } from 'lucide-react';
-import { useState } from 'react';
+import { CheckIcon, MenuIcon, XIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Brand, Wordmark } from '@/components/marks/brand';
-import { container, SiteSwitch, StartFree } from '@/components/site/site';
+import { container, StartFree } from '@/components/site/site';
 import { StoreLinks } from '@/components/site/store-links';
-import { useTheme } from '@/components/theme/theme-provider';
-import { ThemeToggle, themeOptions } from '@/components/theme/theme-toggle';
+import { AppearanceMenu } from '@/components/theme/theme-toggle';
 import { buttonVariants } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { comparisons } from '@/lib/site/compare';
 import { useInApp } from '@/lib/site/in-app';
 import { rememberReturn, signInReturn } from '@/lib/auth/return-to';
 
 /*
- * The public site's header and footer. The header names every page (the one
- * you are on in ink and bold), Sign in as text and Start free as the only
- * filled button; on a phone the pages move into a sheet from the top. The
- * pages about plans show only where this server sells them, and Family only
- * where it sells family plans; teams is in the footer.
+ * The public site's header and footer. The header names the pages people choose between (the one
+ * you are on in ink and bold), Sign in as text and Start free as the only filled button; on a
+ * phone the pages move into a menu under it. Pricing and For teams show only where this server
+ * sells plans, Family only where it sells family plans, and Phone apps only where it names a
+ * store listing, as those pages themselves require.
  */
 
-type Page = { to: LinkProps['to']; label: string; sold?: 'plans' | 'families' };
+type Need = 'plans' | 'families' | 'stores';
+type Page = { to: LinkProps['to']; label: string; needs?: Need };
 
 const pages: Page[] = [
-    { to: '/pricing', label: 'Pricing', sold: 'plans' },
-    { to: '/family-cloud-storage', label: 'Family', sold: 'families' },
+    { to: '/family-cloud-storage', label: 'Family', needs: 'families' },
+    { to: '/pricing', label: 'Pricing', needs: 'plans' },
     { to: '/security', label: 'Security' },
-    { to: '/about', label: 'About' },
+    { to: '/apps', label: 'Phone apps', needs: 'stores' },
     { to: '/blog', label: 'Blog' },
 ];
 
-function usePages() {
-    const { billingEnabled, familiesSold } = useRouteContext({ from: '__root__' });
-    const sells = { plans: billingEnabled, families: familiesSold };
-    return pages.filter((page) => !page.sold || sells[page.sold]);
+/* In the footer and the phone menu's second row, not in the header. */
+const teams: Page = { to: '/teams', label: 'For teams', needs: 'plans' };
+const about: Page = { to: '/about', label: 'About' };
+
+/* The pages this server has, of those given. */
+function useShown() {
+    const { billingEnabled, familiesSold, appStoreUrl, playStoreUrl } = useRouteContext({
+        from: '__root__',
+    });
+    const has: Record<Need, boolean> = {
+        plans: billingEnabled,
+        families: familiesSold,
+        stores: Boolean(appStoreUrl || playStoreUrl),
+    };
+    return (list: Page[]) => list.filter((page) => !page.needs || has[page.needs]);
 }
 
 const isAt = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`);
@@ -80,14 +91,14 @@ export function SessionLinks() {
 }
 
 export function SiteHeader() {
-    const shown = usePages();
+    const shown = useShown()(pages);
     const { pathname } = useLocation();
     if (useInApp()) return <AppHeader />;
     return (
         <header className="sticky top-0 z-30 border-b border-rule bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
             <div className={cn(container, 'flex h-14 items-center gap-1 sm:h-16')}>
-                <Brand className="mr-2 lg:mr-6" />
-                <nav aria-label="Site" className="hidden items-center gap-1 lg:flex">
+                <Brand className="mr-1 lg:mr-6" />
+                <nav aria-label="Site" className="hidden items-center gap-0.5 md:flex">
                     {shown.map((page) => {
                         const here = isAt(pathname, page.to as string);
                         return (
@@ -96,7 +107,7 @@ export function SiteHeader() {
                                 to={page.to}
                                 aria-current={here ? 'page' : undefined}
                                 className={cn(
-                                    'flex h-9 items-center rounded-md px-3 text-[15px] whitespace-nowrap hover:bg-hover',
+                                    'flex h-9 items-center rounded-md px-2.5 text-[15px] whitespace-nowrap hover:bg-hover lg:px-3',
                                     here ? 'font-bold text-foreground' : 'text-muted-foreground',
                                 )}
                             >
@@ -106,13 +117,10 @@ export function SiteHeader() {
                     })}
                 </nav>
                 <span className="flex-1" />
-                <span className="max-lg:hidden">
-                    <ThemeToggle />
-                </span>
-                <span className="flex items-center max-sm:hidden">
+                <span className="flex items-center max-md:hidden">
                     <SessionLinks />
                 </span>
-                <span className="sm:hidden">
+                <span className="md:hidden">
                     <StartFree short />
                 </span>
                 <PhoneMenu shown={shown} pathname={pathname} />
@@ -132,132 +140,118 @@ function AppHeader() {
     );
 }
 
-/* Below the wide breakpoint: every page in a sheet from the top, with the same two actions. */
+const menuButton =
+    '-mr-2 ml-1 flex size-10 cursor-pointer items-center justify-center rounded-md outline-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring md:hidden';
+
+/*
+ * On a phone: every page in a menu under the header. The menu is a sheet from the top that draws
+ * the header's own line again, with the close button where the menu button was, so nothing moves.
+ */
 function PhoneMenu({ shown, pathname }: { shown: Page[]; pathname: string }) {
     const [open, setOpen] = useState(false);
-    const { hasSession, billingEnabled } = useRouteContext({ from: '__root__' });
+    const { hasSession } = useRouteContext({ from: '__root__' });
     const signIn = useSignIn();
-    const all: Page[] = [{ to: '/', label: 'Drive' }, ...shown];
+    const more = useShown()([teams, about]);
+    const close = () => setOpen(false);
+    /* Widened past a phone (or turned on its side), the menu is hidden, but its backdrop would still cover the page. */
+    useEffect(() => {
+        if (!open) return;
+        const wide = window.matchMedia('(min-width: 48rem)');
+        const leave = () => wide.matches && setOpen(false);
+        wide.addEventListener('change', leave);
+        return () => wide.removeEventListener('change', leave);
+    }, [open]);
     return (
         <>
             <button
                 type="button"
                 aria-label="Menu"
+                aria-haspopup="dialog"
                 aria-expanded={open}
                 onClick={() => setOpen(true)}
-                className="-mr-2 ml-1 flex size-10 cursor-pointer items-center justify-center rounded-md hover:bg-hover lg:hidden"
+                className={menuButton}
             >
                 <MenuIcon className="size-[22px]" strokeWidth={2} aria-hidden="true" />
             </button>
             <Sheet open={open} onOpenChange={setOpen}>
                 <SheetContent
                     side="top"
+                    showCloseButton={false}
                     // A short phone (an SE, a landscape phone) cannot show the whole menu; it scrolls.
-                    className="max-h-dvh gap-0 overflow-y-auto overscroll-contain rounded-b-2xl border-rule bg-card px-4 pt-3 pb-5"
+                    // It fades in place: the header's line is drawn twice, and must not move.
+                    className="max-h-dvh gap-0 overflow-y-auto overscroll-contain border-rule bg-card md:hidden data-[side=top]:data-ending-style:translate-y-0 data-[side=top]:data-starting-style:translate-y-0"
                 >
-                    <SheetTitle className="flex h-11 items-center">
-                        <Brand />
-                    </SheetTitle>
-                    <nav aria-label="Site" className="mt-2 flex flex-col">
-                        {all.map((page) => {
-                            const here =
-                                page.to === '/'
-                                    ? pathname === '/'
-                                    : isAt(pathname, page.to as string);
-                            return (
-                                <Link
-                                    key={page.label}
-                                    to={page.to}
-                                    onClick={() => setOpen(false)}
-                                    aria-current={here ? 'page' : undefined}
-                                    className={cn(
-                                        'flex h-[52px] items-center justify-between border-b border-rule text-[19px]',
-                                        here ? 'font-bold' : 'font-medium',
-                                    )}
-                                >
-                                    {page.label}
-                                    {here && (
-                                        <CheckIcon
-                                            className="size-5 text-primary"
-                                            strokeWidth={2.6}
-                                            aria-hidden="true"
-                                        />
-                                    )}
-                                </Link>
-                            );
-                        })}
-                    </nav>
-                    <div className="mt-5 flex flex-col gap-2.5">
-                        <StartFree className="w-full" />
-                        {!hasSession && (
-                            <Link
-                                to="/login"
-                                search={{ redirect: signIn.redirect }}
-                                onClick={signIn.remember}
-                                className={buttonVariants({
-                                    size: 'lg',
-                                    variant: 'outline',
-                                    className: 'w-full',
-                                })}
-                            >
-                                Sign in
-                            </Link>
+                    <SheetTitle className="sr-only">Menu</SheetTitle>
+                    <div
+                        className={cn(
+                            container,
+                            'flex h-14 shrink-0 items-center gap-1 border-b border-rule sm:h-16',
                         )}
-                        {/* Only where plans are sold: a server that sells nothing has no card to ask for. */}
-                        {!hasSession && billingEnabled && (
-                            <p className="text-center text-sm text-muted-foreground">
-                                No card needed.
-                            </p>
-                        )}
+                    >
+                        <Brand className="mr-1" onClick={close} />
+                        <span className="flex-1" />
+                        <StartFree short />
+                        <SheetClose aria-label="Close" className={menuButton}>
+                            <XIcon className="size-[22px]" strokeWidth={2} aria-hidden="true" />
+                        </SheetClose>
                     </div>
-                    <AppearanceRow />
+                    <div className={cn(container, 'pt-1 pb-5')}>
+                        <nav aria-label="Site" className="flex flex-col">
+                            {shown.map((page) => {
+                                const here = isAt(pathname, page.to as string);
+                                return (
+                                    <Link
+                                        key={page.label}
+                                        to={page.to}
+                                        onClick={close}
+                                        aria-current={here ? 'page' : undefined}
+                                        className="flex h-[50px] items-center justify-between text-lg font-semibold"
+                                    >
+                                        {page.label}
+                                        {here && (
+                                            <CheckIcon
+                                                className="size-5 text-primary"
+                                                strokeWidth={2.6}
+                                                aria-hidden="true"
+                                            />
+                                        )}
+                                    </Link>
+                                );
+                            })}
+                            <div className="mt-3.5 flex flex-wrap items-center gap-x-5 text-base text-muted-foreground">
+                                {more.map((page) => (
+                                    <Link
+                                        key={page.label}
+                                        to={page.to}
+                                        onClick={close}
+                                        aria-current={
+                                            isAt(pathname, page.to as string) ? 'page' : undefined
+                                        }
+                                        className="flex h-11 items-center hover:text-foreground aria-[current]:font-bold aria-[current]:text-foreground"
+                                    >
+                                        {page.label}
+                                    </Link>
+                                ))}
+                                <AppearanceMenu className="h-11" />
+                            </div>
+                        </nav>
+                        <div className="mt-4 flex flex-wrap gap-2">
+                            <StartFree />
+                            {!hasSession && (
+                                <Link
+                                    to="/login"
+                                    search={{ redirect: signIn.redirect }}
+                                    onClick={signIn.remember}
+                                    className={buttonVariants({ size: 'lg', variant: 'outline' })}
+                                >
+                                    Sign in
+                                </Link>
+                            )}
+                        </div>
+                    </div>
                 </SheetContent>
             </Sheet>
         </>
-    );
-}
-
-/*
- * The phone menu's appearance: there is room to say what it is, so a labelled row
- * with the three choices in view, rather than the header's lone icon.
- */
-function AppearanceRow() {
-    const { theme, setTheme, isPending, error } = useTheme();
-    return (
-        <div className="mt-5 flex flex-col gap-2 border-t border-rule pt-4">
-            <SiteSwitch
-                label="Appearance"
-                showLabel
-                disabled={isPending}
-                value={theme}
-                onChange={setTheme}
-                options={(['light', 'dark', 'system'] as const).map((value) => {
-                    const Icon = themeOptions[value].icon;
-                    return {
-                        value,
-                        label: (
-                            <>
-                                <Icon className="size-4" aria-hidden="true" />
-                                {value === 'system' ? (
-                                    <>
-                                        Auto
-                                        <span className="sr-only">(same as this computer)</span>
-                                    </>
-                                ) : (
-                                    themeOptions[value].label
-                                )}
-                            </>
-                        ),
-                    };
-                })}
-                className="w-full [&_button]:px-2"
-            />
-            {error && (
-                <p role="alert" className="text-sm text-destructive">
-                    {error}
-                </p>
-            )}
-        </div>
     );
 }
 
@@ -267,7 +261,7 @@ type FooterItem =
     | { label: string; href: string };
 
 const footerLink =
-    'w-fit text-muted-foreground transition-colors hover:text-foreground hover:underline';
+    'inline-flex min-h-8 items-center whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground hover:underline pointer-coarse:min-h-10';
 
 function FooterLink({ item }: { item: FooterItem }) {
     if ('vs' in item)
@@ -290,9 +284,9 @@ function FooterLink({ item }: { item: FooterItem }) {
 }
 
 /*
- * One line on what HushOS is, then four columns: the site, how it compares,
- * the code, and the legal pages. The last line says where the hosted service
- * runs, and only on the hosted service.
+ * One line on what HushOS is, then four columns: the site, how to check what it says, who makes
+ * it, and help; then every comparison on one line. The last line says where the hosted service
+ * runs, only on the hosted service, and holds the appearance control.
  */
 export function SiteFooter() {
     if (useInApp()) return null;
@@ -302,43 +296,24 @@ export function SiteFooter() {
 function FullFooter() {
     // Read once per mount: render stays pure, and the year cannot change between renders.
     const [year] = useState(() => new Date().getFullYear());
-    const { operatorName, billingEnabled, familiesSold, appStoreUrl, playStoreUrl } =
-        useRouteContext({
-            from: '__root__',
-        });
-    const shown = usePages();
+    const { operatorName, billingEnabled, familiesSold } = useRouteContext({ from: '__root__' });
+    const shown = useShown();
     const columns: { title: string; items: FooterItem[] }[] = [
         {
             title: 'HushOS',
-            // The roadmap is in the footer only: the header keeps to the pages people choose between.
             items: [
                 { label: 'Drive', to: '/' },
-                // The apps' page, where this server names a listing (as /apps itself requires).
-                ...(appStoreUrl || playStoreUrl
-                    ? [{ label: 'Phone apps', to: '/apps' } as const]
-                    : []),
-                // The family page is under Compare, by its full name.
-                ...shown
-                    .filter(({ sold }) => sold !== 'families')
-                    .map(({ to, label }) => ({ to, label })),
-                ...(billingEnabled ? [{ label: 'For teams', to: '/teams' } as const] : []),
-                { label: 'Roadmap', to: '/roadmap' },
-                { label: 'Follow on X', href: 'https://x.com/TheHushOS' },
+                ...shown([
+                    ...pages.filter(({ to }) => to !== '/security' && to !== '/blog'),
+                    teams,
+                ]),
             ],
         },
         {
-            title: 'Compare',
+            title: 'Check us',
             items: [
-                ...comparisons.map((entry) => ({ label: `vs ${entry.name}`, vs: entry.slug })),
-                // Only where this server sells family plans: the page is a 404 elsewhere.
-                ...(familiesSold
-                    ? [{ label: 'Family plans compared', to: '/family-cloud-storage' } as const]
-                    : []),
-            ],
-        },
-        {
-            title: 'Open source',
-            items: [
+                { label: 'Security', to: '/security' },
+                { label: 'The exact terms', to: '/security/exact' },
                 { label: 'Code on GitHub', href: 'https://github.com/HushOS/HushOS' },
                 {
                     label: 'Run it yourself',
@@ -351,7 +326,16 @@ function FullFooter() {
             ],
         },
         {
-            title: 'Legal',
+            title: 'Company',
+            items: [
+                about,
+                { label: 'Blog', to: '/blog' },
+                { label: 'Roadmap', to: '/roadmap' },
+                { label: 'Follow on X', href: 'https://x.com/TheHushOS' },
+            ],
+        },
+        {
+            title: 'Help',
             items: [
                 { label: 'Support', to: '/support' },
                 { label: 'Terms', to: '/terms' },
@@ -361,8 +345,8 @@ function FullFooter() {
     ];
     return (
         <footer className="border-t border-rule bg-muted/50 text-[15px]">
-            <div className={cn(container, 'py-10 sm:py-14')}>
-                <div className="grid grid-cols-2 gap-x-8 gap-y-9 lg:grid-cols-[1.4fr_repeat(4,1fr)]">
+            <div className={cn(container, 'pt-10 pb-8 sm:pt-13')}>
+                <div className="grid grid-cols-2 gap-x-7 gap-y-9 lg:grid-cols-[1.5fr_repeat(4,1fr)]">
                     <div className="col-span-2 flex flex-col gap-3 lg:col-span-1">
                         <Brand className="w-fit" />
                         <p className="max-w-[19.9em] text-muted-foreground">
@@ -372,24 +356,45 @@ function FullFooter() {
                         <StoreLinks className="mt-2" />
                     </div>
                     {columns.map((column) => (
-                        <nav
-                            key={column.title}
-                            aria-label={column.title}
-                            className="flex flex-col gap-2.5"
-                        >
-                            <span className="font-bold">{column.title}</span>
-                            {column.items.map((item) => (
-                                <FooterLink key={item.label} item={item} />
-                            ))}
+                        <nav key={column.title} aria-label={column.title}>
+                            <span className="mb-2 block font-bold">{column.title}</span>
+                            <ul>
+                                {column.items.map((item) => (
+                                    <li key={item.label} className="flex">
+                                        <FooterLink item={item} />
+                                    </li>
+                                ))}
+                            </ul>
                         </nav>
                     ))}
                 </div>
-                <div className="mt-12 flex flex-col gap-2 border-t border-rule pt-6 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-                    <span>
+                <nav aria-label="HushOS compared with" className="mt-9">
+                    <ul className="flex flex-wrap items-center gap-x-4.5">
+                        <li className="font-bold" aria-hidden="true">
+                            HushOS compared with
+                        </li>
+                        {comparisons.map((entry) => (
+                            <li key={entry.slug} className="flex">
+                                <FooterLink item={{ label: entry.name, vs: entry.slug }} />
+                            </li>
+                        ))}
+                        {/* Only where this server sells family plans: the page is a 404 elsewhere. */}
+                        {familiesSold && (
+                            <li className="flex">
+                                <FooterLink
+                                    item={{ label: 'Family plans', to: '/family-cloud-storage' }}
+                                />
+                            </li>
+                        )}
+                    </ul>
+                </nav>
+                <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-sm text-muted-foreground">
+                    <span className="grow">
                         © {year} {(operatorName ?? 'HushOS').replace(/\.$/, '')}. Free software,
                         yours to run.
                     </span>
                     {billingEnabled && <span>Servers and storage in the EU.</span>}
+                    <AppearanceMenu className="min-h-8 pointer-coarse:min-h-10" />
                 </div>
             </div>
         </footer>

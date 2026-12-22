@@ -1,5 +1,6 @@
 import type { DeviceKind } from '@hushos/db/schema';
 import type { AuthApi } from './api';
+import { onlyTurnedOn, type TurnedOn } from './login-reply';
 import { TOKEN_PATTERN } from './tokens';
 
 /*
@@ -138,49 +139,58 @@ export async function askAnotherDevice(
     // The request that turns the method on has no code here: none is worked out, none is shown.
     const turningOn = input.purpose === TURNING_ON;
     let code: string | null = null;
+    // One look at a time, whoever asks: two screens can hold this request while one replaces the
+    // other, and a second reveal is refused by the server as if the request were over.
+    let looking: Promise<DeviceAskState> | null = null;
     return {
         requestId,
         qr: approvalQr({ requestId, commitment }),
         expiresAt,
-        async poll() {
-            const status = await api.approvalStatus(requestId, input.stepToken);
-            if (!record(status) || !text(status.state)) throw new Error('Please try again.');
-            if (status.state === 'ended')
-                return {
-                    state: 'ended',
-                    ended:
-                        status.ended === 'replaced' || status.ended === 'over'
-                            ? status.ended
-                            : 'refused',
-                };
-            if (status.state === 'waiting') return { state: 'waiting' };
-            // The approving device's value is fixed now, and this device has not seen it
-            // before: only here does it show what it committed to.
-            if (!code && !turningOn) {
-                if (!key32(status.approverKey)) throw new Error('Please try again.');
-                code = await deviceStepCode({
-                    userId,
-                    requestId,
-                    purpose: input.purpose,
-                    tokenDigest,
-                    deviceSigningKey: input.deviceSigningKey,
-                    approverKey: status.approverKey,
-                    nonce,
-                });
-            }
-            if (turningOn && !key32(status.approverKey)) throw new Error('Please try again.');
-            if (!revealed && status.state === 'opened') {
-                await api.approvalReveal(requestId, {
-                    stepToken: input.stepToken,
-                    deviceSigningKey: input.deviceSigningKey,
-                    nonce,
-                });
-                revealed = true;
-            }
-            if (status.state === 'approved') return { state: 'approved', code };
-            return code ? { state: 'code', code } : { state: 'opened' };
+        poll() {
+            looking ??= look().finally(() => {
+                looking = null;
+            });
+            return looking;
         },
     };
+    async function look(): Promise<DeviceAskState> {
+        const status = await api.approvalStatus(requestId, input.stepToken);
+        if (!record(status) || !text(status.state)) throw new Error('Please try again.');
+        if (status.state === 'ended')
+            return {
+                state: 'ended',
+                ended:
+                    status.ended === 'replaced' || status.ended === 'over'
+                        ? status.ended
+                        : 'refused',
+            };
+        if (status.state === 'waiting') return { state: 'waiting' };
+        // The approving device's value is fixed now, and this device has not seen it
+        // before: only here does it show what it committed to.
+        if (!code && !turningOn) {
+            if (!key32(status.approverKey)) throw new Error('Please try again.');
+            code = await deviceStepCode({
+                userId,
+                requestId,
+                purpose: input.purpose,
+                tokenDigest,
+                deviceSigningKey: input.deviceSigningKey,
+                approverKey: status.approverKey,
+                nonce,
+            });
+        }
+        if (turningOn && !key32(status.approverKey)) throw new Error('Please try again.');
+        if (!revealed && status.state === 'opened') {
+            await api.approvalReveal(requestId, {
+                stepToken: input.stepToken,
+                deviceSigningKey: input.deviceSigningKey,
+                nonce,
+            });
+            revealed = true;
+        }
+        if (status.state === 'approved') return { state: 'approved', code };
+        return code ? { state: 'code', code } : { state: 'opened' };
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -457,14 +467,10 @@ export function readDeviceEnrolment(reply: unknown) {
     return { id: reply.id, token: reply.token };
 }
 /* The confirmed method: the backup codes when this turned the step on, or `added`. Nothing else is one. */
-export function readDeviceConfirmed(
-    reply: unknown,
-): { backupCodes: string[] } | { added: true } | null {
+export function readDeviceConfirmed(reply: unknown): TurnedOn | { added: true } | null {
     if (!record(reply)) return null;
-    const keys = Object.keys(reply);
-    if (keys.length !== 1) return null;
-    if (keys[0] === 'added') return reply.added === true ? { added: true } : null;
-    if (keys[0] !== 'backupCodes' || !Array.isArray(reply.backupCodes)) return null;
-    const codes = reply.backupCodes;
-    return codes.length > 0 && codes.every(text) ? { backupCodes: codes as string[] } : null;
+    const { added, ...rest } = reply;
+    if (added !== undefined)
+        return added === true && Object.keys(rest).length === 0 ? { added: true } : null;
+    return onlyTurnedOn(rest);
 }
