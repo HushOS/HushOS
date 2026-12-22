@@ -4037,7 +4037,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun viewerFailure(error: Throwable): String = when {
         error is com.hushos.app.ui.viewers.ViewerRefused -> error.message ?: com.hushos.core.toolFailedMessage()
         state.value.unreachable -> "You’re offline. Files kept on this phone still open."
-        else -> "Check your connection and try again."
+        // The server's refusal as itself: someone whose access ended has no connection to check.
+        else -> com.hushos.app.data.platform.Problems.say(error, "Check your connection and try again.")
     }
 
     /* A zip opens as its list in the app (ArchiveScreen); false for anything else, which opens as before. */
