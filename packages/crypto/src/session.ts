@@ -3863,7 +3863,9 @@ export function createCryptoSession() {
                     const upload = uploads.get(objectId);
                     if (!upload) throw new CryptoError('This upload is not open here.');
                     const known = { ...details, fingerprint: null };
-                    return { photo: await sealPhoto(known, upload.contentKey, ctx, null) };
+                    return {
+                        photo: await sealPhoto(known, upload.contentKey, ctx, photoOwner()),
+                    };
                 }
                 forgetStaged(objectId);
                 const contentKey = generateKey();

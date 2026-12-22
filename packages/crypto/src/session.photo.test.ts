@@ -259,7 +259,7 @@ describe('a new file’s photo value', () => {
         expect(await call('driveUploadHash', { ...input, index: 0 })).toEqual({ hashed: false });
         await expect(call('driveUploadHash', { ...input, index: 2 })).rejects.toThrow();
         const prepared = await sealedAlone(call);
-        expect(prepared.opened).toMatchObject({ details: { fingerprint: null }, own: false });
+        expect(prepared.opened).toMatchObject({ details: { fingerprint: null }, own: true });
         expect(prepared.checks).toBeNull();
     });
 
@@ -342,7 +342,7 @@ describe('the value once the file is there', () => {
         expect(await open(up, held.photo, cleaned)).toEqual({
             state: 'open',
             details: { ...UNKNOWN_PHOTO, kind: 'picture' },
-            own: false,
+            own: true,
         });
         // One whose version can't be opened is null, and the others are still read.
         const damaged = { ...up.version, contentKeyEnvelope: cleaned.contentKeyEnvelope };

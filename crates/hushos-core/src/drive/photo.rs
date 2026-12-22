@@ -151,9 +151,9 @@ pub struct PhotoOwner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum OpenedPhoto {
-    /// `own`: the fingerprint is one this account sealed for this very object.
-    /// Only then may it count as "this file is already there": anyone who can
-    /// write to the file can seal any fingerprint they like.
+    /// `own`: this account sealed exactly this, every byte of it, for this very
+    /// object. Only then may its fingerprint count as "this file is already
+    /// there": anyone who can write to the file can seal anything they like.
     Open { details: PhotoDetails, own: bool },
     /// A later app's: nothing in it is known here, and it is never written over.
     Later,
@@ -197,7 +197,7 @@ fn pair_id(id: &str) -> Option<[u8; 16]> {
 
 /*
  * `body` with what `details` knows written into it; what it doesn't know, and every byte this app has no
- * field for, stays. A new fingerprint takes the old tag with it.
+ * field for, stays.
  */
 fn write(body: &mut [u8], details: &PhotoDetails) -> CoreResult<()> {
     match details.kind {
@@ -257,7 +257,6 @@ fn write(body: &mut [u8], details: &PhotoDetails) -> CoreResult<()> {
     if let Some(fingerprint) = &details.fingerprint {
         body[PRINT_STATE] = 1;
         put(body, PRINT, &decode("fingerprint", fingerprint, Some(32))?);
-        put(body, TAG, &[0; TAG_BYTES]);
     }
     Ok(())
 }
@@ -314,7 +313,7 @@ fn associated(domain: &str, ctx: &PhotoContext, more: &[&str]) -> CoreResult<Vec
     Ok(context(&parts))
 }
 
-/* The MAC over the body's fingerprint, for its first 16 bytes to be written or compared. */
+/* The MAC over the whole body, the tag's own bytes as zeros, for its first 16 bytes to be written or compared. */
 fn tag_of(body: &[u8], owner: &PhotoOwner, ctx: &PhotoContext) -> CoreResult<Hmac<Sha256>> {
     let user_id = owner.user_id.to_lowercase();
     let account_key = Zeroizing::new(owner.account_key.to_vec());
@@ -323,17 +322,14 @@ fn tag_of(body: &[u8], owner: &PhotoOwner, ctx: &PhotoContext) -> CoreResult<Hma
     }
     let key = hkdf(&account_key, &context(&[json!(TAG_LABEL), json!(user_id)]))?;
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_ref()).expect("HMAC takes a key of any length");
-    mac.update(&associated("hushos/drive/photo-tag", ctx, &[&encode(&body[PRINT..TAG])])?);
+    let mut whole: Body = Zeroizing::new(body.to_vec());
+    whole[TAG..TAG + TAG_BYTES].fill(0);
+    mac.update(&associated("hushos/drive/photo-tag", ctx, &[&encode(&whole)])?);
     Ok(mac)
 }
 
-fn put_tag(
-    body: &mut [u8],
-    details: &PhotoDetails,
-    owner: Option<&PhotoOwner>,
-    ctx: &PhotoContext,
-) -> CoreResult<()> {
-    if let (Some(owner), true) = (owner, details.fingerprint.is_some()) {
+fn put_tag(body: &mut [u8], owner: Option<&PhotoOwner>, ctx: &PhotoContext) -> CoreResult<()> {
+    if let Some(owner) = owner {
         let tag = tag_of(body, owner, ctx)?.finalize().into_bytes();
         put(body, TAG, &tag[..TAG_BYTES]);
     }
@@ -343,10 +339,10 @@ fn put_tag(
 fn is_own(body: &[u8], owner: Option<&PhotoOwner>, ctx: &PhotoContext) -> CoreResult<bool> {
     match owner {
         // Compared in constant time.
-        Some(owner) if body[PRINT_STATE] == 1 => {
+        Some(owner) => {
             Ok(tag_of(body, owner, ctx)?.verify_truncated_left(&body[TAG..TAG + TAG_BYTES]).is_ok())
         }
-        _ => Ok(false),
+        None => Ok(false),
     }
 }
 
@@ -405,13 +401,12 @@ fn seal_photo_with_nonce(
     let mut body: Body = Zeroizing::new(vec![0; PHOTO_BODY]);
     body[0] = LAYOUT;
     write(&mut body, details)?;
-    put_tag(&mut body, details, owner, ctx)?;
+    put_tag(&mut body, owner, ctx)?;
     seal_body(&body, content_key, ctx, nonce)
 }
 
-/// The value for a new object, tagged as `owner`'s when it has a fingerprint.
-/// `owner` is `None` for a writer without an account's keys: the fingerprint is
-/// then nobody's.
+/// The value for a new object, tagged as `owner`'s. `owner` is `None` for a
+/// writer without an account's keys: the value is then nobody's.
 ///
 /// ```
 /// use hushos_core::*;
@@ -472,7 +467,8 @@ pub fn photo_open(
 /// `value` with what `known` knows filled in and everything else in it as it
 /// was, what a later app wrote included. `None` when nothing may be written over
 /// it (a later app's) or it isn't this object's: the second is sealed anew
-/// instead ([`photo_seal`]).
+/// instead ([`photo_seal`]). Only what was `owner`'s own before is after:
+/// filling in someone else's value must not make what they wrote one's own.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_refill(
     value: String,
@@ -483,8 +479,14 @@ pub fn photo_refill(
 ) -> CoreResult<Option<String>> {
     let content_key = Zeroizing::new(content_key);
     let Opened::Body(mut body) = open_body(&value, &content_key, &ctx)? else { return Ok(None) };
+    let mine = is_own(&body, owner.as_ref(), &ctx)?;
+    let before = body.clone();
     write(&mut body, &known)?;
-    put_tag(&mut body, &known, owner.as_ref(), &ctx)?;
+    if mine {
+        put_tag(&mut body, owner.as_ref(), &ctx)?;
+    } else if body != before {
+        put(&mut body, TAG, &[0; TAG_BYTES]);
+    }
     seal_body(&body, &content_key, &ctx, &random(NONCE_BYTES)).map(Some)
 }
 
@@ -578,16 +580,15 @@ mod tests {
             photo_open(value.to_owned(), key.clone(), ctx.clone(), Some(owner.clone())).unwrap()
         };
         let written = cases["written"].as_array().unwrap();
-        assert!(written.len() >= 8);
+        assert!(written.len() >= 9);
         for case in written {
             let (known, tagged) = (details(&case["details"]), case["tagged"].as_bool().unwrap());
             let value = seal_photo_with_nonce(&known, &key, &ctx, tagged.then_some(&owner), &nonce).unwrap();
             assert_eq!(value, case["value"], "{}", case["name"]);
-            let own = tagged && known.fingerprint.is_some();
-            assert_eq!(open(&value), OpenedPhoto::Open { details: known, own }, "{}", case["name"]);
+            assert_eq!(open(&value), OpenedPhoto::Open { details: known, own: tagged }, "{}", case["name"]);
         }
         let read = cases["read"].as_array().unwrap();
-        assert!(read.len() >= 15);
+        assert!(read.len() >= 29);
         for case in read {
             let expected =
                 OpenedPhoto::Open { details: details(&case["details"]), own: case["own"].as_bool().unwrap() };
@@ -605,7 +606,7 @@ mod tests {
     fn opens_for_no_other_key_object_or_workspace_and_never_with_a_bit_changed() {
         let cases = shared();
         let (key, ctx, owner) = setting(&cases);
-        let value = text(&cases["written"][3], "value");
+        let value = text(&cases["written"][4], "value");
         let open = |value: &str, key: &[u8], ctx: &PhotoContext| {
             photo_open(value.to_owned(), key.to_vec(), ctx.clone(), Some(owner.clone())).unwrap()
         };
@@ -662,8 +663,25 @@ mod tests {
         let theirs = photo_seal(print.clone(), key.clone(), at.clone(), Some(owner.clone())).unwrap();
         let Opened::Body(body) = open_body(&theirs, &key, &at).unwrap() else { panic!("opens") };
         assert!(!own(seal_body(&body, &key, &ctx, &random(NONCE_BYTES)).unwrap(), &owner));
-        // Not known is nobody's.
-        assert!(!own(photo_seal(NOTHING, key.clone(), ctx.clone(), Some(owner.clone())).unwrap(), &owner));
+    }
+
+    #[test]
+    fn filling_in_anothers_value_never_makes_it_ones_own() {
+        let cases = shared();
+        let (key, ctx, owner) = setting(&cases);
+        let other = PhotoOwner { account_key: SecretBytes::new(random(32)), ..owner.clone() };
+        let said = PhotoDetails { taken: PhotoTaken::Utc { at: 929_385_720_000 }, ..NOTHING };
+        let print = PhotoDetails { fingerprint: Some(encode(&random(32))), ..NOTHING };
+        let filled = |by: Option<PhotoOwner>| {
+            let value = photo_seal(said.clone(), key.clone(), ctx.clone(), by).unwrap();
+            let filled =
+                photo_refill(value, print.clone(), key.clone(), ctx.clone(), Some(owner.clone())).unwrap();
+            photo_open(filled.unwrap(), key.clone(), ctx.clone(), Some(owner.clone())).unwrap()
+        };
+        let details = PhotoDetails { fingerprint: print.fingerprint.clone(), ..said.clone() };
+        for (by, own) in [(Some(owner.clone()), true), (Some(other), false), (None, false)] {
+            assert_eq!(filled(by), OpenedPhoto::Open { details: details.clone(), own });
+        }
     }
 
     #[test]
@@ -671,26 +689,29 @@ mod tests {
         let cases = shared();
         let (key, ctx, owner) = setting(&cases);
         let later = cases["read"].as_array().unwrap().last().unwrap();
-        let refill = |known: PhotoDetails| {
-            let value =
-                photo_refill(text(later, "value"), known, key.clone(), ctx.clone(), None).unwrap().unwrap();
-            let Opened::Body(body) = open_body(&value, &key, &ctx).unwrap() else { panic!("opens") };
+        let refill = |known: PhotoDetails, by: Option<&PhotoOwner>| {
+            let value = photo_refill(text(later, "value"), known, key.clone(), ctx.clone(), by.cloned());
+            let Opened::Body(body) = open_body(&value.unwrap().unwrap(), &key, &ctx).unwrap() else {
+                panic!("opens")
+            };
             body.to_vec()
         };
         let hex = text(later, "body");
         let mut expected: Vec<u8> =
             (0..PHOTO_BODY).map(|at| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).unwrap()).collect();
         assert_eq!(expected[94..], [1; 37], "a later app's fields");
-        assert_eq!(refill(NOTHING), expected);
-        // The place is another now and its coordinates are gone; the fingerprint and its tag stay.
+        assert_eq!(refill(NOTHING, None), expected);
+        assert_eq!(refill(NOTHING, Some(&owner)), expected);
+        // The place is another now and its coordinates are gone; whoever hasn't the account's keys ends its tag.
         expected[PLACE_STATE] = 1;
         expected[LATITUDE..LENGTH].fill(0);
-        let filled = refill(PhotoDetails { place: PhotoSpot::None, ..NOTHING });
-        assert_eq!(filled, expected);
-        assert!(is_own(&filled, Some(&owner), &ctx).unwrap());
-        // Another's fingerprint in its place takes the tag along.
-        let planted = refill(PhotoDetails { fingerprint: Some(encode(&random(32))), ..NOTHING });
-        assert_eq!(planted[TAG..TAG + TAG_BYTES], [0; TAG_BYTES]);
+        let known = PhotoDetails { place: PhotoSpot::None, ..NOTHING };
+        let own = refill(known.clone(), Some(&owner));
+        assert!(is_own(&own, Some(&owner), &ctx).unwrap());
+        expected[TAG..TAG + TAG_BYTES].fill(0);
+        assert_eq!(refill(known, None), expected);
+        expected[TAG..TAG + TAG_BYTES].copy_from_slice(&own[TAG..TAG + TAG_BYTES]);
+        assert_eq!(own, expected);
     }
 
     #[test]

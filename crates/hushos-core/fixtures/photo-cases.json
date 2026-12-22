@@ -29,6 +29,27 @@
             "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7ArAqyBmOk4l8ALBpnfvtFx0SZ3_eHJHttIS4JdmC7YR1Heao-dNRVTmvYZzXvPNTwRi1Otvz8w6fXA7Q74GD930Q3NvS8ubomJ9ZDGv8gG2qXrDJoHfKgM9Dl-ur-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnMNzIqDPbY7fgtBGYDUKgW"
         },
         {
+            "name": "nothing known, and by this account",
+            "details": {
+                "kind": "unknown",
+                "edited": false,
+                "taken": {
+                    "state": "unknown"
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "unknown"
+                },
+                "fingerprint": null
+            },
+            "tagged": true,
+            "body": "010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c18171254ad8faa5ad7b7b1ce380eb5400000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7ArAqyBmOk4l8ALBpnfvtFx0SZ3_eHJHttIS4JdmC7YR1Heao-dNRVTmvYZzXvPNTwRi1Otvz8w6fXA7Q74GD930Q3NvS8ubomJ9ZDGfkl3_-8z9j-qB9MQF7mV7r-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkQGysabtzQ98-EsCRcyjep"
+        },
+        {
             "name": "a document with its fingerprint",
             "details": {
                 "kind": "other",
@@ -46,8 +67,8 @@
                 "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
             },
             "tagged": true,
-            "body": "01010000000000000000000000000000000000000000000000000000000000000000000000000000000000000001d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7ErAqyBmOk4l8ALBpnfvtFx0SZ3_eHJHttIS4JdmC7YR1Heao-dNRVTmvYZzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnZb2QM7DZDTDbLyIAnHDa_"
+            "body": "01010000000000000000000000000000000000000000000000000000000000000000000000000000000000000001d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c6928564f2a1b12c12eb7bafc2a98c2807d2f200000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7ErAqyBmOk4l8ALBpnfvtFx0SZ3_eHJHttIS4JdmC7YR1Heao-dNRVTmvYZzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJD2zqna4n55-GovgGA3D6sSL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Ql7o1Go_LHtBP8NHYTVPskN"
         },
         {
             "name": "the same without this account's tag",
@@ -93,8 +114,8 @@
                 "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
             },
             "tagged": true,
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QlhfivvAC0VLAIsvhIAQwHj"
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qmlje621CbDfGGyztshandU"
         },
         {
             "name": "a photo from before 1970, south and east, west of Greenwich by its clock",
@@ -193,8 +214,8 @@
     "read": [
         {
             "name": "a kind of a later app's",
-            "body": "010900010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7krA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnWC9VOWidhOCo2YN8RWSxI",
+            "body": "010900010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c6928521084cae004a8c09a52c9a52280b41cc00000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7krA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDnsBKdKWhgJOiUDJe3DI_dr-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkPIrCrUglOoRGlI-NkQ5pH",
             "details": {
                 "kind": "unknown",
                 "edited": true,
@@ -219,8 +240,8 @@
         },
         {
             "name": "a mark of a later app's",
-            "body": "010280010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7KrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qn6ayEw1rNkmQd2nFx5iAJA",
+            "body": "010280010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285538651daebd05c3471111af07dd906b400000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7KrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJD7E5XAE47UK52bbL8ieB4Dr-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmPRoFCepwPqSzEDsn5iMYH",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -245,8 +266,8 @@
         },
         {
             "name": "a time of a later app's",
-            "body": "010200010900000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA6WBmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qm3nXakby6alFLKiXHOux7M",
+            "body": "010200010900000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c6928550a24b833440df10b4642ae31d87ac4900000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA6WBmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJD72pNWZGr04qzGILv6b7S87-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qk1G4imNvHc2M73-ojAyVJ8",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -269,8 +290,8 @@
         },
         {
             "name": "a time no calendar has",
-            "body": "0102000102001eb208c2dc0001003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BhlswVRwLB5njvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmdbjnMO6Qk8LQ0B_BkfBN-",
+            "body": "0102000102001eb208c2dc0001003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b5308b2b2146e59c79e92c56b59785b600000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BhlswVRwLB5njvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDCviN8YSt6QZ-lYRaQa77DL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QltI3Ei4LjMvqclranoZdQc",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -293,8 +314,8 @@
         },
         {
             "name": "the longest number a time can be",
-            "body": "01020001027fffffffffffffff003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA67-ZxbHaD_0-ZnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkOjjfUItk5w0V5WVVA4YAu",
+            "body": "01020001027fffffffffffffff003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285d0dd5cd4af34c7c5878c5e969288ab3200000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA67-ZxbHaD_0-ZnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDbxVaDgrfy1-A8PaaZrHViL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QlfeKtTbv4JS0w9jGMmeKUl",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -317,8 +338,8 @@
         },
         {
             "name": "an offset no clock has",
-            "body": "010200010200000190180e78c0043902024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxp3mvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnulxX82hJ88JdXzR9BDjEZ",
+            "body": "010200010200000190180e78c0043902024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285c6d6d5db82f5d95b66704329c4f8d1a900000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxp3mvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDeR7TASce1cFhDOslMMGvE7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkXuXN-Vx9LkGtwmOjSbNrX",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -341,8 +362,8 @@
         },
         {
             "name": "a place of a later app's",
-            "body": "010200010200000190180e78c0003c09024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjt9M_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qn4aMkYvY-6EJZHLgj1-mVZ",
+            "body": "010200010200000190180e78c0003c09024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285273223d9e00b2d207ea726a7a722e47200000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjt9M_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDmPolA0XgIbp5246rUxuayL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnqHH3qqDXzm15Heem2dAB1",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -365,8 +386,8 @@
         },
         {
             "name": "a latitude off the earth",
-            "body": "010200010200000190180e78c0003c02055d4a81ff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNQsm6eIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qn_4eoevoo8nTbx2ZQhHKSs",
+            "body": "010200010200000190180e78c0003c02055d4a81ff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c692857245cf3449c6a8777b3185dc4e67c8d300000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNQsm6eIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDzY3J7uwtpO18TS3Qul62ab-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qm8FpJy-KwG76Eong81XgSN",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -389,8 +410,8 @@
         },
         {
             "name": "a longitude off the earth",
-            "body": "010200010200000190180e78c0003c02024eb25cf5456aff000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qCuIs2HttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmLiT66gNqxxRIDQE7f1I3h",
+            "body": "010200010200000190180e78c0003c02024eb25cf5456aff000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c692850eaea38c9757ed4676addee95ab9d23f00000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qCuIs2HttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDsWalVjK84dxx0XblroCshb-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnfYIysSEy8l13EbaIdd7sM",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -413,8 +434,8 @@
         },
         {
             "name": "a pair of a later app's",
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000900112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4tdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkruIt3fHAWhyxZVHm1KrbK",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000900112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c692856f75e297e9620915105194f1273f093900000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4tdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJD0L3kTUyJBY8XLTz90wZ3g7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnbX1gizaFg3lstXYm1kOFT",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -438,8 +459,8 @@
         },
         {
             "name": "a pair with no id",
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae6000000000020000000000000000000000000000000001d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdmC7YR1Heao-dNRVTmvYZzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Ql03OIf1OZSPdoyQCaihY7O",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae6000000000020000000000000000000000000000000001d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c6928581afd204e378ac9b9164441560cf339200000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdmC7YR1Heao-dNRVTmvYZzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDPmfU3kaToAGWGOwZlPZNKL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkJW8LCVmHa127PIdcVVrIN",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -463,8 +484,317 @@
         },
         {
             "name": "a fingerprint of a later kind",
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff02d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmz68teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmlYZBILcuD9RdqhMk68T4J",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff02d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c692859cff2c212ac65fe9b26c92ded002294d00000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmz68teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDIzcq-48tU3O1EDrSJDtX97-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmyhU2l3R2HdTxXYis9W1KL",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": null
+            },
+            "own": true
+        },
+        {
+            "name": "another kind under this account's tag",
+            "body": "010300010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7MrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmUD5nEcwHOEB5GwWYkJKLQ",
+            "details": {
+                "kind": "video",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "the edited mark taken off under this account's tag",
+            "body": "010200000200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrAq6BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QlzsgI1KhkkolYeEkgv33Sa",
+            "details": {
+                "kind": "picture",
+                "edited": false,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "another sort of time under this account's tag",
+            "body": "010200010300000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA6-BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkQw8miVtHQGzy9Ypi1XAJX",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local-no-offset",
+                    "at": 1718390520000
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "1999 under this account's tag",
+            "body": "0102000102000000d863b4a8c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOng9HSjxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qn3vtfdcl-P5Hd9PFDqQ9W9",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 929385720000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "another offset under this account's tag",
+            "body": "010200010200000190180e78c0007802024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpmnvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qmk9OGIded6a6zzT1fBIgRe",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 120
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "its place said not to be there under this account's tag",
+            "body": "010200010200000190180e78c0003c01024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjv9M_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnlAMNq_VHGJm87WBXC-zra",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "none"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "another latitude under this account's tag",
+            "body": "010200010200000190180e78c0003c020273e4a0ff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNMCNYaIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qm3UNeCqbxlBOdfhndCbHW8",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 41149600,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "another longitude under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff7c9b48000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIgXqBHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnPExGmGSk8kjFgzR0yom-x",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -8611000
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "a length under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae6000000fa00200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttH64BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qno-KK12NMwsoeOTBWws8-q",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": 4000,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "the pair's other half under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000300112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4FdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmMHj1msRUJhR9Cf1kyfxOY",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-video",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "another pair under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae600000000002ffeeddccbbaa9988776655443322110001d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4CidvMU_PtH4vj7YFFguOcZzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnyhEsXYMlR7zU2b6iaK9FY",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "ffeeddccbbaa99887766554433221100"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "its fingerprint taken out under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff00d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmza8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qlo2brUOAbov2gcZsOK-Yu2",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -488,9 +818,9 @@
             "own": false
         },
         {
-            "name": "another fingerprint under this account's old tag",
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff0100e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzHsteEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Ql6S8hv89a0rl6yNFH189-1",
+            "name": "another fingerprint under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01c33f56295a68c5740ad0abce4f508201d19f583a7c1d41a2fe9dbdf39e689592b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzLjwYxVL45bZte-bJ7qQbw8ph2dNrRCMH9Gz03oXnQVUBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkutAuDLo6o4afKoAhl4jqV",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -509,14 +839,66 @@
                     "state": "live-still",
                     "id": "00112233445566778899aabbccddeeff"
                 },
-                "fingerprint": "AOJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+                "fingerprint": "wz9WKVpoxXQK0KvOT1CCAdGfWDp8HUGi_p29855olZI"
+            },
+            "own": false
+        },
+        {
+            "name": "a later app's field under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191501000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr76qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnTutw59Nl4MffKLvKSGvVd",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
+            "name": "the last byte under this account's tag",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191500000000000000000000000000000000000000000000000000000000000000000000000001",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qh50Tnod36i5KIdVzNqgUoX",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
             },
             "own": false
         },
         {
             "name": "a tag with one bit changed",
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6c00000000000000000000000000000000000000000000000000000000000000000000000000",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ1r-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QmPbK4OtOLJwRqM1IOwwAo6",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285b9969a95c45e3054384e9cd374f4191400000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nrr-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QnTe3HWh9x3EnoS5UzS54Cr",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -541,8 +923,8 @@
         },
         {
             "name": "fields of a later app's after the last one",
-            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285fa5696840143c67aa07e86cf1279ae6d01010101010101010101010101010101010101010101010101010101010101010101010101",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ176rbM-Cbzb3R2U6l4k01644JMiR5mlA9ngFfQc8HSCgYlh78Ahda6FzoWaUHZgdO1oOxSlM",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c692857611e0caf25c5eadbce5b9b00e758b2701010101010101010101010101010101010101010101010101010101010101010101010101",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDydnmEFe3Uje7mRG8-kz1nb6rbM-Cbzb3R2U6l4k01644JMiR5mlA9ngFfQc8HSCgYlh78AhwReWOPhwCc37Ly-Cy7jU1",
             "details": {
                 "kind": "picture",
                 "edited": true,
@@ -569,11 +951,11 @@
     "later": [
         {
             "name": "a layout of a later app's",
-            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90GLIrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QncfgIScQxZ9kZUHQvSwoxG"
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90GLIrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDVdEy9amXw-lbB6qaI2J4fL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QkS-CShhvjLrFXXaIKcmiSj"
         },
         {
             "name": "a later form of the value",
-            "value": "2.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDRZ6QXqSoyuCnAi7D5kDQ17-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68QlhfivvAC0VLAIsvhIAQwHj"
+            "value": "2.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDBl6cT2G1PM4_MjTfgM1nr7-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qmlje621CbDfGGyztshandU"
         }
     ]
 }

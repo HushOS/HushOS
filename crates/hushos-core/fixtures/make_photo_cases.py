@@ -106,10 +106,15 @@ PLACES = ["unknown", "none", "at"]
 PAIRS = ["unknown", "none", "live-still", "live-video", "raw", "raw-jpeg"]
 
 
-def tag(fingerprint):
+def tag(raw):
+    """Over the whole body, its own 16 bytes as zeros."""
     key = hkdf32(ACCOUNT_KEY, compact(["hushos/photo-tag/v1", USER]))
-    said = compact(["hushos/drive/photo-tag", 1, WORKSPACE, OBJECT, b64(fingerprint)])
+    said = compact(["hushos/drive/photo-tag", 1, WORKSPACE, OBJECT, b64(raw[:78] + bytes(16) + raw[94:])])
     return hmac.new(key, said, hashlib.sha256).digest()[:16]
+
+
+def signed(raw):
+    return raw[:78] + tag(raw) + raw[94:]
 
 
 def body(details, tagged):
@@ -117,7 +122,7 @@ def body(details, tagged):
     fingerprint = details["fingerprint"]
     raw = base64.urlsafe_b64decode(fingerprint + "=") if fingerprint else None
     out = struct.pack(
-        ">BBHBqhBiiIB16sB32s16s",
+        ">BBHBqhBiiIB16sB32s",
         1,
         KINDS.index(details["kind"]),
         1 if details["edited"] else 0,
@@ -132,10 +137,10 @@ def body(details, tagged):
         bytes.fromhex(pair.get("id", "")),
         1 if raw else 0,
         raw or b"",
-        tag(raw) if raw and tagged else b"",
     )
-    assert len(out) == 94
-    return out + bytes(131 - len(out))
+    assert len(out) == 78
+    out += bytes(131 - len(out))
+    return signed(out) if tagged else out
 
 
 def value(raw):
@@ -163,6 +168,7 @@ PAIR = "00112233445566778899aabbccddeeff"
 
 written = [
     ("nothing known", {}, False),
+    ("nothing known, and by this account", {}, True),
     ("a document with its fingerprint", {"kind": "other", "fingerprint": PRINT}, True),
     ("the same without this account's tag", {"kind": "other", "fingerprint": PRINT}, False),
     (
@@ -216,30 +222,56 @@ for name, known, tagged in written:
     cases.append({"name": name, "details": details, "tagged": tagged, "body": raw.hex(), "value": value(raw)})
 
 
-def changed(at, data):
-    raw = bytearray(body({**UNKNOWN, **written[3][1]}, True))
+FULL = {**UNKNOWN, **next(known for name, known, _ in written if name == "a photo with everything")}
+
+
+def tampered(at, data):
+    """This account's value with one thing in it changed by somebody else, who can't make its tag."""
+    raw = bytearray(body(FULL, True))
     raw[at : at + len(data)] = data
     return bytes(raw)
 
 
-FULL = {**UNKNOWN, **written[3][1]}
+def later(at, data):
+    """The same made by this account's own later app, or a broken one of its own."""
+    return signed(tampered(at, data))
+
+
+OTHER_PRINT = hashlib.sha256(b"another photo").digest()
+OTHER_PAIR = "ffeeddccbbaa99887766554433221100"
+TAKEN, PLACE = FULL["taken"], FULL["place"]
 # What a later app, or a broken one, may have sealed: each field that isn't understood is not known, and nothing else is lost.
 read = [
-    ("a kind of a later app's", changed(1, b"\x09"), {**FULL, "kind": "unknown"}, True),
-    ("a mark of a later app's", changed(2, b"\x80\x01"), FULL, True),
-    ("a time of a later app's", changed(4, b"\x09"), {**FULL, "taken": {"state": "unknown"}}, True),
-    ("a time no calendar has", changed(5, struct.pack(">q", 8640000000000001)), {**FULL, "taken": {"state": "unknown"}}, True),
-    ("the longest number a time can be", changed(5, b"\x7f" + b"\xff" * 7), {**FULL, "taken": {"state": "unknown"}}, True),
-    ("an offset no clock has", changed(13, struct.pack(">h", 1081)), {**FULL, "taken": {"state": "unknown"}}, True),
-    ("a place of a later app's", changed(15, b"\x09"), {**FULL, "place": {"state": "unknown"}}, True),
-    ("a latitude off the earth", changed(16, struct.pack(">i", 90000001)), {**FULL, "place": {"state": "unknown"}}, True),
-    ("a longitude off the earth", changed(20, struct.pack(">i", -180000001)), {**FULL, "place": {"state": "unknown"}}, True),
-    ("a pair of a later app's", changed(28, b"\x09"), {**FULL, "pair": {"state": "unknown"}}, True),
-    ("a pair with no id", changed(29, bytes(16)), {**FULL, "pair": {"state": "unknown"}}, True),
-    ("a fingerprint of a later kind", changed(45, b"\x02"), {**FULL, "fingerprint": None}, False),
-    ("another fingerprint under this account's old tag", changed(46, b"\x00"), {**FULL, "fingerprint": b64(b"\x00" + base64.urlsafe_b64decode(PRINT + "=")[1:])}, False),
-    ("a tag with one bit changed", changed(93, bytes([body(FULL, True)[93] ^ 1])), FULL, False),
-    ("fields of a later app's after the last one", changed(94, b"\x01" * 37), FULL, True),
+    ("a kind of a later app's", later(1, b"\x09"), {**FULL, "kind": "unknown"}, True),
+    ("a mark of a later app's", later(2, b"\x80\x01"), FULL, True),
+    ("a time of a later app's", later(4, b"\x09"), {**FULL, "taken": {"state": "unknown"}}, True),
+    ("a time no calendar has", later(5, struct.pack(">q", 8640000000000001)), {**FULL, "taken": {"state": "unknown"}}, True),
+    ("the longest number a time can be", later(5, b"\x7f" + b"\xff" * 7), {**FULL, "taken": {"state": "unknown"}}, True),
+    ("an offset no clock has", later(13, struct.pack(">h", 1081)), {**FULL, "taken": {"state": "unknown"}}, True),
+    ("a place of a later app's", later(15, b"\x09"), {**FULL, "place": {"state": "unknown"}}, True),
+    ("a latitude off the earth", later(16, struct.pack(">i", 90000001)), {**FULL, "place": {"state": "unknown"}}, True),
+    ("a longitude off the earth", later(20, struct.pack(">i", -180000001)), {**FULL, "place": {"state": "unknown"}}, True),
+    ("a pair of a later app's", later(28, b"\x09"), {**FULL, "pair": {"state": "unknown"}}, True),
+    ("a pair with no id", later(29, bytes(16)), {**FULL, "pair": {"state": "unknown"}}, True),
+    ("a fingerprint of a later kind", later(45, b"\x02"), {**FULL, "fingerprint": None}, True),
+    # One for each field: the tag is over all of it, so none can be changed and still read as this account's.
+    ("another kind under this account's tag", tampered(1, b"\x03"), {**FULL, "kind": "video"}, False),
+    ("the edited mark taken off under this account's tag", tampered(2, b"\x00\x00"), {**FULL, "edited": False}, False),
+    ("another sort of time under this account's tag", tampered(4, b"\x03"), {**FULL, "taken": {"state": "local-no-offset", "at": TAKEN["at"]}}, False),
+    ("1999 under this account's tag", tampered(5, struct.pack(">q", 929385720000)), {**FULL, "taken": {**TAKEN, "at": 929385720000}}, False),
+    ("another offset under this account's tag", tampered(13, struct.pack(">h", 120)), {**FULL, "taken": {**TAKEN, "offsetMinutes": 120}}, False),
+    ("its place said not to be there under this account's tag", tampered(15, b"\x01"), {**FULL, "place": {"state": "none"}}, False),
+    ("another latitude under this account's tag", tampered(16, struct.pack(">i", 41149600)), {**FULL, "place": {**PLACE, "latitudeE6": 41149600}}, False),
+    ("another longitude under this account's tag", tampered(20, struct.pack(">i", -8611000)), {**FULL, "place": {**PLACE, "longitudeE6": -8611000}}, False),
+    ("a length under this account's tag", tampered(24, struct.pack(">I", 4000)), {**FULL, "lengthMs": 4000}, False),
+    ("the pair's other half under this account's tag", tampered(28, b"\x03"), {**FULL, "pair": {"state": "live-video", "id": PAIR}}, False),
+    ("another pair under this account's tag", tampered(29, bytes.fromhex(OTHER_PAIR)), {**FULL, "pair": {"state": "live-still", "id": OTHER_PAIR}}, False),
+    ("its fingerprint taken out under this account's tag", tampered(45, b"\x00"), {**FULL, "fingerprint": None}, False),
+    ("another fingerprint under this account's tag", tampered(46, OTHER_PRINT), {**FULL, "fingerprint": b64(OTHER_PRINT)}, False),
+    ("a later app's field under this account's tag", tampered(94, b"\x01"), FULL, False),
+    ("the last byte under this account's tag", tampered(130, b"\x01"), FULL, False),
+    ("a tag with one bit changed", tampered(93, bytes([body(FULL, True)[93] ^ 1])), FULL, False),
+    ("fields of a later app's after the last one", later(94, b"\x01" * 37), FULL, True),
 ]
 out = {
     "about": "Written by make_photo_cases.py: a third implementation of packages/crypto/src/drive/photo.ts.",
@@ -255,8 +287,8 @@ out = {
         for name, raw, details, own in read
     ],
     "later": [
-        {"name": "a layout of a later app's", "value": value(changed(0, b"\x02"))},
-        {"name": "a later form of the value", "value": "2." + value(changed(0, b"\x01"))[2:]},
+        {"name": "a layout of a later app's", "value": value(later(0, b"\x02"))},
+        {"name": "a later form of the value", "value": "2." + value(later(0, b"\x01"))[2:]},
     ],
 }
 path = pathlib.Path(__file__).with_name("photo-cases.json")

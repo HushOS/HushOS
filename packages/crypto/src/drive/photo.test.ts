@@ -27,7 +27,7 @@ const ctx = { workspaceId: shared.workspaceId, objectId: shared.objectId };
 const owner = { userId: shared.userId, accountKey: decode(shared.accountKey, 32) };
 const other = { userId: crypto.randomUUID(), accountKey: generateKey() };
 const details = (entry: { details: unknown }) => entry.details as PhotoDetails;
-const full = shared.written[3]!;
+const full = shared.written.find(({ name }) => name === 'a photo with everything')!;
 const elsewhere = '1f0c1d2e-3a4b-4c5d-9e6f-7a8b9c0d1e2f';
 
 describe('the sealed photo value', () => {
@@ -41,7 +41,7 @@ describe('the sealed photo value', () => {
             expect(await openPhoto(entry.value, key, ctx, owner)).toEqual({
                 state: 'open',
                 details: entry.details,
-                own: entry.tagged && entry.details.fingerprint !== null,
+                own: entry.tagged,
             });
         },
     );
@@ -88,7 +88,7 @@ describe('the sealed photo value', () => {
         await expect(openEnvelopeBytes(sealed, key, context)).rejects.toThrow();
     });
 
-    it('counts a fingerprint as one’s own only under one’s own tag for this object', async () => {
+    it('is one’s own only under one’s own tag for this object', async () => {
         const print = { ...UNKNOWN_PHOTO, fingerprint: details(full).fingerprint };
         const mine = async (value: string, by = owner, at = ctx) => {
             const opened = await openPhoto(value, key, at, by);
@@ -112,8 +112,27 @@ describe('the sealed photo value', () => {
             details: print,
             own: false,
         });
-        // Not known is nobody's, whatever the tag's bytes are.
-        expect(await mine(await sealPhoto(UNKNOWN_PHOTO, key, ctx, owner))).toBe(false);
+    });
+
+    it('never becomes one’s own by filling in what someone else wrote', async () => {
+        const said: PhotoDetails = {
+            ...UNKNOWN_PHOTO,
+            taken: { state: 'utc', at: 929_385_720_000 },
+        };
+        const print = { ...UNKNOWN_PHOTO, fingerprint: encode(generateKey()) };
+        for (const [by, own] of [
+            [owner, true],
+            [other, false],
+            [null, false],
+        ] as const) {
+            const value = await sealPhoto(said, key, ctx, by);
+            const filled = (await refillPhoto(value, print, key, ctx, owner))!;
+            expect(await openPhoto(filled, key, ctx, owner)).toEqual({
+                state: 'open',
+                details: { ...said, fingerprint: print.fingerprint },
+                own,
+            });
+        }
     });
 
     it('fills in what is known and leaves the rest, a later app’s fields included', async () => {
@@ -122,22 +141,26 @@ describe('the sealed photo value', () => {
             ...UNKNOWN_PHOTO,
             place: { state: 'none' },
         };
-        const filled = (await refillPhoto(later.value, known, key, ctx, null))!;
-        const body = await bodyOf(filled);
-        expect(body.slice(94)).toEqual(new Uint8Array(37).fill(1));
-        // The place is another now and its coordinates are gone; the fingerprint and its tag stay.
         const expected = Uint8Array.from(Buffer.from(later.body, 'hex'));
+        expect(expected.slice(94)).toEqual(new Uint8Array(37).fill(1));
+        for (const by of [owner, null]) {
+            const same = (await refillPhoto(later.value, UNKNOWN_PHOTO, key, ctx, by))!;
+            expect(await bodyOf(same)).toEqual(expected);
+        }
+        // The place is another now and its coordinates are gone; whoever hasn't the account's keys ends its tag.
         expected[15] = 1;
         expected.fill(0, 16, 24);
-        expect(body).toEqual(expected);
+        const filled = (await refillPhoto(later.value, known, key, ctx, owner))!;
+        const body = await bodyOf(filled);
         expect(await openPhoto(filled, key, ctx, owner)).toMatchObject({
             own: true,
             details: { place: { state: 'none' } },
         });
-        // Another's fingerprint in its place takes the tag along.
-        const print = { ...UNKNOWN_PHOTO, fingerprint: encode(generateKey()) };
-        const planted = (await refillPhoto(later.value, print, key, ctx, null))!;
-        expect((await bodyOf(planted)).slice(78, 94)).toEqual(new Uint8Array(16));
+        expected.fill(0, 78, 94);
+        const without = (await refillPhoto(later.value, known, key, ctx, null))!;
+        expect(await bodyOf(without)).toEqual(expected);
+        expected.set(body.subarray(78, 94), 78);
+        expect(body).toEqual(expected);
     });
 
     it('refuses to seal what no reader would take back', async () => {

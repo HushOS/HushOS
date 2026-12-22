@@ -59,10 +59,12 @@ export * from './photo-details';
  * holds those can read the file already. But anyone who can write to the file can seal any fingerprint
  * they like, and a backup that believed it would skip a photo that is nowhere. Nor does the record's
  * signature settle it: a key change signs every record again as whoever makes the change. Hence the
- * tag, HMAC-SHA-256 cut to 16 bytes over the workspace, the object and the fingerprint, under a key
- * only the account that wrote it can derive. A fingerprint counts as a match only with one's own tag
- * (`own`). The key comes from the account's root, so new account keys end every tag: the fingerprints
- * are then not one's own until a device has read the files again.
+ * tag, HMAC-SHA-256 cut to 16 bytes over the workspace, the object and the whole body with the tag's
+ * own bytes as zeros, under a key only the account that wrote it can derive. `own` means exactly "this
+ * account sealed every byte of this for this object": a fingerprint counts as a match only with it, and
+ * so does a time or a place where it matters who says so. Anybody else's change ends the tag, an honest
+ * one too, and the file is then compared again. The key comes from the account's root, so new account
+ * keys end every tag.
  */
 
 export const PHOTO_VALUE_VERSION = 1;
@@ -71,6 +73,7 @@ const PREFIX = `${PHOTO_VALUE_VERSION}.`;
 const SEALED_BYTES = SIZES.photo[PHOTO_VALUE_VERSION];
 const NONCE_BYTES = 24;
 export const PHOTO_BODY_BYTES = SEALED_BYTES - NONCE_BYTES - 16;
+const TAG_AT = 78;
 const TAG_BYTES = 16;
 const TAG_LABEL = 'hushos/photo-tag/v1';
 
@@ -90,7 +93,7 @@ export type PhotoContext = { workspaceId: string; objectId: string };
 /* The account whose tag is written, or asked about. */
 export type PhotoOwner = { userId: string; accountKey: Uint8Array<ArrayBuffer> };
 export type OpenedPhoto =
-    /* `own`: the fingerprint is one this account sealed for this very object. */
+    /* `own`: this account sealed exactly this, every byte of it, for this very object. */
     | { state: 'open'; details: PhotoDetails; own: boolean }
     /* A later app's: nothing in it is known here, and it is never written over. */
     | { state: 'later' }
@@ -116,7 +119,7 @@ const placeHolds = (place: PhotoSpot) =>
 
 /*
  * `body` with what `details` knows written into it; what it doesn't know, and every byte this app has no
- * field for, stays. A new fingerprint takes the old tag with it.
+ * field for, stays.
  */
 function write(body: Uint8Array, details: PhotoDetails) {
     const { kind, edited, taken, place, lengthMs, pair, fingerprint } = details;
@@ -155,7 +158,6 @@ function write(body: Uint8Array, details: PhotoDetails) {
     if (fingerprint !== null) {
         body[45] = 1;
         body.set(decode(fingerprint, 32), 46);
-        body.fill(0, 78, 78 + TAG_BYTES);
     }
 }
 
@@ -197,29 +199,30 @@ function read(body: Uint8Array): PhotoDetails {
     };
 }
 
-async function tagOf(fingerprint: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
+async function tagOf(body: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
     const userId = owner.userId.toLowerCase();
     if (!UUID.test(userId) || owner.accountKey.length !== 32)
         throw new CryptoError('Invalid account key.');
     const key = await deriveStoreKey(owner.accountKey, JSON.stringify([TAG_LABEL, userId]));
+    const whole = body.slice().fill(0, TAG_AT, TAG_AT + TAG_BYTES);
     try {
         const said = [
             'hushos/drive/photo-tag',
             PHOTO_VALUE_VERSION,
             ctx.workspaceId,
             ctx.objectId,
-            encode(fingerprint),
+            encode(whole),
         ];
         return hmac(sha256, key, ascii(said)).slice(0, TAG_BYTES);
     } finally {
         key.fill(0);
+        whole.fill(0);
     }
 }
 async function own(body: Uint8Array, owner: PhotoOwner, ctx: PhotoContext) {
-    if (body[45] !== 1) return false;
-    const tag = await tagOf(body.subarray(46, 78), owner, ctx);
+    const tag = await tagOf(body, owner, ctx);
     // Every byte looked at, whichever differs.
-    return tag.reduce((differs, byte, at) => differs | (byte ^ body[78 + at]!), 0) === 0;
+    return tag.reduce((differs, byte, at) => differs | (byte ^ body[TAG_AT + at]!), 0) === 0;
 }
 
 const contextOf = (ctx: PhotoContext) =>
@@ -268,8 +271,8 @@ async function openBody(value: string, contentKey: Uint8Array, ctx: PhotoContext
 }
 
 /*
- * The value for a new object, tagged as `owner`'s when it has a fingerprint. `owner` null is for
- * a writer without an account's keys: the fingerprint is then nobody's. `nonce` is the shared cases' only.
+ * The value for a new object, tagged as `owner`'s. `owner` null is for a writer without an account's
+ * keys: the value is then nobody's. `nonce` is the shared cases' only.
  */
 export async function sealPhoto(
     details: PhotoDetails,
@@ -282,8 +285,7 @@ export async function sealPhoto(
     const body = new Uint8Array(PHOTO_BODY_BYTES);
     body[0] = LAYOUT;
     write(body, details);
-    if (owner && details.fingerprint !== null)
-        body.set(await tagOf(body.subarray(46, 78), owner, ctx), 78);
+    if (owner) body.set(await tagOf(body, owner, ctx), TAG_AT);
     return sealBody(body, contentKey, ctx, nonce);
 }
 
@@ -312,7 +314,9 @@ export async function openPhoto(
 /*
  * `value` with what `known` knows filled in and everything else in it as it was, what a later app
  * wrote included. Null when nothing may be written over it (a later app's) or it isn't this object's:
- * the second is sealed anew instead (sealPhoto).
+ * the second is sealed anew instead (sealPhoto). Only what was `owner`'s own before is after: filling in
+ * someone else's value must not make the time or the place they wrote one's own. That takes a new value,
+ * from the file's bytes.
  */
 export async function refillPhoto(
     value: string,
@@ -324,8 +328,10 @@ export async function refillPhoto(
     checkContext(ctx);
     const body = await openBody(value, contentKey, ctx);
     if (body === 'later' || !body) return null;
+    const mine = owner !== null && (await own(body, owner, ctx));
+    const before = encode(body);
     write(body, known);
-    if (owner && known.fingerprint !== null)
-        body.set(await tagOf(body.subarray(46, 78), owner, ctx), 78);
+    if (mine) body.set(await tagOf(body, owner, ctx), TAG_AT);
+    else if (encode(body) !== before) body.fill(0, TAG_AT, TAG_AT + TAG_BYTES);
     return sealBody(body, contentKey, ctx, crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
 }

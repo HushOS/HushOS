@@ -13,7 +13,7 @@ import { judgeLook } from './look';
  * file whose key it has.
  */
 test.each([
-    ['good', shared.written[3]!.value],
+    ['good', shared.written.at(-1)!.value],
     ['damaged', `1.${'A'.repeat(228)}`],
     ['later app’s', '2.of a later app’s'],
 ])('a name with a %s photo value counts as a name, and goes back whole', async (what, photo) => {
