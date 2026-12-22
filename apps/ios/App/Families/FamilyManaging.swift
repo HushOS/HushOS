@@ -1295,7 +1295,7 @@ struct RemoveMemberSheet: View {
 
     @ViewBuilder private func outcome(_ end: RemovalEnd) -> some View {
         let (words, refused) = switch end {
-        case .removed: ("\(RemovalWords.removed(who, from: family)) You can close this.", false)
+        case .removed: (RemovalWords.removed(who, from: family), false)
         case .held where heldByThem: (RemovalWords.heldByThem(who, family: family), false)
         case .held(let by, _):
             // Nobody else is named on a guess.

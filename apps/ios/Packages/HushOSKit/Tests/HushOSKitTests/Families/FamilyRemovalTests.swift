@@ -169,6 +169,39 @@ extension OnFakeDrive {
         }
 
         /*
+         * Who is here isn't answered as the lists are looked at, before them or after: she is taken out all the same, as on the
+         * web and Android, and the list counts for nothing. Fails if a server that won't answer that keeps her in the family,
+         * or if a list nobody vouched for is taken as seen while she was in.
+         */
+        @Test(arguments: [1, 2]) func aLookWithoutAnAnswerDoesNotKeepHerIn(unanswered: Int) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            _ = try await FamilySharingTests.sharedFile(m)
+            let entry = try await Self.entry(m)
+            try FamilySharingTests.forgetMarks(m)
+            let (me, workspace, server) = (m.me, m.family.workspaceId, m.server)
+            let (looks, counted) = (Steps(), Steps())
+            server.lock.withLock {
+                server.beforeDetail = { _ in
+                    // Under the second pause, the one the lists are read under.
+                    guard server.lock.withLock({ server.manage.paused.count }) == 2 else { return }
+                    looks.add(.hold)
+                    let fails = looks.all.count == unanswered
+                    server.lock.withLock { server.detailFails = fails }
+                }
+            }
+            Self.answers(m, [{ _ in
+                if ((try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil) != nil { counted.add(.remove) }
+                return nil
+            }])
+            #expect(try await Self.remove(m, as: entry) == .removed)
+            #expect(looks.all.count >= unanswered, "the look wasn't the one left unanswered")
+            #expect(counted.all.isEmpty, "a list nobody vouched for counted as seen")
+            #expect(Self.paused(m) == [Self.grace(m), Self.grace(m)])
+            #expect(try await !Self.isIn(m))
+        }
+
+        /*
          * The lists took longer to read than a pause is counted on: she is paused again and they are read again. Fails if the
          * server may have let her go on sharing before the member list moved.
          */

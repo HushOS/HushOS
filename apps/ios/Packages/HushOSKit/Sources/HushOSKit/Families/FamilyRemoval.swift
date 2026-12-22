@@ -301,6 +301,9 @@ extension FamilySync {
                 if let stop = try await finishWalks(summary, turn, onStep: onStep) { return stop == .changed && departed.contains(person) ? .removed : stop }
             }
             // The pause placed again right before the folders are read, and again with them if the read outlasted it.
+            // A look that got no answer (`unknown`) counts nothing as seen and stops nothing, as on the web and Android:
+            // someone being taken out mustn't stay for it. What this phone saw of theirs at an earlier check is still carried;
+            // what they shared since ends with the key change, which says how many shares it ended.
             var looked = Looked.unknown
             for _ in 0 ..< Self.removalLooks {
                 if let stop = try await pause(summary, turn) { return stop }
