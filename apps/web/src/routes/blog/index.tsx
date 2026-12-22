@@ -5,13 +5,14 @@ import { useEffect, useState } from 'react';
 import { Cover } from '@/components/site/cover';
 import { container, H1, Lede, SitePage } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { formatDate, posts } from '@/lib/site/content';
+import { posts } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
 
 export const Route = createFileRoute('/blog/')({
     loader: () => ({ origin: publicOrigin() }),
-    head: ({ loaderData }) => ({
+    head: async ({ loaderData }) => ({
         meta: loaderData
             ? pageSocialMeta({
                   origin: loaderData.origin,
@@ -33,12 +34,15 @@ export const Route = createFileRoute('/blog/')({
                           name: 'The HushOS blog',
                           url: `${loaderData.origin}/blog`,
                           publisher: { '@id': `${loaderData.origin}/#organization` },
-                          blogPost: posts.map(({ slug, meta }) => ({
-                              '@type': 'BlogPosting',
-                              headline: meta.title,
-                              url: `${loaderData.origin}/blog/${slug}`,
-                              datePublished: day(meta.date),
-                          })),
+                          // Imported here, or the list of posts would be in the bundle of every page.
+                          blogPost: (await import('@/lib/site/content')).posts.map(
+                              ({ slug, meta }) => ({
+                                  '@type': 'BlogPosting',
+                                  headline: meta.title,
+                                  url: `${loaderData.origin}/blog/${slug}`,
+                                  datePublished: day(meta.date),
+                              }),
+                          ),
                       },
                       breadcrumbs(loaderData.origin, [{ name: 'Blog', path: '/blog' }]),
                   ),

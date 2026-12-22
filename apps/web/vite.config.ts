@@ -262,6 +262,31 @@ function pdfLibWithoutFunctionTag(): Plugin {
     };
 }
 
+/*
+ * MDX compiles to React components at build time, so legal pages and posts server-render like any
+ * other route and can embed components.
+ */
+function mdxDocuments() {
+    const compiler = mdx({
+        // Only .mdx: DESIGN.md is imported as raw text and must not be compiled.
+        include: /\.mdx$/,
+        remarkPlugins: [
+            remarkGfm,
+            remarkFrontmatter,
+            [remarkMdxFrontmatter, { name: 'frontmatter' }],
+        ],
+        rehypePlugins: [rehypeSlug, rehypeQuotes, rehypeHeadings],
+        providerImportSource: '@mdx-js/react',
+    });
+    return {
+        ...compiler,
+        enforce: 'pre' as const,
+        // The compiler ignores what follows `?`, and `foo.mdx?assets` is a list of files, from Nitro.
+        transform: (code: string, id: string) =>
+            /\?assets\b/.test(id) ? undefined : compiler.transform(code, id),
+    };
+}
+
 export default defineConfig({
     server: {
         host: '0.0.0.0',
@@ -314,22 +339,7 @@ export default defineConfig({
         pdfLibWithoutFunctionTag(),
         pdfjsAssets(),
         mdxMeta(),
-        {
-            // MDX compiles to React components at build time, so legal pages and
-            // posts server-render like any other route and can embed components.
-            enforce: 'pre',
-            ...mdx({
-                // Only .mdx: DESIGN.md is imported as raw text and must not be compiled.
-                include: /\.mdx$/,
-                remarkPlugins: [
-                    remarkGfm,
-                    remarkFrontmatter,
-                    [remarkMdxFrontmatter, { name: 'frontmatter' }],
-                ],
-                rehypePlugins: [rehypeSlug, rehypeQuotes, rehypeHeadings],
-                providerImportSource: '@mdx-js/react',
-            }),
-        },
+        mdxDocuments(),
         tailwindcss(),
         tanstackStart(),
         nitro(),
