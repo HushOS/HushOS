@@ -9,9 +9,10 @@ name: iOS release
 # - the app-store job archives, signs and uploads the build to App Store Connect, where it lands
 #   in TestFlight (apps/ios/scripts/archive.sh).
 # - once that build is uploaded, a second run starts at the same tag (action=testflight-note). It
-#   waits until Apple has processed the build and writes its What to Test
-#   (apps/ios/scripts/testflight-note.ts). The release never waits for it or depends on it: if Apple
-#   is slow or refuses, only that run fails, and it is started again by hand:
+#   waits until Apple has processed the build and writes its What to Test, and the feedback email
+#   where TestFlight has none (apps/ios/scripts/testflight-note.ts). The release never waits for it
+#   or depends on it: if Apple is slow or refuses, only that run fails, and it is started again by
+#   hand:
 #
 #   gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note
 #

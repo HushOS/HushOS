@@ -14,7 +14,8 @@
  * everything and says what it would do, changing nothing.
  *
  * It also says which fields of the app's Test Information are filled in, never what is in them:
- * one is an address, and the log of a public repository is public. It writes none of them.
+ * one is an address, and the log of a public repository is public. It writes one of them, the
+ * feedback email, and only where there is none (FEEDBACK_EMAIL).
  */
 import {
     build,
@@ -28,6 +29,13 @@ import {
     writtenWhatsNew,
     write,
 } from './app-store-connect';
+
+/*
+ * Where a tester's feedback goes, and the reply address of TestFlight's invitations, for a language
+ * whose Test Information names none. One already set is left alone. Ours and public, so the log may
+ * name it (docs/release/apple.md, section 14).
+ */
+const FEEDBACK_EMAIL = 'feedback@hushos.com';
 
 const note = process.env.WHATS_NEW?.trim() || writtenWhatsNew('--max', '4000');
 if (note.length > 4000)
@@ -44,9 +52,54 @@ for (const localization of information)
             ['marketingUrl', 'marketing link'],
             ['privacyPolicyUrl', 'privacy link'],
         ]
-            .map(([name, label]) => `${label} ${text(localization, name!) ? 'set' : 'EMPTY'}`)
+            .map(
+                ([name, label]) => `${label} ${text(localization, name!).trim() ? 'set' : 'EMPTY'}`,
+            )
             .join(', ')}.`,
     );
+
+/*
+ * Before the wait below, which it has nothing to do with. The app's main language gets Test
+ * Information if it has none: Apple requires only the language beside the address. A refusal is
+ * a warning, so that the note is still written.
+ */
+const mainLocale = text(app, 'primaryLocale');
+const emails = information
+    .filter((i) => !text(i, 'feedbackEmail').trim())
+    .map((i) =>
+        write(
+            `set the feedback email (${text(i, 'locale')}) to ${FEEDBACK_EMAIL}`,
+            'PATCH',
+            `/v1/betaAppLocalizations/${i.id}`,
+            {
+                data: {
+                    type: 'betaAppLocalizations',
+                    id: i.id,
+                    attributes: { feedbackEmail: FEEDBACK_EMAIL },
+                },
+            },
+        ),
+    );
+if (mainLocale && !information.some((i) => text(i, 'locale') === mainLocale))
+    emails.push(
+        write(
+            `make Test Information (${mainLocale}) with the feedback email set to ${FEEDBACK_EMAIL}`,
+            'POST',
+            '/v1/betaAppLocalizations',
+            {
+                data: {
+                    type: 'betaAppLocalizations',
+                    attributes: { locale: mainLocale, feedbackEmail: FEEDBACK_EMAIL },
+                    relationships: { app: { data: { type: 'apps', id: app.id } } },
+                },
+            },
+        ),
+    );
+for (const result of await Promise.allSettled(emails))
+    if (result.status === 'rejected')
+        console.log(
+            `::warning title=No feedback email in TestFlight::${String(result.reason).replace(/\s+/g, ' ')}`,
+        );
 
 // 1.16.0 took 22 minutes, and Apple says it can take an hour.
 const { id } = await processedBuild(app, 60);
@@ -58,7 +111,7 @@ const locales = new Set(
     [
         ...notes.map((n) => text(n, 'locale')),
         ...information.map((i) => text(i, 'locale')),
-        text(app, 'primaryLocale'),
+        mainLocale,
     ].filter(Boolean),
 );
 console.log(`What to Test for ${version} (${build}):\n${note}`);

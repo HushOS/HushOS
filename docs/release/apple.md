@@ -224,7 +224,7 @@ https://developer.apple.com/help/app-store-connect/test-a-beta-version/testfligh
 gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note
 ```
 
-Its log also says which fields of **Test Information** (section 14) are filled in, never what they hold. Those are written in App Store Connect, not by the script.
+Its log also says which fields of **Test Information** (section 14) are filled in, never what they hold. Where a language has no **Feedback Email**, the script sets it to `feedback@hushos.com`, making Test Information in the app's main language if there is none; one already set is never changed. The other fields are written in App Store Connect.
 
 ## 14. TestFlight: external testers (needs a Beta App Review)
 
@@ -232,7 +232,7 @@ Apple requires an internal group before an external one, and reviews the first b
 
 1. **TestFlight > Test Information** (https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-test-information):
     - **Beta App Description:** `HushOS is an end-to-end encrypted drive. Create a free account in the app, or sign in with the review account. Please try uploading photos and files, sharing a folder, making a link, and keeping a folder on your phone.`
-    - **Feedback Email:** `hello@hushos.com` (also the reply-to on invitations).
+    - **Feedback Email:** `feedback@hushos.com` (also the reply-to on invitations). ios-release.yml sets it where it is empty (section 13).
     - **Marketing URL:** `https://hushos.com`. **Privacy Policy URL:** `https://hushos.com/privacy`.
     - **Beta App Review Information:** contact `<<your name, phone, email>>`; **Sign-in required**: on; user name and password of the review account (section 9); notes: the review notes from section 15.
 2. **External Testing > +** > group `Early testers` > add the build > **Submit for Review**. In practice this takes a day or two.
