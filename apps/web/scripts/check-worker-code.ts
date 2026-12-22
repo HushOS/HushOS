@@ -23,6 +23,7 @@ if (!existsSync(assets)) {
 const KNOWN = [
     /\/auth\.worker-/,
     /\/json\.worker-/,
+    /\/name-lock\.worker-/,
     /\/thumbnail\.worker-/,
     /\/archive\.tool-worker-/,
     /\/extract\.tool-worker-/,

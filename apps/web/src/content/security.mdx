@@ -1,13 +1,14 @@
 ---
 title: How HushOS protects your files
-heading: How HushOS protects your files.
+heading: The exact terms
 updated: 2026-12-22
 summary: How HushOS signs you in, makes and keeps your keys, locks your files, shares them, and handles reports, in plain words with the exact terms underneath so you can check each claim against the code.
-lede: What happens to a file from the moment you add it, in plain words. Each step keeps the exact terms underneath for anyone who wants to check them against the code. Where this page and the code disagree, the code is right and this page has a bug.
+lede: Every step in full, for anyone who wants to check it against the code. Where this page and the code disagree, the code is right and this page has a bug.
 ---
 
-import { Body, Contents, Exact, Section, Step, Terms } from '../components/site/security-page';
-import { LinkAnatomy, PaddingDemo, ServerView } from '../components/site/security-demos';
+import { Contents } from '../components/site/contents';
+import { ServerView } from '../components/site/security-demos';
+import { Body, Exact, Section, Terms } from '../components/site/security-exact-page';
 import { TextLink } from '../components/site/site';
 
 export const contents = {
@@ -22,13 +23,14 @@ export const contents = {
     sees: 'What the server can see',
     where: 'Where it runs',
     limits: 'What this can’t do',
+    code: 'Check it yourself',
 };
 
 <Contents items={contents} />
 
 <Body>
 
-<Step id="password" n={1} title={contents.password}>
+<Section id="password" title={contents.password}>
 
 When you sign in, your device proves it knows your password without sending it, not even in a scrambled form. For your password, we keep only a record that can check that proof. Guessing your password from that record means trying passwords one at a time, and each try is slowed down on purpose. Signing in with an email that has no account gets the same kind of answer, so the sign-in page doesn’t reveal who has one.
 
@@ -38,7 +40,7 @@ Each session belongs to a device. Your devices, in Settings (Account on the phon
 
 You can also turn on two-step sign-in, in Settings (Account on the phones). After your password, the server then asks for a passkey or security key, a code from an authenticator app, an approval from another device you’re signed in on, a backup code or your recovery phrase before it opens a session or sends your account key. The one you chose as your default is asked for first. Your recovery phrase and your backup codes pass the step too, so keep them apart from your password, and if you use a security key, add a second and keep it somewhere else in case one is lost. A passkey saved in the same password manager as your password is one factor, not two: whoever opens the manager has both. It asks whenever a device gets a new session, and at most once in 30 days on a device that keeps its session, and again before you change your password or keys, change the step, or delete your account. It is a rule our server keeps: it stops someone who has your password from signing in, and it doesn’t change how anything is encrypted. No support tool, admin page or email link turns it off.
 
-<Exact open>
+<Exact>
 
 <Terms
     rows={[
@@ -131,9 +133,9 @@ OPAQUE produces two secrets. The **session key** is shared with the server; Hush
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="keys" n={2} title={contents.keys}>
+<Section id="keys" title={contents.keys}>
 
 When you sign up, your device makes the key for your account. Your password locks one copy of it and your recovery phrase locks another. Changing your password locks the same key again, so nothing else has to change.
 
@@ -285,9 +287,9 @@ How remembered unlock and the account key rotations work, step by step, is in th
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="recovery" n={3} title={contents.recovery}>
+<Section id="recovery" title={contents.recovery}>
 
 The 24 words you save at sign-up lock their own copy of your account key. With the phrase and a link we email you, you can set a new password and your files stay as they were. Email alone can never get you back in. Resetting your password this way gives you a new phrase and signs you out everywhere else.
 
@@ -313,7 +315,7 @@ In [Settings](/app/settings/security) you can also change your password, make a 
 During a reset the browser re-registers with OPAQUE under the new password and rewraps the unchanged account key. The server checks the signature and every binding and replaces the credentials in one transaction.
 
 <Terms
-    title="In Account"
+    title="In Settings"
     rows={[
         [
             'Change password',
@@ -338,13 +340,11 @@ Each action needs your current password through a fresh OPAQUE exchange, revokes
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="files" n={4} title={contents.files}>
+<Section id="files" title={contents.files}>
 
 Your device locks each file, and its name, type and modified time, before any of it leaves. Each file is padded before it is locked, so from a locked copy our servers learn only roughly how large the file is, to within a few percent. The locked pieces go straight from your device to storage; our app server never handles them. Thumbnails are made on your device and locked inside the file itself. Downloads come back the same way and are unlocked on your device, and previews fetch only the parts they need.
-
-<PaddingDemo />
 
 <Exact>
 
@@ -356,7 +356,7 @@ Every folder and file in Drive has its own key, wrapped under its parent’s key
         ['Node key', '32 random bytes per folder or file, wrapped under the parent node key'],
         [
             'Metadata',
-            'Name, type, size and modified time, encrypted under the node key and padded to 256-byte steps, so its length does not follow the name',
+            'Name, type, size and modified time, encrypted under the node key and padded to 256-byte steps, so its length shows only which step it falls in',
         ],
         ['Content key', '32 random bytes per file version, wrapped under the node key'],
         ['Wrap', 'XChaCha20-Poly1305 with a fresh 24-byte nonce'],
@@ -440,9 +440,9 @@ Independent chunks are what make ranged previews and resumed uploads plain arith
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="sharing" n={5} title={contents.sharing}>
+<Section id="sharing" title={contents.sharing}>
 
 Sharing a folder or file with another HushOS account locks a copy of its key for that one person, on your device, so only their devices can open it. The lock uses two methods together, one of them designed to resist future quantum computers, so breaking the older one later isn’t enough to open a share in a copy of our database taken today. Signing in isn’t post-quantum yet: [what the server can see](#sees) says what that means for your password.
 
@@ -486,13 +486,11 @@ Because the server serves public keys, a dishonest server could substitute one o
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="links" n={6} title={contents.links}>
+<Section id="links" title={contents.links}>
 
 The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too. We can see that a link has a password, never what it is. Links can end on a date up to a year away, and you can turn one off at any time. Anyone with the link opens it in their own browser, without an account.
-
-<LinkAnatomy />
 
 <Exact>
 
@@ -517,9 +515,9 @@ A link is a share without a recipient. The node key is sealed under a key derive
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="stop" n={7} title={contents.stop}>
+<Section id="stop" title={contents.stop}>
 
 When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. In a family folder, the device of whoever ended it starts the change, and a manager’s device finishes it if it was left part done. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys. An item whose own key opens for nobody can’t be given new keys, so it keeps the old ones, and so does anything inside it. Nothing can be added to it or changed in it until it opens or is deleted forever, and everything else in that folder still gets new keys. A name or a version that opens for nobody goes along as it is, under the item’s new key. In a family folder, a manager’s device does this part.
 
@@ -545,11 +543,11 @@ How a rotation visits every item, survives moves made while it runs, and keeps o
 
 </Exact>
 
-</Step>
+</Section>
 
-<Step id="reports" n={8} title={contents.reports}>
+<Section id="reports" title={contents.reports}>
 
-Anyone who can see something through a share or a link can report it. Reporting is the only way the people who run the service can see a file: the reporter’s device locks that one item’s key to them. They can then dismiss the report, remove the content, hold it, suspend the uploader, or pass it to the relevant authority. Nothing you haven’t shared can be reported, because nobody else can see it.
+Anyone who can see something through a share or a link can report it. Reporting is the only way the people who run the service can see a file: the reporter’s device locks that one item’s key to them, and a folder’s key opens what is in it. They can then dismiss the report, remove the content, hold it, suspend the uploader, or pass it to the relevant authority. Nothing you haven’t shared can be reported, because nobody else can see it.
 
 <Exact>
 
@@ -576,7 +574,7 @@ An operator opens a report under their own identity. Which operators a report is
 
 </Exact>
 
-</Step>
+</Section>
 
 <Section id="sees" title={contents.sees}>
 
@@ -584,7 +582,10 @@ An operator opens a report under their own identity. Which operators a report is
 
 <Terms
     rows={[
-        ['Never', 'File names, contents, thumbnails, folder names, or any key'],
+        [
+            'Never',
+            'File names, contents, thumbnails, folder names, or any key, unless it is reported (below)',
+        ],
         [
             'Always',
             'Your email, the shape of your tree (ids and parents), the size of each encrypted object (padded, so a file’s size only to within a few percent), times, how much you store, and which account wrote each change',
@@ -613,7 +614,14 @@ An operator opens a report under their own identity. Which operators a report is
             'Photos shared without location',
             'Not where or with what a photo was taken. Remove location and camera details, when you share a photo or make a link to it, makes the cleaned picture on your device: decoded and written again upright at its own size, with its colour profile (which can name the device it was made for) and nothing else, so no EXIF, XMP or IPTC details such as GPS, camera or dates. It is encrypted before it leaves like any upload, so the server sees a new file of a padded size beside the photo, shared or linked at once, or, if you chose to replace the photo, a new version of it and its earlier versions deleted. The share or link is asked for on a request that names the cleaned version, and the server makes it only while that is the photo’s current and only readable version. Ordinary shares and links name no version, so the server can tell that this share or link was made for a photo shared without its details, and which version it was. On the web it can also tell that you used an image tool then, since that code is fetched the first time. The original keeps its details for whoever already has access to it, unless you replaced it. A moving image or a motion photo (a photo with a short video in the same file) isn’t cleaned at all, since its other frames or its video would be lost.',
         ],
-        ['Reports', 'The content of an item, once someone with access reports it'],
+        [
+            'Reports',
+            'The name and content of an item, and of everything in it if it is a folder, once someone with access reports it: the report carries its key',
+        ],
+        [
+            'Notifications',
+            'What each one is about and when, for 30 days, whether or not a device gets it, and which devices do. With notices about shares or about your family turned off in Settings, new ones of that kind are not stored; security notices, such as a new sign-in, always are',
+        ],
         [
             'Devices',
             'The name each of your devices gave itself or you gave it (names are not encrypted), its kind, how it signed in, and when it was added and last active, to the hour',
@@ -711,7 +719,7 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 
 </Section>
 
-<Section id="code" title="Check it yourself">
+<Section id="code" title={contents.code}>
 
 The byte-level protocols live in the `@hushos/crypto` package and are specified in two design documents beside it: one for [accounts and keys](https://github.com/HushOS/HushOS/blob/main/docs/opaque-auth-design.md), including key rotation and remembered browser unlock, and one for [Drive](https://github.com/HushOS/HushOS/blob/main/docs/drive-design.md), including folder keys, uploads, sharing and rotation. The rest of the suite will be built on the same keys and rules, and documented here in the same detail when it ships.
 

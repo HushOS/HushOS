@@ -1,3 +1,4 @@
+import { cn } from 'cn';
 import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 
 import { useTheme } from '@/components/theme/theme-provider';
@@ -38,31 +39,30 @@ export function ThemeRadioItems() {
     );
 }
 
-/* The site header's appearance control: one quiet icon button. */
-export function ThemeToggle() {
-    const { theme, isPending, error } = useTheme();
-    const Icon = themeOptions[theme].icon;
-
+/* The site's appearance control: quiet words at the footer's end and in the phone menu. */
+export function AppearanceMenu({ className }: { className?: string }) {
+    const { isPending, error } = useTheme();
     return (
         <div className="relative flex">
             <DropdownMenu>
                 <DropdownMenuTrigger
-                    className="flex size-9 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring aria-expanded:bg-highlight aria-expanded:text-foreground disabled:opacity-50"
-                    aria-label={`Appearance: ${theme === 'system' ? 'Same as this computer' : themeOptions[theme].label}`}
-                    title="Appearance"
+                    className={cn(
+                        'flex cursor-pointer items-center rounded-xs text-muted-foreground outline-none hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring aria-expanded:text-foreground disabled:opacity-50',
+                        className,
+                    )}
                     disabled={isPending}
                     aria-busy={isPending}
                 >
-                    <Icon className="size-[18px]" aria-hidden="true" />
+                    Light, dark or automatic
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" sideOffset={4} className="w-auto min-w-44">
+                <DropdownMenuContent align="start" sideOffset={4} className="w-auto min-w-44">
                     <ThemeRadioItems />
                 </DropdownMenuContent>
             </DropdownMenu>
             {error && (
                 <Alert
                     variant="destructive"
-                    className="absolute top-12 right-0 z-50 w-64 shadow-overlay"
+                    className="absolute right-0 bottom-full z-50 mb-2 w-64 shadow-overlay"
                 >
                     <AlertDescription>{error}</AlertDescription>
                 </Alert>
