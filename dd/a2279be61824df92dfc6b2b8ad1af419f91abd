@@ -1,0 +1,37 @@
+docs/drive-design.md
+  s_612cef6245c5b0::t_2df7bff866f06a 1495-1500
+packages/crypto/src/groups/area-ledger.ts
+  s_4677cab5ae2f49::t_d2b443f8eb69d4 177-178,594-595,607-608,616-618,626,628,633,636,1283-1284
+packages/crypto/src/session.rotation.test.ts
+  s_4677cab5ae2f49::t_043055ce4844e5 4-10,1184,1188,1235-1250,1277-1282
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_7385883334a4d4 680-681,683-688,2006-2007,2014,2028,2031,3659,3684
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_92ba11e317267d 1252-1290
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_aaa1c4d85d3120 5131-5138,5140-5141,5144-5145,5147-5157,5159,5162-5165,5188-5204,5218,5242,5411,5419,5614,5628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dda2279be61824df92dfc6b2b8ad1af419f91abd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_612cef6245c5b0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29c1e-a585-7660-862e-051bf00f6b49",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
