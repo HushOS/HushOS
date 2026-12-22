@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
@@ -536,5 +537,5 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
 /* A kept row with no file menu yet: letting go of it (which asks first) still shows on the row. */
 @Composable
 private fun RemoveKept(name: String, onClick: () -> Unit) {
-    Labelled("Remove from this phone") { IconButton(onClick = onClick) { Icon(Icons.Outlined.Close, "Remove $name from this phone", tint = Alpine.colors.inkMuted) } }
+    Labelled("Remove from this phone") { IconButton(onClick = onClick) { Icon(Icons.Outlined.RemoveCircleOutline, "Remove $name from this phone", tint = Alpine.colors.inkMuted) } }
 }
