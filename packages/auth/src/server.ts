@@ -20,6 +20,7 @@ import {
 } from '@hushos/crypto/recovery';
 import { authEnv } from '@hushos/env/auth';
 import {
+    accountKeysRepository,
     adminRepository,
     authRepository,
     billingRepository,
@@ -61,7 +62,7 @@ import {
     takeTry,
     triesLeft,
 } from './signup-code';
-import { envelopeFromStore, envelopeToStore, proveSetup } from './account-key-seal';
+import { envelopeFromStore, envelopeToStore, sealAfterSignIn } from './account-key-seal';
 
 import {
     ENVELOPE_VERSION,
@@ -527,7 +528,7 @@ export async function finishRegistration(
         registrationRecord: input.registrationRecord,
         profileVersion: OPAQUE_PROFILE_VERSION,
         serverSetupId: config().serverSetupId,
-        envelope: await envelopeToStore(enrollment.id, {
+        envelope: await envelopeToStore(enrollment.id, input.envelope.credentialVersion, {
             wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
             wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
             encryptedKey: decodeField(input.envelope.encryptedKey, 48),
@@ -656,9 +657,18 @@ export async function finishLogin(
         throw failure();
     }
     if (!attempt.userId || !attempt.credentialVersion) throw failure();
-    afterReply(proveSetup(attempt.userId, attempt.credentialVersion), (error) =>
+    // Before a session or a step is made: a stored key this server can't open is a 503 that
+    // leaves nothing behind.
+    const held = await accountKeysRepository.getAccountKey(
+        attempt.userId,
+        attempt.credentialVersion,
+    );
+    if (!held) throw failure();
+    await envelopeFromStore(held);
+    // OPAQUE has accepted this account's password under this setup, which is what sealing asks.
+    afterReply(sealAfterSignIn(held), (error) =>
         serverLog.error({
-            message: 'A sign-in could not be noted as proof of the server setup.',
+            message: 'A stored account key could not be sealed after a sign-in.',
             failure: error instanceof Error ? error.name : typeof error,
         }),
     );
@@ -1944,7 +1954,7 @@ export async function finishRecovery(
         serverSetupId: config().serverSetupId,
         envelope: {
             keyVersion: input.envelope.keyVersion,
-            ...(await envelopeToStore(attempt.userId, {
+            ...(await envelopeToStore(attempt.userId, input.envelope.credentialVersion, {
                 wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
                 wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
                 encryptedKey: decodeField(input.envelope.encryptedKey, 48),
@@ -2419,7 +2429,7 @@ export async function finishSecurityChange(
             registrationRecord: input.registrationRecord,
             envelope: {
                 keyVersion,
-                ...(await envelopeToStore(user.id, {
+                ...(await envelopeToStore(user.id, input.envelope.credentialVersion, {
                     wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
                     wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
                     encryptedKey: decodeField(input.envelope.encryptedKey, 48),
@@ -2462,4 +2472,4 @@ export async function finishSecurityChange(
 export { afterReply, afterReplySettled } from './after-reply';
 export * from './notifications';
 export * from './two-step';
-export { tendAccountKeys } from './account-key-seal';
+export { reportServerSetup } from './account-key-seal';

@@ -16,7 +16,7 @@ import { loadEdge, PASSWORD, type Account, type Edge } from '@/test/auth-edge.se
  * and no row is ever sealed that the right setup could not open.
  */
 
-const MINUTE = 60_000;
+const HALF_HOUR = 30 * 60_000;
 
 let edge: Edge;
 /* How long this process has been up, as it sees it. */
@@ -65,18 +65,14 @@ const asSent = (row: Awaited<ReturnType<typeof stored>>) => ({
     encryptedKey: row.encryptedKey.toString('base64url'),
 });
 
-/* An instance where every account's key is sealed. */
-async function sealed(accounts = 1) {
-    const all: { who: Account; sent: ReturnType<typeof asSent> }[] = [];
-    for (let made = 0; made < accounts; made++) {
-        const who = await edge.account();
-        all.push({ who, sent: asSent(await stored(who)) });
-    }
-    up = 31 * MINUTE;
-    await envelopeOf(all[0]!.who);
-    await ready();
-    for (const { who } of all) expect(await plain(who)).toBe(false);
-    return all;
+/* An account whose key is sealed, and the envelope its device stored. */
+async function sealed() {
+    const who = await edge.account();
+    const sent = asSent(await stored(who));
+    up = HALF_HOUR;
+    await envelopeOf(who);
+    expect(await plain(who)).toBe(false);
+    return { who, sent };
 }
 
 /* A password change as a device makes it: the envelope the server showed it, and the one it sent. */
@@ -117,67 +113,78 @@ const sealKey = async (setup: string) =>
     deriveAccountKeySealKey(new Uint8Array(Buffer.from(setup, 'base64url')));
 
 describe('sealing stored account keys', () => {
-    test('a process up for half an hour seals old rows after a sign-in, and every sign-in still gets its own bytes', async () => {
-        const [first, second] = await sealed(2);
-        for (const { who, sent } of [first!, second!]) {
-            const row = await stored(who);
-            // What the device stored is nowhere in the row.
-            expect(row.encryptedKey.includes(Buffer.from(sent.encryptedKey, 'base64url'))).toBe(
-                false,
-            );
-            expect(await envelopeOf(who)).toEqual(sent);
-        }
+    test('a sign-in seals its own account’s key, and every way out still gives back what the device stored', async () => {
+        const { who, sent } = await sealed();
+        // What the device stored is nowhere in the row.
+        const { encryptedKey } = await stored(who);
+        expect(encryptedKey.includes(Buffer.from(sent.encryptedKey, 'base64url'))).toBe(false);
+        expect(await envelopeOf(who)).toEqual(sent);
         // The other two ways out: at the start of a password change, and behind the second step.
-        const change = await changePassword(first!.who, 'another password entirely');
-        expect(change.shown).toEqual(first!.sent);
-        expect(await plain(first!.who)).toBe(false);
-        expect(await envelopeOf(first!.who, 'another password entirely')).toEqual(change.sent);
+        const change = await changePassword(who, 'another password entirely');
+        expect(change.shown).toEqual(sent);
+        expect(await plain(who)).toBe(false);
+        expect(await envelopeOf(who, 'another password entirely')).toEqual(change.sent);
 
-        const session = (await edge.signIn(second!.who)).session!;
+        const second = await sealed();
+        const session = (await edge.signIn(second.who)).session!;
         const key = await deriveTwoStepKey(
             new Uint8Array(Buffer.from(await edge.serverSetup(), 'base64url')),
         );
-        const { codes } = await edge.stepUnder(key, second!.who, session);
-        const asked = await edge.signIn(second!.who, { twoStep: true });
+        const { codes } = await edge.stepUnder(key, second.who, session);
+        const asked = await edge.signIn(second.who, { twoStep: true });
         const stepped = await edge.call('POST', '/login/two-step', {
             token: asked.body.twoStep.token,
             proof: { kind: 'backup', code: codes[0]! },
         });
-        expect(stepped.body.envelope).toEqual(second!.sent);
+        expect(stepped.body.envelope).toEqual(second.sent);
     }, 60_000);
 
-    test('seals nothing before that: not at a sign-in, a readiness check or a reset', async () => {
+    test('seals nothing until the process has been up for half an hour, to the millisecond', async () => {
         const who = await edge.account();
-        up = 29 * MINUTE;
+        up = HALF_HOUR - 1;
         await envelopeOf(who);
-        await ready();
         const { reply } = await edge.reset(who, who.phrase, 'another password entirely');
         expect(reply.status).toBe(200);
         expect(await plain(who)).toBe(true);
-        // Nor after it, until a password has been accepted: the setup may be the wrong one.
-        up = 40 * MINUTE;
+        up = HALF_HOUR;
+        await envelopeOf(who, 'another password entirely');
+        expect(await plain(who)).toBe(false);
+    }, 60_000);
+
+    test('a wrong setup pasted in seals the accounts made under it and leaves the others as they were', async () => {
+        const right = process.env.OPAQUE_SERVER_SETUP!;
+        const old = await edge.account();
+        const before = await stored(old);
+        /* The same database, under another process with this setup. */
+        const restart = async (setup: string) => {
+            await edge.closeDatabase();
+            vi.resetModules();
+            up = 0;
+            edge = await loadEdge({ OPAQUE_SERVER_SETUP: setup });
+        };
+        await restart(opaque.createSetup());
+        const since = [await edge.account(), await edge.account()];
+        up = HALF_HOUR;
+        for (const who of since) await envelopeOf(who);
+        expect((await edge.signIn(old)).status).toBe(401);
         await ready();
+        expect(await plain(since[0]!)).toBe(false);
+        expect(await stored(old)).toEqual(before);
+        await restart(right);
+        expect(await envelopeOf(old)).toEqual(asSent(before));
+    }, 60_000);
+
+    test('a wrong password seals nothing', async () => {
+        const who = await edge.account();
+        up = HALF_HOUR;
+        expect((await edge.signIn(who, { password: 'not the password' })).status).toBe(401);
+        await edge.quiet();
         expect(await plain(who)).toBe(true);
     }, 60_000);
 
-    test('does not take the word of the newest accounts, which are all a wrong setup can sign in', async () => {
-        const old = await edge.account();
-        const older = await edge.account();
-        const since = await edge.account();
-        up = 31 * MINUTE;
-        await envelopeOf(since);
-        await ready();
-        expect(await plain(old)).toBe(true);
-        expect(await plain(older)).toBe(true);
-        // Until one from before speaks for it.
-        await envelopeOf(old);
-        up += 2 * MINUTE;
-        await ready();
-        expect(await plain(older)).toBe(false);
-    }, 60_000);
-
-    test('once open, a reset is stored sealed at once', async () => {
-        const who = (await sealed())[0]!.who;
+    test('a reset is stored sealed at once', async () => {
+        const who = await edge.account();
+        up = HALF_HOUR;
         const { reply } = await edge.reset(who, who.phrase, 'another password entirely');
         expect(reply.status).toBe(200);
         expect(await plain(who)).toBe(false);
@@ -194,7 +201,7 @@ describe('beside the release before the seal', () => {
      * update, it runs them over rows this release sealed.
      */
     test('what it writes over a sealed row is read as the plain envelope it is, then sealed again', async () => {
-        const who = (await sealed())[0]!.who;
+        const { who } = await sealed();
         const written = {
             salt: randomBytes(32),
             nonce: randomBytes(24),
@@ -215,17 +222,14 @@ describe('beside the release before the seal', () => {
             encryptedKey: written.key.toString('base64url'),
         };
         expect(await envelopeOf(who)).toEqual(sent);
-        // Its look for old rows is an hour away once none was left.
-        up += 61 * MINUTE;
-        await ready();
         expect(await plain(who)).toBe(false);
         expect(await envelopeOf(who)).toEqual(sent);
     }, 60_000);
 
-    test('a row it makes is read, and sealed at the next look', async () => {
-        await sealed();
+    test('a row it makes is read, and sealed at that sign-in', async () => {
         const who = await edge.account();
         const before = await stored(who);
+        up = HALF_HOUR;
         await run('delete from "account_keys" where "user_id" = $1', [who.userId]);
         await run(
             `insert into "account_keys" ("user_id", "key_version", "credential_version", "envelope_version",
@@ -234,14 +238,12 @@ describe('beside the release before the seal', () => {
             [who.userId, 1, before.wrappingSalt, before.wrappingNonce, before.encryptedKey],
         );
         expect(await envelopeOf(who)).toEqual(asSent(before));
-        up += 61 * MINUTE;
-        await ready();
         expect(await plain(who)).toBe(false);
         expect(await envelopeOf(who)).toEqual(asSent(before));
     }, 60_000);
 
     test('it is told by the row’s version not to serve a sealed key', async () => {
-        const who = (await sealed())[0]!.who;
+        const { who } = await sealed();
         // The version is what it checks before answering (`supportedEnvelope`): anything but 1 is a 503.
         expect((await stored(who)).envelopeVersion).not.toBe(1);
         // And the table refuses a sealed key that says it is plain.
@@ -252,14 +254,16 @@ describe('beside the release before the seal', () => {
 });
 
 describe('a key this server cannot open', () => {
-    test('is a 503 and an error in the log, never a wrong password, and the row stays as it was', async () => {
+    test('is a 503 before any session, device or second step, never a wrong password, and the row stays as it was', async () => {
         const who = await edge.account();
+        const session = (await edge.signIn(who)).session!;
         const row = await stored(who);
         const other = await sealKey(opaque.createSetup());
         const under = Buffer.from(
             await sealWrappedAccountKey({
                 wrapped: new Uint8Array(row.encryptedKey),
                 userId: who.userId,
+                credentialVersion: 1,
                 with: other,
             }),
         );
@@ -267,34 +271,85 @@ describe('a key this server cannot open', () => {
             'update account_keys set envelope_version = 2, encrypted_key = $1 where user_id = $2',
             [under, who.userId],
         );
-        // Said at the first readiness check, before anyone tries to sign in.
+        // Said at the first readiness check, before anyone tries to sign in, and once.
         await ready();
-        const said = () =>
-            edge.emitted.filter((event) =>
-                JSON.stringify(event).includes('another OPAQUE_SERVER_SETUP'),
-            );
-        expect(said()).toHaveLength(1);
-        expect(said()[0]).toMatchObject({ level: 'error', accounts: 1 });
-
-        const reply = await edge.signIn(who);
-        expect(reply.status).toBe(503);
-        expect(reply.session).toBeUndefined();
-        expect(JSON.stringify(reply.body)).not.toMatch(/password/i);
-
-        up = 31 * MINUTE;
-        await edge.signIn(who);
-        await edge.quiet();
+        up = HALF_HOUR;
         await ready();
+        const said = edge.emitted.filter((event) =>
+            JSON.stringify(event).includes('another OPAQUE_SERVER_SETUP'),
+        );
+        expect(said).toHaveLength(1);
+        expect(said[0]).toMatchObject({ level: 'error', accounts: 1 });
+
+        const left = async () => ({
+            sessions: (await edge.db.select().from(edge.schema.sessions)).length,
+            devices: (await edge.db.select().from(edge.schema.accountDevices)).length,
+            steps: (await edge.db.select().from(edge.schema.twoStepAttempts)).length,
+        });
+        const before = await left();
+        const refused = async () => {
+            const reply = await edge.signIn(who, { twoStep: true });
+            await edge.quiet();
+            expect(reply.status).toBe(503);
+            expect(reply.session).toBeUndefined();
+            expect(JSON.stringify(reply.body)).not.toMatch(/password/i);
+            expect(await left()).toEqual(before);
+        };
+        await refused();
+        await edge.stepUnder(
+            await deriveTwoStepKey(
+                new Uint8Array(Buffer.from(await edge.serverSetup(), 'base64url')),
+            ),
+            who,
+            session,
+        );
+        Object.assign(before, await left());
+        await refused();
         expect((await stored(who)).encryptedKey).toEqual(under);
     }, 60_000);
 
     test('another account’s sealed key is refused too', async () => {
-        const [one, two] = await sealed(2);
-        const { encryptedKey } = await stored(one!.who);
+        const one = await sealed();
+        const two = await sealed();
+        const { encryptedKey } = await stored(one.who);
         await run('update account_keys set encrypted_key = $1 where user_id = $2', [
             encryptedKey,
-            two!.who.userId,
+            two.who.userId,
         ]);
-        expect((await edge.signIn(two!.who)).status).toBe(503);
+        expect((await edge.signIn(two.who)).status).toBe(503);
+    }, 60_000);
+});
+
+describe('a setup in the environment and in the database', () => {
+    const warned = () =>
+        edge.emitted.filter((event) =>
+            JSON.stringify(event).includes('the database still holds a server setup'),
+        );
+    test('is told to the operator until the row is gone', async () => {
+        await edge.db
+            .insert(edge.schema.serverSecrets)
+            .values({ name: 'opaque-setup:primary', value: process.env.OPAQUE_SERVER_SETUP! });
+        await ready();
+        expect(warned()).toHaveLength(1);
+        expect(warned()[0]).toMatchObject({ level: 'warn' });
+        // Never what it holds.
+        expect(JSON.stringify(edge.emitted)).not.toContain(process.env.OPAQUE_SERVER_SETUP!);
+
+        await edge.db.delete(edge.schema.serverSecrets);
+        await edge.closeDatabase();
+        vi.resetModules();
+        edge = await loadEdge({ OPAQUE_SERVER_SETUP: process.env.OPAQUE_SERVER_SETUP! });
+        await ready();
+        expect(warned()).toEqual([]);
+    }, 60_000);
+
+    test('is not said of an instance that keeps it in the database alone', async () => {
+        await edge.closeDatabase();
+        vi.resetModules();
+        edge = await loadEdge({}, { setup: 'database' });
+        await edge.resetDatabase();
+        await ready();
+        expect(await edge.db.select().from(edge.schema.serverSecrets)).not.toEqual([]);
+        expect(warned()).toEqual([]);
     }, 60_000);
 });

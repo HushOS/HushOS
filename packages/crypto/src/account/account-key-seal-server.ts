@@ -52,30 +52,30 @@ export async function deriveAccountKeySealKey(serverSetup: Uint8Array): Promise<
     return { key, id: new Uint8Array(digest).slice(0, KEY_ID_BYTES) };
 }
 
-/* Bound to the account, so a row copied onto another account does not open. */
-function sealContext(userId: string, keyId: Uint8Array) {
+/* What a seal is made for: a row copied onto another account, or kept past a password change, does not open. */
+type SealedFor = { userId: string; credentialVersion: number };
+function sealContext(row: SealedFor, keyId: Uint8Array) {
     return text.encode(
         JSON.stringify([
             'hushos/account-key/server-seal',
             SEAL_VERSION,
-            userId.toLowerCase(),
+            row.userId.toLowerCase(),
+            row.credentialVersion,
             encode(keyId),
         ]),
     );
 }
 
-export async function sealWrappedAccountKey(input: {
-    wrapped: Uint8Array;
-    userId: string;
-    with: AccountKeySealKey;
-}) {
+export async function sealWrappedAccountKey(
+    input: SealedFor & { wrapped: Uint8Array; with: AccountKeySealKey },
+) {
     await sodium.ready;
     if (input.wrapped.length !== WRAPPED_ACCOUNT_KEY_BYTES)
         throw new CryptoError('Invalid account-key envelope.');
     const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
     const sealed = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
         input.wrapped,
-        sealContext(input.userId, input.with.id),
+        sealContext(input, input.with.id),
         null,
         nonce,
         input.with.key,
@@ -91,13 +91,11 @@ export async function sealWrappedAccountKey(input: {
 /*
  * The client's 48 bytes, or why they could not be had: `other-key`, sealed under a key this
  * server does not hold; `damaged`, not a seal of this version, or one that does not open for
- * this account under the key it names.
+ * this account, at this credential version, under the key it names.
  */
-export async function openSealedAccountKey(input: {
-    stored: Uint8Array;
-    userId: string;
-    with: AccountKeySealKey;
-}): Promise<{ wrapped: Uint8Array } | { refused: 'other-key' | 'damaged' }> {
+export async function openSealedAccountKey(
+    input: SealedFor & { stored: Uint8Array; with: AccountKeySealKey },
+): Promise<{ wrapped: Uint8Array } | { refused: 'other-key' | 'damaged' }> {
     await sodium.ready;
     if (input.stored.length !== SEALED_ACCOUNT_KEY_BYTES || input.stored[0] !== SEAL_VERSION)
         return { refused: 'damaged' };
@@ -109,7 +107,7 @@ export async function openSealedAccountKey(input: {
                 sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
                     null,
                     input.stored.subarray(1 + KEY_ID_BYTES + NONCE_BYTES),
-                    sealContext(input.userId, input.with.id),
+                    sealContext(input, input.with.id),
                     input.stored.subarray(1 + KEY_ID_BYTES, 1 + KEY_ID_BYTES + NONCE_BYTES),
                     input.with.key,
                 ),

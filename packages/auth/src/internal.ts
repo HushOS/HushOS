@@ -9,6 +9,9 @@ import { AuthError } from './tokens';
  * helpers, the OPAQUE server setup, and how a notice writes the time.
  */
 
+/* The row that holds the OPAQUE server setup when the environment does not. */
+export const setupSecretName = () => `opaque-setup:${authEnv.OPAQUE_SERVER_SETUP_ID}`;
+
 /*
  * The OPAQUE server setup: from the environment when the operator provides one,
  * otherwise made once on first start and kept in the database under the setup
@@ -25,9 +28,8 @@ export function serverSetup() {
                 'OPAQUE_SERVER_SETUP is not set, so the server setup lives in the database beside the password records. Move it to the environment (see docs/self-hosting.md).',
             );
         await ready;
-        const stored = await accountKeysRepository.ensureServerSetup(
-            `opaque-setup:${authEnv.OPAQUE_SERVER_SETUP_ID}`,
-            () => server.createSetup(),
+        const stored = await accountKeysRepository.ensureServerSetup(setupSecretName(), () =>
+            server.createSetup(),
         );
         if (stored !== null) return stored;
         // Not made anew: every password and sealed account key here needs the one that is missing.

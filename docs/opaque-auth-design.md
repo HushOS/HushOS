@@ -66,25 +66,27 @@ The server seals the 48 bytes of `encryptedKey` once more before storing them, a
 sealKey = HKDF-SHA-256(opaqueServerSetup, "", UTF8("hushos/account-key/server-seal/v1"), 32)
 keyId = SHA-256(sealKey)[0..8]
 aad = UTF8(JSON.stringify([
-    "hushos/account-key/server-seal", 1, lowercase(userId), base64url(keyId)
+    "hushos/account-key/server-seal", 1, lowercase(userId), credentialVersion, base64url(keyId)
 ]))
 stored = 0x01 || keyId || nonce(24) || XChaCha20-Poly1305-IETF(encryptedKey, sealKey, nonce, aad)
 ```
 
 **What it adds.** Someone with a copy of the database who also learns a password (it was reused, or phished) can ask the running server for one sign-in reply, work out the export key from it, and open the account key from the copy, without passing two-step sign-in. With the seal they also need the OPAQUE server setup.
 
-**What it doesn't.** With the setup kept in the database, the copy holds the seal's key too, and the seal adds nothing. It adds nothing against someone who has both the database and the server's environment, or who controls the running server. The recovery envelope is not sealed: it is wrapped under 256 random bits. Copies of the database made before a row was sealed hold it unsealed.
+**What it doesn't.** With the setup kept in the database, the copy holds the seal's key too, and the seal adds nothing. The same goes for a setup moved to the environment whose row was left in `server_secrets`, and for a backup from before the row was removed: the web service warns while the row is there. It adds nothing against someone who has both the database and the server's environment, or who controls the running server. The recovery envelope is not sealed: it is wrapped under 256 random bits. Copies of the database made before a row was sealed hold it unsealed.
 
 **The row's form.** `account_keys.envelope_version` says how the row is stored, not the client's envelope version. The length of `encrypted_key` decides: 48 bytes are plain, 97 are sealed, and only version 2 may hold 97. The release before the seal refuses to serve version 2 (a 503, not a wrong password), and it never sets the column when it writes, so what it writes over a sealed row is version 2 with 48 bytes, read as plain.
 
-**When sealing starts.** Nothing is sealed until a password sign-in has proved the setup:
+**When a key is sealed.** Only beside a password record of the same account that this setup made or has just accepted:
 
-- on a web process that has been up for 30 minutes, so a rolling update has ended and one taken back at once leaves nothing sealed;
-- by an account whose credential is at least as old as half of them. With a wrong setup pasted in, the accounts made since do sign in, and they are the newest. Taking their word would seal everyone's key under a setup that will be taken away again.
+- at sign-up, a password change and a reset, as the new envelope is stored;
+- at a password sign-in, once OPAQUE has accepted the password, for a row that is still plain. It is written only if the row still holds the bytes and the credential version that were read.
 
-The proof is a row in `server_secrets` named after the key id (`account-key-seal:<id>`; no secret). From then on every process seals what it stores. The web service seals the older rows at its readiness checks, 100 a minute, under an advisory lock, each only if it still holds the bytes that were read. The worker takes no part: it doesn't need the setup.
+So a wrong setup pasted in can't take a key from anyone the right one would let in: it accepts none of their passwords, and no sign-in touches another account's row. An account nobody signs in to keeps its plain row until someone does.
 
-**A setup lost or wrong.** A row under another key, or one that doesn't open, is answered 503 and left as it is. At start each web process logs how many accounts are sealed under a setup it doesn't have. A process that finds no setup, in its environment or the database, in a database that has accounts, refuses to make one.
+A process seals nothing until it has been up for 30 minutes, so a rolling update has ended by then and one taken back at once leaves nothing sealed. A password changed on it before that is stored plain, and sealed at the next sign-in.
+
+**A setup lost or wrong.** A row under another key, or one that doesn't open, is answered 503 before a session or a second step is made, and left as it is. At its first readiness check (`/api/ready`) each web process logs how many accounts are sealed under a setup it doesn't have. A process that finds no setup, in its environment or the database, in a database that has accounts, refuses to make one.
 
 ## Workspace key and grant
 

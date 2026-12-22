@@ -6,10 +6,11 @@ import {
     sealWrappedAccountKey,
     WRAPPED_ACCOUNT_KEY_BYTES,
 } from '@hushos/crypto/account-key-seal/server';
-import { accountKeysRepository } from '@hushos/db';
+import { accountKeysRepository, authRepository } from '@hushos/db';
 import type { accountKeys } from '@hushos/db/schema';
+import { authEnv } from '@hushos/env/auth';
 import { log } from '@hushos/logging';
-import { serverSetup } from './internal';
+import { serverSetup, setupSecretName } from './internal';
 import { AuthError } from './tokens';
 
 /*
@@ -18,19 +19,21 @@ import { AuthError } from './tokens';
  * before it is sent. No client sees a difference. A row may be plain or sealed, and stays
  * readable either way.
  *
- * Nothing is sealed until a password sign-in has proved the setup, on a process that has been up
- * for SETTLED_MS (`sealingAllowed`). So a rolling update has no process of a release that can't
- * read a sealed row left when the first one is written, one taken back in its first half hour
- * leaves nothing behind, and a wrong OPAQUE_SERVER_SETUP seals nobody's key.
+ * An account's key is sealed only beside a password record of that account that this very setup
+ * made or has just accepted: where a device stores a new password, and at a password sign-in for
+ * a row that is still plain. So a wrong OPAQUE_SERVER_SETUP can't take a key from someone the
+ * right one would let in. No other account's row is ever touched.
  */
 
 type StoredKey = typeof accountKeys.$inferSelect;
 
+/*
+ * Nor by a process up for less than this: a rolling update then has no process of a release that
+ * can't read a sealed row left when the first one is written, and one taken back in its first
+ * half hour leaves nothing behind. The process's own steady clock, whatever the wall clock does.
+ */
 const SETTLED_MS = 30 * 60_000;
-/* Old rows: a small page a minute, and a look once an hour after none is left. */
-const PAGE = 100;
-const PAGE_MS = 60_000;
-const IDLE_MS = 60 * 60_000;
+const settled = () => performance.now() >= SETTLED_MS;
 
 let sealKey: Promise<{ key: Uint8Array; id: Buffer }> | undefined;
 function ownKey() {
@@ -46,38 +49,27 @@ function ownKey() {
     return sealKey;
 }
 
-/* Kept once true: a proof is never taken back. */
-let proved = false;
-async function sealingAllowed(id: Buffer) {
-    proved ||= await accountKeysRepository.sealKeyProved(id);
-    return proved;
-}
-
-/*
- * Called when OPAQUE has accepted a password: the account's record was made under this server's
- * setup. The first such word that counts opens sealing for every process.
- */
-export async function proveSetup(userId: string, credentialVersion: number) {
-    // The process's own steady clock: how long it has run, whatever the wall clock does.
-    if (proved || performance.now() < SETTLED_MS) return;
-    const { id } = await ownKey();
-    if (await sealingAllowed(id)) return;
-    proved = await accountKeysRepository.proveSealKey({ keyId: id, userId, credentialVersion });
-}
-
-/* The columns a checked envelope is stored as. */
+/* The columns a checked envelope is stored as, beside the password record that came with it. */
 export async function envelopeToStore(
     userId: string,
+    credentialVersion: number,
     envelope: { wrappingSalt: Buffer; wrappingNonce: Buffer; encryptedKey: Buffer },
 ) {
-    const own = await ownKey();
-    if (!(await sealingAllowed(own.id))) return { ...envelope, envelopeVersion: 1 };
+    if (!settled()) return { ...envelope, envelopeVersion: 1 };
     const sealed = await sealWrappedAccountKey({
         wrapped: envelope.encryptedKey,
         userId,
-        with: own,
+        credentialVersion,
+        with: await ownKey(),
     });
     return { ...envelope, envelopeVersion: 2, encryptedKey: Buffer.from(sealed) };
+}
+
+/* Seals a row that is still plain. Only for an account whose password OPAQUE has just accepted. */
+export async function sealAfterSignIn(key: StoredKey) {
+    if (!settled() || key.encryptedKey.length !== WRAPPED_ACCOUNT_KEY_BYTES) return;
+    const { encryptedKey } = await envelopeToStore(key.userId, key.credentialVersion, key);
+    await accountKeysRepository.storeSealedAccountKey(key, encryptedKey);
 }
 
 const REFUSALS = {
@@ -108,6 +100,7 @@ export async function envelopeFromStore(key: StoredKey): Promise<AccountKeyEnvel
         const opened = await openSealedAccountKey({
             stored: wrapped,
             userId: key.userId,
+            credentialVersion: key.credentialVersion,
             with: await ownKey(),
         });
         wrapped = 'wrapped' in opened ? opened.wrapped : refuse(opened.refused);
@@ -122,45 +115,33 @@ export async function envelopeFromStore(key: StoredKey): Promise<AccountKeyEnvel
     };
 }
 
-let checked = false;
-let nextPageAt = 0;
-let tending = false;
+const REPORT_MS = 60_000;
+let reported = false;
+let nextReportAt = 0;
 
 /*
- * Run by the web service at its readiness checks, for as long as it runs: says once, at start,
- * when accounts are sealed under a setup this process does not have, and seals the rows from
- * before the seal a page at a time. The worker does neither: it does not need the setup.
+ * What the operator should know of the setup, said once in a process's life: at its first
+ * readiness check, since the database may not answer yet when it starts. A look that fails is
+ * made again a minute later, not at every check: anyone may ask for one.
  */
-export async function tendAccountKeys() {
-    if (tending || performance.now() < nextPageAt) return;
-    tending = true;
-    // Whatever becomes of this run, the next is a minute away: a failure is not retried at every check.
-    nextPageAt = performance.now() + PAGE_MS;
-    try {
-        const own = await ownKey();
-        if (!checked) {
-            const accounts = await accountKeysRepository.countSealedOutside(own.id);
-            checked = true;
-            if (accounts)
-                log.error({
-                    message:
-                        'Accounts cannot sign in: their keys are sealed under another OPAQUE_SERVER_SETUP than this server has. Put that setup back (see docs/self-hosting.md).',
-                    accounts,
-                });
-        }
-        if (!(await sealingAllowed(own.id))) return;
-        const page = await accountKeysRepository.sealPlainAccountKeys(PAGE, async (row) =>
-            Buffer.from(
-                await sealWrappedAccountKey({
-                    wrapped: row.encryptedKey,
-                    userId: row.userId,
-                    with: own,
-                }),
-            ),
-        );
-        if (page?.moved) log.info({ message: 'Sealed stored account keys.', accounts: page.moved });
-        if (page && page.read < PAGE) nextPageAt = performance.now() + IDLE_MS;
-    } finally {
-        tending = false;
-    }
+export async function reportServerSetup() {
+    if (reported || performance.now() < nextReportAt) return;
+    nextReportAt = performance.now() + REPORT_MS;
+    const { id } = await ownKey();
+    const accounts = await accountKeysRepository.countSealedOutside(id);
+    const kept =
+        authEnv.OPAQUE_SERVER_SETUP !== undefined &&
+        (await authRepository.getServerSecret(setupSecretName())) !== null;
+    reported = true;
+    if (accounts)
+        log.error({
+            message:
+                'Accounts cannot sign in: their keys are sealed under another OPAQUE_SERVER_SETUP than this server has. Put that setup back (see docs/self-hosting.md).',
+            accounts,
+        });
+    if (kept)
+        log.warn({
+            message:
+                'OPAQUE_SERVER_SETUP is set, but the database still holds a server setup, so a copy of the database may be enough to guess passwords and to open account keys. Remove it once signing in works (see docs/self-hosting.md, "The OPAQUE server setup").',
+        });
 }
