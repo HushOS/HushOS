@@ -9,7 +9,7 @@ import {
     resetDatabase,
     setTestAdmin,
 } from '../../db/test/helpers';
-import { folder, member, minted, root, share, type Account } from '../test/fixtures';
+import { folder, member, report, root, share, type Account } from '../test/fixtures';
 import * as server from './server';
 
 /*
@@ -32,23 +32,16 @@ async function admin() {
     return account;
 }
 function file(length: number) {
-    const id = minted('report', owner.workspaceId);
+    const body = report(owner, project, operator, {
+        reason: 'Not theirs to share.',
+        via: { share: true },
+        keyBytes: length,
+    });
     const filed = server.fileReport(
         { userId: reporter.userId, address: '198.51.100.7', network: '198.51.100.7' },
-        {
-            id: id.id,
-            reportIdSeed: id.seed,
-            workspaceId: owner.workspaceId,
-            nodeId: project.id,
-            keyEpoch: project.keyEpoch,
-            category: 'other',
-            reason: 'Not theirs to share.',
-            via: { share: true },
-            reporterEmail: null,
-            keys: [{ operatorUserId: operator.userId, keyEnvelope: b64(randomBytes(length)) }],
-        },
+        body,
     );
-    return { id: id.id, filed };
+    return { id: body.id, filed };
 }
 async function refusal(promise: Promise<unknown>) {
     const error = await promise.then(
