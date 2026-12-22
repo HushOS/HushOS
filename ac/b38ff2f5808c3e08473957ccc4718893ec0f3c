@@ -1,0 +1,23 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_bdd992544f1a63 783,793-794
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_37f970b1562cdf 966-967
+apps/web/src/components/account/account-dialogs.tsx
+  s_4677cab5ae2f49::t_7a522167f74d46 235-243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "acb38ff2f5808c3e08473957ccc4718893ec0f3c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
