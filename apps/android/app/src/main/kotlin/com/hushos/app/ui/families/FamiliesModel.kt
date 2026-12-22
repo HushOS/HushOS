@@ -152,6 +152,8 @@ interface FamilyHost {
     fun familyEnded(groupId: String) {}
     /* A family's clear: the zip open from one of its workspaces or items closes, its downloads stopped (DriveViewModel). */
     fun closeArchiveIn(workspaces: Set<String>, nodes: Set<String>) {}
+    /* A family folder this phone no longer has takes what was said of items put right in it with it. */
+    fun forgetRestoredIn(workspaces: Collection<String>) {}
     /* Whether the account is in a family now: the background walks (FamilyWalkWork) scheduled, or cancelled. */
     fun familyWork(inFamily: Boolean) {}
     /* A walk is due, or one stopped: the background work runs once soon, so it finishes with the app closed. */
@@ -607,7 +609,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     }
 
     /* A member's first name as route 3 or route 16 last named them, for a sentence about them. */
-    private fun memberName(userId: String): String? =
+    internal fun memberName(userId: String): String? =
         (details.values.flatMap { it.members }.firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name
             ?: waiting.values.flatten().firstOrNull { it.userId.equals(userId, ignoreCase = true) }?.name)?.let { com.hushos.app.data.trust.firstNameOf(it) }
 
@@ -2062,6 +2064,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         for (id in ids) problems[id] = problem
         // The sync's forget deleted the copies of the folders its records know; these are the ones this session saw.
         s.owner.forgetFamilyCopies(workspaces)
+        // And what was said of items put right in them.
+        model.forgetRestoredIn(workspaces)
         verdicts.moved(groupId)
         shown.remove(groupId)
         tagPlacesSeen = tagPlaces().map { it.workspaceId.lowercase() }.toSet()

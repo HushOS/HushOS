@@ -3,6 +3,7 @@ package com.hushos.app.data.vault
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.ENVELOPE_SUITE
+import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.LinkKdf
 import com.hushos.app.data.drive.NewerFormat
 import com.hushos.app.data.drive.NodeView
@@ -21,6 +22,7 @@ import com.hushos.app.data.trust.trustGrantee
 import com.hushos.app.data.trust.versionVerdict
 import com.hushos.core.ContentKey
 import com.hushos.core.CoreException
+import com.hushos.core.KeptKeys
 import com.hushos.core.LinkContext
 import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKind
@@ -50,7 +52,13 @@ data class RotationWorkNode(
     val versions: List<JSONObject>,
     val shares: List<JSONObject>,
     val links: List<JSONObject>,
-)
+) {
+    /*
+     * Its name or a version is marked as one nothing opened. No key is tried on those (kept-cases.md, rule 9), and this app's
+     * key changes can't take one along as it is: the item waits for an app whose can, and is never sealed again without it.
+     */
+    val marked get() = node.metadataUnopened || versions.any { it.optBoolean("unopened") }
+}
 
 data class RotationWork(val targetEpoch: ULong, val nodes: List<RotationWorkNode>, val nextCursor: String?, val done: Boolean)
 
@@ -199,8 +207,16 @@ internal class WorkCursor {
  * node gets its new keys, and then it ends as one that couldn't finish
  * (RotationStuck), never as done.
  */
-/* A node's key and what is sealed under it, opened; `metadata` null for one already at the target, which is only wrapped again. */
-private class OpenedRecords(val key: ByteArray, val metadata: NodeMetadata?, val versions: List<Pair<JSONObject, ContentKey>>)
+/* The top of a key change: where it sits, whether or not its own row opens here. `parentId` null: not asked, or the drive's top folder. */
+internal class RekeyTop(val workspaceId: String, val id: String, val isFolder: Boolean, val parentId: String?) {
+    constructor(node: NodeView) : this(node.workspaceId, node.id, node.isFolder, node.parentId)
+}
+
+/*
+ * A node's key and what is sealed under it, opened; `metadata` null for one already at the target, which is only wrapped again.
+ * `key` null when it opens for nobody and only former ones opened what is in it.
+ */
+private class OpenedRecords(val key: ByteArray?, val metadata: NodeMetadata?, val versions: List<Pair<JSONObject, ContentKey>>)
 
 /* Everything of one node a key change seals again, opened with what this device holds; a CoreException is that node's own. */
 private fun openRecords(entry: RotationWorkNode, held: ByteArray?, wrappedUnder: ByteArray, target: ULong): OpenedRecords {
@@ -238,23 +254,51 @@ internal fun Vault.grantsLongUnknown(ids: List<String>): Boolean {
     return ids.map { unknownGrants.getOrPut(it.lowercase()) { now } }.all { now - it > UNKNOWN_GRANT_WAIT_MS }
 }
 
+/*
+ * The same for a node `openRecords` refused, with every key its folder and it have had (KeptSpares), each record by the one
+ * that opens it: a device that still held a swapped key wrote under it. Null when something of it opens under none.
+ */
+private fun openWithKept(entry: RotationWorkNode, wrappedUnder: ByteArray?, target: ULong, kept: List<KeptKeys>): OpenedRecords? {
+    val node = entry.node
+    val ws = node.workspaceId
+    fun <T> trying(open: () -> T): T? = try { open() } catch (_: CoreException) { null }
+    val ctx = NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch)
+    val envelope = trying { base64urlDecode(node.keyEnvelope) } ?: return null
+    val key = wrappedUnder?.let { trying { nodeOpen(ctx, it, envelope) } } ?: kept.firstOpening { it.openNode(ctx, envelope) }
+    if (node.keyEpoch >= target) return key?.let { OpenedRecords(it, null, emptyList()) }
+    val name = trying { base64urlDecode(node.metadataEnvelope) } ?: return null
+    val nameCtx = MetadataContext(ws, node.id, node.metadataVersion)
+    val metadata = key?.let { trying { metadataOpen(nameCtx, it, name) } } ?: kept.firstOpening { it.openMetadata(nameCtx, node.keyEpoch, name) } ?: return null
+    return OpenedRecords(key, metadata, entry.versions.map { version ->
+        val rowSize = version.optString("plaintextSize").takeIf { !version.isNull("plaintextSize") }?.toULongOrNull()
+        val at = VersionContext(ws, node.id, version.getString("id"), version.getString("objectId"))
+        val suite = version.getInt("contentSuite").toUInt()
+        val sealed = trying { base64urlDecode(version.getString("contentKeyEnvelope")) } ?: return null
+        version to (key?.let { trying { versionOpen(at, suite, it, sealed, rowSize) } }
+            ?: kept.firstOpening { it.openVersion(at, node.keyEpoch, suite, sealed, rowSize) } ?: return null)
+    })
+}
+
 /* A node a rotation on this device re-keyed: its applied epoch, and the key its unreached children are wrapped under. */
 internal class RotatedKey(val root: String, val epoch: ULong, val previousEpoch: ULong, val previousKey: ByteArray)
 
-internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started: (target: ULong) -> Unit = {}): RotationResult {
-    val ws = item.node.workspaceId
+internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, spares: KeptSpares, started: (target: ULong) -> Unit = {}): RotationResult {
+    val ws = item.workspaceId
     val rootId = item.id
     val trust = trustForWrite()
     val target = api.startRotation(ws, rootId).also(started)
     // The root's chain must be open: its parent key is what the new root key wraps under. Only the item and the folders
     // above it: what else is in its folder is none of this, and a row there that doesn't open must not stop it.
-    (if (item.isFolder) rootId else item.node.parentId)?.let { openChain(it, ws) }
+    try { (if (item.isFolder) rootId else item.parentId)?.let { openChain(it, ws) } } catch (unopened: ItemUnreadable) {
+        // Its own row opens for nobody: its former keys open what is in it, and the folder above is all a new one goes under.
+        openChain(item.parentId?.takeIf { item.isFolder } ?: throw unopened, ws)
+    }
     val keys = identityKeys()
     // What may be sealed again: the owner's ledger and pins, never the server's list alone.
     var settings = loadSettings()
     var ledger = settings.ledger
     var sealTo = granteeSealer(settings)
-    val skipped = LinkedHashSet<String>()
+    val skipped = spares.leftOut
     val epochs = HashMap<String, ULong>().apply { nodes.rowsIn(ws).forEach { put(it.id, it.node.keyEpoch) } }
     val seals = ShareSeals.of(context)
     val previous = HashMap<String, Pair<ULong, ByteArray>>()
@@ -370,17 +414,15 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                 for (entry in ready) {
                     val node = entry.node
                     val newParentEpoch = if (node.id == rootId) node.parentKeyEpoch else target
-                    val wrappedUnder = parentKey(node.parentId, node.parentKeyEpoch) ?: continue
+                    val wrappedUnder = parentKey(node.parentId, node.parentKeyEpoch)
                     val wrapUnder = parentKey(node.parentId, newParentEpoch) ?: continue
                     // Opened whole before anything of it is made or staged: one that doesn't is passed over, never the batch's end.
-                    var records = try {
-                        openRecords(entry, (if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null), wrappedUnder, target)
-                    } catch (_: CoreException) {
-                        null
-                    }
-                    // Under an earlier label than the folder's present key, the present key is tried too; wrapped below under the label it
-                    // truly has.
-                    if (records == null && node.parentKeyEpoch < target && node.id != rootId) {
+                    // Then with every key it and its folder have had, and last, under an earlier label than the folder's present key,
+                    // with that present key; wrapped below under the label it truly has.
+                    var records = if (node.keyEpoch < target && entry.marked) null else try {
+                        wrappedUnder?.let { openRecords(entry, (if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null), it, target) }
+                    } catch (_: CoreException) { null } ?: openWithKept(entry, wrappedUnder, target, spares.all())
+                    if (records == null && !entry.marked && node.parentKeyEpoch < target && node.id != rootId) {
                         val present = parentKey(node.parentId, target)
                         if (present != null && !present.contentEquals(wrappedUnder)) records = recovered(entry, present, target)
                     }
@@ -392,6 +434,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                     val old = records.key
                     val wire = JSONObject().put("id", node.id).put("changeSeq", node.changeSeq ?: 0).put("parentKeyEpoch", newParentEpoch.toLong())
                     if (records.metadata == null) {
+                        if (old == null) continue
                         // Already at the target, only wrapped under an unrotated parent: the same key, rewrapped.
                         val envelope = nodeWrap(NodeKeyContext(ws, node.id, node.parentId ?: ws, newParentEpoch, node.keyEpoch), wrapUnder, old)
                         wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", JSONObject.NULL)
@@ -452,9 +495,9 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                         val id = link.getString("id")
                         // No sealed secret, a row naming an older derivation, or a secret that no longer opens: a link to end, not a rotation to fail.
                         if (link.isNull("secretEnvelope") || (!link.isNull("kdfVersion") && !LinkKdf.current(link.optInt("kdfVersion")))) { unsealable.put(id); continue }
-                        val owned = runCatching {
-                            linkSecretOpen(LinkContext(ws, node.id, node.keyEpoch, id), old, base64urlDecode(link.getString("secretEnvelope")))
-                        }.getOrNull()
+                        val ctx = LinkContext(ws, node.id, node.keyEpoch, id)
+                        val sealedSecret = runCatching { base64urlDecode(link.getString("secretEnvelope")) }.getOrDefault(ByteArray(0))
+                        val owned = old?.let { runCatching { linkSecretOpen(ctx, it, sealedSecret) }.getOrNull() } ?: spares.all().firstOpening { it.openLinkSecret(ctx, sealedSecret) }
                         if (owned == null) { unsealable.put(id); continue }
                         // A password link sealed before the password key was kept cannot be re-sealed without the password.
                         if (link.getBoolean("hasPassword") && owned.fromPassword == null) { unsealable.put(id); continue }
@@ -470,7 +513,7 @@ internal fun Vault.rotateSubtree(item: Opened, progress: (Int) -> Unit, started:
                         .put("links", links).put("unsealableLinks", unsealable))
                     // From here the node's key is the fresh one; the old one stays reachable for its unrotated children.
                     stage(node.id)
-                    previous[node.id] = node.keyEpoch to old
+                    if (old == null) previous.remove(node.id) else previous[node.id] = node.keyEpoch to old
                     pending[node.id] = fresh
                     epochs[node.id] = target
                     batch.put(wire)

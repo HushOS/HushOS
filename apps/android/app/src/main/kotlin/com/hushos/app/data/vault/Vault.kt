@@ -67,7 +67,9 @@ import com.hushos.app.data.drive.keptAsIs
 import com.hushos.app.data.drive.refreshFamilyKept
 import com.hushos.app.data.drive.ensureRoot
 import com.hushos.app.data.drive.newFileMetadata
+import com.hushos.app.data.drive.areaNow
 import com.hushos.app.data.drive.olderThan
+import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.putId
 import com.hushos.app.data.drive.restoreInBatches
 import com.hushos.app.data.drive.trashInBatches
@@ -468,6 +470,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * the moment the server applies a batch until that rotation ends, so a retry (or a listing meanwhile) opens what is left.
      */
     internal val rotatedKeys = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, RotatedKey>()
+    /* What moves and renames replaced, still to be looked at (Kept.kt): what each drive's feed said last, by lowercase workspace, and how far the passes are. */
+    internal val keptSaid = ConcurrentHashMap<String, KeptSaid>()
+    internal val keptWalks = ConcurrentHashMap<String, KeptWalk>()
+    internal val keptRunning: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /* What the passes take the time from; tests set it. */
+    internal var keptNow: () -> Long = System::currentTimeMillis
     /* The identity in use and the earlier ones, opened once and kept until forgotten (see OpenedIdentities). */
     private val ownIdentities = OpenedIdentities(
         open = {
@@ -1408,7 +1416,40 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * why. Recorded first and cleared once it finishes, so one that stops (no trust set, no network) is tried again at
      * the next Drive open rather than left half done.
      */
-    fun rotate(item: Opened, progress: (Int) -> Unit = {}): RotationResult = rotateInTurn(item, progress, owedOnly = false)!!
+    fun rotate(item: Opened, progress: (Int) -> Unit = {}): RotationResult = rotateInTurn(RekeyTop(item.node), progress, owedOnly = false)!!
+
+    /* The same for an item whose own row may not open here (Kept.kt): only where it sits is asked of it. */
+    internal fun rekey(top: RekeyTop): RotationResult = rotateInTurn(top, {}, owedOnly = false)!!
+
+    /*
+     * The key change of `nodeId` running in this drive, whichever device began it, walked to its end: false, with nothing
+     * begun, when it has ended meanwhile.
+     */
+    internal fun finishRunning(nodeId: String): Boolean {
+        if (api.runningRotation(workspaceId)?.first?.equals(nodeId, ignoreCase = true) != true) return false
+        val row = api.rotationWork(workspaceId, nodeId, null).nodes.firstOrNull { it.node.id == nodeId }?.node
+        // Past its top, it is a folder; the server hands the top out first.
+        val top = if (row != null) RekeyTop(row) else RekeyTop(workspaceId, nodeId, isFolder = true, parentId = null)
+        // Owed here (the app's end cut this device's own short): finished as that, and crossed off.
+        if (PendingRotations.of(context).entry(workspaceId, nodeId) != null) { rekey(top); return true }
+        return withSpares(nodeId) { spares ->
+            synchronized(syncLock) {
+                synchronized(openTurn) {
+                    if (api.runningRotation(workspaceId)?.first?.equals(nodeId, ignoreCase = true) != true) return@synchronized false
+                    rotateSubtree(top, {}, spares = spares)
+                    true
+                }
+            }
+        }
+    }
+
+    /* A key change that opens what it can't by itself with what is kept: read between two goes at it, so no turn waits for that. */
+    private fun <T> withSpares(root: String, change: (KeptSpares) -> T): T = KeptSpares().use { spares ->
+        while (true) {
+            try { return change(spares) } catch (_: KeptWanted) { spares.load(this, workspaceId, root) }
+        }
+        @Suppress("UNREACHABLE_CODE") error("unreachable")
+    }
 
     /*
      * In the catalogue's turns: a sync waits for the rotation, and the rotation for a batch opening, never one inside the
@@ -1420,20 +1461,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * finished first, and a new one follows it. A phone too full to keep a record changes the keys all the same.
      * `owedOnly`: null, with nothing done, when another run finished the item before this one's turn.
      */
-    private fun rotateInTurn(item: Opened, progress: (Int) -> Unit, owedOnly: Boolean): RotationResult? {
-        val ws = item.node.workspaceId
-        refuseFamilyWrite(ws)
+    private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean): RotationResult? {
+        refuseFamilyWrite(item.workspaceId)
+        return withSpares(item.id) { spares -> rotateInTurn(item, progress, owedOnly, spares) }
+    }
+
+    private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean, spares: KeptSpares): RotationResult? {
+        val ws = item.workspaceId
         val pending = PendingRotations.of(context)
         return synchronized(syncLock) {
             synchronized(openTurn) {
-                if (owedOnly && (ws to item.id) !in pending.all()) return null
+                if (owedOnly && (ws to item.id) !in pending.all()) return@synchronized null
                 val unnoted = unnotedStops.remove(ws to item.id)
                 val entry = if (unnoted) null else runCatching { pending.entry(ws, item.id) ?: pending.add(ws, item.id) }.getOrNull()
                 try {
                     // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
                     val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation(ws)?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
-                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress) else null
-                    val own = rotateSubtree(item, progress) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
+                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress, spares = spares) else null
+                    val own = rotateSubtree(item, progress, spares) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
                     if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
                     if (before == null) own else RotationResult(before.done + own.done, (before.skipped + own.skipped).distinct())
                 } catch (stopped: Exception) {
@@ -1460,7 +1505,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (ws != workspaceId) { pending.remove(ws, nodeId); continue }
             try {
                 val item = try {
-                    resolve(nodeId)
+                    RekeyTop(resolve(nodeId).node)
+                } catch (unread: ItemUnreadable) {
+                    // Its own row doesn't open: what is kept of it may open what is inside, and where it sits is all a new key needs.
+                    RekeyTop(nodes.unread(ws, nodeId) ?: throw unread)
                 } catch (error: NotFound) {
                     // In the Trash it is left out of its folder's listing as a deleted item is; restored, it would still open
                     // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
@@ -2171,7 +2219,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * The key a node is wrapped under at `epoch` (its own parent epoch, or the one its previous key was): its parent's in
      * the same workspace, or this account's workspace key for its own root only.
      */
-    private fun parentKeyFor(node: NodeView, epoch: ULong = node.parentKeyEpoch): ByteArray {
+    internal fun parentKeyFor(node: NodeView, epoch: ULong = node.parentKeyEpoch): ByteArray {
         val parentId = node.parentId ?: node.workspaceId
         val mine = node.workspaceId.equals(workspace?.workspaceId, ignoreCase = true)
         if (parentId == node.workspaceId) {
@@ -2785,7 +2833,44 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* A node's record sealed again in place with `change` applied: the path a rename and a colour share. */
-    private fun reseal(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened {
+    private fun reseal(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened = try { sealRecord(item, change) } catch (stale: ApiError) {
+        if (stale.status != 409 || stale.code != "stale") throw stale
+        // Moved or saved to since it was listed, its name the one this was made from: sent again over it as it is now.
+        val now = readAgain(item)?.takeIf { it.node.metadataVersion == item.node.metadataVersion && it.node.changeSeq != item.node.changeSeq } ?: throw stale
+        sealRecord(now, change)
+    }
+
+    /*
+     * An item as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this account's own
+     * or a family's; in a share, its folder listed again. Null when it isn't here any more.
+     */
+    private fun readAgain(item: Opened): Opened? {
+        val ws = item.node.workspaceId
+        val group = familyOf(ws)
+        if (group != null) {
+            catchUpFamily(group)
+            areaNow(ws, group)
+        } else if (ws.equals(workspaceId, ignoreCase = true)) pullForWrite()
+        else item.node.parentId?.let { list(it, ws, fresh = true) }
+        return nodes.row(ws, item.id)
+    }
+
+    /*
+     * The change number a write may name for `node`, whose record `key` is for: only when this very row's envelope opens to
+     * that key. The one held answers for its whole epoch, and a key swapped in by someone's move has the epoch of the one it
+     * replaced, so a row read since can have another. Null then, and what is replaced is kept for a look. Null in someone's
+     * share: only a drive's own people are told what changed there, and the server refuses a number from anyone else.
+     */
+    internal fun seen(node: NodeView, key: ByteArray?): Int? {
+        val seq = node.changeSeq?.takeIf { it > 0 } ?: return null
+        val ws = node.workspaceId
+        if (isFamilyWorkspace(ws)) return seq.takeIf { runCatching { areaLedger.holdsKeyOf(ws, servedKey(node)) }.getOrDefault(false) }
+        if (!ws.equals(workspaceId, ignoreCase = true) || key == null) return null
+        val ctx = NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch)
+        return seq.takeIf { runCatching { nodeOpen(ctx, parentKeyFor(node), base64urlDecode(node.keyEnvelope)).contentEquals(key) }.getOrDefault(false) }
+    }
+
+    private fun sealRecord(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened {
         val id = item.id
         val family = familyTarget(item.node.workspaceId)
         // In a family folder only the ledger's writable key, at the epoch it was opened at.
@@ -2798,13 +2883,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val sealed = metadataSeal(MetadataContext(item.node.workspaceId, id, next), key, metadata)
         sendingIntoFamily(item.node.workspaceId)
         val node = api.rename(id, item.node.workspaceId, item.node.metadataVersion, item.node.keyEpoch, base64urlEncode(sealed),
-            signMetadata(item.node.workspaceId, id, if (item.isFolder) NodeKind.FOLDER else NodeKind.FILE, next, sealed, prior))
+            signMetadata(item.node.workspaceId, id, if (item.isFolder) NodeKind.FOLDER else NodeKind.FILE, next, sealed, prior), seen(item.node, key))
         return adoptWritten(node.keepingVersionOf(item), key, metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, it.node.parentId)) }
     }
 
     /* A node's key wrapped under a new parent's; both in one workspace, or the envelope would name the wrong one. */
     private fun rewrap(item: Opened, parent: Opened): DriveApi.Rewrapped {
-        fun wrapped(envelope: ByteArray) = DriveApi.Rewrapped(parent.node.keyEpoch, base64urlEncode(envelope), item.node.keyEpoch)
+        // The key this row's own envelope holds, under another folder: the same key, and said so. Otherwise neither is.
+        val seen = seen(item.node, nodes.key(item))
+        fun wrapped(envelope: ByteArray) = DriveApi.Rewrapped(parent.node.keyEpoch, base64urlEncode(envelope), item.node.keyEpoch, seen, sameKey = seen != null)
         if (!parent.node.workspaceId.equals(item.node.workspaceId, ignoreCase = true)) throw ApiError(400, "Move it within one drive.")
         // The key choke point of a move: a family folder's item is re-wrapped by the ledger, under a parent rooted at the
         // folder's current key only; never a family folder's key wrapped outside it.
@@ -2838,7 +2925,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // upload is (movingInto).
             val ws = resolve(parentId).node.workspaceId
             familyOf(ws)?.let { group -> catchUpFamily(group) }
-            for (folder in setOfNotNull(parentId, resolve(id).node.parentId)) list(folder, ws, fresh = true)
+            val listed = resolve(id)
+            val into = resolve(parentId)
+            // Refused here, before anything went (rewrap): a key change running on this phone, which the feed knows nothing of.
+            val sent = listOf(listed, into).all { opensUnder(it.node, nodes.key(it) ?: ByteArray(0)) }
+            for (folder in setOfNotNull(parentId, listed.node.parentId)) list(folder, ws, fresh = true)
+            // Nothing in either folder says why: it went somewhere else meanwhile, and the feed says where.
+            if (sent && nodes.row(ws, id)?.node?.changeSeq == listed.node.changeSeq && nodes.row(ws, parentId)?.node?.keyEpoch == into.node.keyEpoch) readAgain(listed)
             moveOnce(id, parentId)
         }
     }
@@ -3183,8 +3276,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * else is re-sealed. Without the trust set it throws (an upload waits and is tried again) rather than vouching for
      * what nobody checked.
      */
-    private fun replacedNamePrior(replacing: Opened): Integrity {
-        val verdict = metadataVerdict(replacing.node, trustForWrite())
+    private fun replacedNamePrior(replacing: Opened): Integrity = namePrior(replacing.node)
+
+    internal fun namePrior(node: NodeView): Integrity {
+        val verdict = metadataVerdict(node, trustForWrite())
         if (verdict == Integrity.UNCHECKED) throw TrustUnavailable()
         return verdict
     }

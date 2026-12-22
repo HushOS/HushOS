@@ -7,12 +7,16 @@ import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.vault.KeptSpares
+import com.hushos.app.data.vault.KeptWanted
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.WorkCursor
 import com.hushos.app.data.vault.WriteIntent
 import com.hushos.app.data.vault.deferChildren
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.familyTarget
+import com.hushos.app.data.vault.firstOpening
 import com.hushos.app.data.vault.requireFamilyEpoch
 import com.hushos.app.data.vault.rotationParts
 import com.hushos.app.data.vault.writing
@@ -218,6 +222,9 @@ fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit
  * in memory only: the next walk is given the same nodes and sends them again under keys of its own. The number of nodes
  * this walk re-keyed.
  */
+/* How the core's NOT_CARRIED begins. */
+private const val NOT_CARRIED = "This item was added under a key the key change replaces"
+
 /*
  * `checkStop` throws once the walk's job was stopped (WorkManager's window, the network lost: JobStopped): checked between
  * batches and between pages of a parent's lookup, never with a batch's keys pending, so a stop leaves no folder locked and
@@ -250,7 +257,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
     // file (an item's own re-key) has nothing to list, and its children route refuses. Its kind as held here, else as the
     // rotation work serves it; a top applied already (a resumed walk) and not held is listed when it lists.
     when (item(ws, rootId)?.isFolder ?: api.rotationWork(ws, rootId, null).nodes.firstOrNull { it.node.id.equals(rootId, ignoreCase = true) }?.node?.isFolder) {
-        true -> listChildren(rootId, ws)
+        // One whose own row opens for nobody is re-keyed with what its former keys open: the folders above it are all it needs.
+        true -> try { listChildren(rootId, ws) } catch (_: CoreException) {}
         false -> {}
         null -> try {
             listChildren(rootId, ws)
@@ -259,8 +267,10 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         }
     }
     var done = 0
-    var cursor: String? = null
-    var idle = 0
+    // The same as a personal change's: a page the server took none of is gone past too, never asked for again from the start, which
+    // would hide everything after it.
+    val cursor = WorkCursor()
+    KeptSpares().use { spares ->
     // A node the ledger would not carry into the new tree (only a manager clears it), and one with shares or links.
     var notCarried = false
     var shared = false
@@ -275,17 +285,19 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // first node with a share or link comes: one listed while the walk runs is carried, never ended as not listed.
         walkCarry = null
         listWait.batch()
-        val work = api.rotationWork(ws, rootId, cursor)
+        val work = api.rotationWork(ws, rootId, cursor.after)
         if (work.done) break
         // Another run than the one this walk was given (a newer key change): left to the sync that names it.
         if (work.targetEpoch != epoch) throw WalkStopped("The rotation could not finish. Try again.")
         if (work.nodes.isEmpty()) {
-            cursor = null
-            if (++idle > 3) throw listWait.stop(shared || notCarried) ?: WalkStopped("The rotation could not finish. Try again.")
+            if (!cursor.next(work, applied = 0, settled = false)) throw listWait.stop(shared || notCarried) ?: WalkStopped("The rotation could not finish. Try again.")
             continue
         }
         if (work.nodes.any { !it.node.workspaceId.equals(ws, ignoreCase = true) }) throw ApiError(502, "HushOS answered with nodes of another drive.")
-        for (entry in work.nodes) if (entry.node.envelopeSuite != ENVELOPE_SUITE) { refusedNow.add(entry.node.id); newer = true }
+        for (entry in work.nodes) {
+            if (entry.node.envelopeSuite != ENVELOPE_SUITE) { refusedNow.add(entry.node.id); newer = true }
+            if (entry.node.keyEpoch < epoch && entry.marked) refusedNow.add(entry.node.id)
+        }
         // Parents not opened at the target here (a resumed walk, a deep folder): listing a parent opens it through the
         // ledger, and mid-rotation its previous key too.
         val inBatch = work.nodes.map { it.node.id }.toSet()
@@ -304,6 +316,8 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // What each node made here carried and ended: counted once the server applied it.
         val tallies = HashMap<String, CarryTally>()
         var sent = false
+        // Something didn't open, and what is kept of the folder hasn't been read: read below, with none of this batch's keys pending.
+        var wanted = false
         // From the first fresh key made to the last one committed or dropped, no write of this process derives a key in
         // the folder (FamilyKeyLocks): the ledger hands its pending keys to children it wraps, and a write's child under a
         // key the server then refuses would be unreadable.
@@ -322,8 +336,24 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                         carrying.node
                     }
                 } catch (refused: CoreException) {
+                    // Not broken before every key it and its folder have had was tried (Kept.kt).
+                    val bare = entry.shares.isEmpty() && entry.links.isEmpty()
+                    val kept = try { spares.all() } catch (_: KeptWanted) { wanted = true; continue }
+                    val opened = kept.firstOpening {
+                        try { areaLedger.rotateNodeWithKept(ws, rotating(entry, rootId, epoch, ws, whole = !bare), epoch, keys, if (bare) null else carryFor(), it) } catch (still: CoreException) {
+                            // Opened, and only by a key its folder once had: whoever had that could have put it there.
+                            if (still.message.orEmpty().startsWith(NOT_CARRIED)) notCarried = true
+                            throw still
+                        }
+                    }
+                    if (opened != null) {
+                        if (!bare) tallies[entry.node.id] = CarryTally.of(opened, unsealedFromRemoved(opened, entry.links, groupId?.let(::acceptedChainOf)?.roster(), startMark))
+                        made.add(entry.node.id)
+                        batch.put(wire(entry.node, opened.node, rootId, epoch))
+                        continue
+                    }
                     val words = refused.message.orEmpty()
-                    if (words.startsWith("This item was added under a key the key change replaces")) notCarried = true
+                    if (words.startsWith(NOT_CARRIED)) notCarried = true
                     if (words.startsWith("This item has shares or links")) shared = true
                     refusedNow.add(entry.node.id)
                     continue
@@ -367,18 +397,23 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         } else judged?.mark?.let { familyShares.keepMark(api.session.userId, ws, it) }
         if (tally.any) carried(tally)
         progress(done)
+        if (wanted) {
+            // The same page again, with what is kept to open it with.
+            spares.load(this, ws, rootId)
+            continue
+        }
         for (entry in work.nodes) if (entry.node.parentId in refusedNow) refusedNow.add(entry.node.id)
-        // Everything applied, or refused: on past the batch; otherwise from the start, so parents come first.
-        cursor = if (work.nodes.all { it.node.id in kept || it.node.id in refusedNow }) work.nextCursor?.takeIf { it != cursor } else null
-        if (cursor == null) refusedNow.clear()
-        idle = if (kept.isNotEmpty()) 0 else if (cursor != null) idle else idle + 1
-        if (idle > 3) throw listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
+        val goesOn = cursor.next(work, kept.size, settled = work.nodes.all { it.node.id in kept || it.node.id in refusedNow })
+        // From the start again, parents first: what was refused is tried once more.
+        if (cursor.after == null) refusedNow.clear()
+        if (!goesOn) throw listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
             when {
                 shared -> "An item in this family folder has shares or links the key change can’t judge, so its keys weren’t changed. The key change can finish once they’re ended."
                 notCarried -> "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes."
                 else -> "The rotation could not finish. Try again."
             },
         )
+    }
     }
     done
 }

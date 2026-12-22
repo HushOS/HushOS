@@ -152,6 +152,11 @@ data class NodeView(
     /* Who wrote the metadata envelope and their signature; null before signatures (and the signer on link routes). */
     val metadataSigner: Signer? = null, val metadataSignature: String? = null,
     val previousKey: PreviousKey? = null,
+    /*
+     * A key change took the name along as it was, since nothing opened it; and one went by the item, since nothing opened its
+     * key (docs/drive-design.md, "Items that don't open in a key change").
+     */
+    val metadataUnopened: Boolean = false, val frozen: Boolean = false,
 ) {
     val isFolder get() = kind == "folder"
 
@@ -168,6 +173,7 @@ data class NodeView(
             json.toString(),
             if (json.isNull("envelopeSuite")) ENVELOPE_SUITE else json.getInt("envelopeSuite"),
             Signer.from(json.optJSONObject("metadataSigner")), json.nullableString("metadataSignature"), PreviousKey.from(json),
+            json.optBoolean("metadataUnopened"), json.optBoolean("frozen"),
         )
     }
 }
@@ -186,7 +192,11 @@ data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val par
 data class EmptyTrashResult(val purged: Int, val remaining: Int)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
 data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?)
-data class ChangeFeed(val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean)
+/*
+ * `kept`: something a move or a rename replaced waits for this account's device (vault/Kept.kt); from a server that keeps it, to a
+ * drive's owner or a family's manager. `head`: the drive's change number now.
+ */
+data class ChangeFeed(val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean, val kept: Boolean? = null, val head: Int? = null)
 data class PartUrl(val partNumber: Int, val url: String)
 /* `expiresAt`: when the server lets the reservation go (epoch ms), as begin's answer says, if it does. */
 data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null)
@@ -278,7 +288,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * With a `call`, the body is read in pieces, stopping at the first read after a cut and past
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
-    private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject {
+    private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
+        answer(connection, call).let { text -> if (text.isEmpty()) JSONObject() else JSONObject(text) }
+
+    /* The body as it came, once the status said it is an answer. */
+    private fun answer(connection: HttpURLConnection, call: RangeCall? = null): String {
         val status: Int
         val text: String
         try {
@@ -317,7 +331,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if (code == "bad-signature") onBadSignature()
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
         }
-        return if (text.isEmpty()) JSONObject() else JSONObject(text)
+        return text
     }
 
     private fun get(path: String): JSONObject = finish(open(path, "GET"))
@@ -426,8 +440,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
         get("/workspaces/$workspaceId/changes" + q("since" to since.toString(), "limit" to limit.toString())).let {
             ChangeFeed(it.getJSONArray("changes").objects().map { c ->
                 NodeChange(c.getString("kind"), c.getInt("changeSeq"), c.optJSONObject("node")?.let(NodeView::from), c.optString("nodeId").takeIf { s -> s.isNotEmpty() })
-            }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"))
+            }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"),
+                if (it.isNull("kept")) null else it.getBoolean("kept"), if (it.isNull("head")) null else it.getInt("head"))
         }
+
+    /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
+    fun kept(workspaceId: String, after: String? = null, item: String? = null): String =
+        answer(open("/workspaces/$workspaceId/kept" + q("after" to after, "item" to item), "GET"))
+
+    /* The device says so in as many words: every kept key that opens is the present one. Each item with why it was refused, or null. */
+    fun confirmKept(workspaceId: String, items: List<Pair<String, ULong>>): List<Pair<String, String?>> {
+        val sent = JSONArray()
+        for ((id, changeSeq) in items) sent.put(JSONObject().put("id", id).put("changeSeq", changeSeq.toLong()).put("everyKeptKeyIsThePresentOne", true))
+        return write(workspaceId, "/workspaces/$workspaceId/kept/confirm", JSONObject().put("items", sent)).getJSONArray("results").objects()
+            .map { it.getString("id") to if (it.getString("status") == "confirmed") null else it.optString("reason") }
+    }
 
     /*
      * A workspace document: its envelope and version, or null when the server says none was written yet; a later suite is
@@ -701,18 +728,30 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private fun <T> againOnce(write: () -> T): T = try { write() } catch (_: Unreachable) { write() }
 
     /* `metadataSignature` is over `metadataVersion + 1`, the version the server stores. */
-    fun rename(nodeId: String, workspaceId: String, metadataVersion: ULong, keyEpoch: ULong, metadataEnvelope: String, metadataSignature: String): NodeView =
+    /* `changeSeq`: as a move's (`Rewrapped`). */
+    fun rename(nodeId: String, workspaceId: String, metadataVersion: ULong, keyEpoch: ULong, metadataEnvelope: String, metadataSignature: String, changeSeq: Int? = null): NodeView =
         NodeView.from(write(workspaceId, "/nodes/$nodeId/metadata", JSONObject().put("workspaceId", workspaceId).put("metadataVersion", metadataVersion.toLong())
-            .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)).getJSONObject("node"))
+            .put("keyEpoch", keyEpoch.toLong()).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", metadataSignature)
+            .apply { if (changeSeq != null) put("changeSeq", changeSeq) }).getJSONObject("node"))
 
     /*
      * A node's key wrapped under a new parent's, and the epochs of both keys: the server refuses either that isn't current
      * (409 `stale`). `keyEpoch` is the one of the key in `keyEnvelope`: without it the server can't tell an envelope of a key
      * from before a key change.
+     *
+     * `changeSeq`: the change number of the very row whose envelope opened to that key (`Vault.seen`), or, putting a kept key
+     * back, of the row the present one was found wrong in. It tells the server this device knows what it replaces, which it then
+     * doesn't keep: a number read beside a key opened earlier could throw away the only copy of the right one. Null from a device
+     * that isn't sure, and what it replaces is kept (SeenChange, packages/drive/src/api.ts). `sameKey`: the key is the item's
+     * present one, as in any move; never said of a kept key put back, since the item then needs new keys.
      */
-    class Rewrapped(val parentKeyEpoch: ULong, val keyEnvelope: String, val keyEpoch: ULong) {
-        fun into(body: JSONObject): JSONObject =
+    class Rewrapped(val parentKeyEpoch: ULong, val keyEnvelope: String, val keyEpoch: ULong, val changeSeq: Int? = null, val sameKey: Boolean = false) {
+        fun into(body: JSONObject): JSONObject {
             body.put("parentKeyEpoch", parentKeyEpoch.toLong()).put("keyEnvelope", keyEnvelope).put("keyEpoch", keyEpoch.toLong())
+            if (changeSeq != null) body.put("changeSeq", changeSeq)
+            if (sameKey) body.put("sameKey", true)
+            return body
+        }
     }
 
     fun move(nodeId: String, workspaceId: String, parentId: String, wrapped: Rewrapped): NodeView =

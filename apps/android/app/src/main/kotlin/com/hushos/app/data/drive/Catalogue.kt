@@ -7,6 +7,7 @@ import com.hushos.app.data.vault.Recents
 import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.openAll
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.withLock
@@ -53,6 +54,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     var first = true
     while (true) {
         val page = api.changes(workspaceId, cursor, FEED_PAGE)
+        heardKept(workspaceId, page.kept, page.head)
         // `resync` speaks of the cursor a pull starts from (the web client's rule): the later pages of a refill sit below
         // the server's dropped tombstones by nature, and heeding it there would start the refill over for ever.
         if (first && page.resync && cursor > 0) {
@@ -217,6 +219,9 @@ class NotCaughtUp(cause: Exception) : Exception(
     if (cause is Unreachable) cause.message else "HushOS couldn’t check this drive was up to date, so nothing was changed. Try again.", cause,
 )
 
+/* A write's own pull of the feed: what it brings is owed to the next sync's caller, which redraws it, as the screens never heard of it here. */
+internal fun Vault.pullForWrite(): Unit? = synchronized(syncLock) { syncOnce()?.forEach { owedTouched[it] = owedStamps.incrementAndGet() } }
+
 /*
  * A write's precondition (every outermost write: Vault.writing, and the batches). The workspace the server confirmed, never
  * only the copy saved on the phone (its grant may be one a key change replaced). And once rows were opened from the
@@ -231,8 +236,7 @@ internal fun Vault.requireAtHead() {
     try {
         if (!workspaceConfirmed) confirmWorkspace()
         if (earlyOpened && !earlyAtHead) {
-            // What it brings is owed to the next sync's caller, which redraws it: the screens never heard of it here.
-            synchronized(syncLock) { syncOnce()?.forEach { owedTouched[it] = owedStamps.incrementAndGet() } } ?: throw Unreachable()
+            pullForWrite() ?: throw Unreachable()
             earlyAtHead = true
         }
     } catch (error: Exception) {
