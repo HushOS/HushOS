@@ -1,0 +1,33 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyUploadsTest.kt
+  s_7498f6d8810e86::t_469e6e8ad78079 55-56,64
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_7498f6d8810e86::t_e79bc3f8b82ced 60-61,70
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_4677cab5ae2f49::t_4094e79bca5cf8 21,70-71,78,949-952,970-972,983-990
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_7498f6d8810e86::t_1952d7c216a595 24,72-73,82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a1cfe51fd8a08076f9659fcce18d437e6b260fae",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7498f6d8810e86": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ed0-353a-7210-9b0f-eb7a9b6ddbae",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
