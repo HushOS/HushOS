@@ -245,8 +245,8 @@ data class DriveState(
     val keepFailures: List<com.hushos.app.data.drive.KeepFailure> = emptyList(),
     val allowance: StorageAllowance? = null,
     val tags: TagRegistry = TagRegistry.empty(),
-    /* Whether `tags` was read: a list that wasn't has no tags to show, which doesn't make it empty. */
-    val tagsRead: Boolean = false,
+    /* Whether `tags` was read, null before the first try: a list that wasn't has no tags to show, which doesn't make it empty. */
+    val tagsRead: Boolean? = null,
     /* This account's own workspace: the only one `tags` is the list of. */
     val ownWorkspace: String? = null,
     /*
@@ -2599,7 +2599,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
-        io { it.tags().first }?.let { tags -> _state.update { it.copy(tags = tags, tagsRead = true) } }
+        val from = vault
+        val read = io { it.tags().first }
+        if (read != null) _state.update { it.copy(tags = read, tagsRead = true) }
+        // Never over a list already shown, nor for an account since left.
+        else if (vault === from) _state.update { it.copy(tagsRead = it.tagsRead ?: false) }
         refreshFamilyTags()
     }
 

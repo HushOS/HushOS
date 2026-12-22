@@ -126,8 +126,11 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     }
     val shown = places.filter { !several || whose == 0 || (whose == 1) == (it.workspace == null) }
     val tags = shown.flatMap(::placed)
-    val loading = shown.any { registryOf(it) == null && failedIn(it) == null }
-    val failed = shown.mapNotNull { place -> failedIn(place)?.let { place to it.words } }
+    val loading = shown.any { if (it.workspace == null) state.tagsRead == null else registryOf(it) == null && failedIn(it) == null }
+    // My files' own reason is in the message every page shows; a family folder's is said here.
+    val failed: List<Pair<TagsPlace, String?>> = shown.mapNotNull { place ->
+        if (place.workspace == null) (place to null).takeIf { state.tagsRead == false } else failedIn(place)?.let { place to it.words }
+    }
     Scaffold(
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         topBar = { DestinationBar("Tags", onBack = onBack) },
@@ -146,7 +149,7 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
                     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S1, top = AlpineSpace.S2, bottom = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${place.name} couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
-                            Text(words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                            words?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
                         }
                         TextButton(onClick = { model.refreshTags() }) { Text("Try again") }
                     }

@@ -834,7 +834,7 @@ struct ItemTagsSheet: View {
                 Section {
                     if loaded && shown.isEmpty {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                            Text("No tags yet").foregroundStyle(Alpine.inkMuted).alpineRow()
+                            Text(store.tagsRead(in: workspace) ? "No tags yet" : "Tags couldn’t be opened").foregroundStyle(Alpine.inkMuted).alpineRow()
                         } else {
                             Button { create() } label: {
                                 Label("Add “\(query.trimmingCharacters(in: .whitespaces))”", systemImage: "plus").foregroundStyle(Alpine.primary)
