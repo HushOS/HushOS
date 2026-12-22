@@ -175,6 +175,9 @@ jobs:
         timeout-minutes: 90
         strategy:
             fail-fast: false
+            # GitHub starts the nightly hours late, in the middle of the day here: all the targets
+            # at once would leave no machine for anything else. Nothing needs them side by side.
+            max-parallel: 8
             matrix:
                 target:
                     - canonical
@@ -247,19 +250,24 @@ jobs:
                       packages/crypto/fuzz/corpus/${{ matrix.target }}
                   key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
                   restore-keys: fuzz-corpus-${{ matrix.target }}-
+            # A limit of its own on each: a step cut off by it has failed, and the job goes on to
+            # save the corpora and report. The job's own limit would count as cancelled.
             - name: Fuzz (Rust)
               id: rust
               continue-on-error: true
+              timeout-minutes: 30
               run: bun run fuzz rust ${{ matrix.target }} --time "$SECONDS_PER_TARGET"
             - name: Fuzz (TypeScript)
               id: js
               continue-on-error: true
+              timeout-minutes: 30
               run: bun run fuzz js ${{ matrix.target }} --time "$SECONDS_PER_TARGET"
             - name: Replay both corpora in the other twin
               id: differential
               # The web targets' replay is their "TypeScript" run (the web against the core).
               if: matrix.target != 'archive' && matrix.target != 'tar' && matrix.target != 'heif_exif' && matrix.target != 'image_location' && matrix.target != 'image_details' && matrix.target != 'jpeg_cut'
               continue-on-error: true
+              timeout-minutes: 15
               # Anchored, so roster does not also run roster_build.
               run: bun run fuzz:diff -t "twins agree > ${{ matrix.target }} > on "
               env:
@@ -293,14 +301,15 @@ jobs:
     # Nothing waits for the nightly, so a failing night is reported, and privately (SECURITY.md):
     # a draft security advisory only maintainers see, one for every failing night after it
     # until it is closed. The run says only that it failed: a setup failure leaves no findings,
-    # and a finding's inputs are in its fuzz-findings artifact. The default token cannot write
+    # and a finding's inputs are in its fuzz-findings artifact. A night with a job cut off by its
+    # time limit counts as cancelled, and is reported too. The default token cannot write
     # advisories, so FUZZ_REPORT_TOKEN is a fine-grained token with "Repository security
     # advisories: write" on this repository; without it this job fails and says so.
     report:
         name: Report a failing night
         needs: nightly
         if: >-
-            always() && needs.nightly.result == 'failure' &&
+            always() && (needs.nightly.result == 'failure' || needs.nightly.result == 'cancelled') &&
             (github.event_name == 'schedule' || github.ref == 'refs/heads/main')
         runs-on: ubuntu-latest
         concurrency:
@@ -310,6 +319,7 @@ jobs:
             - name: Open or update the draft advisory
               env:
                   GH_TOKEN: ${{ secrets.FUZZ_REPORT_TOKEN }}
+                  CUT_OFF: ${{ needs.nightly.result == 'cancelled' && ' (cancelled, or cut off by the time limit)' || '' }}
                   # The attempt, whose logs and fuzz-findings-<target>-<attempt> artifacts these are.
                   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
               run: |
@@ -318,7 +328,7 @@ jobs:
                       exit 1
                   fi
                   summary="Nightly fuzzing failed on main"
-                  line="- $(date -u +%F): $GITHUB_SHA, $RUN_URL"
+                  line="- $(date -u +%F): $GITHUB_SHA, $RUN_URL$CUT_OFF"
                   # Every page, one id a line; the first is the one to add to.
                   number=$(gh api --paginate "repos/$GITHUB_REPOSITORY/security-advisories?state=draft&per_page=100" \
                       --jq ".[] | select(.summary == \"$summary\") | .ghsa_id" | head -n 1)

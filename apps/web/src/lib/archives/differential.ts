@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
+import { deadline } from './fuzz-deadline';
 import { TarArchive } from './tar-archive';
 import { ZipArchive } from './zip-archive';
 import { entryRefusalWords } from './words';
@@ -41,7 +42,8 @@ import { ZipError } from './zip-format';
  * refusal.
  *
  * A divergence, a core panic or a web error outside the refusals is written to
- * crates/hushos-core/fuzz/artifacts/archive-diff/<hash>.zip and counted. Exits 1 if any.
+ * crates/hushos-core/fuzz/artifacts/archive-diff/<hash>.zip and counted. Exits 1 if any. An input
+ * either side has not answered in 30 s is written there too, and ends the run (fuzz-deadline.ts).
  */
 
 const args = process.argv.slice(2);
@@ -317,13 +319,19 @@ const raced = (ours: unknown, theirs: unknown) =>
     (ours as { out?: { listing?: unknown } })?.out?.listing === 'damaged' &&
     (theirs as { out?: { listing?: unknown } })?.out?.listing === 'gzip-ratio';
 
+const watch = deadline({ artifacts, extension, core: core.pid });
 let compared = 0;
 let found = 0;
 async function compare(bytes: Uint8Array) {
     let ours: unknown;
     let theirs: unknown;
     try {
-        [ours, theirs] = await Promise.all([web(bytes), rust(bytes)]);
+        watch.begin(bytes);
+        [ours, theirs] = await Promise.all([
+            web(bytes).finally(() => watch.answered('web')),
+            rust(bytes).finally(() => watch.answered('core')),
+        ]);
+        watch.end();
     } catch (error) {
         // The core went while this input was with it: the input is kept, and the run fails now.
         mkdirSync(artifacts, { recursive: true });
