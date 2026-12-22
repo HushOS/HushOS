@@ -8,6 +8,8 @@ import com.hushos.app.data.KeepWorker
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.WebFixture
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.keepReadable
+import com.hushos.app.data.drive.bytes
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.ItemUnreadable
@@ -194,7 +196,7 @@ class DamagedItemTest {
         vault.sync()
         vault.refreshOffline(files.values)
         assertEquals("a damaged row cost its kept copy", files.values.toSet(), kept())
-        assertEquals("stays", Offline.file(app, Offline.entries(app).first { it.id == files["stays"] }).readText())
+        assertEquals("stays", Offline.bytes(app, Offline.entries(app).first { it.id == files["stays"] })?.decodeToString())
 
         server.trash(files.getValue("trashed"))
         server.bury(files.getValue("buried"))
@@ -386,19 +388,31 @@ class DamagedItemTest {
      * it, nor does one for a share's recorded file. One this drive holds is judged by what it holds. Fails if a share's copy is deleted on this drive's word.
      */
     @Test
-    fun aKeptShareIsNeverJudgedByThisDrivesAnswer() {
+    fun aKeptShareIsNeverJudgedByThisDrivesAnswer() = keptShareIsNeverJudgedByThisDrivesAnswer(early = false)
+
+    /* The same of what an early version kept, readable and without saying from which drive. */
+    @Test
+    fun aShareKeptEarlyIsNeverJudgedByThisDrivesAnswer() = keptShareIsNeverJudgedByThisDrivesAnswer(early = true)
+
+    private fun keptShareIsNeverJudgedByThisDrivesAnswer(early: Boolean) {
         server.pinGrace()
         val theirs = server.file(server.graceRoot, "theirs.txt", text("theirs"))
         server.shareWithMe(theirs)
         val mine = server.file(server.root, "mine.txt", text("mine"))
         vault.buildCatalogue()
-        vault.keepDownloaded(vault.mountShares().single().root!!)
-        vault.keepDownloaded(vault.resolve(mine))
-        val prefs = app.getSharedPreferences("offline", android.content.Context.MODE_PRIVATE)
-        val entries = org.json.JSONArray(prefs.getString("entries", null))
-        for (i in 0 until entries.length()) entries.getJSONObject(i).remove("workspaceId")
-        prefs.edit().putString("entries", entries.toString()).commit()
-        assertEquals(listOf(null, null), Offline.entries(app).map { it.workspaceId })
+        val shared = vault.mountShares().single().root!!
+        if (early) {
+            keepReadable(app, shared, text("theirs"))
+            keepReadable(app, vault.resolve(mine), text("mine"))
+            val prefs = app.getSharedPreferences("offline", android.content.Context.MODE_PRIVATE)
+            val entries = org.json.JSONArray(prefs.getString("entries", null))
+            for (i in 0 until entries.length()) entries.getJSONObject(i).remove("workspaceId")
+            prefs.edit().putString("entries", entries.toString()).commit()
+            assertEquals(listOf(null, null), Offline.entries(app).map { it.workspaceId })
+        } else {
+            vault.keepDownloaded(shared)
+            vault.keepDownloaded(vault.resolve(mine))
+        }
 
         server.damage(theirs)
         // As this drive's route answers for another workspace's node.

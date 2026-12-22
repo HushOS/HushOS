@@ -13,10 +13,13 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
-import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.FamilyKeeps
+import com.hushos.app.data.drive.KeptFile
+import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.PhotoDetails
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Offline
+import com.hushos.app.data.drive.keepReadable
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.photoInfo
 import com.hushos.app.data.drive.photoMark
@@ -177,19 +180,28 @@ class PhotoDetailsTest {
         assertTrue(vault().families.sync(family.summary) is FamilyState.Accepted)
     }
 
+    @Test
+    fun aReadableKeptFamilyPhotoIsReadOfflineAndGoesWithItsFolder() = keptFamilyPhoto(FamilyWords.OPEN_AGAIN, sealed = false) { family ->
+        family.areaListed = false
+        assertTrue(vault().families.sync(family.summary) is FamilyState.Accepted)
+    }
+
     /* A vault as another part of the app makes one: the session's, with a ledger of its own. */
     private fun vault(): Vault = Vault.fromShared(context)!!
 
-    private fun keptFamilyPhoto(words: String, end: (FamilyFixture) -> Unit) {
+    /* `sealed`: kept as this version keeps it; else as an earlier one did, readable. */
+    private fun keptFamilyPhoto(words: String, sealed: Boolean = true, end: (FamilyFixture) -> Unit) {
         WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
         AccountStore.of(context).adopt(Shared.session(context)!!.userId)
         val family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         val photoId = server.file(family.rootId, "camera.jpg", File(images, "edit/details/camera.jpg").readBytes())
-        FamilyKeeps.run(vault(), TransferQueue.Family(family.groupId, family.workspaceId), photoId, false) { _, _, _ -> }
+        if (sealed) FamilyKeeps.run(vault(), TransferQueue.Family(family.groupId, family.workspaceId), photoId, false) { _, _, _ -> }
         val phone = vault()
         assertTrue(phone.families.sync(family.summary) is FamilyState.Accepted)
         val item = phone.listChildren(family.rootId).single { it.id == photoId }
+        if (!sealed) keepReadable(context, item, File(images, "edit/details/camera.jpg").readBytes(), Offline.Family(family.groupId, null))
+        assertEquals(sealed, phone.keptCopy(item) is KeptFile.Sealed)
         val mark = phone.photoMark(item)
         synchronized(server.requests) { server.requests.clear() }
         // No answer to anything: only the copy can say it.

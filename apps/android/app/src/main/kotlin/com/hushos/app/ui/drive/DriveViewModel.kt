@@ -27,6 +27,8 @@ import com.hushos.app.data.vault.viewerMark
 import com.hushos.app.data.vault.viewerStands
 import com.hushos.app.data.vault.keptAdmits
 import com.hushos.app.data.drive.KeepRules
+import com.hushos.app.data.drive.keptReadable
+import com.hushos.app.data.drive.copySealed
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
@@ -244,6 +246,8 @@ data class DriveState(
     val storage: StorageBreakdown? = null,
     val shares: List<Vault.ShareMount>? = null,
     val offline: List<Offline.Entry> = emptyList(),
+    /* Whether what is kept was read: until then nobody says that nothing is. */
+    val offlineRead: Boolean = false,
     /* Folders kept on this phone; their files are in `offline` with `via` set. */
     val keptFolders: List<Offline.Folder> = emptyList(),
     /* Files of kept folders that couldn't be kept, with why and when they're tried next. */
@@ -1753,6 +1757,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Builds the catalogue once, then redraws every list from it. */
     private suspend fun buildCatalogue() {
         val ready = io { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
+        // Behind the first screen, off the main thread: thousands of kept files take seconds. Without a connection it may have to wait.
+        vault?.let { vault -> withContext(Dispatchers.IO) { runCatching { vault.startKept() }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't checked: ${it.javaClass.name}") } } }
         if (!ready) return
         redraw(state.value.folders.keys)
         // The build took in every change since the last run, so every kept file is checked against it.
@@ -1944,7 +1950,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // this session cannot open yet (gone, or in a share not browsed) has nothing to fetch.
             val stale = withContext(Dispatchers.IO) {
                 kept.filter { entry -> if (entry.family != null) vault?.familyFileStale(entry) == true
-                    else vault?.item(entry.id)?.let { Offline.copy(context, entry.key, it) == null && it.node.trashedAt == null } ?: false }
+                    else vault?.item(entry.id)?.let { !Offline.isHere(context, entry.key, it) && it.node.trashedAt == null } ?: false }
             }
             // One row a file: an earlier failed refresh of it makes way.
             removeTransfers { row -> row.kind == "keep" && row.failed && stale.any { it.id == row.node } }
@@ -3944,7 +3950,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* This phone's kept copy of `item`'s version, if any, and whether a kept copy of it may leave now (keptMayLeave). */
-    fun keptCopyOf(item: Opened): java.io.File? = vault?.keptCopy(item)
+    fun keptCopyOf(item: Opened): java.io.File? = vault?.keptReadable(item)
     fun keptMayLeave(item: Opened): Boolean = vault?.keptMayLeave(item.node.workspaceId.takeIf { it.isNotEmpty() }, item.id) == true
 
     /* The kept copy a viewer page shows, to another app (Send a copy), only while it may still leave. */
@@ -3990,7 +3996,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val mark = opening.viewerMark(ws, asked.id)
         val signedIn = opening.api.session
         val keptOnly = key in viewing.fromKept
-        val local = if (keptOnly) viewing.kept[key]?.file else opening.keptCopy(asked)
+        val local = if (keptOnly) viewing.kept[key]?.file else opening.keptReadable(asked)
         val bytes = try {
             com.hushos.app.ui.viewers.ViewerRead.bytes(asked, heap, local, admitted = local != null && opening.keptAdmits(ws, asked.id),
                 keptOnly = keptOnly, current = { currentOpened(it) }) { item -> readForViewer(opening, item, heap) }
@@ -4094,7 +4100,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Refused against every revocation the session holds, then scoped to it, as a drive row's zip is: a forget or a
             // proof the registry sees closes it, however late.
             val vault = vault ?: throw kotlin.coroutines.cancellation.CancellationException("Signed out.")
-            vault.openKeptArchive(file, entry.workspaceId, entry.id, tar = com.hushos.app.data.transfers.ArchiveTree.isTar(entry.name, entry.mime))
+            vault.openKeptArchive(entry, tar = com.hushos.app.data.transfers.ArchiveTree.isTar(entry.name, entry.mime))
         }
     }
 
@@ -5467,7 +5473,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshOffline()
     }
 
-    fun refreshOffline() = _state.update { it.copy(offline = Offline.entries(context), keptFolders = Offline.folders(context), keepFailures = Offline.failures(context)) }
+    /* A list of thousands takes longer to open than a frame: the first time it is read off the main thread, and shown when it is there. */
+    fun refreshOffline() {
+        if (Offline.isRead(context)) return showOffline()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { Offline.load(context) }
+            showOffline()
+        }
+    }
+
+    private fun showOffline() = _state.update {
+        it.copy(offline = Offline.entries(context), keptFolders = Offline.folders(context), keepFailures = Offline.failures(context), offlineRead = Offline.isKnown(context))
+    }
 
     /* What names `item` among the kept files and folders: a family's only for a row its ledger opened (Vault.keepKey). */
     fun keepKey(item: Opened): Offline.Key = vault?.keepKey(item) ?: Offline.Key(item.id, item.node.workspaceId.ifEmpty { null })
@@ -5568,13 +5585,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (!quiet && currentVault != null) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null
         }
-        if (version == null) currentVault?.keptCopy(asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
+        if (version == null) currentVault?.keptReadable(asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
         // Kept, but replaced since: nothing is handed back, and it opens from here once the server was asked.
         if (mayBeOlder && opensOlder(asked) { viewModelScope.launch { openNewest(asked) } }) return null
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
         // folder is listed again first (another member may have replaced it); then whichever is newer, the row or what the
         // vault holds, names the version and the path. A retry after "It changed meanwhile" so reads the newer one.
-        val item = if (version != null) asked else currentOpened(asked)
+        // One kept sealed is the version asked for, network or not.
+        val kept = if (version == null) withContext(Dispatchers.IO) { currentVault?.keptCopy(asked) } else null
+        val item = if (version != null || kept != null) asked else currentOpened(asked)
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         // A family file's copy goes in its family folder's own, which a removal deletes whole (none without one).
         val versionId = version?.id ?: item.node.currentVersion?.id ?: "current"
@@ -5589,6 +5608,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var reason: String? = null
         val ok = try {
             if (file.exists()) true else io({ reason = it }) { vault ->
+                if (vault.copySealed(kept, file, item.node.workspaceId)) return@io true
                 vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
                 true
             } ?: false

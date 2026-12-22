@@ -25,6 +25,11 @@ import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
+import com.hushos.app.data.drive.KeptDoubt
+import com.hushos.app.data.drive.KeptLists
+import com.hushos.app.data.drive.KeptPlace
+import com.hushos.app.data.drive.KeptStore
+import com.hushos.app.data.drive.KeptUnsure
 import com.hushos.app.data.drive.KeyChangeConflict
 import com.hushos.app.data.drive.LinkKdf
 import com.hushos.app.data.drive.LinkView
@@ -83,6 +88,9 @@ import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyUnavailable
 import com.hushos.app.data.families.json
+import com.hushos.core.CopyCard
+import com.hushos.core.CoreException
+import com.hushos.core.RunControl
 import com.hushos.core.linkGrantee
 import com.hushos.app.data.families.familyRecordHolds
 import com.hushos.app.data.families.noteFamilyShare
@@ -385,6 +393,8 @@ class GrantUnrecorded(val granted: Any, cause: Throwable) : Exception(
 
 /* The metadata version every file is made with. */
 private const val MADE_AT = 1L
+
+/* What sealing adds to each piece of an object. */
 
 /* What became of a copy nobody was given: gone, kept because someone changed or shared it, or still there. */
 enum class CopyRemoval { REMOVED, CHANGED, LEFT }
@@ -2111,6 +2121,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // The family folder's invalidation count before anything was checked (a job's, before its check of the family: `epochAt`):
         // every record below is made only while it stands.
         val epoch = epochAt ?: familyEpoch(folder.node.workspaceId)
+        startKept()
         val family = keptFor(folder)
         val key = Offline.Key(folder.id, folder.node.workspaceId, family?.groupId)
         // A family's in the Trash leaves by its feed's word (familyFolderStale, FamilyKeeps.run), never by a row alone.
@@ -2219,12 +2230,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val family = keptFor(item)
         val key = Offline.Key(item.id, item.node.workspaceId, family?.groupId)
         val versionId = item.node.currentVersion?.id ?: throw ApiError(400, "Only files can be kept downloaded.")
-        val folder = Offline.versionFolder(context, key, versionId) ?: throw Refused("Couldn’t keep it", "This file can’t be kept on this phone.")
-        // Renamed elsewhere, its version is already here under its old name: recording it moves the copy, nothing comes down.
-        if (Offline.copy(context, key, item) == null) try {
-            val destination = File(folder, Offline.leaf(item.name))
-            if (family == null) download(item.id, destination, null, progress = progress)
-            else download(item.id, destination, expectedVersionId = versionId, workspaceId = item.node.workspaceId, familyEpochAt = epoch, sweptToo = false, progress = progress)
+        val place = KeptPlace.of(item.node.workspaceId, item.id, versionId, family?.groupId) ?: throw Refused("Couldn’t keep it", "This file can’t be kept on this phone.")
+        startKept()
+        // Renamed elsewhere, its version is already here under its old name: recording it is enough, nothing comes down.
+        if (!Offline.isHere(context, key, item)) try {
+            KeptLists.whileComing(place) { bringSealed(item, place, family, epoch, progress) }
         } catch (error: Exception) {
             // A first keep that failed is nobody's to resume: its partial goes. A kept file's stays for the next refresh.
             synchronized(familyCopiesLock) { if (!Offline.isKept(context, key)) Offline.dropUnrecorded(context, key, versionId) }
@@ -2232,10 +2242,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         // The phone may have been wiped while this came down (signed out, or removed from the account):
         // a copy finished after that is not this phone's to keep any more, so it goes at once.
-        if (!stillThisAccount()) {
-            folder.parentFile?.deleteRecursively()
-            throw NotAuthenticated()
-        }
+        if (!stillThisAccount()) throw NotAuthenticated()
         beforeKeptRecorded?.invoke()
         // Recorded under the lock a family's proof purges kept copies under, and its removal deletes them under: a folder
         // proven a family's while this came down (a share's) keeps nothing of it, nor does a family let go of meanwhile, and
@@ -2251,6 +2258,38 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }
         }
     }
+
+    /* A file's object as the server has it, put in its place with the card that opens it. Nothing readable is written. */
+    private fun bringSealed(item: Opened, place: KeptPlace, family: Offline.Family?, epoch: Long, progress: (Float) -> Unit) {
+        val kept = KeptLists.sealed(context) ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
+        var made: File? = null
+        val opened = download(item.id, kept.store.folder(place), expectedVersionId = place.versionId, workspaceId = item.node.workspaceId,
+            familyEpochAt = if (family == null) null else epoch, sweptToo = false, progress = progress,
+            sealed = { content -> kept.store.partial(place, content, KeptLists::isComing).also { made = it } })
+        val control = RunControl(com.hushos.core.toolWatchdogMillis(), null)
+        try {
+            kept.store.place(CopyCard(opened.content, item.name, item.metadata.mime, item.metadata.modified, sealedHere = false), place, kept.key, control) { requireKeepStands(item, family, epoch) }
+        } catch (error: CoreException.Sealed) {
+            // Pieces of two tries that don't fit, or damage on the way: the next try starts from nothing.
+            made?.delete()
+            throw error
+        } finally { control.finish() }
+    }
+
+    /*
+     * What is kept is ready to be kept in: its key, the lists of earlier versions sealed, and what a stop left finished
+     * (KeptLists.start). Once per process and session; the first time in an account it asks the server.
+     */
+    internal fun startKept(): KeptStore.Recovered? = KeptLists.start(context, api.session.userId, api.session.token, ledgerGeneration, unlockAccount(), served = {
+        try {
+            // One gets made for an account that has none. Then as the server has it now, never the one held here.
+            settingsKeyForSave()
+            Auth.settings(context, api.session).key ?: throw AuthFailure("Your settings key is missing. Sign in again.")
+        } catch (_: java.io.IOException) {
+            // No answer: the keep waits for a connection, as for the file itself.
+            throw Unreachable()
+        }
+    })
 
     /*
      * Where a copy of `item` opened for the viewer, another app or Send a copy goes: a family file's under its family
@@ -2799,10 +2838,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * Downloads and decrypts a file's version into `destination`, chunk by chunk, resuming a `.part` an earlier try left.
      * Every chunk is fetched, the padding of a suite 3 object included, so the store never learns where the file ends;
-     * the core returns only the file's own bytes.
+     * the core returns only the file's own bytes. `sealed`: the object as the server has it instead, thumbnail and all, each
+     * piece opened before it is written, left at the `.part` this names for the kept store to look at.
      */
     fun download(id: String, destination: File, version: VersionListView? = null, expectedVersionId: String? = null, workspaceId: String? = null,
-                 familyEpochAt: Long? = null, sweptToo: Boolean = true, progress: (Float) -> Unit = {}) {
+                 familyEpochAt: Long? = null, sweptToo: Boolean = true, sealed: ((Content) -> File)? = null, progress: (Float) -> Unit = {}): OpenedVersion {
         // A family file's folder may be let go of while this runs (a removal): what it was before anything is opened. Its
         // read copies may be swept meanwhile too (a cache clean): nothing is written after that either.
         val began = HashMap(familyEpochs)
@@ -2824,7 +2864,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // Its folder made, each chunk written and the file kept only while this vault's session lasts and, for a family
             // file, while its folder stands, under the lock a forget and a session's end take: either they come after a
             // write (and the forget or the account's wipe deletes it), or nothing more is written.
-            Resumable.download(destination, v.layout.chunkCount, v.layout.chunkBytes.toLong(),
+            val chunk = v.layout.chunkBytes.toLong()
+            val part = sealed?.invoke(v.content)
+            Resumable.download(part?.let { File(it.path.removeSuffix(KeptStore.PART)) } ?: destination, v.layout.chunkCount, if (part == null) chunk else chunk + v.layout.tagBytes.toLong(),
+                finish = part == null, held = { if (part == null) (it.length() / chunk).toULong() else KeptStore.pieces(it, v.content) },
                 online = { Resumable.online(context) }, progress = progress, fileSize = v.content.plaintextSize.toLong(),
                 onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) },
                 lock = familyCopiesLock,
@@ -2842,7 +2885,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     // Proven a family's folder since this began (a share's): nothing more is written under the share's key.
                     else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
                 },
-            ) { index -> chunkDecrypt(v.content, index, api.range(url, chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index))) }
+            ) { index ->
+                val bytes = api.range(url, chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index))
+                val plain = chunkDecrypt(v.content, index, bytes)
+                if (part == null) plain else { plain.fill(0); bytes }
+            }
+            return v
         } catch (error: Throwable) {
             // Let go of meanwhile: the family's words say why. Nothing is deleted here: what this download wrote went with
             // the forget (or the account's wipe), and whatever is at its paths now is a newer download's.

@@ -11,6 +11,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.ShareCopies
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyGuardConflict
@@ -23,7 +24,6 @@ import com.hushos.app.data.families.groupPin
 import com.hushos.app.data.families.markFamilyChecks
 import com.hushos.app.data.families.setGroupPin
 import com.hushos.app.data.transfers.ArchiveSessions
-import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.OpenArchive
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.transfers.archiveScope
@@ -533,10 +533,19 @@ fun Vault.keptMayLeave(workspace: String?, node: String?): Boolean = keptStands(
  * A zip kept on this phone by its offline record, opened from that copy: refused first against every revocation the
  * session holds (`keptAdmits`), then held to its scope from here on.
  */
-suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: String?, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive {
+suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: String?, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive =
+    openKeptArchive(workspace, node, sessions, tar) { com.hushos.app.data.drive.KeptFile.Readable(file) }
+
+/* The same of an entry of the list, sealed or readable. */
+internal suspend fun Vault.openKeptArchive(entry: Offline.Entry, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive =
+    openKeptArchive(entry.workspaceId, entry.id, sessions, tar) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Offline.kept(context, entry) } ?: throw FamilyFailure(FamilyWords.OPEN_AGAIN)
+    }
+
+private suspend fun Vault.openKeptArchive(workspace: String?, node: String?, sessions: ArchiveSessions, tar: Boolean, find: suspend () -> com.hushos.app.data.drive.KeptFile): OpenArchive {
     val scope = archiveScope(workspace, node)
     if (!keptAdmits(workspace, node)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
-    return sessions.openLocal(FileLocalSource(file), scope = scope, tar = tar)
+    return sessions.openKept(find(), scope, tar)
 }
 
 /*

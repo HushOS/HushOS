@@ -472,7 +472,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         }
         if (state.unreachable) OfflineCapsule()
         if (state.offline.isEmpty() && state.keptFolders.isEmpty()) {
-            EmptyState("Nothing on this phone yet", "Choose Keep on this phone in a file’s menu.", modifier = Modifier.padding(top = 120.dp))
+            if (state.offlineRead) EmptyState("Nothing on this phone yet", "Choose Keep on this phone in a file’s menu.", modifier = Modifier.padding(top = 120.dp))
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize()) {

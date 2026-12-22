@@ -510,6 +510,9 @@ object TransferQueue {
         // rewritten after the wipe would bring the account's rows back).
         val generation = Reservations.generation
         Reservations.whileAccount(generation) { dismissHere(context, failed) }
+        // Outside that lock: the kept files' own comes before it.
+        if (failed.kind == KEEP) runCatching { dropCutOff(context, failed.node) }
+            .onFailure { android.util.Log.w("HushOS", "a dismissed keep's part stayed: ${it.javaClass.name}") }
     }
 
     private fun dismissHere(context: Context, failed: FailedTransfer) {
@@ -746,6 +749,15 @@ object TransferQueue {
     private const val KEPT_WORKSPACE = "kept-workspace:"
 
     /*
+     * The person gave a keep up: what had come down of the file it was at goes, once its job has stopped writing. A folder's
+     * job doesn't say which file that was, so there it goes when no other keep waits, or with the month (KeptStore.PART_DAYS).
+     */
+    internal fun dropCutOff(context: Context, nodeId: String?) {
+        val others = WorkManager.getInstance(context).getWorkInfosByTag("kind:$KEEP").get().any { !it.state.isFinished }
+        Offline.dropParts(context, if (others) nodeId ?: return else null)
+    }
+
+    /*
      * This account isn't in the family any more, or the family no longer has `workspaceIds`: the keeps `session`'s account
      * queued or is running for them end, and their failed rows go (there is nothing to retry). Only that account's jobs (its
      * tag), and only while it is still here: a cleanup that resumes after another signed in ends none of its keeps.
@@ -782,9 +794,16 @@ object TransferQueue {
         val dir = file?.let { File(it).parentFile }
         val queue = File(context.filesDir, "queue")
         if (dir == null || dir.parentFile != queue || !WriteBacks.isSlot(dir.name)) {
-            WorkManager.getInstance(context).cancelWorkById(id)
+            val cancelled = WorkManager.getInstance(context).cancelWorkById(id)
             com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "cancelled", id.toString())
-            return cleanups.submit { dir?.deleteRecursively() }
+            return cleanups.submit {
+                dir?.deleteRecursively()
+                runCatching {
+                    cancelled.result.get()
+                    val tags = WorkManager.getInstance(context).getWorkInfoById(id).get()?.tags.orEmpty()
+                    if ("kind:$KEEP" in tags) dropCutOff(context, tags.firstOrNull { it.startsWith("node:") }?.removePrefix("node:"))
+                }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
+            }
         }
         // A file's slot: the save it holds as Cancel is pressed is what is cancelled (read now, without its lock); a save
         // made after that stays. Off the caller's thread (the panel's button), since the slot's lock may be held for a
@@ -1389,7 +1408,14 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                         Result.success()
                     }
                 }
-                JobEnd.Stopped -> Result.retry()
+                JobEnd.Stopped -> {
+                    // Stopped by its own cancel: until here it was writing. Any other stop goes on where it was.
+                    runCatching {
+                        if (WorkManager.getInstance(applicationContext).getWorkInfoById(id).get()?.state == androidx.work.WorkInfo.State.CANCELLED)
+                            TransferQueue.dropCutOff(applicationContext, inputData.getString("node"))
+                    }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
+                    Result.retry()
+                }
                 is JobEnd.Failed -> when {
                     // Not in the family any more: the check that said so deleted what was kept, and this and its other keeps
                     // end without a row (the removal's own notice says what left the phone).

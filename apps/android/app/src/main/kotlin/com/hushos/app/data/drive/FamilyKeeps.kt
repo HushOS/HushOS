@@ -145,7 +145,7 @@ private fun Vault.readingOf(workspaceId: String?, family: Offline.Family?, seq: 
     workspaceId?.let { areaIndexes[it.lowercase()] }?.takeIf { it.groupId.equals(family?.groupId, ignoreCase = true) && mayJudge(it, seq) }
 
 /* Whether the copy of `item`'s version is here under the name it has now. */
-internal fun Vault.keptAsIs(entry: Offline.Entry, item: Opened): Boolean = entry.name == item.name && Offline.copy(context, entry.key, item) != null
+internal fun Vault.keptAsIs(entry: Offline.Entry, item: Opened): Boolean = entry.name == item.name && Offline.isHere(context, entry.key, item)
 
 /* One kept family file brought up to its current version and name, or off the phone when its folder's feed says it is gone. */
 internal fun Vault.refreshFamilyKept(entry: Offline.Entry, progress: (Float) -> Unit) {
@@ -163,7 +163,7 @@ internal fun Vault.refreshFamilyKept(entry: Offline.Entry, progress: (Float) -> 
 /* Whether refreshFamilyKept would fetch `entry` now: its file here, another version than the copy, and its family accepted. */
 internal fun Vault.familyFileStale(entry: Offline.Entry): Boolean {
     val index = readingOf(entry.workspaceId, entry.family, entry.seq) ?: return false
-    return (familyStanding(index, entry.id) as? FamilyStanding.Here)?.let { Offline.copy(context, entry.key, it.item) == null } ?: false
+    return (familyStanding(index, entry.id) as? FamilyStanding.Here)?.let { !Offline.isHere(context, entry.key, it.item) } ?: false
 }
 
 /*
@@ -192,8 +192,11 @@ fun Vault.keepKey(item: Opened): Offline.Key {
     return Offline.Key(item.id, ws.ifEmpty { null }, if (isFamilyWorkspace(ws) && nodes.viaLedger(ws, item.id)) familyOf(ws) else null)
 }
 
-/* The copy of `item`'s current version kept on this phone for the row's own place, if any. */
-fun Vault.keptCopy(item: Opened): java.io.File? = Offline.copy(context, keepKey(item), item)
+/* The copy of `item`'s current version kept on this phone for the row's own place, if any. Never on the main thread (Offline.kept). */
+fun Vault.keptCopy(item: Opened): KeptFile? = Offline.kept(context, keepKey(item), item)
+
+/* The same where it is readable, as an earlier HushOS kept it. */
+fun Vault.keptReadable(item: Opened): java.io.File? = Offline.copy(context, keepKey(item), item)
 
 /* A queued keep of a family file or folder, as its job runs it (KeepWorker): its own vault holds no family. */
 object FamilyKeeps {

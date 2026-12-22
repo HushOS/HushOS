@@ -1,0 +1,139 @@
+package com.hushos.app.data.drive
+
+import android.content.Context
+import com.hushos.app.data.transfers.Reservations
+import com.hushos.core.KeptFileKey
+import com.hushos.core.SettingsKeyEnvelope
+import com.hushos.core.deviceRestore
+import java.io.File
+
+/*
+ * What is kept on this phone, as this process has it: the sealed list (KeptStore), or the lists in clear of earlier versions
+ * until they went into it (`start`), which takes the kept key and with it one answer from the server. Read from the disk once
+ * and held; `Offline` asks here and changes it here, so nobody else has to know which it is.
+ */
+internal object KeptLists {
+    sealed interface State {
+        /* The lists in clear count. */
+        data object Clear : State
+        class Sealed(val store: KeptStore, val key: KeptFileKey, val list: KeptList) : State {
+            /* As the lists in clear are read: the newest first. */
+            val entries = list.entries.sortedByDescending { it.keptAt }
+            val folders = list.folders.sortedByDescending { it.keptAt }
+        }
+        /* What is kept can't be told: never taken for nothing, and nothing new is kept. */
+        data class Unsure(val doubt: KeptDoubt) : State
+    }
+
+    /* `generation`: the account's, so nothing held of one that left answers for the next. */
+    private class Held(val root: File, val generation: Long, val state: State)
+    @Volatile private var held: Held? = null
+    /* The account whose files were checked in this process (`start`). */
+    @Volatile private var started: Pair<Held, String>? = null
+
+    private val lock get() = FamilyCopies.LOCK
+    fun root(context: Context) = File(context.filesDir, KeptStore.DIR)
+    private fun Held?.of(context: Context) = this?.takeIf { it.generation == Reservations.generation && it.root == root(context) }
+
+    private fun store(context: Context, userId: String, generation: Long) =
+        KeptStore(root(context), userId, within = { body -> Reservations.whileAccount(generation) { body(); true } == true })
+
+    /* The first to ask reads it from the disk, on whichever thread that is: a screen has it read ahead (`Offline.load`). */
+    fun of(context: Context): State {
+        held.of(context)?.let { return it.state }
+        return synchronized(lock) {
+            held.of(context)?.let { return it.state }
+            val generation = Reservations.generation
+            val state = read(context, generation)
+            // A disk that didn't answer is asked again.
+            if (state != State.Unsure(KeptDoubt.UNREADABLE)) held = Held(root(context), generation, state)
+            state
+        }
+    }
+
+    private fun read(context: Context, generation: Long): State {
+        // Nothing sealed yet, as on every phone before its first start with this version: no key is asked for.
+        if (root(context).list().isNullOrEmpty()) return State.Clear
+        val session = Shared.session(context) ?: return State.Unsure(KeptDoubt.UNREADABLE)
+        val store = store(context, session.userId, generation)
+        val accountKey = Shared.device(context)?.let { deviceRestore(it.bundle, it.deviceKey) } ?: return State.Unsure(KeptDoubt.UNREADABLE)
+        val key = try {
+            when (val answer = store.openKey(accountKey)) {
+                KeptPresence.None -> return State.Clear
+                is KeptPresence.CannotTell -> return State.Unsure(answer.doubt)
+                is KeptPresence.There -> answer.value
+            }
+        } finally { accountKey.fill(0) }
+        return when (val answer = store.openList(key)) {
+            // The key was made, and the lists hadn't gone into the sealed one yet.
+            KeptPresence.None -> State.Clear
+            is KeptPresence.CannotTell -> State.Unsure(answer.doubt)
+            is KeptPresence.There -> State.Sealed(store, key, answer.value)
+        }
+    }
+
+    /* One change of the sealed list, on the disk when this returns. Only where the lists in clear don't count any more. */
+    fun change(context: Context, body: (KeptList) -> KeptList) { with(context) { store.change(key, body) } }
+
+    /*
+     * `work` on the sealed store, and the list read again after it. Throws where what is kept can't be told: nothing new is
+     * kept then, and nothing is taken for not kept.
+     */
+    fun <T> with(context: Context, work: State.Sealed.() -> T): T = synchronized(lock) {
+        when (val state = of(context)) {
+            is State.Sealed -> try { state.work() } finally {
+                // As the disk has it now, whatever became of the work; read anew by the next to ask where it can't be told.
+                held = (state.store.openList(state.key) as? KeptPresence.There)?.let { Held(root(context), Reservations.generation, State.Sealed(state.store, state.key, it.value)) }
+            }
+            is State.Unsure -> throw KeptUnsure(state.doubt)
+            State.Clear -> throw KeptUnsure(KeptDoubt.MISSING)
+        }
+    }
+
+    fun isRead(context: Context): Boolean = held.of(context) != null
+
+    fun sealed(context: Context): State.Sealed? = of(context) as? State.Sealed
+
+    /* Files coming down now: a start leaves their parts alone. */
+    private val coming: MutableSet<KeptPlace> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    fun isComing(place: KeptPlace) = place in coming
+    fun <T> whileComing(place: KeptPlace, work: () -> T): T {
+        coming.add(place)
+        try { return work() } finally { coming.remove(place) }
+    }
+
+    /* The account left, its files with it (Offline.clear). */
+    fun clear() { held = null; started = null }
+
+    /*
+     * Once in a process and account, before the first file is kept in it and never before the first screen: the kept key had or
+     * made, the lists in clear put into the sealed one, and what a stop left finished (KeptStore.recover). `served`: the settings
+     * key's envelope, just asked of the server; asked only where the kept key is to be made or renewed. What it throws leaves
+     * everything as it was, and whoever comes next tries again. `session`: a key change signs this phone in anew, and the kept
+     * key is then to be renewed before it is needed without a connection.
+     */
+    fun start(context: Context, userId: String, session: String, generation: Long, accountKey: ByteArray, served: () -> SettingsKeyEnvelope): KeptStore.Recovered? = synchronized(starting) {
+        if (started?.second == session && started?.first.of(context) != null) return null
+        val store = store(context, userId, generation)
+        val key = when (val answer = store.openKey(accountKey)) {
+            is KeptPresence.There -> answer.value
+            KeptPresence.None -> store.makeKey(accountKey, served())
+            is KeptPresence.CannotTell -> if (answer.doubt == KeptDoubt.NEEDS_SETTINGS_KEY) store.renewKey(accountKey, served()) else throw KeptUnsure(answer.doubt)
+        }
+        val old = { Offline.clearLists(context) ?: Offline.found(context) }
+        store.begin(key, old, drop = { Offline.dropClearLists(context) })
+        synchronized(lock) { held = null }
+        val found = store.recover(key, coming = ::isComing, leaving = { group, workspace -> KeptRemovals.covers(context, group, workspace) }, old = old)
+        // A list that was lost has the lists in clear in it now, if they were still here.
+        store.begin(key, old = { null }, drop = { Offline.dropClearLists(context) })
+        synchronized(lock) {
+            if (generation != Reservations.generation) throw com.hushos.app.data.vault.SessionEnded()
+            held = null
+            sealed(context)?.let { Offline.dropReadable(context, it.entries, superseded = true) }
+            started = Held(root(context), generation, of(context)) to session
+        }
+        Offline.changed()
+        found
+    }
+    private val starting = Any()
+}
