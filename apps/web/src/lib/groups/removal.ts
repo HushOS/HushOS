@@ -323,9 +323,10 @@ export async function removeMember(
         // read under it, while the member list still has them; again if it could have run out.
         let seen: 'seen' | 'left' | undefined;
         for (let reads = 0; reads < MAX_REBUILDS; reads++) {
+            // Counted from before it is asked: the server's own count starts before its answer gets here.
+            const placed = Date.now();
             const lapsed = await holdAgain();
             if (lapsed) return lapsed;
-            const placed = Date.now();
             // Read past the hold, they count for nothing and stop nothing, as with no answer.
             const holds = () => Date.now() - placed <= HOLD_TRUSTED_MS;
             seen = await rotations.seeShares?.(groupId, synced.view, holds).catch(() => undefined);

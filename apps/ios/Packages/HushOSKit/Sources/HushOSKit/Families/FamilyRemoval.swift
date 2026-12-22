@@ -389,8 +389,9 @@ extension FamilySync {
             // what they shared since ends with the key change, which says how many shares it ended.
             var looked = Looked.unknown
             for _ in 0 ..< Self.removalLooks {
-                if let stop = try await pause(summary, turn) { return stop }
+                // Counted from before it is asked: the server's own count starts before its answer gets here.
                 let placed = Self.clock()
+                if let stop = try await pause(summary, turn) { return stop }
                 guard let view = turn.view else { return later }
                 looked = try await seeShares(view, while: { Self.clock().timeIntervalSince(placed) < Self.holdLasts })
                 if looked == .changed || Self.clock().timeIntervalSince(placed) < Self.holdLasts { break }

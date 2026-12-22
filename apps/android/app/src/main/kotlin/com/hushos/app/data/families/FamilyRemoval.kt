@@ -9,6 +9,7 @@ import com.hushos.app.data.vault.ownIdentities
 import com.hushos.app.data.vault.writing
 import com.hushos.core.AreaRotation
 import com.hushos.core.ChainRoute
+import com.hushos.core.CoreException
 import com.hushos.core.MembersRole
 import com.hushos.core.PreviousRoot
 import com.hushos.core.PreviousRootRepair
@@ -519,8 +520,9 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
         // that the hold may have lapsed during it is done again under a new one.
         var looked = Looked.UNKNOWN
         for (look in 1..MAX_LOOKS) {
-            placeHold(summary, userId, view!!)?.let { return it }
+            // Counted from before it is asked: the server's own count starts before its answer gets here.
             val held = now()
+            placeHold(summary, userId, view!!)?.let { return it }
             // Kept as seen only while that hold is counted on: a look that outlasted every one counts for nothing and stops nothing.
             looked = seeFamilyShares(groupId, view!!) { java.time.Duration.between(held, now()) < HOLD_LASTS }
             if (looked == Looked.CHANGED || java.time.Duration.between(held, now()) < HOLD_LASTS) break

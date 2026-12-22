@@ -1127,7 +1127,7 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
             is FamilyState.Accepted -> state.view
             FamilyState.Wiped -> return Staged.Wiped
             // No answer is not a refusal: nothing was signed, and whatever waits on this (a handover) waits on.
-            is FamilyState.Failed -> if (state.transient) throw FamilyFailure(state.words) else return Staged.Refused(state.words, retry = true)
+            is FamilyState.Failed -> if (state.transient) throw FamilyFailure(state.words, unanswered = true) else return Staged.Refused(state.words, retry = true)
             else -> return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         }
         // The members' keys, asked for beside the head: a read of the server alone, on a thread of its own, since each

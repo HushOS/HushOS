@@ -227,19 +227,27 @@ extension OnFakeDrive {
         }
 
         /*
-         * The lists took longer to read than a pause is counted on: she is paused again and they are read again. Fails if the
-         * server may have let her go on sharing before the member list moved.
+         * The lists took longer to read than a pause is counted on, or the pause's own answer took that long to get here: she is
+         * paused again and they are read again. Fails if the server may have let her go on sharing before the member list moved.
          */
-        @Test func aSlowReadOfTheFoldersIsMadeAgainUnderANewPause() async throws {
+        @Test(arguments: ["read", "answer"]) func aSlowReadOfTheFoldersIsMadeAgainUnderANewPause(slow: String) async throws {
             let m = try await Self.family()
             defer { m.phone.done() }
             _ = try await FamilySharingTests.sharedFile(m)
             let (late, server, entry) = (Late(), m.server, try await Self.entry(m))
             server.lock.withLock {
-                server.manage.beforeDocumentGet = { kind, _ in
-                    guard kind == "family-shares", server.lock.withLock({ server.manage.paused.count }) == 2 else { return }
-                    server.lock.withLock { server.manage.beforeDocumentGet = nil }
-                    late.pass(FamilySync.holdLasts + 1)
+                if slow == "read" {
+                    server.manage.beforeDocumentGet = { kind, _ in
+                        guard kind == "family-shares", server.lock.withLock({ server.manage.paused.count }) == 2 else { return }
+                        server.lock.withLock { server.manage.beforeDocumentGet = nil }
+                        late.pass(FamilySync.holdLasts + 1)
+                    }
+                } else {
+                    // The second pause, placed on the server, answers late.
+                    server.manage.beforeAnswer = { _, path in
+                        guard path.hasSuffix("/hold"), server.lock.withLock({ server.manage.paused.count }) == 1 else { return }
+                        late.pass(FamilySync.holdLasts + 1)
+                    }
                 }
             }
             #expect(try await FamilySync.$clock.withValue({ late.now }) { try await Self.remove(m, as: entry) } == .removed)
@@ -788,6 +796,8 @@ extension OnFakeDrive {
             Self.answers(m, [lands, Self.noAnswer, Self.noAnswer])
             #expect(Self.isPending(try await Self.remove(m, as: entry)))
             try server.creatorEdits(Self.grace(m)) { $0.status = .active; $0.roles = [] }
+            // The phone has the member list she is back on, so the kept call is known to have landed.
+            _ = try await Self.view(m)
             if before {
                 #expect(try await Self.remove(m, as: entry) == .moved)
                 #expect(Set(Self.raw(m)).count == 1, "a second removal was signed")

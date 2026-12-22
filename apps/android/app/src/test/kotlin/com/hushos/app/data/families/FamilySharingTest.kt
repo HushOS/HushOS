@@ -2415,6 +2415,25 @@ class FamilySharingTest {
     }
 
     /*
+     * The hold's answer takes so long to arrive that the hold may have run out by then: it is placed again before anything read
+     * is trusted. Fails if its time is counted from the answer, when the server's began before that.
+     */
+    @Test
+    fun aHoldIsCountedFromWhenItWasAsked() {
+        var clock = java.time.Instant.parse("2026-12-02T10:00:00Z")
+        sharing()
+        val phone = family.phone(now = { clock })
+        accepted(phone)
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        val bob = bobIn(phone)
+        val confirmed = accepted(phone)
+        server.beforeAnswer = { method, path -> if (method == "POST" && path.endsWith("/hold") && family.holdsAsked.size == 1) clock = clock.plusSeconds(16 * 60) }
+        assertEquals(RemovalEnd.Removed, phone.sync.removeMember(family.summary, bob.id.lowercase(), "Bob", confirmed.members.single { it.userId.equals(bob.id, ignoreCase = true) }))
+        server.beforeAnswer = null
+        assertEquals("the first, the late one, and another for the lists", 3, family.holdsAsked.size)
+    }
+
+    /*
      * Every read of the lists outlasts its hold: Bob is removed all the same, and what he listed by then doesn't count as seen
      * while he was in. Fails if a slow server keeps him in the family, or a list he could write again by then vouches for itself.
      */

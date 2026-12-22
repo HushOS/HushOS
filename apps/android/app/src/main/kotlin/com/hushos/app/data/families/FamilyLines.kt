@@ -49,9 +49,10 @@ object FamilyWords {
 
 /*
  * A refusal in the families' words; `notInFamily` is the server's not-member, said. `raw` is the core's own sentence it
- * was worded from, for a caller that acts on which refusal it was (a tag write waiting out a key change).
+ * was worded from, for a caller that acts on which refusal it was (a tag write waiting out a key change). `unanswered`: no
+ * refusal at all, but a check of the family that got no answer, or the server's for now (`FamilySync.transient`).
  */
-class FamilyFailure(message: String, val raw: String? = null) : Exception(message) {
+class FamilyFailure(message: String, val raw: String? = null, val unanswered: Boolean = false) : Exception(message) {
     companion object {
         val notInFamily get() = FamilyFailure(FamilyWords.NOT_IN_FAMILY)
     }

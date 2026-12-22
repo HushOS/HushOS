@@ -176,6 +176,40 @@ describe('removing someone: hold, finish, remove', () => {
         expect(order).toEqual(['read after 2 holds', 'read after 3 holds']);
     });
 
+    test('a hold is counted from when it was asked for: one whose answer took too long is placed again', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const holding: (boolean | undefined)[] = [];
+        let clock = Date.now();
+        const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+        try {
+            const place = ctx.api.hold;
+            let holds = 0;
+            ctx.api = {
+                ...ctx.api,
+                hold: async (...asked) => {
+                    const placed = await place(...asked);
+                    // The one the lists are read under: on the server long before its answer gets here.
+                    if (++holds === 2) clock += 11 * 60_000;
+                    return placed;
+                },
+            };
+            ctx.rotations = {
+                ...ctx.rotations!,
+                seeShares: async (_id, _view, holds) => {
+                    holding.push(holds?.());
+                    return 'seen';
+                },
+            };
+            expect(await removeMember(ctx, groupId, BOB, { family: 'Lindqvist' })).toEqual({
+                status: 'removed',
+            });
+        } finally {
+            now.mockRestore();
+        }
+        expect(holding).toEqual([false, true]);
+        expect(server.sent('remove')).toHaveLength(1);
+    });
+
     test('a server that keeps every read past its hold can’t keep him in, and nothing read then is told as under it', async () => {
         const { server, ctx, groupId } = await family({ carol: true });
         const holding: (boolean | undefined)[] = [];

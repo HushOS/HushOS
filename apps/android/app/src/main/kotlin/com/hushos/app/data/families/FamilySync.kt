@@ -1089,7 +1089,7 @@ class FamilySync(
         }
 
         /* The network's or the server's for now (no answer, a timeout, throttling, a server error): a retry may pass. */
-        fun transient(error: Throwable): Boolean = unanswered(error) ||
+        fun transient(error: Throwable): Boolean = unanswered(error) || (error is FamilyFailure && error.unanswered) ||
             (error is GroupsApiError && (error.status == 408 || error.status == 429 || error.status >= 500)) ||
             (error is ApiError && (error.status == 408 || error.status == 429 || error.status >= 500))
 

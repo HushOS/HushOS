@@ -334,7 +334,8 @@ extension DriveStore {
                 report(lost)
                 return
             }
-            if end == .wiped { await refreshFamilies(force: true, session: session) } else { await refreshFamily(summary, session: session) }
+            // Read again whatever refresh is under way: one from before the sheet's last press never stands for what this one did.
+            if end == .wiped { await refreshFamilies(force: true, session: session) } else { await readAgain(summary, session: session) }
         }
     }
 
