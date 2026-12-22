@@ -6440,11 +6440,19 @@ export type Change =
  *
  * All of it is read from one snapshot (FEED_SNAPSHOT). A tombstone dropped
  * between reading the workspace and its nodes would be in neither: not on the
- * page, and not what `resync` was judged by.
+ * page, and not what `resync` was judged by. Whether `userId` is a member is
+ * part of it: asked before the snapshot, someone removed in between would be
+ * handed what was changed after they left. Null when they aren't one.
  */
-export async function listChanges(input: { workspaceId: string; since: number; limit?: number }) {
+export async function listChanges(input: {
+    userId: string;
+    workspaceId: string;
+    since: number;
+    limit?: number;
+}) {
     const limit = Math.min(input.limit ?? 200, 500);
     return db.transaction(async (tx) => {
+        if (!(await holdsWorkspace(tx, input.userId, input.workspaceId))) return null;
         // A cursor older than the newest dropped tombstone may have missed a deletion:
         // the client must start over. A cursor of zero is starting over already.
         const [workspace] = await tx

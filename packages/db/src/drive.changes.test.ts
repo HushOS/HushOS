@@ -5,6 +5,7 @@ import {
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    ownFeed,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -127,21 +128,21 @@ describe('change feeds', () => {
         const start = (await drive.getPersonalWorkspace(owner.userId))!.changeSeq;
         const a = await folder(rootId, rootEpoch);
         const b = await folder(rootId, rootEpoch);
-        const first = await drive.listChanges({
+        const first = await ownFeed({
             workspaceId: owner.workspaceId,
             since: start,
             limit: 1,
         });
         expect(first.changes.map((c) => (c.kind === 'node' ? c.node.id : null))).toEqual([a.id]);
         expect(first.hasMore).toBe(true);
-        const rest = await drive.listChanges({
+        const rest = await ownFeed({
             workspaceId: owner.workspaceId,
             since: first.nextCursor,
         });
         expect(rest.changes.map((c) => (c.kind === 'node' ? c.node.id : null))).toEqual([b.id]);
         expect(rest.hasMore).toBe(false);
         // Nothing new: the cursor stays put.
-        const quiet = await drive.listChanges({
+        const quiet = await ownFeed({
             workspaceId: owner.workspaceId,
             since: rest.nextCursor,
         });
@@ -150,16 +151,14 @@ describe('change feeds', () => {
         // Trash, then purge: a change, then a tombstone with its parent still named.
         await drive.trashNode({ workspaceId: owner.workspaceId, nodeId: b.id });
         await drive.purgeNode({ workspaceId: owner.workspaceId, nodeId: b.id });
-        const after = await drive.listChanges({
+        const after = await ownFeed({
             workspaceId: owner.workspaceId,
             since: rest.nextCursor,
         });
         expect(after.changes.map((c) => c.kind)).toEqual(['tombstone']);
         expect(after.changes[0]).toMatchObject({ nodeId: b.id, parentId: rootId });
         // Another workspace's changes never show.
-        expect(
-            (await drive.listChanges({ workspaceId: guest.workspaceId, since: 0 })).changes,
-        ).toEqual([]);
+        expect((await ownFeed({ workspaceId: guest.workspaceId, since: 0 })).changes).toEqual([]);
     });
 
     test('a share’s feed is the subtree only, with moves across the boundary as events, until the share ends', async () => {
@@ -252,7 +251,7 @@ describe('change feeds', () => {
         // Nothing about the outside folder, in any form: not its trashing, not its tombstone.
         expect(JSON.stringify(feed.changes)).not.toContain(gone.id);
         // The owner's own feed still has every deletion.
-        const own = await drive.listChanges({ workspaceId: owner.workspaceId, since: 0 });
+        const own = await ownFeed({ workspaceId: owner.workspaceId, since: 0 });
         expect(own.changes.filter((c) => c.kind === 'tombstone').map((c) => c.nodeId)).toEqual(
             expect.arrayContaining([sub.id, leaf.id, gone.id]),
         );
@@ -431,7 +430,7 @@ describe('a file whose first upload has not finished', () => {
         const other = await folder(rootId, rootEpoch);
         const since = (await drive.getPersonalWorkspace(owner.userId))!.changeSeq;
         const heard = async () =>
-            (await drive.listChanges({ workspaceId: owner.workspaceId, since })).changes;
+            (await ownFeed({ workspaceId: owner.workspaceId, since })).changes;
         const file = await begin();
 
         const answer = await write(file, other.id, other.keyEpoch);
@@ -485,9 +484,9 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
         const kept = await folder(rootId, rootEpoch);
         await deleteAndForget();
         // One change a page, so that the last page isn't also the first.
-        const first = await drive.listChanges({ workspaceId: workspaceId(), since: 0, limit: 1 });
+        const first = await ownFeed({ workspaceId: workspaceId(), since: 0, limit: 1 });
         expect(first.hasMore).toBe(true);
-        const last = await drive.listChanges({
+        const last = await ownFeed({
             workspaceId: workspaceId(),
             since: first.nextCursor,
             limit: 1,
@@ -495,21 +494,21 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
         expect(last.changes.map((c) => c.changeSeq)).toEqual([kept.changeSeq]);
         expect(last.hasMore).toBe(false);
 
-        const next = await drive.listChanges({
+        const next = await ownFeed({
             workspaceId: workspaceId(),
             since: last.nextCursor,
         });
         expect(next).toMatchObject({ changes: [], resync: false, nextCursor: last.nextCursor });
         // What comes after is not skipped.
         const added = await folder(rootId, rootEpoch);
-        const after = await drive.listChanges({
+        const after = await ownFeed({
             workspaceId: workspaceId(),
             since: next.nextCursor,
         });
         expect(after.changes.map((c) => c.changeSeq)).toEqual([added.changeSeq]);
 
         // One that stood at the newest change before the deletion may still hold the folder.
-        const behind = await drive.listChanges({
+        const behind = await ownFeed({
             workspaceId: workspaceId(),
             since: kept.changeSeq!,
         });
@@ -523,7 +522,7 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
      */
     test('says where it is and how far it has dropped deletions, as of the page', async () => {
         const kept = await folder(rootId, rootEpoch);
-        const fresh = await drive.listChanges({ workspaceId: workspaceId(), since: 0 });
+        const fresh = await ownFeed({ workspaceId: workspaceId(), since: 0 });
         expect(fresh).toMatchObject({ head: kept.changeSeq, droppedThrough: 0 });
         const began = fresh.head;
 
@@ -531,7 +530,7 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
         // dropped: the page says how far, past where the fill began.
         await deleteAndForget();
         const now = (await drive.getPersonalWorkspace(owner.userId))!.changeSeq;
-        const later = await drive.listChanges({
+        const later = await ownFeed({
             workspaceId: workspaceId(),
             since: kept.changeSeq!,
         });
@@ -577,7 +576,7 @@ describe('a feed whose newest change was a deletion the server has dropped', () 
                 await tx.execute(sql`lock table drive_nodes in access exclusive mode`);
                 page =
                     feed === 'workspace'
-                        ? drive.listChanges({ workspaceId: workspaceId(), since })
+                        ? ownFeed({ workspaceId: workspaceId(), since })
                         : feedOf(shareId, start);
                 await expect
                     .poll(
@@ -657,7 +656,7 @@ describe('a batch of folders in the feed', () => {
         let cursor = since;
         for (let pages = 0; ; pages++) {
             if (pages > 100) throw new Error('the feed never ended');
-            const page = await drive.listChanges({
+            const page = await ownFeed({
                 workspaceId: owner.workspaceId,
                 since: cursor,
                 limit,
@@ -785,7 +784,7 @@ describe('a batch of folders in the feed', () => {
     test('a page wholly inside a batch moves the cursor on without skipping the rest', async () => {
         const start = await head();
         const ids = await batch(rootId, rootEpoch, BATCH);
-        const first = await drive.listChanges({
+        const first = await ownFeed({
             workspaceId: owner.workspaceId,
             since: start,
             limit: 10,

@@ -10,7 +10,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { db } from '../src/client';
-import type { CreateLink, CreateShare } from '../src/drive';
+import { listChanges, type CreateLink, type CreateShare } from '../src/drive';
 import {
     accountKeys,
     accountIdentities,
@@ -117,6 +117,19 @@ export async function holdOwnWorkspace(account: { userId: string; workspaceId: s
         wrappingNonce: randomBytes(24),
         encryptedKey: randomBytes(48),
     });
+}
+
+/* A page of a personal workspace's feed, as its owner reads it. */
+export async function ownFeed(input: { workspaceId: string; since: number; limit?: number }) {
+    const [owner] = await db
+        .select({ userId: personalWorkspaces.userId })
+        .from(personalWorkspaces)
+        .where(eq(personalWorkspaces.workspaceId, input.workspaceId));
+    const page = { ...input, userId: owner!.userId };
+    const held = await listChanges(page);
+    if (held) return held;
+    await holdOwnWorkspace(page);
+    return (await listChanges(page))!;
 }
 
 export async function closeDatabase() {

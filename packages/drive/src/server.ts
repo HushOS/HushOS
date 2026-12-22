@@ -437,9 +437,9 @@ function requireMadeFor(
             throw new DriveError('invalid', ID_NOT_MADE_HERE);
 }
 
+const noWorkspace = () => new DriveError('not-found', 'This workspace does not exist.', 404);
 async function requireMember(userId: string, workspaceId: string) {
-    if (!(await driveRepository.isMember(userId, workspaceId)))
-        throw new DriveError('not-found', 'This workspace does not exist.', 404);
+    if (!(await driveRepository.isMember(userId, workspaceId))) throw noWorkspace();
 }
 
 /*
@@ -487,7 +487,7 @@ async function requireUploadAccess(userId: string, workspaceId: string, uploadId
 async function requireEpochs(userId: string, workspaceId: string) {
     if (await driveRepository.isMember(userId, workspaceId)) return 'member' as const;
     if (await driveRepository.hasEditorShare(userId, workspaceId)) return 'editor' as const;
-    throw new DriveError('not-found', 'This workspace does not exist.', 404);
+    throw noWorkspace();
 }
 /*
  * The versions among `ids` the caller may read, and how long their URLs live:
@@ -3923,7 +3923,9 @@ export async function freezeNodes(
 /* Change feeds                                                               */
 /* ------------------------------------------------------------------------- */
 
-type ChangeRow = Awaited<ReturnType<typeof driveRepository.listChanges>>['changes'][number];
+type ChangeRow = NonNullable<
+    Awaited<ReturnType<typeof driveRepository.listChanges>>
+>['changes'][number];
 function changeView(change: ChangeRow) {
     switch (change.kind) {
         case 'node':
@@ -3945,8 +3947,8 @@ function changeView(change: ChangeRow) {
 }
 
 export async function changes(userId: string, workspaceId: string, since: number, limit?: number) {
-    await requireMember(userId, workspaceId);
-    const page = await driveRepository.listChanges({ workspaceId, since, limit });
+    const page = await driveRepository.listChanges({ userId, workspaceId, since, limit });
+    if (!page) throw noWorkspace();
     return {
         changes: page.changes.map(changeView),
         resync: page.resync,
@@ -4094,7 +4096,7 @@ export async function checkCopies(
     const asked = { workspaceId, userId, within: within ?? null, items };
     const results = await driveRepository.checkCopies(asked);
     // As requireMember says it.
-    if (!results) throw new DriveError('not-found', 'This workspace does not exist.', 404);
+    if (!results) throw noWorkspace();
     return { results };
 }
 

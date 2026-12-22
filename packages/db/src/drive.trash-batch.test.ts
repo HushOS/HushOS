@@ -6,6 +6,7 @@ import {
     createTestAccount,
     createTestFamily,
     createTestIdentity,
+    ownFeed,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
@@ -293,7 +294,7 @@ describe('a selection to the trash', () => {
         const seen: string[] = [];
         let since = start;
         for (let pages = 0; pages < 10; pages++) {
-            const page = await drive.listChanges({
+            const page = await ownFeed({
                 workspaceId: owner.workspaceId,
                 since,
                 limit: 1,
