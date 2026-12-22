@@ -113,30 +113,56 @@ extension Vault {
     // MARK: Owed
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
-    func owedPhotos() -> [OwedPhoto] { mirror?.document(owedPhotosKey).flatMap { try? JSONDecoder().decode([OwedPhoto].self, from: $0) } ?? [] }
-    func keep(owedPhotos: [OwedPhoto]) {
-        if let data = try? JSONEncoder().encode(owedPhotos) { try? mirror?.putDocument(owedPhotosKey, data, gate: copyGate(familyWorkspace: nil)) }
+    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(mirror?.document(owedPhotosKey)) }
+    /* Read and written in one step: the app and its extensions each note here. */
+    func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) {
+        try? mirror?.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
+            let old = OwedPhoto.read(kept)
+            let new = change(old)
+            return new == old ? kept : try? JSONEncoder().encode(new)
+        }
     }
-    func owe(_ photo: OwedPhoto) { keep(owedPhotos: owedPhotos().filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo]) }
+    func owe(_ photo: OwedPhoto) { change { $0.filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo] } }
 
     /*
-     * The records owed, sealed now: after each sync, of the files this vault holds. One that landed after all, or whose version
-     * was replaced since, owes nothing, nor does one this person may no longer write to; one that can't be sealed yet, or whose
-     * file isn't here, waits on.
+     * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
+     * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
+     * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is.
+     */
+    func saysPhoto(_ node: NodeView) async -> Bool {
+        if node.metadataSigner?.id.lowercased() == session.userId.lowercased() { return true }
+        if isFamilyWorkspace(node.workspaceId) { return await familyJudge?.manages(in: node.workspaceId) == true }
+        return node.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased()
+    }
+
+    /* Whether the share nearest `item` lets this person only look, as the shares were last listed. */
+    private func looksOnly(_ item: Opened) -> Bool {
+        let space = item.node.workspaceId
+        guard let roots = shareRoles[space.lowercased()] else { return false }
+        return EditRights.nearestRole(itemId: item.id, roots: roots) { trustedRow(NodeRef(workspaceId: space, nodeId: $0))?.node.parentId } == "viewer"
+    }
+
+    /*
+     * The records owed, sealed now: after each sync, of the files this vault holds (a family's only while it is open here). One
+     * that is settled, or isn't this person's to write any more, is forgotten. The rest wait, for as long as `OwedPhoto` says.
      */
     public func payOwedPhotos() async {
         for owed in owedPhotos() {
             let ref = NodeRef(workspaceId: owed.workspaceId, nodeId: owed.nodeId)
-            guard trustedRow(ref) != nil else { continue }
-            do {
-                try await writing {
+            var limit = OwedPhoto.givenUp
+            if trustedRow(ref) != nil {
+                limit = (try? await writing {
                     let item = try await exactRow(ref)
                     let old = item.metadata
-                    guard item.node.currentVersion?.id == owed.versionId, old.attributes[photoAttribute()] != owed.value else { return }
-                    _ = try await reseal(item, NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: old.attributes.with(photo: owed.value)))
-                }
-            } catch DriveAPIError.forbidden {} catch { continue }
-            keep(owedPhotos: owedPhotos().filter { $0 != owed })
+                    guard item.node.currentVersion?.id == owed.versionId else { return OwedPhoto.landsWithin }
+                    guard await saysPhoto(item.node), !looksOnly(item) else { return 0 }
+                    if old.attributes[photoAttribute()] != owed.value {
+                        _ = try await reseal(item, NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: old.attributes.with(photo: owed.value)))
+                    }
+                    return 0
+                }) ?? OwedPhoto.givenUp
+            }
+            if photoNow().timeIntervalSince(owed.at) >= limit { change { $0.filter { $0 != owed } } }
         }
     }
 }
@@ -150,6 +176,14 @@ struct OwedPhoto: Codable, Equatable {
     let nodeId: String
     let versionId: String
     let value: String
+    let at: Date
+
+    /* Noted before its version lands, so another version found this soon may only be the one before. */
+    static let landsWithin: TimeInterval = 10 * 60
+    /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */
+    static let givenUp: TimeInterval = 30 * 24 * 60 * 60
+
+    static func read(_ json: Data?) -> [Self] { json.flatMap { try? JSONDecoder().decode([Self].self, from: $0) } ?? [] }
 }
 
 extension PhotoSaid {

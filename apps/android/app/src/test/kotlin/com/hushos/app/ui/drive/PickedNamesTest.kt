@@ -215,7 +215,7 @@ class PickedNamesTest {
     fun aRecordPaidLateLeavesALaterOfflineLine() {
         val menu = model.state.value.folders.getValue(trips).single()
         val owed = Vault(app, DriveApi(Shared.session(app)!!)).owedPhotos
-        owed.add(OwedPhoto(menu.node.workspaceId, menu.id, menu.node.currentVersion!!.id, "sealed"))
+        owed.add(OwedPhoto(menu.node.workspaceId, menu.id, menu.node.currentVersion!!.id, "sealed", System.currentTimeMillis()))
         val (asked, held) = CountDownLatch(1) to CountDownLatch(1)
         server.beforeAnswer = { _, path -> if (path.endsWith("/metadata")) { asked.countDown(); held.await(60, TimeUnit.SECONDS) } }
         try {

@@ -2,6 +2,7 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.wellFormed
 import com.hushos.core.LocalSource
 import com.hushos.core.OpenedPhoto
@@ -157,25 +158,48 @@ private val PhotoDetails.hasTime get() = taken != PhotoTaken.Unknown && taken !=
  * What a tool's new version is owed where it may land without its record, since the phone couldn't tell right then whose
  * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
  */
-internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String)
+internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String, val at: Long) {
+    companion object {
+        /* Noted before its version lands, so another version found this soon may only be the one before. */
+        const val LANDS_WITHIN_MS = 10 * 60_000L
+        /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */
+        const val GIVEN_UP_MS = 30 * 24 * 60 * 60_000L
+    }
+}
 
 /* Kept with the account's other documents: a wipe takes them, and nothing is kept after one. */
 internal class OwedPhotos(private val vault: Vault) {
     private val key = "photo-owed:${vault.api.session.userId}"
+    /* The clock they are given up by (tests move it). */
+    @Volatile var clock: () -> Long = System::currentTimeMillis
 
-    fun all(): List<OwedPhoto> = vault.mirror.document(key)?.let { json ->
-        val rows = JSONArray(json)
-        (0 until rows.length()).map(rows::getJSONObject).map { OwedPhoto(it.getString("space"), it.getString("node"), it.getString("version"), it.getString("value")) }
+    fun all(): List<OwedPhoto> = read(vault.mirror.document(key))
+
+    fun add(photo: OwedPhoto) = change { owed -> owed.filter { it.nodeId != photo.nodeId }.takeLast(99) + photo }
+    fun drop(photo: OwedPhoto) = change { it - photo }
+    /* Its record says what its newest version is: nothing is owed for that one or one before. */
+    fun settled(nodeId: String) { if (owes(nodeId)) change { owed -> owed.filter { it.nodeId != nodeId } } }
+    fun owes(nodeId: String) = all().any { it.nodeId == nodeId }
+
+    private fun read(json: String?): List<OwedPhoto> = json?.let {
+        val rows = JSONArray(it)
+        (0 until rows.length()).map(rows::getJSONObject).map { row ->
+            OwedPhoto(row.getString("space"), row.getString("node"), row.getString("version"), row.getString("value"), row.optLong("at"))
+        }
     }.orEmpty()
 
-    private fun keep(owed: List<OwedPhoto>) {
-        vault.keepDocument(key, JSONArray(owed.map {
-            JSONObject().put("space", it.workspaceId).put("node", it.nodeId).put("version", it.versionId).put("value", it.value)
-        }).toString())
+    /* Read and written in one step: the app, its jobs and the Files app's provider each have a vault. */
+    private fun change(to: (List<OwedPhoto>) -> List<OwedPhoto>) {
+        try {
+            vault.mirror.changeDocument(key) { kept ->
+                JSONArray(to(read(kept)).map {
+                    JSONObject().put("space", it.workspaceId).put("node", it.nodeId).put("version", it.versionId).put("value", it.value).put("at", it.at)
+                }).toString()
+            }
+        } catch (_: NotAuthenticated) {
+            // The account left: nothing of it is kept.
+        }
     }
-
-    @Synchronized fun add(photo: OwedPhoto) = keep(all().filter { it.nodeId != photo.nodeId }.takeLast(99) + photo)
-    @Synchronized fun drop(photo: OwedPhoto) = keep(all() - photo)
 }
 
 /* With `value` for the one there was, which was of other bytes or another object. */

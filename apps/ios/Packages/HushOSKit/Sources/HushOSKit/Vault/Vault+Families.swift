@@ -69,6 +69,8 @@ public protocol FamilyJudge: AnyObject, Sendable {
     func mayShare(in workspaceId: String) async -> Bool
     /* The same, the family checked again first; thrown when that gets no answer. */
     func mayShareNow(in workspaceId: String) async throws -> Bool
+    /* Whether that member list says this account manages the family of its folder `workspaceId`. */
+    func manages(in workspaceId: String) async -> Bool
 }
 
 /*

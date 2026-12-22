@@ -537,6 +537,8 @@ class FakeDrive : AutoCloseable {
     private data class Share(val id: String, val node: String, val envelope: String, val keyEpoch: Long, val granter: Person? = null,
         val before: Pair<String, Long>? = null)
     private val shares = ArrayList<Share>()
+    /* The role every share with the account is listed with. */
+    @Volatile var shareRole = "editor"
     /* Grace shares `nodeId` (in her drive) with the account, sealed to its identity in suite 4. */
     fun shareWithMe(nodeId: String, servedAs: Person? = null) = synchronized(lock) {
         val node = node(nodeId)
@@ -1390,7 +1392,7 @@ class FakeDrive : AutoCloseable {
                     .put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("node", node(id).json())
             })))
             get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
-                JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", "editor").put("createdAt", "2026-10-01T00:00:00Z")
+                JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", shareRole).put("createdAt", "2026-10-01T00:00:00Z")
                     .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
                     .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
                     .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))

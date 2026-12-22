@@ -3,14 +3,18 @@ package com.hushos.app.foreign
 import android.content.Context
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.transfers.EntryStream
 import com.hushos.app.data.transfers.SaveRuns
 import com.hushos.app.data.transfers.SaveUnchecked
 import com.hushos.app.data.vault.EditSessionSave
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
 import com.hushos.core.OpenedPhoto
@@ -171,6 +175,16 @@ class PhotoValueTest {
         vault.uploadResult(clean, item.name, "image/jpeg", server.root, cropped, current, copy = null, editSession = EditSessionSave("session-1", current))
         assertEquals("the crop's value, its place in it, is still in the record", hash(clean), said(g)?.fingerprint)
 
+        // A video's as well.
+        val clip = server.file(server.root, "clip.mp4", ByteArray(3), mime = "video/mp4")
+        vault.listChildren(server.root)
+        val film = vault.resolve(clip)
+        val cut = vault.uploadResult("a".toByteArray(), film.name, "video/mp4", server.root, film, film.node.currentVersion?.id, copy = null,
+            editSession = EditSessionSave("session-3", null))
+        val first = server.node(clip).version!!.id
+        vault.uploadResult("ab".toByteArray(), film.name, "video/mp4", server.root, cut, first, copy = null, editSession = EditSessionSave("session-3", first))
+        assertEquals(hash("ab".toByteArray()), said(clip)?.fingerprint)
+
         // A text file, saved every few seconds while somebody types.
         val notes = server.file(server.root, "notes.txt", ByteArray(3), mime = "text/plain")
         vault.listChildren(server.root)
@@ -201,6 +215,12 @@ class PhotoValueTest {
         assertEquals(emptyList<Any>(), blind.owedPhotos.all())
     }
 
+    private fun later(ms: Long) { vault.owedPhotos.clock = { System.currentTimeMillis() + ms } }
+
+    /* Owed to `version` of the file, as a save that is about to land notes it. */
+    private fun owe(item: Opened, version: String = item.node.currentVersion!!.id) =
+        OwedPhoto(item.node.workspaceId, item.id, version, "sealed", System.currentTimeMillis()).also(vault.owedPhotos::add)
+
     @Test
     fun aVersionThatWentWithoutItsRecordGetsItOnceTheTrustIsBack() = owed(newer = false)
 
@@ -228,6 +248,11 @@ class PhotoValueTest {
             vault.upload(file("g.jpg", last), item.name, "image/jpeg", server.root, saved)
         }
         vault.payOwedPhotos()
+        if (newer) {
+            assertEquals(1, vault.owedPhotos.all().size)
+            later(OwedPhoto.LANDS_WITHIN_MS)
+            vault.payOwedPhotos()
+        }
         assertEquals(hash(last) to place, said(g)?.let { it.fingerprint to it.place })
         assertEquals(marked, server.record(g).attributes - photoAttribute())
         assertEquals(emptyList<Any>(), vault.owedPhotos.all())
@@ -276,6 +301,8 @@ class PhotoValueTest {
         val version = server.node(notes).version!!.id
         vault.uploadResult("ab".toByteArray(), before.name, "text/plain", server.root, typed, version, copy = null, editSession = EditSessionSave("session-1", version))
         assertEquals(hash("ab".toByteArray()), said(notes)?.fingerprint)
+        // Nothing is owed any more, so the saves after it bring none again.
+        assertEquals(emptyList<Any>(), vault.owedPhotos.all())
     }
 
     /* Removed with its record in one step: nothing is owed, so no second record goes out. */
@@ -289,7 +316,7 @@ class PhotoValueTest {
         assertEquals(emptyList<Any>(), vault.owedPhotos.all())
     }
 
-    /* Somebody else's file in a family, whose record a completion may not replace: a rename may, and what was taken out goes. */
+    /* The server left the record as it was: what was taken out of the photo goes with the next sync. */
     @Test
     fun detailsTheServerLeftInTheRecordGoWithTheNextSync() {
         val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
@@ -297,14 +324,106 @@ class PhotoValueTest {
         val clean = "the place is gone".toByteArray()
         vault.uploadResult(clean, item.name, "image/jpeg", server.root, item, item.node.currentVersion?.id, copy = null)
         assertEquals(item.node.metadataVersion, vault.resolve(g).node.metadataVersion)
-        // Paused by a manager for now: it waits.
-        server.refusesRenames = 403 to JSONObject().put("code", "held").put("message", "Paused.")
-        vault.payOwedPhotos()
-        assertEquals(1, vault.owedPhotos.all().size)
+        // Refused for now, by a manager's pause or because a second step is due: it waits.
+        for (code in listOf("held", "forbidden")) {
+            server.refusesRenames = 403 to JSONObject().put("code", code).put("message", "Not now.")
+            vault.payOwedPhotos()
+            assertEquals(code, 1, vault.owedPhotos.all().size)
+        }
         server.refusesRenames = null
         vault.payOwedPhotos()
         assertEquals(hash(clean), said(g)?.fingerprint)
         assertEquals(emptyList<Any>(), vault.owedPhotos.all())
+    }
+
+    /* A sync between the note and its version's landing finds the version before: the note is still there when it has landed. */
+    @Test
+    fun aRecordOwedToAVersionStillOnItsWayOutlivesASync() {
+        val item = vault.resolve(g)
+        owe(item, UUID.randomUUID().toString())
+        later(OwedPhoto.LANDS_WITHIN_MS - 60_000)
+        vault.payOwedPhotos()
+        assertEquals(1, vault.owedPhotos.all().size)
+        later(OwedPhoto.LANDS_WITHIN_MS)
+        vault.payOwedPhotos()
+        assertEquals(emptyList<Any>(), vault.owedPhotos.all())
+        assertEquals(item.node.metadataVersion, server.node(g).metadataVersion)
+    }
+
+    /* Its file is gone, or in a family folder that isn't open here: kept for that, but not for good. */
+    @Test
+    fun aRecordOwedToAFileThatNeverComesIsGivenUpInTheEnd() {
+        vault.owedPhotos.add(OwedPhoto(UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(), "sealed", System.currentTimeMillis()))
+        later(OwedPhoto.GIVEN_UP_MS - 60_000)
+        vault.payOwedPhotos()
+        assertEquals(1, vault.owedPhotos.all().size)
+        later(OwedPhoto.GIVEN_UP_MS)
+        vault.payOwedPhotos()
+        assertEquals(emptyList<Any>(), vault.owedPhotos.all())
+    }
+
+    /*
+     * A family's file that somebody else named. Whoever manages the family puts their save's value in its record; another member's
+     * save leaves the record, and what they owe it is forgotten: each such record the server keeps for the owner to look into.
+     */
+    @Test
+    fun onlyAManagersWordGoesIntoARecordSomebodyElseSealed() = somebodyElses(manages = true)
+
+    @Test
+    fun anotherMembersWordStaysOutOfARecordSomebodyElseSealed() = somebodyElses(manages = false)
+
+    private fun somebodyElses(manages: Boolean) {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        if (manages) family.mayaManages()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        vault = phone.vault
+        val item = vault.listChildren(family.rootId).single { it.id == family.fileId }
+        val version = item.node.metadataVersion
+        val saved = vault.uploadResult("a".toByteArray(), item.name, "text/plain", family.rootId, item, item.node.currentVersion?.id, copy = null)
+        assertEquals(if (manages) 1 else 0, server.completedNames.size)
+        assertEquals(version + if (manages) 1uL else 0uL, saved.node.metadataVersion)
+        // Theirs again, and one owed to it.
+        server.renameAs(family.fileId, "Recipes.txt")
+        val theirs = server.node(family.fileId).metadataVersion
+        vault.list(family.rootId, family.workspaceId, fresh = true)
+        owe(vault.resolve(family.fileId))
+        vault.payOwedPhotos()
+        assertEquals(emptyList<Any>(), vault.owedPhotos.all())
+        assertEquals(theirs + if (manages) 1 else 0, server.node(family.fileId).metadataVersion)
+    }
+
+    /* A file this person named, in a folder shared with them to edit and since then only to look at: given up without asking. */
+    @Test
+    fun aRecordThisPersonMayNoLongerWriteIsGivenUp() {
+        val shared = server.folder(server.graceRoot, "S")
+        val id = server.file(shared, "t.jpg", ByteArray(3), mime = "image/jpeg")
+        server.shareWithMe(shared)
+        server.pinGrace()
+        assertNull(vault.mountShares().single().error)
+        val item = vault.listChildren(shared).single()
+        val named = vault.rename(item.node.workspaceId, id, "u.jpg")
+        owe(named)
+        server.refusesRenames = 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
+        vault.payOwedPhotos()
+        assertEquals("given up on the answer alone", 1, vault.owedPhotos.all().size)
+        server.refusesRenames = null
+        server.shareRole = "viewer"
+        vault.mountShares()
+        vault.payOwedPhotos()
+        assertEquals(emptyList<Any>(), vault.owedPhotos.all())
+        assertEquals(named.node.metadataVersion.toLong(), server.node(id).metadataVersion)
+    }
+
+    /* The app, its jobs and the Files app's provider each have a vault, and none loses what another noted. */
+    @Test
+    fun notesOfTwoVaultsAtOnceAreAllKept() {
+        val vaults = List(2) { Vault(context, DriveApi(Shared.session(context)!!)) }
+        vaults.map { each ->
+            Thread { repeat(40) { each.owedPhotos.add(OwedPhoto(server.workspace, UUID.randomUUID().toString(), "v", "sealed", 0)) } }.apply { start() }
+        }.forEach(Thread::join)
+        assertEquals(80, vault.owedPhotos.all().size)
     }
 
     @Test
@@ -316,17 +435,6 @@ class PhotoValueTest {
         assertEquals(1, server.completedNames.size)
         assertEquals(item.metadata, saved.metadata)
         assertEquals(item.node.metadataVersion, saved.node.metadataVersion)
-    }
-
-    /* May no longer write there: given up, not asked again at every sync for good. */
-    @Test
-    fun aRecordThisPersonMayNoLongerWriteIsGivenUp() {
-        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
-        server.keepsNames = true
-        vault.uploadResult("the place is gone".toByteArray(), item.name, "image/jpeg", server.root, item, item.node.currentVersion?.id, copy = null)
-        server.refusesRenames = 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
-        vault.payOwedPhotos()
-        assertEquals(emptyList<Any>(), vault.owedPhotos.all())
     }
 
     /* Signing out takes what is owed with the rest, and a save it overtook writes none back. */

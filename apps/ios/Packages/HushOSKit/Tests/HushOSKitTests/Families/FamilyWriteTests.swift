@@ -70,6 +70,31 @@ extension OnFakeDrive {
         }
 
         /*
+         * A file somebody else named. Whoever manages the family puts their save's `photo` value in its record; another member's
+         * save leaves the record, and what they owe it is forgotten: each such record the server keeps for the owner to look into.
+         */
+        @Test(arguments: [false, true]) func onlyAManagersWordGoesIntoARecordSomebodyElseSealed(manages: Bool) async throws {
+            let family = try await onLargeStack { try FamilyFixture() }
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            if manages { try server.memberManages() }
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            await phone.vault.useMirror(try #require(Mirror(url: phone.temporary.appendingPathExtension("sqlite"))), page: 100)
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            let item = try #require(await phone.vault.item(family.fileId))
+            let saved = try await phone.vault.uploadResult(Data("a".utf8), name: item.name, mime: "text/plain", in: family.rootId, replacing: item,
+                                                           startedFrom: item.node.currentVersion?.id, signing: (.own, .own))
+            let upload = try #require(server.allBegins.last?.id)
+            #expect((server.sent("/api/drive/uploads/\(upload)/complete").first?["name"] != nil) == manages)
+            await phone.vault.owe(OwedPhoto(saved))
+            #expect(await phone.vault.owedPhotos().count == 1)
+            await phone.vault.payOwedPhotos()
+            #expect(await phone.vault.owedPhotos().isEmpty)
+            #expect(server.requested("/api/drive/nodes/\(family.fileId)/metadata", method: "POST") == manages)
+        }
+
+        /*
          * A save run into the family's top folder, end to end through the real vault: a folder, a file in it, and a new
          * version of the family's file, each through the family's write gate. Then a cancel: the folder and the file go
          * to the Trash and are deleted forever, through the gate too; the version is kept. Fails if the clean-up's trash

@@ -1147,8 +1147,10 @@ extension Vault {
                 final = old
                 // It lands with the version, in one step. Not for a document's later save in a session (`amends`): the session's
                 // first took the old value out, no document's says a place, and one saved every few seconds would get a record
-                // each time. A picture's says a new one at each save, and one the save before is still owed goes with this one.
-                if editSession?.amends == nil || photo.kind == .picture || owedPhotos().contains(where: { $0.nodeId == nodeId }) {
+                // each time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with
+                // this one. None where it isn't this person's to say.
+                if await saysPhoto(replacing.node), editSession?.amends == nil || photo.kind == .picture || photo.kind == .video
+                    || owedPhotos().contains(where: { $0.nodeId == nodeId }) {
                     let now = NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: attributes)
                     let removed = takesOut(photo, of: replacing)
                     do {
@@ -1168,7 +1170,7 @@ extension Vault {
                     }
                     // A server that leaves the record out is made good for as well, where something was taken out.
                     if removed || landingName == nil {
-                        owedPhoto = OwedPhoto(workspaceId: workspace.workspaceId, nodeId: nodeId, versionId: versionId, value: photoValue)
+                        owedPhoto = OwedPhoto(workspaceId: workspace.workspaceId, nodeId: nodeId, versionId: versionId, value: photoValue, at: photoNow())
                     }
                 }
             } else {
@@ -1303,6 +1305,8 @@ extension Vault {
             // or changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with
             // the name this upload began from.
             if let name, name.holds(node) {
+                // Nothing is owed any more, for this version or one before.
+                if owedPhotos().contains(where: { $0.nodeId == nodeId }) { change { $0.filter { $0.nodeId != nodeId } } }
                 do { return try adopt(node, nodeKey: known.key, metadata: name.metadata, in: workspaceId) } catch {
                     throw UploadLanded(landed: Opened(node: node, metadata: name.metadata, nodeKey: nil))
                 }

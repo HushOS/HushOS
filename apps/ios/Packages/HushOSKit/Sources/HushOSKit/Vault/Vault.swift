@@ -354,6 +354,10 @@ public actor Vault {
     var latestSettings: Settings?
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /* The clock a photo's owed record is given up by (tests move it). */
+    var photoNow: @Sendable () -> Date = { Date() }
+    /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
+    var shareRoles: [String: [String: String]] = [:]
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
     var sharedByMeRequest: Task<SharedByMeResponse, Error>?
 

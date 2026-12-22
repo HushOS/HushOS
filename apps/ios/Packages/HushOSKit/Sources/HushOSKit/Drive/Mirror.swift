@@ -81,6 +81,17 @@ final class Mirror {
         try gate.perform { try writing { run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) } }
     }
 
+    /* The same with `change` made to what is there, in one transaction: another process writes here too. */
+    func changeDocument(_ key: String, gate: FamilyCopyGate, _ change: (Data?) -> Data?) throws {
+        try gate.perform {
+            try writing {
+                let old = document(key)
+                guard let new = change(old), new != old else { return true }
+                return run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, new])
+            }
+        }
+    }
+
     /* A number kept in the database's header, which a transaction reads and moves with its rows; nil when it couldn't be read. */
     private func number(_ pragma: String) -> Int? { checkedQuery("PRAGMA \(pragma)") { Int(sqlite3_column_int64($0, 0)) }?.first }
 

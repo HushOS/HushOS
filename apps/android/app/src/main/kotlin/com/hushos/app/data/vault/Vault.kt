@@ -76,6 +76,7 @@ import com.hushos.app.data.drive.putId
 import com.hushos.app.data.drive.restoreInBatches
 import com.hushos.app.data.drive.trashInBatches
 import com.hushos.app.data.drive.typedName
+import com.hushos.app.data.editor.EditRights
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyGuardStore
 import com.hushos.app.data.families.FamilyKeyLocks
@@ -83,6 +84,7 @@ import com.hushos.app.data.families.FamilySessionState
 import com.hushos.app.data.families.FamilySessions
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyUnavailable
+import com.hushos.app.data.families.acceptedChainOf
 import com.hushos.app.data.families.json
 import com.hushos.core.linkGrantee
 import com.hushos.app.data.families.familyRecordHolds
@@ -134,6 +136,8 @@ import com.hushos.app.data.trust.trustGranter
 import com.hushos.app.data.trust.versionSignature
 import com.hushos.core.Content
 import com.hushos.core.linkReseal
+import com.hushos.core.GroupRole
+import com.hushos.core.MemberStatus
 import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeMetadata
@@ -2365,7 +2369,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     fun mountShares(): List<ShareMount> {
         val shares = api.sharedWithMe()
-        if (shares.isEmpty()) return emptyList()
+        if (shares.isEmpty()) return emptyList<ShareMount>().also { shareRoles = emptyList() }
         val own = workspaceId
         val identities = identities()
         // The settings read once for the whole list, and one verdict per granter and the full identity served (MountPass).
@@ -2425,7 +2429,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 if (it is NotAuthenticated || it is Unreachable) throw it
                 ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
             }
-        }
+        }.also { mounts -> shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } }
     }
 
     fun item(id: String): Opened? = nodes.find(id)
@@ -3114,24 +3118,47 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val owedPhotos by lazy { OwedPhotos(this) }
 
     /*
-     * The records owed, sealed now: after each sync, of the files this vault holds. One that landed after all, or whose version
-     * was replaced since, owes nothing, nor does one this person may no longer write to; one that can't be sealed yet, or whose
-     * file isn't here, waits on.
+     * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
+     * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
+     * there now. Decided by who saves and who sealed the name, so it says nothing of what the file is.
+     */
+    private fun saysPhoto(node: NodeView): Boolean {
+        if (node.metadataSigner?.id.equals(api.session.userId, ignoreCase = true)) return true
+        val group = familyOf(node.workspaceId) ?: return node.workspaceId.equals(ownWorkspaceId, ignoreCase = true)
+        return acceptedChainOf(group)?.roster()?.members.orEmpty().any {
+            it.userId.equals(api.session.userId, ignoreCase = true) && it.status == MemberStatus.ACTIVE && GroupRole.MEMBERS in it.roles
+        }
+    }
+
+    /* Each received share's root and role as last listed (`mountShares`); two on one item: the viewer's first, which the server has count. */
+    @Volatile private var shareRoles: List<Pair<Opened, String>> = emptyList()
+
+    /* Whether the share nearest `item` lets this person only look. */
+    private fun looksOnly(item: Opened) = EditRights.nearestMount(item, shareRoles, { it.first }, { at -> at.node.parentId?.let { item(at.node.workspaceId, it) } })?.second == "viewer"
+
+    /*
+     * The records owed, sealed now: after each sync, of the files this vault holds (a family's only while it is open here). One
+     * that is settled, or isn't this person's to write any more, is forgotten. The rest wait, for as long as `OwedPhoto` says.
      */
     fun payOwedPhotos() {
         for (owed in owedPhotos.all()) {
-            if (item(owed.workspaceId, owed.nodeId) == null) continue
-            try {
+            val limit = if (item(owed.workspaceId, owed.nodeId) == null) OwedPhoto.GIVEN_UP_MS else try {
                 writing {
                     val item = exactRow(owed.workspaceId, owed.nodeId)
-                    if (item.node.currentVersion?.id == owed.versionId && item.metadata.attributes[photoAttribute()] != owed.value)
-                        reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
+                    when {
+                        item.node.currentVersion?.id != owed.versionId -> OwedPhoto.LANDS_WITHIN_MS
+                        !saysPhoto(item.node) || looksOnly(item) -> 0L
+                        else -> {
+                            if (item.metadata.attributes[photoAttribute()] != owed.value) reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
+                            0L
+                        }
+                    }
                 }
             } catch (error: Exception) {
                 error.rethrowIfCancelled()
-                if ((error as? ApiError)?.let { it.status == 403 && it.code != null && !it.held } != true) continue
+                OwedPhoto.GIVEN_UP_MS
             }
-            owedPhotos.drop(owed)
+            if (owedPhotos.clock() - owed.at >= limit) owedPhotos.drop(owed)
         }
     }
 
@@ -3821,8 +3848,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             metadata = if (result) replacing.metadata else now
             // A tool's lands with the version, in one step. Not for a document's later save in a session (`amends`): the session's
             // first took the old value out, no document's says a place, and one saved every few seconds would get a record each
-            // time. A picture's says a new one at each save, and one the save before is still owed goes with this one.
-            if (result && (editSession?.amends == null || photo.kind == PhotoKind.PICTURE || owedPhotos.all().any { it.nodeId == nodeId })) {
+            // time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with this
+            // one. None where it isn't this person's to say.
+            if (result && (editSession?.amends == null || photo.kind == PhotoKind.PICTURE || photo.kind == PhotoKind.VIDEO || owedPhotos.owes(nodeId))
+                && saysPhoto(replacing.node)) {
                 val removed = takesOut(photo, replacing)
                 landingName = try {
                     // Not over a record this key doesn't open, whose name would be lost.
@@ -3836,7 +3865,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     null
                 }
                 // A server that leaves the record out is made good for as well, where something was taken out.
-                if (removed || landingName == null) owedPhoto = OwedPhoto(ws, nodeId, versionId, photoValue)
+                if (removed || landingName == null) owedPhoto = OwedPhoto(ws, nodeId, versionId, photoValue, owedPhotos.clock())
             }
         } else {
             val parent = destination()
@@ -4049,7 +4078,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it, or
         // changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with the name
         // this upload began from.
-        val brought = landingName?.takeIf { it.holds(node) }
+        val brought = landingName?.takeIf { it.holds(node) }?.also { owedPhotos.settled(nodeId) }
         if (keepName && brought == null && replacing != null && node.metadataVersion != replacing.node.metadataVersion) {
             val served = if (isFamilyWorkspace(ws)) openListed(node) else open(node, replace = true)
             return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
