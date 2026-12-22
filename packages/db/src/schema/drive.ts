@@ -114,6 +114,15 @@ export const driveNodes = pgTable(
             { onDelete: 'set null' },
         ),
         createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+        /*
+         * The link whose visitor this came from (drive_add_links), and the change number of the last
+         * thing anyone else did to it: while that is null it is the link's alone, and goes with it
+         * when what the link did is undone (undo-link.ts). Triggers write it, so that no way of
+         * changing an item can be forgotten, on a server from before it either: a new name or colour,
+         * a move, the Trash and back, another version, a share, a link. A key change leaves it.
+         */
+        createdLink: uuid('created_link'),
+        othersSeq: bigint('others_seq', { mode: 'number' }),
         trashedAt: timestamp('trashed_at', { withTimezone: true }),
         // Trashed by an operator acting on a report: the owner cannot restore it.
         removedAt: timestamp('removed_at', { withTimezone: true }),

@@ -2608,6 +2608,12 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### What a link brought, undone (`20261222221158_others_seq`)
+
+- Adds the columns `created_link` and `others_seq` to `drive_nodes`, empty for every item there is, two functions, and triggers on `drive_nodes`, `drive_shares` and `drive_links`. Nothing writes to the columns unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- No row is read or rewritten. It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave the columns and the triggers: they do nothing to an item no link brought.
+
 #### Which link a file came through (`20261222203957_taken_in`)
 
 - Adds the column `writer_link` to `file_versions`, empty for every version there is, with an index of those that have one, and an index on `drive_add_links`. Nothing writes to the column unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app takes in what is sent yet.

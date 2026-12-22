@@ -878,7 +878,12 @@ export const PURGED_VERSION_ORIGIN = {
 export type Signer = { id: string };
 type RawNodeRow = Omit<
     typeof driveNodes.$inferSelect,
-    'createdBy' | 'purgedAt' | 'purgedAncestorIds' | keyof typeof NO_NAME_BEFORE
+    | 'createdBy'
+    | 'createdLink'
+    | 'othersSeq'
+    | 'purgedAt'
+    | 'purgedAncestorIds'
+    | keyof typeof NO_NAME_BEFORE
 > & {
     /* A key change went by and nothing opened its key (kept.ts, isFrozen). */
     frozen: boolean;
@@ -1626,7 +1631,7 @@ function trashRefusal(chain: Walk | null, workspaceId: string) {
  * caller holds the workspace's lock and has taken those numbers. Neither is a
  * change to an item: its date stays what it was, and trashedAt says when.
  */
-async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | null) {
+export async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | null) {
     const order = sql`array_position(string_to_array(${ids.join(',')}, ',')::uuid[], ${driveNodes.id})`;
     const rows = await tx
         .update(driveNodes)
@@ -1641,7 +1646,7 @@ async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | n
  * `count` change numbers at once, under the lock already held: one write for a batch, never one per
  * node. Returns the last.
  */
-async function moreChangeSeqs(tx: Tx, workspaceId: string, count: number) {
+export async function moreChangeSeqs(tx: Tx, workspaceId: string, count: number) {
     const [row] = await tx
         .update(workspaces)
         .set({ changeSeq: sql`${workspaces.changeSeq} + ${count}` })
@@ -4245,6 +4250,7 @@ export async function publishNewFile(
             ...node.envelopes,
             metadataSignerId: userId,
             createdBy: userId,
+            createdLink: at.writerLink,
             changeSeq: at.changeSeq,
         })
         // The id only: any other clash is a bug to surface, never "already exists".

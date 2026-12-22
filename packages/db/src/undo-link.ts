@@ -1,0 +1,135 @@
+import { and, eq, sql } from 'drizzle-orm';
+import { dropSentFiles, endAddLinks } from './add-links-end';
+import { db } from './client';
+import { lockWorkspace, markTrashed, MAX_NODE_BATCH, moreChangeSeqs, type Tx } from './drive';
+import { mayEnd } from './family-shares';
+import { driveAddLinks, driveSentFiles } from './schema';
+
+/*
+ * "Turn off and undo" of a link that lets people add files (docs/editable-links-design.md 8): what
+ * was taken in and is still the link's alone goes to the Trash, and what waits is deleted. What
+ * somebody has done something with since is theirs, and stays.
+ */
+
+/*
+ * The files these links brought that are in the drive and outside the Trash, and whether each is
+ * still its link's alone: nobody else has changed, moved, shared or linked it since (`others_seq`,
+ * drive_nodes) or is uploading onto it now. Files only: a link that adds files makes no folders.
+ *
+ * One in a folder that is in the Trash isn't counted. It would come back with the folder, and can
+ * be undone then.
+ */
+const brought = (linkIds: string[]) => sql`
+    with recursive brought as (
+        select v.writer_link as link, n.id, n.parent_id,
+               n.others_seq is null and not exists (
+                   select 1 from drive_uploads u
+                   where u.node_id = n.id and u.status in ('open', 'completing', 'conflicted')
+               ) as alone
+        from file_versions v join drive_nodes n on n.id = v.node_id
+        where v.writer_link in ${linkIds} and v.status = 'ready' and n.created_link = v.writer_link
+          and n.trashed_at is null and n.purged_at is null
+    ),
+    above as (
+        select distinct parent_id as folder, parent_id as at from brought
+        union all
+        select above.folder, up.parent_id from above join drive_nodes up on up.id = above.at
+        where up.parent_id is not null
+    ),
+    gone as (
+        select above.folder from above join drive_nodes up on up.id = above.at
+        where up.trashed_at is not null or up.purged_at is not null
+    ),
+    there as (select * from brought where parent_id not in (select folder from gone))`;
+
+export type LinkUndo = {
+    linkId: string;
+    makerUserId: string;
+    /* Null while it is live. */
+    endedAt: Date | null;
+    /* What would go to the Trash, */
+    files: number;
+    /* what somebody has changed since and stays, */
+    changed: number;
+    /* and what waits to be taken in, which is deleted. */
+    waiting: number;
+};
+
+/*
+ * The links of a folder, live or ended, with something to undo that `userId` may undo: its maker's,
+ * or a family manager's, as for turning one off.
+ */
+export async function listUndo(workspaceId: string, nodeId: string, userId: string) {
+    return db.transaction(async (tx): Promise<LinkUndo[]> => {
+        const links = await tx
+            .select({
+                linkId: driveAddLinks.id,
+                makerUserId: driveAddLinks.makerUserId,
+                endedAt: driveAddLinks.revokedAt,
+                waiting: driveAddLinks.waiting,
+            })
+            .from(driveAddLinks)
+            .where(
+                and(eq(driveAddLinks.workspaceId, workspaceId), eq(driveAddLinks.nodeId, nodeId)),
+            )
+            .orderBy(driveAddLinks.createdAt, driveAddLinks.id);
+        if (!links.length) return [];
+        const { rows } = await tx.execute<{ link: string; files: number; changed: number }>(sql`
+            ${brought(links.map(({ linkId }) => linkId))}
+            select link, (count(*) filter (where alone))::int as files,
+                   (count(*) filter (where not alone))::int as changed
+            from there group by link`);
+        const counts = new Map(rows.map(({ link, files, changed }) => [link, { files, changed }]));
+        const found: LinkUndo[] = [];
+        for (const link of links) {
+            const { files, changed } = counts.get(link.linkId) ?? { files: 0, changed: 0 };
+            if (!files && !link.waiting) continue;
+            if (await mayEnd(tx, workspaceId, userId, null, link.makerUserId))
+                found.push({ ...link, files, changed });
+        }
+        return found;
+    });
+}
+
+/*
+ * Turns the link off if it is on, so that nothing races this, deletes what waits, and moves up to
+ * MAX_NODE_BATCH of its files to the Trash. `more` says to ask again. Everything is looked at anew
+ * each time, under the lock every write to the drive takes: broken off it goes on where it stopped,
+ * and done twice it does nothing more.
+ */
+export async function undoLink(workspaceId: string, linkId: string, userId: string) {
+    return db.transaction(async (tx) => {
+        const seq = await lockWorkspace(tx, workspaceId, userId);
+        const [link] = await tx
+            .select({ makerUserId: driveAddLinks.makerUserId })
+            .from(driveAddLinks)
+            .where(and(eq(driveAddLinks.id, linkId), eq(driveAddLinks.workspaceId, workspaceId)))
+            .for('update');
+        if (!link) return { status: 'not-found' as const };
+        if (!(await mayEnd(tx, workspaceId, userId, null, link.makerUserId)))
+            return { status: 'forbidden' as const };
+        await endAddLinks(tx, eq(driveAddLinks.id, linkId));
+        // One still on its way is the worker's to close, as for every link that ends.
+        const deleted = await dropSentFiles(
+            tx,
+            and(eq(driveSentFiles.linkId, linkId), eq(driveSentFiles.status, 'waiting'))!,
+        );
+        const ids = await alone(tx, linkId);
+        if (ids.length) {
+            await moreChangeSeqs(tx, workspaceId, ids.length);
+            await markTrashed(tx, ids, seq + 1, new Date());
+        }
+        return {
+            status: 'ok' as const,
+            deleted,
+            trashed: ids.length,
+            more: ids.length === MAX_NODE_BATCH,
+        };
+    });
+}
+async function alone(tx: Tx, linkId: string) {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+        ${brought([linkId])}
+        select id from there where alone order by id limit ${MAX_NODE_BATCH}`);
+    return rows.map(({ id }) => id);
+}

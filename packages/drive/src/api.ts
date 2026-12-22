@@ -944,6 +944,26 @@ export type AddLinkView = {
 };
 
 /*
+ * A folder's live links, and what can be undone of any it has or had, for whoever may turn that
+ * link off. Counted at that moment, and looked at again as it is done.
+ */
+export type AddLinksView = {
+    links: AddLinkView[];
+    undo: {
+        linkId: string;
+        madeById: string;
+        /* Null while it is live. */
+        endedAt: string | null;
+        /* Files that would go to the Trash, */
+        files: number;
+        /* that somebody has changed since, which stay, */
+        changed: number;
+        /* and that wait to be taken in, which are deleted. */
+        waiting: number;
+    }[];
+};
+
+/*
  * What waits for somebody who made such links, wherever it is: each link that has something, live or
  * ended, with what opens it, and the files. `after` asks for more, null when there is none.
  */
