@@ -1,5 +1,5 @@
 import type { Enrollment } from '@hushos/auth/api';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
+import { PASSWORD_MIN_LENGTH } from '@hushos/auth/protocol';
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { CircleCheckIcon, FileTextIcon } from 'lucide-react';
@@ -19,7 +19,7 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { getRecoveryEnrollment } from '@/lib/auth/auth';
 import { authClient } from '@/lib/auth/auth-client';
-import { authError } from '@/lib/platform/form';
+import { authError, newPasswordError } from '@/lib/platform/form';
 import { whenPageLeaves } from '@/lib/account/new-phrase';
 import { whenBrowserLocks } from '@/lib/account/show-new-phrase';
 import { phraseFromKit, WORDS } from '@/lib/account/recovery-kit';
@@ -103,10 +103,7 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
             mode === 'typing' && count !== WORDS
                 ? `${count < WORDS ? `${WORDS - count} ${WORDS - count === 1 ? 'word' : 'words'} missing.` : 'Too many words.'} Type all ${WORDS}, in order, with spaces between them.`
                 : '',
-        password:
-            password.length < PASSWORD_MIN_LENGTH
-                ? `Use at least ${PASSWORD_MIN_LENGTH} characters.`
-                : '',
+        password: newPasswordError(password),
         confirm: confirm === password ? '' : 'The passwords don’t match.',
     };
 
@@ -333,7 +330,6 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 id={`${id}-password`}
                                 type="password"
                                 autoComplete="new-password"
-                                maxLength={PASSWORD_MAX_LENGTH}
                                 value={password}
                                 disabled={pending}
                                 onChange={(event) => setPassword(event.target.value)}
@@ -347,7 +343,6 @@ function RecoverForm({ enrollment, onChanged }: { enrollment: Enrollment; onChan
                                 id={`${id}-confirm`}
                                 type="password"
                                 autoComplete="new-password"
-                                maxLength={PASSWORD_MAX_LENGTH}
                                 value={confirm}
                                 disabled={pending}
                                 onChange={(event) => setConfirm(event.target.value)}

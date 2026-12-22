@@ -1,3 +1,4 @@
+import { PASSWORD_MAX_LENGTH } from '@hushos/auth/protocol';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Spinner, TextSwap } from '@/components/shared/motion';
 import { Input } from '@/components/ui/input';
@@ -121,7 +122,7 @@ export function AuthInput({
 
 /*
  * How hard the password would be to guess, as it is typed. A rough guide only:
- * length counts most, then a mix of kinds. The server's rule is the length.
+ * length counts most, then a mix of kinds. The rule itself is the length (`newPasswordValue`).
  */
 export function strength(password: string, min: number) {
     if (password.length === 0)
@@ -138,6 +139,12 @@ export function strength(password: string, min: number) {
             hint: `${left} more ${left === 1 ? 'character' : 'characters'} to go.`,
         };
     }
+    if (password.length > PASSWORD_MAX_LENGTH)
+        return {
+            score: 0,
+            label: 'Too long',
+            hint: `Use no more than ${PASSWORD_MAX_LENGTH} characters.`,
+        };
     const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9\s]/, /\s/].filter((re) =>
         re.test(password),
     ).length;

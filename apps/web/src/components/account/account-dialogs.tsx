@@ -19,7 +19,7 @@ import { toast } from '@/components/ui/toast';
 import { authClient } from '@/lib/auth/auth-client';
 import { succeedIdentity } from '@/lib/trust/contacts';
 import { driveClient, driveError, driveOpenQueryOptions } from '@/lib/drive/drive';
-import { authError } from '@/lib/platform/form';
+import { authError, newPasswordError } from '@/lib/platform/form';
 import { cue } from '@/lib/platform/sounds';
 import { showNewPhrase } from '@/lib/account/show-new-phrase';
 import { forgetDevice } from '@/lib/auth/sign-out';
@@ -99,11 +99,8 @@ export function ChangePasswordDialog({
     const errors = {
         current: current ? '' : 'Enter your current password.',
         next:
-            next.length < PASSWORD_MIN_LENGTH
-                ? `Use at least ${PASSWORD_MIN_LENGTH} characters.`
-                : next === current
-                  ? 'Choose a password you haven’t used here.'
-                  : '',
+            newPasswordError(next) ||
+            (next === current ? 'Choose a password you haven’t used here.' : ''),
         confirm: confirm === next ? '' : 'The new passwords don’t match.',
     };
     function reset() {
@@ -196,18 +193,16 @@ export function ChangePasswordDialog({
                 label="New password"
                 type="password"
                 autoComplete="new-password"
-                maxLength={PASSWORD_MAX_LENGTH}
                 value={next}
                 disabled={pending}
                 onChange={(event) => setNext(event.target.value)}
                 hint={`At least ${PASSWORD_MIN_LENGTH} characters. A few unrelated words work well.`}
-                error={tried ? errors.next : undefined}
+                error={tried || next.length > PASSWORD_MAX_LENGTH ? errors.next : undefined}
             />
             <DialogField
                 label="Confirm new password"
                 type="password"
                 autoComplete="new-password"
-                maxLength={PASSWORD_MAX_LENGTH}
                 value={confirm}
                 disabled={pending}
                 onChange={(event) => setConfirm(event.target.value)}
