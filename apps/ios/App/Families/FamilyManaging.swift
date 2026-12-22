@@ -1217,30 +1217,38 @@ struct FamilyRoleDialogs: ViewModifier {
  */
 struct RemoveMemberSheet: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     let sheet: RemovalSheet
     let family: String
 
     private var who: String { firstName(sheet.member.name) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Alpine.Space.s3) {
-            Text(title).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-            if case .askingPlans(let line, _, _) = sheet.phase {
-                Text(line).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
-            } else {
-                Text("\(who) loses the family folders straight away.").font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+        VStack(spacing: Alpine.Space.s3) {
+            // The words scroll and the buttons stay: at the largest text a short sheet would cut what is being confirmed.
+            ScrollView {
+                VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+                    Text(title).font(Theme.Text.headline).foregroundStyle(Alpine.ink)
+                    if case .askingPlans(let line, _, _) = sheet.phase {
+                        Text(line).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+                    } else {
+                        Text("\(who) loses the family folders straight away.").font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+                    }
+                    if case .running(let step) = sheet.phase { steps(at: step) }
+                    switch sheet.phase {
+                    case .done(let end): outcome(end)
+                    case .failed(let words): Text(words).font(Theme.Text.callout).foregroundStyle(Alpine.danger)
+                    default: EmptyView()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, Alpine.Space.s2)
             }
-            if case .running(let step) = sheet.phase { steps(at: step) }
-            switch sheet.phase {
-            case .done(let end): outcome(end)
-            case .failed(let words): Text(words).font(Theme.Text.callout).foregroundStyle(Alpine.danger)
-            default: EmptyView()
-            }
-            Spacer(minLength: 0)
-            VStack(spacing: Alpine.Space.s2) { buttons }
+            .scrollBounceBehavior(.basedOnSize)
+            VStack(spacing: Alpine.Space.s2) { buttons }.fixedSize(horizontal: false, vertical: true)
         }
         .padding(Alpine.Space.s4)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .interactiveDismissDisabled(sheet.running)
     }
 

@@ -954,7 +954,7 @@ class FamilyRemovalTest {
         var held: Pair<java.io.File, String>? = null
         server.extraRoutes = { method, segments, query, body ->
             if (segments.lastOrNull() == "remove-preview") {
-                val file = first.folder.walk().single { it.name.endsWith(".removals") }
+                val file = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).walk().single { it.name.endsWith(".removals") }
                 held = file to file.readText()
                 file.writeText("not a record")
                 403 to JSONObject().put("code", "forbidden").put("message", "Only a manager can do that.")
