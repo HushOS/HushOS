@@ -228,6 +228,8 @@ data class DriveState(
     val listedSince: Map<String, Long> = emptyMap(),
     /* Rows drawn in a folder from a write's answer (withRow), with when: a listing begun before that can't hold them. */
     val ahead: Map<String, List<Ahead>> = emptyMap(),
+    /* When the server last refused this account's own drive (stamp): nothing of it read before then is drawn. */
+    val refusedSince: Long = 0L,
     /* Home's Recent rows: the chip's type, a recent folder standing in for what it holds. */
     val recents: List<Opened> = emptyList(),
     /* Whether `recents` is an answer: false when it couldn't be read (the server refuses the drive), null before the first try. */
@@ -342,6 +344,7 @@ data class DriveState(
      */
     fun with(folderId: String, listed: com.hushos.app.data.vault.Listed, since: Long): DriveState {
         if (since < (listedSince[folderId] ?: Long.MIN_VALUE)) return this
+        if (since < refusedSince && (listed.rows.any { isOwn(it.node.workspaceId) } || listed.unread.any { isOwn(it.workspaceId) })) return this
         val newer = ahead[folderId].orEmpty().filter { it.at > since }
         // Nothing drawn ahead of this listing: its rows as they came, unindexed (an ordinary refresh, a large folder's too).
         val rows = if (newer.isEmpty()) listed.rows else {
@@ -407,6 +410,27 @@ data class DriveState(
         val gone = since.filter { (id, at) -> at >= (listedSince[id] ?: Long.MIN_VALUE) }
         if (gone.isEmpty()) return this
         return copy(folders = folders - gone.keys, unread = unread - gone.keys, ahead = ahead - gone.keys, listedSince = listedSince + gone)
+    }
+
+    private fun isOwn(workspaceId: String) = ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)
+
+    /*
+     * Without anything read from `workspaceId`, this account's own drive, which the server refused at `at` (stamp): its
+     * folders' rows, what is in Recent, search and the Trash, and the pictures of its `items`. A family's rows and what others
+     * shared stay. The top folder's id stays too, so Files says the drive couldn't be read and offers to try again.
+     */
+    fun withoutDrive(workspaceId: String, items: Set<String>, at: Long): DriveState {
+        val its = { row: Opened -> row.node.workspaceId.equals(workspaceId, ignoreCase = true) }
+        val ids = items + setOfNotNull(rootId) + folders.filterValues { rows -> rows.any(its) }.keys
+        val left = recents.filterNot(its)
+        return copy(
+            refusedSince = at,
+            folders = folders - ids, unread = unread - ids,
+            ahead = ahead.mapValues { (_, rows) -> rows.filterNot { its(it.row) } }.filterValues { it.isNotEmpty() },
+            recents = left, latest = latest.filterNot(its), recentsRead = if (left.isEmpty()) false else recentsRead,
+            trashes = trashes - TrashPlace.Mine,
+            thumbnails = thumbnails.filterKeys { thumbnailItem(it) !in ids },
+        )
     }
 
     /* A row drawn from a write's answer (withRow), and when. */
@@ -677,7 +701,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         looseWaits.clear()
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
-        vault = (opened ?: Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
+        vault = (opened ?: Vault.fromShared(context))?.also {
+            it.savedWorkspaceFirst = true
+            it.onDriveRefused = { workspaceId, items -> driveRefused(it, workspaceId, items) }
+        }
         val theirs = vault?.api?.session
         val (cleared, checkedVersion) = ownChange.signedIn(theirs)
         ownChange = cleared
@@ -1683,6 +1710,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The account's families (none on a server without them): Account's section and any family folder on screen.
         // On their own, not as part of this job: Home's rows and its loading state never wait for every family's pass.
         viewModelScope.launch { families.refreshFamilies(); indexFamilies() }
+    }
+
+    /* The server refused this account's drive (Vault.dropDrive, on whichever thread heard it): its rows leave the screens. */
+    private fun driveRefused(from: Vault, workspaceId: String, items: Set<String>) {
+        val at = DriveState.stamp()
+        viewModelScope.launch { if (vault === from) _state.update { it.withoutDrive(workspaceId, items, at) } }
     }
 
     private var indexingAreas = false

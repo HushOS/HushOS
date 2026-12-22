@@ -43,6 +43,7 @@ private class Pulled(val changes: List<NodeChange>, val reset: Boolean)
  * pulling from the mirror's cursor (null), which carries the refill on. Held under the mirror's feed lock throughout.
  */
 private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronized(mirror.feedLock) {
+    val since = mirror.refusals
     val state = mirror.state(workspaceId)
     if (own != null && (state.generation != catalogueGeneration || state.refilling)) throw StaleCursor()
     val arrived = ArrayList<NodeChange>()
@@ -53,7 +54,7 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     var reset = false
     var first = true
     while (true) {
-        val page = api.changes(workspaceId, cursor, FEED_PAGE)
+        val page = askingDrive(workspaceId) { api.changes(workspaceId, cursor, FEED_PAGE) }
         heardKept(workspaceId, page.kept, page.head)
         // `resync` speaks of the cursor a pull starts from (the web client's rule): the later pages of a refill sit below
         // the server's dropped tombstones by nature, and heeding it there would start the refill over for ever.
@@ -66,7 +67,8 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
             reset = true
             continue
         }
-        mirror.apply(workspaceId, page.changes, page.nextCursor)
+        // Not once the drive was refused since the page was asked for: it would put back what has just gone.
+        mirror.apply(workspaceId, page.changes, page.nextCursor, since)
         arrived.addAll(page.changes)
         first = false
         cursor = page.nextCursor
@@ -348,12 +350,28 @@ fun Vault.recentFromDevice(): Boolean = catalogueState == CatalogueState.READY |
  * is free. Returns whether the feed was pulled: false when the tree opened from
  * the phone alone because the server was out of reach, or nothing was built.
  */
-fun Vault.buildCatalogue(): Boolean = buildCatalogue(atHead = false)
+fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) { unlessRefused { buildCatalogue(atHead = false) } }
+
+/*
+ * A build or a sync, under `syncLock`. The drive refused meanwhile, whoever heard it (Mirror.refusals): it ends with that
+ * refusal, and what it opened or filed after the drive was let go of goes as well.
+ */
+private fun <T> Vault.unlessRefused(body: () -> T): T {
+    val since = mirror.refusals
+    try {
+        val out = body()
+        mirror.refusalSince(since)?.let { throw it }
+        return out
+    } finally {
+        if (mirror.refusals != since) dropDrive()
+    }
+}
 
 /* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
 private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
     if (catalogueState == CatalogueState.READY) return false
     val workspaceId = loadWorkspace().workspaceId
+    val refusals = mirror.refusals
     catalogueState = CatalogueState.BUILDING
     try {
         // One workspace per device: another account's tree is not kept beside this one.
@@ -434,6 +452,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
                             catalogueParents[id] = now
                         }
                         whileHandingOff?.invoke()
+                        mirror.refusalSince(refusals)?.let { throw it }
                         for ((parent, children) in filed) catalogueChildren[parent] = children
                         catalogueChildren.keys.retainAll(filed.keys)
                         catalogueState = CatalogueState.READY
@@ -477,7 +496,9 @@ fun Vault.redrawn(owed: Map<String, Long>) {
 }
 
 /* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */
-private fun Vault.syncOnce(): Set<String>? {
+private fun Vault.syncOnce(): Set<String>? = unlessRefused { pullAndFile() }
+
+private fun Vault.pullAndFile(): Set<String>? {
     // Not ready with a catalogue already filed (a rebuild threw, or a sync found rows under a folder it never saw):
     // built again against what was filed, so Files hears what changed, as from any sync. A first build tells nobody,
     // since nothing was listed from it yet.
