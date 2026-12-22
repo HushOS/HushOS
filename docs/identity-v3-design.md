@@ -94,7 +94,13 @@ One fixture for both languages holds old seeds, new seeds and new public keys, f
 3. The link names every new key, all of them. Sam's device compares them with the ones served, and refuses if one differs.
 4. So Sam's device ends up with the keys Maya's device made. That is what comparing the new words would have told him.
 
-This is no weaker than any key replacement people follow today. It isn't stronger either: someone who stole Maya's old keys can sign a link too, exactly as now.
+**Someone who stole Maya's old keys can sign a link too, and gets a little further with it than today.** It takes her old Ed25519 and ML-DSA-65 secrets. The other two seeds aren't needed: the new keys in a forged link can be anybody's. With the same theft today they can sign a key replacement. That one waits until Sam next opens or shares something with her, and is then followed: she stays Verified, and her details say "Maya updated their account on" and the date. An upgrade doesn't wait for him.
+
+- **Whom it hits:** contacts who still have Maya's old keys pinned. Somebody who has followed her real upgrade is past it, because the old keys count for nothing there any more.
+- **Only with the server's help:** it has to show Sam the forged link and keep the real one from him.
+- **Why we accept it:** all four seeds lie in the same sealed place, and the apps open them together. I looked for a place on the web, the phones and the Mac that keeps the two signing seeds without the others, and found none. So whoever has two has four. A proof over all four would stop nobody real.
+- **What shows it:** the contact's details say "Maya updated their account on" and the date, for an upgrade as for a replacement. No warning and no notice.
+- **Why it isn't bounded in time:** upgrades could stop being silent once version 1 signatures are over. That would buy next to nothing, since a replacement is followed at the next open or share anyway, and each device would need a rule about dates.
 
 ### In a test
 
@@ -113,9 +119,9 @@ Taking out any one of the five checks (either old signature, the new one, the ac
 
 Today's rules would still bother people, and four things have to be fixed in the same release:
 
-- **Follow an upgrade silently.** Today any key replacement waits for the person to act, and their shares pause until then. That is right for new keys after a stolen phone. It is wrong for this. A valid upgrade link is followed on sight.
+- **Follow an upgrade silently.** Today any key replacement waits until the person next opens or shares something with her, and what is shared pauses until then. That is right for new keys after a stolen phone. It is wrong for this. A valid upgrade link is followed on sight, and noted with its date in the contact's details, where a replacement is noted today. What a thief of the old keys gains by the silence is under "On paper".
 - **Don't say she replaced her keys.** Contacts would say so today, for everyone, in one week.
-- **A pin from before ML-DSA** must follow the link too. Such a person has a new X25519 key now, and today's code calls that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
+- **A pin from before ML-DSA** must follow the link too, in the PR that brings the upgrade to the apps (`followIdentityLinks` leaves it alone and says so). Such a person has a new X25519 key now, and today's code calls that "changed". It holds the link's old keys against the pin, then follows it to a first-seen pin, never to Verified.
 - **Serve the link beside the identity.** Asking for it separately tells the server whom a device has pinned.
 
 And one that needs care: **the words themselves change**, since they stand for all the keys. Two people comparing in the middle of it must first both follow, or the words differ and look like an attack. The compare screen follows the link before it shows words, on both ends, and says "Maya's app has to finish updating" when only one side has.
@@ -312,6 +318,10 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 - **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
 - **`unread` is refused on suite 4,** and on any object uploaded after the switch. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
 - **Version 2 says hybrid.** A record with version 2 and one half is not valid. An app can't be talked into the older form: once a record is version 2, or its file is suite 4, version 1 is refused for it.
+- **A device may remember that a writer has signed in the new form, and take no older one from them afterwards.** That goes further than the rule before it: it covers a change to an item whose record is still version 1, and it shows up a server that tells one person `files` is off to keep them on the old form. For the PR that reads suite 4 to settle:
+    - It can only be about what is new. Files from before keep their version 1 record until their writer has signed them again, and no record has a date to trust. So it covers a change to an item the device already has, never an item it sees for the first time.
+    - `files` may really go off again (section 8), and then honest writers go back to version 1. So such a record reads "couldn't confirm" only while the reader's own server says `files` is on. A server that wants to hold one writer on the old form then has to say "off" to every reader of theirs as well.
+    - It is kept in the sealed settings, so a new device of the same person gets it with them. Until the settings are there, the device can't tell and says nothing. A new account, or a contact seen for the first time, starts with nothing remembered, and the server can hide the first record in the new form.
 - **All three kinds are leaves of the same tree.** A key change of 200 files with history is 600 records and 3 lattice signatures.
 
 One fixture file holds these arrays for both languages, with every form and both kinds of writer. #686 and #688 point here and don't define their own.
@@ -611,7 +621,7 @@ If we find a mistake in the writing after the release, the version number and th
 ## 10. Tests
 
 - **The prototype's twenty**, in both languages, over one fixture, and with keys made from the seeds: the same in both languages, from two devices, and from a device shown the old identity. Changing any one of the four old seeds changes all three new ones. Two links with different signatures over the same keys are no fork.
-- **The standard's own vectors** (ACVP) for ML-KEM-1024 and ML-DSA-87, on both libraries. They hold 768 and 65 now.
+- **The standard's own vectors** (NIST's ACVP) for ML-KEM-1024 and ML-DSA-87, on both libraries. The core keeps a part of them in `fixtures/ml-kem-acvp.json` and `ml-dsa-87-acvp.json`. ML-KEM-768 had none until now and is in the first file too.
 - **Statements:** changing any one field, form or writer kind breaks both halves; a link's signature never holds as an account's, with the very same keys; an unknown kind names nobody.
 - **The tree:** a record in the wrong place, a path too long or too short, a node passed off as a leaf, a changed count, another writer, a batch of 1, 2, 3, 255, 256, 257.
 - **Bytes:** one bit flipped in each of a chunk, padding, thumbnail and list, in the middle and at the end; a chunk moved; an object cut; files of 0, 1, 8 MiB - 1, 8 MiB, 8 MiB + 1 bytes, with and without a thumbnail.
@@ -650,11 +660,11 @@ Web, Rust, iOS and Android go together in each, unless it says otherwise. #679 g
 
 1. **Sizes from one table** (#691). No change in any byte.
 2. **Larger keys in the core and the web's crypto**, with the ACVP vectors. Unused. And try a part's hash against a real R2 bucket.
-3. **The upgrade:** the link, following it silently, the compare screen, making it on unlock. The prototype's tests.
+3. **The upgrade:** the link, following it silently with a dated line in the contact's details, pins from before ML-DSA, the compare screen, making it on unlock. The prototype's tests.
 4. **Suite 5 and reports' keys:** reading, sealing, the passes, people listed once, the request limits.
 5. **Member lists with version 3 members** (section 3), with the family key and folder grant seals. In both crypto libraries before anything calls it, and in every app before `identity` can be switched on.
 6. **Statements version 2:** the one form for names, versions and history, writer kinds, `rekeyed` in personal drives, the tree, the second table and its route, the digests in #688's ring, the columns on #679's rows, report snapshots, own records signed again and the owner's pass for those who are away.
-7. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system.
+7. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system, and whether a device remembers who writes in the new form (section 4).
 8. **Suite 4, writing:** addresses made for a hash, opening again before sending, signing with the last chunk, the journal of sealed hashes, the server's check of the root.
 9. **Files in pieces:** the server's side, addresses for reading, the upload window, the replica job.
 10. **The lowest version:** in the code, on every route, sign-in and contacts included. Off with the switch.

@@ -6,8 +6,8 @@
 //! randomness), so two signatures over one message differ and both verify.
 //!
 //! The `ml-dsa` crate is pinned at exactly 0.1.2; the FIPS 204 ACVP vectors in
-//! `fixtures/ml-dsa-65-acvp.json` are checked below and by the web's
-//! `ml-dsa-acvp.test.ts`, and must pass again before it moves.
+//! `fixtures/ml-dsa-65-acvp.json` and `ml-dsa-87-acvp.json` are checked below and
+//! by the web's `ml-dsa-acvp.test.ts`, and must pass again before it moves.
 
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::sizes::ML_DSA_65;
@@ -102,6 +102,7 @@ pub(crate) fn ml_dsa_verify(public_key: &[u8], message: &[u8], signature: &[u8],
 mod tests {
     use super::*;
     use crate::primitives::bytes::random;
+    use ml_dsa::MlDsa87;
     use serde_json::Value;
 
     const CONTEXT: &[u8] = b"hushos/identity/v1";
@@ -112,42 +113,51 @@ mod tests {
         (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
     }
 
-    fn acvp() -> Value {
-        serde_json::from_str(include_str!("../../fixtures/ml-dsa-65-acvp.json"))
-            .expect("the ACVP fixture is JSON")
+    /* NIST's vectors: ML-DSA-65's, then ML-DSA-87's. */
+    fn acvp() -> [Value; 2] {
+        [
+            include_str!("../../fixtures/ml-dsa-65-acvp.json"),
+            include_str!("../../fixtures/ml-dsa-87-acvp.json"),
+        ]
+        .map(|text| serde_json::from_str(text).expect("the ACVP fixture is JSON"))
     }
 
-    #[test]
-    fn acvp_key_generation_from_xi_gives_the_published_keys() {
-        let cases = acvp()["keyGen"].as_array().unwrap().clone();
-        assert_eq!(cases.len(), 5);
-        for case in cases {
-            let seed = hex(&case, "seed");
-            assert_eq!(ml_dsa_public_key(&seed).unwrap(), hex(&case, "pk"), "tcId {}", case["tcId"]);
+    fn cases<'a>(set: &'a Value, name: &str) -> &'a Vec<Value> {
+        set[name].as_array().unwrap()
+    }
+
+    fn published_keys<P: MlDsaParams>(set: &Value) {
+        assert!(cases(set, "keyGen").len() >= 5);
+        for case in cases(set, "keyGen") {
+            let seed = hex(case, "seed");
+            assert_eq!(public_key_of::<P>(&seed).unwrap(), hex(case, "pk"), "tcId {}", case["tcId"]);
             #[allow(deprecated)]
-            let expanded = signing_key::<MlDsa65>(&seed).unwrap().to_expanded();
-            assert_eq!(expanded.to_vec(), hex(&case, "sk"), "tcId {}", case["tcId"]);
+            let expanded = signing_key::<P>(&seed).unwrap().to_expanded();
+            assert_eq!(expanded.to_vec(), hex(case, "sk"), "tcId {}", case["tcId"]);
         }
     }
 
     #[test]
-    fn acvp_signing_with_a_context_gives_the_published_signatures() {
-        let cases = acvp()["sigGen"].as_array().unwrap().clone();
-        assert_eq!(cases.len(), 7);
-        for case in cases {
-            let sk = hex(&case, "sk");
+    fn acvp_key_generation_from_xi_gives_the_published_keys() {
+        let [small, large] = acvp();
+        published_keys::<MlDsa65>(&small);
+        published_keys::<MlDsa87>(&large);
+    }
+
+    fn published_signatures<P: MlDsaParams>(set: &Value) {
+        let hedged = |case: &&Value| case["deterministic"] == false;
+        assert!(cases(set, "sigGen").iter().filter(hedged).count() >= 2);
+        assert!(cases(set, "sigGen").iter().filter(|case| !hedged(case)).count() >= 4);
+        for case in cases(set, "sigGen") {
+            let sk = hex(case, "sk");
             #[allow(deprecated)]
-            let key = ExpandedSigningKey::<MlDsa65>::from_expanded(&sk.as_slice().try_into().unwrap());
-            let rnd: [u8; 32] = if case["deterministic"].as_bool().unwrap() {
-                [0; 32]
-            } else {
-                hex(&case, "rnd").try_into().unwrap()
-            };
-            let (message, context) = (hex(&case, "message"), hex(&case, "context"));
+            let key = ExpandedSigningKey::<P>::from_expanded(&sk.as_slice().try_into().unwrap());
+            let rnd: [u8; 32] = if hedged(&case) { hex(case, "rnd").try_into().unwrap() } else { [0; 32] };
+            let (message, context) = (hex(case, "message"), hex(case, "context"));
             let signature = sign_with(&key, &message, &context, &rnd).unwrap();
-            assert_eq!(signature, hex(&case, "signature"), "tcId {}", case["tcId"]);
+            assert_eq!(signature, hex(case, "signature"), "tcId {}", case["tcId"]);
             assert!(
-                ml_dsa_verify(&hex(&case, "pk"), &message, &signature, &context),
+                verify_as::<P>(&hex(case, "pk"), &message, &signature, &context),
                 "tcId {}",
                 case["tcId"]
             );
@@ -155,14 +165,22 @@ mod tests {
     }
 
     #[test]
-    fn acvp_verification_accepts_the_valid_and_refuses_each_modification_including_malformed_hints() {
-        let cases = acvp()["sigVer"].as_array().unwrap().clone();
-        let reasons: Vec<&str> = cases.iter().map(|case| case["reason"].as_str().unwrap()).collect();
-        assert!(reasons.iter().filter(|r| r.contains("hint")).count() >= 3, "malformed hints are covered");
-        assert!(cases.iter().any(|case| case["testPassed"] == true));
-        for case in &cases {
+    fn acvp_signing_with_a_context_gives_the_published_signatures() {
+        let [small, large] = acvp();
+        published_signatures::<MlDsa65>(&small);
+        published_signatures::<MlDsa87>(&large);
+    }
+
+    fn published_verdicts<P: MlDsaParams>(set: &Value) {
+        let reasons: Vec<&str> =
+            cases(set, "sigVer").iter().map(|case| case["reason"].as_str().unwrap()).collect();
+        for reason in ["hint", "commitment", "signature - z", "modified message", "valid"] {
+            assert!(reasons.iter().any(|r| r.contains(reason)), "{reason} is covered");
+        }
+        assert!(cases(set, "sigVer").iter().any(|case| case["testPassed"] == true));
+        for case in cases(set, "sigVer") {
             assert_eq!(
-                ml_dsa_verify(
+                verify_as::<P>(
                     &hex(case, "pk"),
                     &hex(case, "message"),
                     &hex(case, "signature"),
@@ -174,6 +192,13 @@ mod tests {
                 case["reason"]
             );
         }
+    }
+
+    #[test]
+    fn acvp_verification_accepts_the_valid_and_refuses_each_modification_including_malformed_hints() {
+        let [small, large] = acvp();
+        published_verdicts::<MlDsa65>(&small);
+        published_verdicts::<MlDsa87>(&large);
     }
 
     #[test]

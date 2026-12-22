@@ -5,6 +5,8 @@ pub(crate) mod canonical;
 pub(crate) mod envelope;
 pub(crate) mod error;
 pub(crate) mod ids;
+#[cfg(test)]
+mod kem_acvp;
 pub(crate) mod pq;
 pub(crate) mod pq_v3;
 pub(crate) mod signatures;

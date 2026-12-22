@@ -138,6 +138,38 @@
         "expect": null
     },
     {
+        "name": "a pin of an earlier version than the upgrade starts at",
+        "pin": "second",
+        "served": "third",
+        "links": ["upgrade"],
+        "set": [["pin.keyVersion", 1]],
+        "expect": "silent"
+    },
+    {
+        "name": "a pin of an earlier version than the replacement starts at",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "set": [["pin.keyVersion", 2]],
+        "expect": null
+    },
+    {
+        "name": "a pin of a later version than the replacement starts at",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "set": [["pin.keyVersion", 4]],
+        "expect": null
+    },
+    {
+        "name": "a pin of version 3 keys without a key version",
+        "pin": "third",
+        "served": "fourth",
+        "links": ["replacement"],
+        "set": [["pin.keyVersion", null]],
+        "expect": "replaced"
+    },
+    {
         "name": "a pin of another X25519 key",
         "pin": "second",
         "served": "third",

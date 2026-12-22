@@ -150,7 +150,10 @@ fn upgrade_seeds(user_id: &str, old: &Seeds) -> CoreResult<Seeds> {
 
 /*
  * The seeds a version 1 identity lacks, made from the ones it has: ML-DSA-65's,
- * and ML-KEM-768's when it has none (`kem` empty).
+ * and ML-KEM-768's when it has none (`kem` empty). An account with neither
+ * lattice key has only the two classical halves to make them from, and so rests
+ * on the Ed25519 seed: a quantum computer gets the X25519 half from its public
+ * key, but not that seed, which key generation hashes first.
  */
 fn missing_seeds(
     user_id: &str,
@@ -689,8 +692,14 @@ impl IdentityLink {
 /// is the last link's. A chain that doesn't hold is None: the changed-key
 /// warning.
 ///
-/// The key version served must be the last link's own once the identity is
-/// version 3: nothing but a new identity has raised it since.
+/// Nothing but a new identity raises a version 3 identity's key version, so a
+/// replacement starts at exactly the version before it, and the version served
+/// must be the last link's own. Version 2's may have risen in between, and only
+/// never falls.
+///
+/// A pin from before ML-DSA has no key to match here, and is None like any that
+/// doesn't. Taking it along the link to a first-seen pin is for the PR in which
+/// the apps upgrade (docs/identity-v3-design.md 2, "What must change with it").
 pub fn follow_identity_links(
     user_id: String,
     pinned: PinnedKeys,
@@ -708,10 +717,11 @@ pub fn follow_identity_links(
     })?;
     let chain = &links[start..];
     let [mut at, _] = chain[0].ends();
-    at.key_version = pinned.key_version.unwrap_or(0);
+    at.key_version = pinned.key_version.unwrap_or(at.key_version);
     for link in chain {
         let [old, next] = link.ends();
         if old.key_version < at.key_version
+            || (matches!(link, IdentityLink::Replacement(_)) && old.key_version != at.key_version)
             || (old.encryption, old.signing, old.ml_dsa) != (at.encryption, at.signing, at.ml_dsa)
             || !link.verify(&user_id, at.signing, at.ml_dsa)
         {

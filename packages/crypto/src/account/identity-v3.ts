@@ -122,7 +122,13 @@ export async function upgradeSeeds(userId: string, old: Seeds): Promise<Seeds> {
     };
 }
 
-/* The seeds a version 1 identity lacks, made from the ones it has: ML-DSA-65's, and ML-KEM-768's when it has none. */
+/*
+ * The seeds a version 1 identity lacks, made from the ones it has: ML-DSA-65's,
+ * and ML-KEM-768's when it has none. An account with neither lattice key has
+ * only the two classical halves to make them from, and so rests on the Ed25519
+ * seed: a quantum computer gets the X25519 half from its public key, but not
+ * that seed, which key generation hashes first.
+ */
 export async function missingSeeds(
     userId: string,
     held: Omit<Seeds, 'kem' | 'mlDsa'> & { kem?: Uint8Array },
@@ -701,8 +707,15 @@ function verifyLink(
  *
  * `replaced` says that the person replaced their keys somewhere on the way,
  * which a reader is asked about. An upgrade alone is followed without a word.
- * The key version served must be the last link's own once the identity is
- * version 3: nothing but a new identity has raised it since.
+ * Nothing but a new identity raises a version 3 identity's key version, so a
+ * replacement starts at exactly the version before it, and the version served
+ * must be the last link's own. Version 2's may have risen in between, and only
+ * never falls.
+ *
+ * A pin from before ML-DSA has no key to match here, and is null like any that
+ * doesn't. Taking it along the link to a first-seen pin, which is what the
+ * design promises (section 2, "What must change with it"), is for the PR in
+ * which the apps upgrade, beside firstSeenOfLegacy (trust/first-seen.ts).
  */
 export async function followIdentityLinks(
     userId: string,
@@ -725,13 +738,14 @@ export async function followIdentityLinks(
         if (chain.length === 0) return null;
         let at: ReturnType<typeof ends>['next'] = {
             ...ends(chain[0]!).old,
-            keyVersion: pinned.keyVersion ?? 0,
+            keyVersion: pinned.keyVersion ?? chain[0]!.oldKeyVersion,
             kemPublicKey: '',
         };
         for (const link of chain) {
             const { old, next } = ends(link);
             if (
                 link.oldKeyVersion < at.keyVersion ||
+                (link.kind === 'replacement' && link.oldKeyVersion !== at.keyVersion) ||
                 old.encryptionPublicKey !== at.encryptionPublicKey ||
                 old.signingPublicKey !== at.signingPublicKey ||
                 old.mlDsaPublicKey !== at.mlDsaPublicKey ||
