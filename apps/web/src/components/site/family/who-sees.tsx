@@ -34,8 +34,9 @@ const people: Record<Who, { name: string; sees: string; seen: string; note: Reac
         seen: '412 files, about 61 GB',
         note: (
             <>
-                Checking each other’s twelve words makes sure of the family folders. Until two of
-                you have, whoever runs the server could hand in keys of its own when someone joins.{' '}
+                If someone who can open an item reports it, we can open that item too. Checking each
+                other’s twelve words makes sure of the family folders. Until two of you have,
+                whoever runs the server could hand in keys of its own when someone joins.{' '}
                 <PageLink to="/security/exact#sees" className="text-link">
                     How checking works
                 </PageLink>
@@ -102,7 +103,7 @@ function Locked({ title, seen, seed, wide }: Record<'title' | 'seen', string> & 
                 seed={seed}
                 cols={wide ? 100 : 26}
                 rows={wide ? 7 : 18}
-                className="absolute inset-x-0 top-11 bottom-0 h-[calc(100%-44px)] w-full text-[#dfe5fa] opacity-55 in-[.hc]:text-foreground"
+                className="absolute inset-x-0 top-11 bottom-0 h-[calc(100%-44px)] w-full text-[#dfe5fa] opacity-55 hc:text-foreground"
             />
             <p className="absolute bottom-3 left-3 rounded-sm bg-[inherit] px-1.5 py-0.5 text-sm">
                 {seen}
