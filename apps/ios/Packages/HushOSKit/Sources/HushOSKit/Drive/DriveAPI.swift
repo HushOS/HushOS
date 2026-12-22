@@ -204,21 +204,21 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, ownDrive: Bool = false) async throws -> T {
-        try JSONDecoder().decode(type, from: try await performData(request, kept: kept, ownDrive: ownDrive))
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
+        try JSONDecoder().decode(type, from: try await performData(request, kept: kept, certain: certain))
     }
 
     /*
-     * Whether a 403, 404 or 410 to a read of this account's own drive is this server's own answer about that drive (its error,
-     * with its code), not a page from something in front of it: a hotel's sign-in page, a proxy, a server without the route.
+     * Whether a 403, 404 or 410 is this server's own answer about what was asked for (its error, with its code), not a page from
+     * something in front of it: a hotel's sign-in page, a proxy, a server without the route.
      */
-    private static func refusesDrive(_ body: [String: Any]?) -> Bool {
+    private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
         guard let code = body?["code"] as? String, body?["message"] is String else { return false }
-        return code == "not-found" || code == "forbidden"
+        return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil, ownDrive: Bool = false) async throws -> Data {
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false) async throws -> Data {
         try await gate(request)
         let (data, response): (Data, URLResponse)
         if let kept {
@@ -236,8 +236,8 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
-            // A refusal of the drive takes this device's copy of it away (`Vault.refuseDrive`): only the server's own does.
-            if ownDrive, [403, 404, 410].contains(status), !DriveAPI.refusesDrive(body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
+            if certain, [403, 404, 410].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
             // for a Drive route it doesn't define, or an older one's 404 that isn't the route's own "no such version".
             if let path = request.url?.path, path.contains("/beneath/") || path.contains("/while-only/"),
@@ -316,8 +316,12 @@ public final class DriveAPI: Sendable {
 
     // MARK: Reads
 
+    /* No grant is the server's own `null`. An answer without the field, or that doesn't read as a workspace, is none. */
     public func workspace() async throws -> WorkspaceView {
-        try await perform(try request("/workspace"), as: WorkspaceView.self, ownDrive: true)
+        let data = try await performData(try request("/workspace"), certain: true)
+        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], body["grant"] != nil,
+              let view = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+        return view
     }
 
     /*
@@ -331,18 +335,19 @@ public final class DriveAPI: Sendable {
         return running
     }
 
-    public func children(of nodeId: String, workspaceId: String, after: String?) async throws -> Listing {
+    /* `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). */
+    public func children(of nodeId: String, workspaceId: String, after: String?, certain: Bool = false) async throws -> Listing {
         var query = query(workspaceId)
         if let after { query.append(URLQueryItem(name: "after", value: after)) }
-        return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self)
+        return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self, certain: certain)
     }
 
     public func versionURL(_ versionId: String, workspaceId: String) async throws -> VersionURL {
         try await perform(try request("/versions/\(versionId)/url", query: query(workspaceId)), as: VersionURL.self)
     }
 
-    public func versions(of nodeId: String, workspaceId: String) async throws -> [VersionListView] {
-        try await perform(try request("/nodes/\(nodeId)/versions", query: query(workspaceId)), as: VersionsResponse.self).versions
+    public func versions(of nodeId: String, workspaceId: String, certain: Bool = false) async throws -> [VersionListView] {
+        try await perform(try request("/nodes/\(nodeId)/versions", query: query(workspaceId)), as: VersionsResponse.self, certain: certain).versions
     }
 
     public func trashListing(workspaceId: String, after: String?) async throws -> TrashListing {
@@ -359,7 +364,7 @@ public final class DriveAPI: Sendable {
         let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
             URLQueryItem(name: "since", value: String(since)),
             URLQueryItem(name: "limit", value: String(limit)),
-        ]), ownDrive: true)
+        ]), certain: true)
         return String(decoding: data, as: UTF8.self)
     }
 

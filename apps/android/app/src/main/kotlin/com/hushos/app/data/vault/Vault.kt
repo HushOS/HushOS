@@ -57,7 +57,6 @@ import com.hushos.app.data.drive.catalogueTrash
 import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
 import com.hushos.app.data.drive.requireAtHead
-import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.checkShare
 import com.hushos.app.data.drive.checkSuite
@@ -664,37 +663,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     @Volatile var savedWorkspaceFirst = false
     /* Whether `workspace` is the server's as asked in this vault's life, not only the copy saved on the phone. */
     @Volatile internal var workspaceConfirmed = false
-    /* The server refused this account its drive: what this phone holds of it answers for nothing until the server serves it again. */
-    @Volatile var driveRefused = false
-        private set
-
-    /*
-     * A read of this account's own drive, `ask`. Refused by the server, the workspace saved on the phone goes, so neither the
-     * next build nor the next start opens the drive from it, and the catalogue stops answering (Catalogue.kt).
-     */
-    internal fun <T> ofOwnDrive(ask: () -> T): T = try { ask() } catch (refused: DriveRefused) {
-        driveRefused = true
-        workspaceConfirmed = false
-        try { mirror.removeDocument(savedWorkspace) } catch (_: NotAuthenticated) { /* The account left, and its mirror with it. */ }
-        throw refused
-    }
-
-    private val savedWorkspace get() = "workspace:${api.session.userId}"
-
-    /* The workspace as the server serves it. One without a key for this account is a refusal too. */
-    private fun servedWorkspace(): JSONObject = ofOwnDrive {
-        api.workspaceJson().also { if (it.isNull("grant")) throw DriveRefused(404, "No workspace grant") }
-    }
 
     @Synchronized
     fun loadWorkspace(): WorkspaceView {
-        workspace?.let { if (!driveRefused) return it }
+        workspace?.let { return it }
         if (savedWorkspaceFirst) loadSavedWorkspace()?.let { return it }
         // Kept sealed in the mirror, so a start without network still opens the drive.
-        val key = savedWorkspace
+        val key = "workspace:${api.session.userId}"
         var served = false
         val json = try {
-            servedWorkspace().also { keepDocument(key, it.toString()); served = true }
+            api.workspaceJson().also { keepDocument(key, it.toString()); served = true }
         } catch (error: Unreachable) {
             mirror.document(key)?.let { JSONObject(it) } ?: throw error
         }
@@ -716,7 +694,6 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
         workspace = view
         workspaceConfirmed = served
-        if (served) driveRefused = false
         return view
     }
 
@@ -730,14 +707,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * The workspace as this phone saved it, opened without asking the server, so the drive's first rows wait on nothing from
      * the network (docs/fast-open-design.md, rule 1); `refreshWorkspace` asks the server after. Null when none is saved, it
-     * has no top folder yet, it doesn't open (the account's key changed since), or the server refused the drive: then
-     * `loadWorkspace` asks the server first.
+     * has no top folder yet, or it doesn't open (the account's key changed since): then `loadWorkspace` asks the server first.
      */
     @Synchronized
     fun loadSavedWorkspace(): WorkspaceView? {
-        if (driveRefused) return null
         workspace?.let { return it }
-        val json = mirror.document(savedWorkspace) ?: return null
+        val json = mirror.document("workspace:${api.session.userId}") ?: return null
         val view = runCatching { api.workspace(JSONObject(json)) }.getOrNull() ?: return null
         if (view.root == null) return null
         val grant = view.grant ?: return null
@@ -752,20 +727,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * key doesn't open. Throws as the request does.
      */
     fun refreshWorkspace() {
-        val json = servedWorkspace()
+        val json = api.workspaceJson()
         synchronized(this) {
             val view = api.workspace(json)
             if (view.root == null) return
             val grant = view.grant ?: return
             val key = runCatching { workspaceOpen(api.session.userId, unlockAccount(), grant.grant) }.getOrNull() ?: return
             // The account left the phone while this was asked (a sign-out's wipe): nothing of it is kept, nor taken in.
-            if (!keepDocument(savedWorkspace, json.toString())) return
+            if (!keepDocument("workspace:${api.session.userId}", json.toString())) return
             // Another workspace than the one this drive opened from is the next start's: the tree on screen is this one's.
             if (workspace?.workspaceId?.equals(view.workspaceId, ignoreCase = true) == false) return
             workspaceKey = key
             workspace = view
             workspaceConfirmed = true
-            driveRefused = false
         }
     }
 
@@ -1873,13 +1847,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
      *
      * While the server refuses a whole drive or share, it answers 404 for everything in it. So after a first 404 the drive is
      * asked for, and the shares for an item of one: a share the server no longer lists has ended, and what was kept from it
-     * goes. Then the item once more, now that what it is in is served. A question without an answer throws.
+     * goes. Then the item once more, now that what it is in is served. A question without an answer throws, and
+     * a drive answered without a key for this account isn't served: neither takes anything.
      */
     internal fun keptGone(workspaceId: String, id: String, folder: Boolean, ask: Boolean = true): Boolean {
         heldNode(workspaceId, id)?.let { return it.trashedAt != null }
         if (removed(workspaceId, id) || (id in cataloguePurged && workspaceId.equals(ownWorkspaceId, ignoreCase = true))) return true
         if (!ask || !answersGone(workspaceId, id, folder)) return false
-        val mine = workspaceId.equals(servedWorkspace().getString("workspaceId"), ignoreCase = true)
+        val own = api.workspace()
+        if (own.grant == null) return false
+        val mine = workspaceId.equals(own.workspaceId, ignoreCase = true)
         if (!mine && api.sharedWithMe().none { it.workspaceId.equals(workspaceId, ignoreCase = true) }) return true
         return answersGone(workspaceId, id, folder)
     }
@@ -1888,8 +1865,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun answersGone(workspaceId: String, id: String, folder: Boolean): Boolean = try {
         if (folder) api.children(id, workspaceId, null) else api.versions(id, workspaceId)
         false
-    } catch (_: NotFound) {
-        true
+    } catch (gone: NotFound) {
+        gone.answered()
     } catch (error: ApiError) {
         if (error.status == 409 && error.code == "trashed") true else throw error
     }
@@ -2777,7 +2754,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun recents(limit: Int = 60, families: Boolean = false, keep: (Opened) -> Boolean = { true }): Recents {
         catalogueRecents(limit, keep, families)?.let { return it }
         val view = loadWorkspace()
-        val feed = ofOwnDrive { api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400, ownDrive = true) }
+        val feed = api.changes(view.workspaceId, maxOf(0, view.changeSeq - 400), 400)
         val latest = LinkedHashMap<String, NodeView>()
         for (change in feed.changes) {
             if (change.kind != "node") continue

@@ -81,8 +81,8 @@ private fun Vault.served(index: AreaIndex): Boolean = try {
 private fun Vault.notThere(index: AreaIndex, id: String, folder: Boolean): Boolean = try {
     if (folder) api.children(id, index.workspaceId, null) else api.versions(id, index.workspaceId)
     false
-} catch (_: NotFound) {
-    true
+} catch (gone: NotFound) {
+    gone.answered()
 }
 
 /* The standing with an omission settled: gone on the server's word, else not said. */

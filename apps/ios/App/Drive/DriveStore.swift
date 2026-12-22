@@ -963,7 +963,7 @@ final class DriveStore {
 
     /*
      * The catalogue stopped answering after the screens may have drawn from this phone's copy of it (a refusal, a session that
-     * ended, a server too old, at whatever moment it came): the own drive's listings, Recent, Trash and search's pool let go of it.
+     * ended, a server too old, at whatever moment it came): the own drive's listings, Recent and search's pool let go of it.
      * Family folders' listings are their own, and stay.
      */
     private func dropWithdrawnCatalogue() async {
@@ -972,7 +972,6 @@ final class DriveStore {
         catalogueReady = false
         recents = []
         latest = []
-        if trashes[.mine]?.loaded == true { trashes[.mine] = TrashState(problem: ErrorWords.generic) }
         for id in Array(folders.keys) where !isFamilyFolder(id) {
             let drive = workspace(ofFolder: id)
             if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() {

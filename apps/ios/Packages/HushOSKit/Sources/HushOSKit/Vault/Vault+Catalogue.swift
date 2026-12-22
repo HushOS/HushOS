@@ -234,8 +234,6 @@ extension Vault {
         catalogueCaughtUp = false
         if Self.failure(error) == .outdated || Self.outdated(error) { catalogueBlocked = ErrorWords.say(error) ?? ErrorWords.generic }
         savedWorkspace = nil
-        // Refused, not only signed out: nothing opens from this device's copy again before the server has served the drive.
-        if Self.refused(error) { refuseDrive() }
         catalogueState = .failed(ErrorWords.say(error) ?? ErrorWords.generic)
         // Told once for each time the catalogue could be drawn from: a second withdrawal before anything built again is the same one.
         if !catalogueWithdrawalTold { catalogueWithdrawn = true }
@@ -256,9 +254,6 @@ extension Vault {
         let failure = failure(error)
         return failure == .signedOut || failure == .refused || outdated(error)
     }
-
-    /* The server's definite no for this account, as against a session that ended. */
-    static func refused(_ error: Error) -> Bool { failure(error) == .refused }
 
     private static func outdated(_ error: Error) -> Bool {
         if case DriveAPIError.server(426, _) = error { return true }
@@ -286,14 +281,12 @@ extension Vault {
     }
 
     /*
-     * Whether the catalogue may answer a read now. Not once the server refused the drive (withdrawn already), also while a
-     * build asks again (`refuseDrive`). Not once the session is out, however that was heard: ended, removed or
+     * Whether the catalogue may answer a read now. Not once the session is out, however that was heard: ended, removed or
      * suspended in any process (the app's session check, Files' or Finder's, a 401 anywhere), or signed out here. The first
      * read after it withdraws what was drawn (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md,
      * rule 9).
      */
     private func catalogueStands() -> Bool {
-        if driveRefused { return false }
         guard let ended = sessionEnded() else { return true }
         if catalogueState == .ready || catalogueState == .building { withdrawCatalogue(because: ended) }
         return false

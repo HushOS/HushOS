@@ -496,9 +496,6 @@ public enum Offline {
 extension Vault {
     /* What is kept, as this process has it open: exactly the row of its own drive, never another's of the same id. */
     public func row(of kept: Offline.KeptID) -> Opened? {
-        // The server refused the own drive: its tree answers for nothing, and what is kept opens by its own record.
-        // Opened from this device's copy, that drive is known only by its tree: the refusal took the copy itself.
-        if driveRefused, kept.groupId == nil, kept.workspaceId == nil || kept.workspaceId == (workspace?.workspaceId ?? feedClientWorkspace)?.lowercased() { return nil }
         // Kept before its drive was recorded: whichever row of that id is held.
         guard let workspace = kept.workspaceId else { return openedItem(kept.id) }
         return isFamilyWorkspace(workspace) == (kept.groupId != nil) ? item(NodeRef(workspaceId: workspace, nodeId: kept.id)) : nil
@@ -631,19 +628,19 @@ extension Vault {
             // This drive's rows follow its feed; a share's are only as it was last listed, so its server is asked.
             if own { return false }
         }
-        guard await answersGone(ref, isFolder: false) else { return false }
+        guard (try? await answersGone(ref, isFolder: false)) == true else { return false }
         return await goneByItself(ref, isFolder: false)
     }
 
-    /* Whether the server answers for this very item that it isn't there, or is in the Trash. No answer is none. */
-    private func answersGone(_ ref: NodeRef, isFolder: Bool) async -> Bool {
+    /* Whether the server itself answers for this very item that it isn't there, or is in the Trash; any other failure throws. */
+    func answersGone(_ ref: NodeRef, isFolder: Bool) async throws -> Bool {
         do {
             if isFolder {
-                _ = try await api.children(of: ref.nodeId, workspaceId: ref.workspaceId, after: nil)
+                _ = try await api.children(of: ref.nodeId, workspaceId: ref.workspaceId, after: nil, certain: true)
             } else {
-                _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId)
+                _ = try await api.versions(of: ref.nodeId, workspaceId: ref.workspaceId, certain: true)
             }
-        } catch DriveAPIError.notFound, DriveAPIError.trashed { return true } catch {}
+        } catch DriveAPIError.notFound, DriveAPIError.trashed { return true }
         return false
     }
 
@@ -654,12 +651,12 @@ extension Vault {
      * without an answer decides nothing, and the copy stays.
      */
     private func goneByItself(_ ref: NodeRef, isFolder: Bool) async -> Bool {
-        guard let own = await servedDrive() else { return false }
-        if ref.workspaceId.lowercased() != own {
+        guard let drive = try? await api.workspace(), drive.grant != nil else { return false }
+        if ref.workspaceId.lowercased() != drive.workspaceId.lowercased() {
             guard let shares = try? await api.sharedWithMe() else { return false }
             guard shares.contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { return true }
         }
-        return await answersGone(ref, isFolder: isFolder)
+        return (try? await answersGone(ref, isFolder: isFolder)) == true
     }
 
     /* Whether a kept folder of this drive or of a share, just answered 404 when it was listed, is gone, so that its copies go too. */

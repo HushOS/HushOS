@@ -100,8 +100,6 @@ public actor Vault {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
     }
     private var savedWorkspaceKey: Data?
-    /* The server refused this account its drive: the copy kept here answers for nothing until a read of the workspace succeeds (`refuseDrive`). */
-    private(set) var driveRefused = false
     /* Moves on whenever the key the own drive's top folder opens under changes (`confirmed`). */
     var workspaceKeyChanges: UInt64 = 0
     /* The workspace the screens draw: the server's, or the copy kept here until the server answers. */
@@ -544,7 +542,7 @@ public actor Vault {
     }
 
     public func loadWorkspace() async throws -> WorkspaceView {
-        if let workspace, !driveRefused { return workspace }
+        if let workspace { return workspace }
         // One read at a time: a caller arriving while it is under way (at launch, the first list and the live sync) waits
         // for it rather than fetching, opening and caching the workspace a second time.
         if let loadingWorkspace { return try await loadingWorkspace.value }
@@ -555,16 +553,16 @@ public actor Vault {
     }
 
     private func readWorkspace() async throws -> WorkspaceView {
-        if let workspace, !driveRefused { return workspace }
+        if let workspace { return workspace }
         // Kept sealed in the mirror, so a start without network still opens the drive.
-        let key = savedWorkspaceDocument
+        let key = "workspace:\(session.userId)"
         let view: WorkspaceView
         do {
             view = try await api.workspace()
-        } catch let error where Self.ends(error) {
+        } catch let error where Self.ends(error) && (savedWorkspace != nil || feedHasTree) {
             // Refused, or the session ended: the copy kept here and what was drawn from it go, wherever the read came from (the
             // screens' confirmation, a sync, a write).
-            withdrawDrive(because: error)
+            withdrawCatalogue(because: error)
             throw error
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
@@ -579,7 +577,7 @@ public actor Vault {
         }
         guard let grant = view.grant else {
             let refused = DriveAPIError.server(404, "No workspace grant")
-            withdrawDrive(because: refused)
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) }
             throw refused
         }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
@@ -591,38 +589,8 @@ public actor Vault {
         let ready = try await ensureRoot(view)
         if ready.root != view.root { keepWorkspace(ready, as: key) }
         workspace = ready
-        driveRefused = false
         confirmed(ready, key: opened)
         return ready
-    }
-
-    private var savedWorkspaceDocument: String { "workspace:\(session.userId)" }
-
-    /* What a read of the workspace that was refused, or whose session ended, takes away: what was drawn, and with a refusal the copy. */
-    private func withdrawDrive(because error: Error) {
-        if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else if Self.refused(error) { refuseDrive() }
-    }
-
-    /*
-     * The server refused this account its drive: the workspace kept here goes, so neither the next build nor the next launch
-     * opens the drive from it, and what this vault holds answers for nothing until the server serves the workspace again.
-     */
-    func refuseDrive() {
-        driveRefused = true
-        savedWorkspace = nil
-        savedWorkspaceKey = nil
-        try? mirror?.removeDocument(savedWorkspaceDocument, gate: copyGate(familyWorkspace: nil))
-    }
-
-    /* The drive the server serves this account, asked now; nil when it refuses it one, or doesn't answer. */
-    func servedDrive() async -> String? {
-        do {
-            let view = try await api.workspace()
-            return view.grant == nil ? nil : view.workspaceId.lowercased()
-        } catch {
-            if Self.refused(error) { withdrawDrive(because: error) }
-            return nil
-        }
     }
 
     /* Kept for the next start, only while this account's session stands, here and in every other process. */
@@ -638,7 +606,7 @@ public actor Vault {
      * `loadWorkspace`, the server's. Never under a suspended session.
      */
     func displayWorkspace() async throws -> WorkspaceView {
-        if let workspace, !driveRefused { return workspace }
+        if let workspace { return workspace }
         if let shown = savedWorkspace ?? savedCopy() {
             _ = confirmWorkspace()
             return shown
@@ -646,9 +614,10 @@ public actor Vault {
         return try await loadWorkspace()
     }
 
-    /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, once refused, or when it doesn't open. */
+    /* The copy kept here, opened for reading (`savedWorkspace`); nil without one, under a suspended session, or when it doesn't open. */
     private func savedCopy() -> WorkspaceView? {
-        guard !driveRefused, !SessionVerdicts.isOut(session), let data = mirror?.document(savedWorkspaceDocument), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data),
+        let key = "workspace:\(session.userId)"
+        guard !SessionVerdicts.isOut(session), let data = mirror?.document(key), let kept = try? JSONDecoder().decode(WorkspaceView.self, from: data),
               kept.root != nil, let grant = kept.grant,
               let opened = try? workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant) else { return nil }
         savedWorkspaceKey = opened

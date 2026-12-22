@@ -1018,6 +1018,7 @@ final class FakeDrive: @unchecked Sendable {
         // The drive as the server serves it, with the key change running in it, if one is.
         if parts.count == 3, parts[2] == "workspace", request.httpMethod == "GET" {
             var view = try json(WorkspaceView(workspaceId: workspace, changeSeq: shelf?.head, grant: nil, root: nodes[root])) as? [String: Any] ?? [:]
+            view["grant"] = view["grant"] ?? NSNull()
             view["rotation"] = running.first.map { ["nodeId": $0.key, "targetEpoch": $0.value] as [String: Any] } ?? NSNull()
             return (200, view)
         }
@@ -1030,7 +1031,7 @@ final class FakeDrive: @unchecked Sendable {
         let id = parts[3]
         switch (request.httpMethod ?? "GET", Array(parts.dropFirst(4))) {
         case ("GET", ["children"]):
-            guard let folder = nodes[id] else { return (404, ["message": "Not here"]) }
+            guard let folder = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             if inTrash(id) { return (409, ["code": "trashed", "message": "This item is in the trash. Restore it first."]) }
             let children = nodes.values.filter { $0.parentId == id && !trashed.contains($0.id) }.sorted { $0.id < $1.id }
             let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
@@ -1040,7 +1041,7 @@ final class FakeDrive: @unchecked Sendable {
                           "nextCursor": page.count < left.count ? page.last!.id as Any : NSNull()])
         case ("POST", ["trash"]), ("POST", ["restore"]):
             let goes = parts.last == "trash"
-            guard var old = nodes[id] else { return (404, ["message": "Not here"]) }
+            guard var old = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             let sent = try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any] ?? [:]
             if !goes, let toRoot = sent["toRoot"] as? [String: Any] {
                 guard let rewrapped = rewrapped(old, under: root, toRoot) else { return Self.stale }
@@ -1053,7 +1054,7 @@ final class FakeDrive: @unchecked Sendable {
             return (200, ["node": try json(nodes[id]!)])
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
-            guard let node = nodes[id] else { return (404, ["message": "Not here"]) }
+            guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             guard shelf != nil, let version = node.currentVersion else { return (200, ["versions": [Any]()]) }
             var row = try json(version) as? [String: Any] ?? [:]
             (row["current"], row["createdAt"]) = (true, "2026-12-01T00:00:00.000Z")
@@ -1062,7 +1063,7 @@ final class FakeDrive: @unchecked Sendable {
             // A move: the node takes its new parent and envelope, unless the test made moves fail.
             if failMoves { return (409, ["message": "Not now"]) }
             let sent = try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any] ?? [:]
-            guard let old = nodes[id], let parent = sent["parentId"] as? String else { return (404, ["message": "Not here"]) }
+            guard let old = nodes[id], let parent = sent["parentId"] as? String else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             guard let moved = rewrapped(old, under: parent, sent) else { return Self.stale }
             nodes[id] = moved
             return (200, ["node": try json(moved)])

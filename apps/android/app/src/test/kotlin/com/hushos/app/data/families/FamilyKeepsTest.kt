@@ -750,7 +750,7 @@ class FamilyKeepsTest {
 
     /*
      * Deleted for good so long ago that its tombstone went: the whole feed leaves it out, and the server's 404 says so. Not while
-     * it answers 404 for the family folder too. Fails if a family folder refused as a whole takes what was kept from it.
+     * it answers 404 for the family folder too, nor by a proxy's 404. Fails if either takes what was kept from the folder.
      */
     @Test
     fun aFileTheFeedLeavesOutGoesOnlyOnTheServersWord() {
@@ -763,6 +763,9 @@ class FamilyKeepsTest {
         server.touch(family.rootId)
         val phone = appVault()
         val noteAsked = listOf("drive", "nodes", note, "versions")
+        server.extraRoutes = { _, segments, _, _ -> if (segments == noteAsked) 404 to org.json.JSONObject().put("message", "Not found.") else null }
+        phone.refreshOffline(listOf(note))
+        assertEquals("a proxy's 404", setOf(family.fileId, note), Offline.entries(app).map { it.id }.toSet())
         var whole = false
         server.extraRoutes = { _, segments, _, _ ->
             if (segments == noteAsked) whole = true

@@ -301,7 +301,8 @@ class DamagedItemTest {
      * A kept folder or file, of this drive or of a share, that the server answers 404 for. While it refuses the drive or the
      * shares, or any of the questions gets no answer (offline half-way), nothing says it is gone; nor when it is back by the
      * second look. Its own 404, with what it is in served, does; so does a share the server lists no more. Fails if a refusal of
-     * the whole, or silence, deletes what is kept on the phone, or if access that ended leaves it there.
+     * the whole, a proxy's 404, an answer that isn't the drive's, or silence deletes what is kept on the phone, or if access
+     * that ended leaves it there.
      */
     @Test
     fun whatIsKeptIsGoneOnlyByItsOwnAnswer() {
@@ -314,6 +315,7 @@ class DamagedItemTest {
             if (shared) server.shareWithMe(at)
             val item = listOf("drive", "nodes", id, if (folder) "children" else "versions")
             val refusal = 404 to JSONObject().put("code", "not-found").put("message", "Not here.")
+            val foreign = 404 to JSONObject().put("message", "Not found.")
             val silence = 0 to JSONObject()
             /* `answers`: by path, and by how many times it was asked; null is the server's own, `silence` a connection lost. */
             fun gone(why: String, expected: Boolean, answers: (path: List<String>, time: Int) -> Pair<Int, JSONObject>?) {
@@ -336,9 +338,16 @@ class DamagedItemTest {
             gone("back at the second look", false) { path, time -> refusal.takeIf { path == item && time == 1 } }
             // From the second on: a request on a connection that was dropped is sent once more by itself.
             gone("no answer the second time", false) { path, time -> if (path == item && time >= 2) silence else refusal.takeIf { path == item } }
+            gone("a proxy's 404", false) { path, _ -> foreign.takeIf { path == item } }
+            gone("a proxy's 404 the second time", false) { path, time -> if (path != item) null else if (time == 1) refusal else foreign }
+            gone("a drive with no key for this account", false) { path, _ ->
+                if (path == drive) 200 to JSONObject().put("workspaceId", server.workspace).put("changeSeq", 1).put("grant", JSONObject.NULL) else refusal.takeIf { path == item }
+            }
+            gone("an answer that isn't the drive's", false) { path, _ -> if (path == drive) 200 to JSONObject().put("ok", true) else refusal.takeIf { path == item } }
             gone("its own 404", true) { path, _ -> refusal.takeIf { path == item } }
             if (!shared) continue
             gone("the shares refused", false) { path, _ -> refusal.takeIf { path == item || path == shares } }
+            gone("a proxy's 404 for the shares", false) { path, _ -> if (path == shares) foreign else refusal.takeIf { path == item } }
             gone("no answer for the shares", false) { path, _ -> if (path == shares) silence else refusal.takeIf { path == item } }
             gone("the share ended", true) { path, _ -> if (path == shares) 200 to JSONObject().put("shares", org.json.JSONArray()) else refusal.takeIf { path == item } }
         }

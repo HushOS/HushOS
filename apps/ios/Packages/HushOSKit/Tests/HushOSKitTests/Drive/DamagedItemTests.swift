@@ -314,6 +314,12 @@ extension OnFakeDrive {
                 _ = await vault.refreshOffline([server.f])
                 #expect(onDisk(server.f), "a 404 alone took a copy")
                 let served = try Self.served(server)
+                server.intercept = { _, parts, _ in
+                    if parts.last == "versions" { return (404, ["message": "Not found."]) }
+                    return parts.last == "workspace" ? (200, served) : nil
+                }
+                _ = await vault.refreshOffline([server.f])
+                #expect(onDisk(server.f), "a proxy's 404 took a copy")
                 server.intercept = { _, parts, _ in parts.last == "workspace" ? (200, served) : nil }
             }
             _ = try await vault.sync()
@@ -365,28 +371,30 @@ extension OnFakeDrive {
         return try JSONSerialization.jsonObject(with: JSONEncoder().encode(CatalogueFeedTests.view(server, grant)))
     }
 
-    /* What a server answers a kept folder's three questions: the drive, the shares, and the folder; nil is no answer. */
+    /* What a server answers a kept folder's three questions: the drive, the shares, and the folder. `foreign`: something in front of it says 404. */
     private struct Answers: Sendable {
-        enum Answer: Sendable { case refuses, serves, none }
+        enum Answer: Sendable { case refuses, serves, foreign, none }
         var drive = Answer.serves
         var shares = Answer.serves
         var folder = Answer.refuses
         var listed = true
+        /* Whether the drive names a key for this account: its own, `null`, or nothing about one. */
+        var grant: String? = "own"
     }
 
     /*
      * A kept folder, of this drive or of a share, that was answered 404 when it was listed. While the server refuses the drive
      * or the shares, or any of the questions gets no answer (offline half-way), its copies stay; so do they when the folder is
      * back by the second look. The folder's own 404, with what it is in served, says it is gone; so does a share the server
-     * lists no more. Fails if a refusal of the whole, or silence, deletes what is kept on the phone, or if access that ended
-     * leaves it there.
+     * lists no more. Fails if a refusal of the whole, a proxy's 404, an answer that isn't the drive's, or silence deletes what
+     * is kept on the phone, or if access that ended leaves it there.
      */
     @Test(arguments: [false, true]) func aKeptFolderIsGoneOnlyByItsOwnAnswer(shared: Bool) async throws {
         let server = try FakeDrive()
         let vault = try await vault(server)
         let theirs = UUID().uuidString.lowercased()
         let kept = Offline.KeptFolder(id: server.a, name: "A", workspaceId: shared ? theirs : server.workspace, keptAt: "", groupId: nil)
-        let workspace = try Self.served(server)
+        nonisolated(unsafe) let workspace = try #require(try Self.served(server) as? [String: Any])
         let share = SharedWithMeView(id: "share-1", workspaceId: theirs, role: "viewer", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil,
                                      createdAt: "", granter: .init(id: "eve", name: "Eve", email: "eve@example.com", encryptionPublicKey: ""), node: try #require(server.nodes[server.a]))
         let row = try JSONSerialization.jsonObject(with: JSONEncoder().encode(share))
@@ -396,11 +404,15 @@ extension OnFakeDrive {
                     switch answer {
                     case .refuses: return (404, ["message": "Not here.", "code": "not-found"])
                     case .serves: return (200, body)
+                    case .foreign: return (404, ["message": "Not found."])
                     case .none: throw URLError(.networkConnectionLost)
                     }
                 }
                 switch parts.last {
-                case "workspace": return try say(answers.drive, workspace)
+                case "workspace":
+                    var said = workspace
+                    if answers.grant == nil { said["grant"] = nil } else if answers.grant == "null" { said["grant"] = NSNull() }
+                    return try say(answers.drive, said)
                 case "shares": return try say(answers.shares, ["shares": answers.listed ? [row] : []])
                 case "children": return answers.folder == .serves ? nil : try say(answers.folder, [:])
                 default: return nil
@@ -413,9 +425,14 @@ extension OnFakeDrive {
         #expect(await !gone(Answers(drive: .none)))
         #expect(await !gone(Answers(folder: .serves)), "a folder that is back went")
         #expect(await !gone(Answers(folder: .none)))
+        #expect(await !gone(Answers(folder: .foreign)), "a proxy's 404 took it")
+        #expect(await !gone(Answers(drive: .foreign)))
+        #expect(await !gone(Answers(grant: "null")), "a drive without a key for this account counted as served")
+        #expect(await !gone(Answers(grant: nil)), "an answer that isn't the drive's counted as served")
         if shared {
             #expect(await !gone(Answers(shares: .refuses)), "the shares refused took it")
             #expect(await !gone(Answers(shares: .none)))
+            #expect(await !gone(Answers(shares: .foreign)))
             #expect(await gone(Answers(folder: .none, listed: false)), "a share that ended left its copies")
         }
     }

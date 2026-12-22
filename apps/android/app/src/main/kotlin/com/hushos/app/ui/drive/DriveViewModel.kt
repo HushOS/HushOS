@@ -77,7 +77,6 @@ import com.hushos.app.data.platform.WriteMarks
 import com.hushos.app.data.UploadOutput
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.distinctUntilChanged
-import com.hushos.app.data.drive.catalogueAnswersAll
 import com.hushos.app.data.drive.recentFromDevice
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.account.SessionUser
@@ -1552,7 +1551,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // The screen that asked went away: not a failure, and the coroutine ends as asked.
             error.rethrowIfCancelled()
             if (this.vault !== vault) return null
-            letGoIfRefused(vault)
             if (error is NotAuthenticated) sessionLost()
             else if (error is Unreachable || com.hushos.app.data.platform.Problems.offline(error)) _state.update { it.copy(unreachable = true) }
             null
@@ -1580,39 +1578,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Cancelled because the screen that asked went away (left the composition, a restarted
             // effect, a stopped lifecycle): nothing failed, so nothing is said.
             error.rethrowIfCancelled()
-            letGoIfRefused(vault)
             requestFailed(error, failure)
             null
         }
-    }
-
-    /* The own drive's folders the screens let go of when the server refused it, until it is served again (`drawServedAgain`). */
-    private var refusedFolders: Set<String>? = null
-
-    /*
-     * The server refused this account its drive (Vault.driveRefused): the own drive's listings, Recent and Trash, drawn from
-     * this phone's copy, go. A folder on screen says it couldn't be opened, with Try again. Shares' and families' folders stay.
-     */
-    private fun letGoIfRefused(from: Vault) {
-        if (vault !== from || !from.driveRefused) return
-        val own = from.ownWorkspaceId
-        val drawn = state.value.folders.filter { (id, rows) ->
-            !families.isFamilyFolder(id) && (from.item(id) ?: rows.firstOrNull())?.node?.workspaceId.let { it == null || it.equals(own, ignoreCase = true) }
-        }.keys
-        refusedFolders = refusedFolders.orEmpty() + drawn
-        fun List<Opened>.others() = filterNot { it.node.workspaceId.equals(own, ignoreCase = true) }
-        _state.update { s ->
-            val trash = s.trashes[TrashPlace.Mine]?.takeIf { it.loaded }?.let { mapOf(TrashPlace.Mine to TrashState(problem = "This didn’t finish. Try again.")) }.orEmpty()
-            s.without(drawn.associateWith { DriveState.stamp() }).copy(recents = s.recents.others(), latest = s.latest.others(), trashes = s.trashes + trash, failedFolders = s.failedFolders + drawn)
-        }
-    }
-
-    /* A sync the server answered after a refusal: what the screens let go of is drawn again. */
-    private suspend fun drawServedAgain() {
-        val folders = refusedFolders ?: return
-        refusedFolders = null
-        _state.update { it.copy(failedFolders = it.failedFolders - folders) }
-        redraw(folders)
     }
 
     /* What a failed request says, a 401 aside. */
@@ -1651,7 +1619,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun endRootLoad() {
         rootLoad?.second?.cancel()
         rootLoad = null
-        refusedFolders = null
         // Whatever waits for it (a refresh, Recent) goes on, and finds the next vault or none.
         deviceFolders?.complete(Unit)
         deviceRecent?.complete(Unit)
@@ -1733,7 +1700,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Builds the catalogue once, then redraws every list from it. */
     private suspend fun buildCatalogue() {
-        val ready = io { vault -> vault.buildCatalogue(); vault.catalogueAnswersAll } ?: false
+        val ready = io { vault -> vault.buildCatalogue(); vault.catalogueState == CatalogueState.READY } ?: false
         if (!ready) return
         redraw(state.value.folders.keys)
         // The build took in every change since the last run, so every kept file is checked against it.
@@ -1786,7 +1753,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (vault === from) pendingUploads.pulled(asked)
             // The feed answered: whatever the last request said, the server is reachable now.
             if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
-            if (vault === from) drawServedAgain()
             val shown = state.value.folders
             var missed = Unredrawn(emptySet(), recent = false)
             if (touched.isNotEmpty()) {
@@ -2123,7 +2089,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Everything search can look through: the whole drive once the catalogue is built, else what this session opened. */
     fun searchable(): List<Opened> {
-        val ready = vault?.takeIf { it.catalogueAnswersAll }
+        val ready = vault?.takeIf { it.catalogueState == CatalogueState.READY }
         // The family folders indexed here (AreaIndex.kt) beside this drive's catalogue, and what this session listed of
         // family folders not indexed yet, each row once.
         return searchableRows((ready?.catalogueAll()?.takeIf { it.isNotEmpty() } ?: state.value.everything) + ready?.areaAll().orEmpty(),
@@ -2141,7 +2107,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* Whether search covers every folder (the catalogue is built) or only the ones opened here. */
-    fun searchesEverything(): Boolean = vault?.catalogueAnswersAll == true
+    fun searchesEverything(): Boolean = vault?.catalogueState == CatalogueState.READY
 
     fun rememberSearch(query: String) {
         val q = query.trim()
@@ -5211,13 +5177,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* What names `item` among the kept files and folders: a family's only for a row its ledger opened (Vault.keepKey). */
     fun keepKey(item: Opened): Offline.Key = vault?.keepKey(item) ?: Offline.Key(item.id, item.node.workspaceId.ifEmpty { null })
-
-    /*
-     * The tree's row of something kept on this phone, by its workspace when its record has one: never another place's by the
-     * same id. None of this account's own drive while the server refuses it: what is kept then opens by its record alone.
-     */
-    fun keptRow(key: Offline.Key): Opened? = (if (key.workspaceId != null) itemIn(key.workspaceId, key.id) else item(key.id))
-        ?.takeIf { keepKey(it).groupId == key.groupId && !(vault?.driveRefused == true && it.node.workspaceId.equals(vault?.ownWorkspaceId, ignoreCase = true)) }
 
     /* The kept folder an item sits in, if any (the item itself not counted). */
     fun keptFolderOf(item: Opened, state: DriveState): Offline.Folder? {
