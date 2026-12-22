@@ -31,14 +31,17 @@ process.env.BILLING_PROVIDER = 'polar';
 
 const {
     closeDatabase,
+    addLinkInput,
     createTestAccount,
     createTestFamily,
     createTestIdentity,
     holdOwnWorkspace,
     resetDatabase,
+    sentFileInput,
     setTestMember,
 } = await import('../test/helpers');
 const signed = await import('../test/signed');
+const { beginSentFile } = await import('./sent-files');
 const auth = await import('./auth');
 const billing = await import('./billing');
 const { db } = await import('./client');
@@ -46,6 +49,7 @@ const drive = await import('./drive');
 const groups = await import('./groups');
 const { poolUsage } = await import('./pool');
 const {
+    driveAddLinks,
     groupDepartures,
     groupMemberships,
     groups: groupsTable,
@@ -809,6 +813,32 @@ describe('copies', () => {
     });
 });
 
+describe('files sent through a link', () => {
+    test('into a family folder spend the pool, and leave a tenth of that free', async () => {
+        const organizer = await person();
+        const ana = await person();
+        const quota = 100n * GIB;
+        const { groupId, areaIds } = await family({ organizer, members: [ana], quota });
+        const workspaceId = areaIds[0]!;
+        await holdArea(workspaceId, organizer.userId);
+        const root = await rootOf(workspaceId, organizer.userId);
+        const theirs = await prepareUpload(ana.userId, ana.workspaceId, ana.root, 50n * GIB);
+        expect(await theirs()).toBe('ok');
+        const link = addLinkInput(
+            { workspaceId, nodeId: root.id, makerUserId: organizer.userId },
+            { spaceLimit: null },
+        );
+        // As a family that allows sharing has it; who may make one is family-shares.test.ts's.
+        await db.insert(driveAddLinks).values(link);
+        const send = async (size: bigint) =>
+            (await beginSentFile(sentFileInput(link, { size }))).status;
+        expect(await send(40n * GIB + 1n)).toBe('full');
+        expect(await send(40n * GIB)).toBe('ok');
+        expect(await send(16n)).toBe('full');
+        expect((await exactUsage(groupId)).reserved).toBe(90n * GIB);
+    });
+});
+
 describe('races', () => {
     test('two members’ uploads into their own files that each fit alone: exactly one is reserved', async () => {
         const organizer = await person();
@@ -856,6 +886,34 @@ describe('races', () => {
         );
         expect((await results).sort()).toEqual(['ok', 'over-quota']);
         expect((await poolUsage(db, groupId)).reserved).toBe(1200n * MIB);
+    });
+
+    test('a file sent into a family folder and a member’s upload of their own never take the same bytes', async () => {
+        const organizer = await person();
+        const ana = await person();
+        const members = [ana];
+        const { groupId, areaIds } = await family({ organizer, members, quota: 100n * GIB });
+        const workspaceId = areaIds[0]!;
+        await holdArea(workspaceId, organizer.userId);
+        const root = await rootOf(workspaceId, organizer.userId);
+        const link = addLinkInput(
+            { workspaceId, nodeId: root.id, makerUserId: organizer.userId },
+            { spaceLimit: null },
+        );
+        await db.insert(driveAddLinks).values(link);
+        const theirs = await prepareUpload(ana.userId, ana.workspaceId, ana.root, 60n * GIB);
+        const { results } = await holding(
+            'select group_id from group_storage where group_id = $1 for update',
+            [groupId],
+            async (blocker) => {
+                const sent = beginSentFile(sentFileInput(link, { size: 60n * GIB }));
+                const results = Promise.all([sent.then(({ status }) => status), theirs()]);
+                expect(await lockWaiters(blocker, 2)).toBeGreaterThanOrEqual(2);
+                return { results };
+            },
+        );
+        expect((await results).filter((status) => status === 'ok')).toHaveLength(1);
+        expect((await exactUsage(groupId)).reserved).toBe(60n * GIB);
     });
 
     test('a leave waits for an upload that holds the pool; the leaver’s own allowance then counts it', async () => {

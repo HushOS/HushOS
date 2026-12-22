@@ -60,7 +60,8 @@ struct RecoveryView: View {
             .toolbar {
                 if !finished {
                     // Not while a reset is out: its new words come back to this screen, and closed it would show them nowhere.
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { if linkSpent { leaving = true } else { model.recoveryDone() } }.disabled(model.resetHolds) }
+                    // Pressed at the same moment as Reset password, it comes second and asks nothing.
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { if linkSpent { leaving = !model.resetHolds } else { model.recoveryDone() } }.disabled(model.resetHolds) }
                 }
             }
         }

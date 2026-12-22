@@ -250,6 +250,8 @@ pub(crate) fn forget_fully(ledger: &AreaLedger, group_id: &str) {
 pub struct GroupForget {
     pub forgotten: bool,
     pub guard: Option<GroupPin>,
+    /// The floor's digests, which `guard` is merged by ([`crate::merge_pin`]); none with it.
+    pub history: Option<Arc<crate::account::device_record::PinHistory>>,
     pub unreadable: bool,
 }
 
@@ -1619,11 +1621,13 @@ impl AreaLedger {
         // Worked out and forgotten under one lock: no acceptance commits in between.
         let mut state = self.lock();
         if let Some(floor) = state.floors.get(&group_id).cloned() {
+            let history = crate::account::device_record::PinHistory::of(&floor)?;
             let pin = crate::groups::group_trust::pin_after(vec![], floor, checked_at)?;
             let to_store = match crate::account::device_record::guard_after(
                 &group_id,
                 held.as_ref(),
                 &pin,
+                Arc::clone(&history),
                 state.opened_areas(&group_id),
             )? {
                 crate::account::device_record::GuardAfter::Store(pin) => Some(pin),
@@ -1638,18 +1642,24 @@ impl AreaLedger {
                 return Ok(GroupForget {
                     forgotten: false,
                     guard: Some(to_store.unwrap_or(pin)),
+                    history: Some(history),
                     unreadable: true,
                 });
             }
             if to_store.is_some() {
-                return Ok(GroupForget { forgotten: false, guard: to_store, unreadable: false });
+                return Ok(GroupForget {
+                    forgotten: false,
+                    guard: to_store,
+                    history: Some(history),
+                    unreadable: false,
+                });
             }
         }
         let known = state.chains.contains_key(&group_id)
             || state.opened.contains_key(&group_id)
             || state.forked.contains(&group_id);
         state.forget_group(&group_id);
-        Ok(GroupForget { forgotten: known, guard: None, unreadable: false })
+        Ok(GroupForget { forgotten: known, guard: None, history: None, unreadable: false })
     }
 
     /// Every key, wiped: a lock or a sign-out.

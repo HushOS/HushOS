@@ -1,4 +1,11 @@
-import type { CryptoResults, GroupPin, GroupView, RosterFork, ServedChain } from '@hushos/crypto';
+import type {
+    CryptoResults,
+    GroupPin,
+    GroupView,
+    PinHistory,
+    RosterFork,
+    ServedChain,
+} from '@hushos/crypto';
 import { SPLIT_CHAIN } from '@hushos/crypto/protocol';
 import {
     acceptFromRecord,
@@ -268,14 +275,16 @@ export async function keepGuard(
     ctx: GroupContext,
     groupId: string,
     guard: GroupPin | null,
+    history: PinHistory | null,
     began = ctx.session?.(),
     /* A wipe's guard: stored, with no writes to release (the family is being let go of). */
     { release = true }: { release?: boolean } = {},
 ) {
     if (!guard) return;
+    if (!history) throw new GuardUnsavedError();
     let stored: GroupPin;
     try {
-        stored = await ctx.guard.keep(groupId, guard);
+        stored = await ctx.guard.keep(groupId, guard, history);
     } catch (error) {
         if (error instanceof GuardConflictError || error instanceof GuardRacedError) throw error;
         throw new GuardUnsavedError(error);
@@ -390,7 +399,8 @@ async function acceptOnce(
         }
         // The guard first (2.8): a crash after it leaves the guard at or above the record, never below,
         // and nothing is written under this acceptance until it is stored.
-        if (result.status === 'accepted') await keepGuard(ctx, groupId, result.guard, began);
+        if (result.status === 'accepted')
+            await keepGuard(ctx, groupId, result.guard, result.history, began);
     } finally {
         kept?.();
     }
@@ -650,7 +660,7 @@ export async function forgetInWorker(ctx: GroupContext, groupId: string): Promis
         });
         if (answer.guard === null) return true;
         if (answer.unreadable) throw new GuardUnreadableError();
-        await keepGuard(ctx, groupId, answer.guard, undefined, { release: false });
+        await keepGuard(ctx, groupId, answer.guard, answer.history, undefined, { release: false });
     }
     // An acceptance committed in between, every time: the wipe waits for the next answer.
     return false;

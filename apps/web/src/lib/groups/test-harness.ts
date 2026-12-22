@@ -1,5 +1,5 @@
 import type { CryptoRequests, GroupPin, RosterCallBody } from '@hushos/crypto';
-import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
+import { keyCommitment, type PinHistory, type PinKeys } from '@hushos/crypto/pins';
 import { GroupApiError, type ChainHead, type GroupsApi } from './api';
 import {
     familyGuardOf,
@@ -43,6 +43,19 @@ export function pinAt(version: number, overrides: Partial<GroupPin> = {}): Group
         rosterDigest: `roster-${version}`,
         areas: {},
         ...overrides,
+    };
+}
+
+/* The digests of the chain `pin` is the head of, each roster and group key named as `pinAt` names them. */
+export function historyOf(pin: GroupPin): PinHistory {
+    const names = (kind: string, head: number, last: string) => [
+        ...Array.from({ length: head - 1 }, (_, i) => `${kind}-${i + 1}`),
+        last,
+    ];
+    return {
+        groupId: GROUP,
+        rosterDigests: names('roster', pin.rosterVersion, pin.rosterDigest),
+        groupKeyDigests: names('key', pin.keyVersion, pin.groupKeyDigest),
     };
 }
 
@@ -224,7 +237,7 @@ export function harness(
         groupStoreSeal: (input) => ({ envelope: `sealed:${JSON.stringify(input.value)}` }),
         groupStoreOpen: (input) => ({ value: JSON.parse(input.envelope.slice('sealed:'.length)) }),
         groupDrop: () => ({ dropped: true }),
-        groupForget: () => ({ forgotten: true, guard: null }),
+        groupForget: () => ({ forgotten: true, guard: null, history: null }),
         groupGuardKept: () => ({ kept: true }),
         groupOpenSeal: () => ({ groupKeyVersion: 1 }),
         groupAccept: () => ({
@@ -232,6 +245,7 @@ export function harness(
             view: { rosterVersion: server.head, areas: { [AREA]: 1 }, members: [] },
             record: `record-${server.head}`,
             pin: pinAt(server.head),
+            history: historyOf(pinAt(server.head)),
             dropped: [],
         }),
         groupGrants: (input) => ({

@@ -12,6 +12,7 @@ import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeWorkspaceDrafts
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.GuardUnreadable
+import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.GuardWords
 import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.vault.Vault
@@ -526,7 +527,7 @@ class FamilySync(
      */
     internal fun afterAcceptance(groupId: String, chain: AcceptedRosters, pin: GroupPin, reset: Boolean): FamilyState {
         val areas = openAreas(groupId, chain)
-        return when (val settled = settle(groupId, pin, chain.checked(), areas.mapNotNull { it.second })) {
+        return when (val settled = settle(groupId, pin, chain, areas.mapNotNull { it.second })) {
             is Settled.Forked -> { refuse(groupId, fork = true); FamilyState.Fork(settled.fork) }
             is Settled.Done -> {
                 // Newly accepted in this process (a join, a relaunch's first sync): the Files app's roots are checked again.
@@ -708,9 +709,9 @@ class FamilySync(
                     // guard covers it (this acceptance's debt left owed; another's never discharges it).
                     try {
                         vault.holdAsFamilyWorkspaces(answer.chain.areaKeys().keys, groupId)
-                        answer.guard?.let { vault.keepFamilyGuard(groupId, it) }
+                        answer.guard?.let { vault.keepFamilyGuard(groupId, it, answer.chain.pinHistory()) }
                     } catch (error: Exception) {
-                        answer.guard?.let { vault.familyGuardLeft(debt, it) } ?: vault.familyGuardKept(debt)
+                        answer.guard?.let { vault.familyGuardLeft(debt, it, answer.chain.pinHistory()) } ?: vault.familyGuardKept(debt)
                         throw error
                     }
                     vault.familyGuardKept(debt)
@@ -859,13 +860,16 @@ class FamilySync(
      * The settings pin brought up to the acceptance (the web's settlePin): never lower, compare and set, and areas only
      * from grants opened here. When the stored pin is ahead or names another history, or another device saved
      * meanwhile, the family is accepted again with the settings read anew, and only that acceptance's pin is saved; four tries.
+     * A pin is merged with its own chain's history, so one another device saved meanwhile is never lost unless that chain holds it.
      */
-    private fun settle(groupId: String, accepted: GroupPin, checked: FamilyChecked?, opened: List<OpenedArea>): Settled {
+    private fun settle(groupId: String, accepted: GroupPin, chain: AcceptedRosters, opened: List<OpenedArea>): Settled {
+        val checked = chain.checked()
         var pin = accepted
+        var history = chain.pinHistory()
         var latest: AcceptedRosters? = null
         repeat(4) {
             val current = vault.familyPin(groupId, look = true)
-            val merge = mergePin(groupId, current, pin, opened)
+            val merge = mergePin(groupId, current, pin, history, opened)
             if (merge is PinMerge.Merged) {
                 if (!pinAhead(current, merge.pin)) return Settled.Done(latest)
                 if (vault.saveGroupPin(groupId, current, merge.pin, checked, checkTime(now()))) return Settled.Done(latest)
@@ -873,7 +877,7 @@ class FamilySync(
             // Behind, a conflict, or a save another device won: accept again against what is stored now.
             when (val again = accept(groupId)) {
                 is Acceptance.Forked -> return Settled.Forked(again.fork)
-                is Acceptance.Accepted -> { pin = again.pin; latest = again.chain }
+                is Acceptance.Accepted -> { pin = again.pin; history = again.chain.pinHistory(); latest = again.chain }
                 else -> throw FamilyFailure("This device’s saved check of the family could not be opened.")
             }
         }
@@ -946,7 +950,7 @@ class FamilySync(
                 return true
             }
             if (answer.unreadable) throw GuardUnreadable()
-            vault.keepFamilyGuard(groupId, pin)
+            vault.keepFamilyGuard(groupId, pin, answer.history ?: throw GuardUnsaved())
         }
         return false
     }

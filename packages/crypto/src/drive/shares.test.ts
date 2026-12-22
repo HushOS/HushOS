@@ -21,7 +21,8 @@ import {
 import { createCryptoSession } from '../session';
 import { createWorkspaceGrant } from './workspace';
 import { decode } from '../primitives/keys';
-import { digest, signStatement } from '../primitives/signatures';
+import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
+import { digest, HYBRID_SIGNATURE_BYTES, signStatement } from '../primitives/signatures';
 
 /*
  * A share opens for the person it was sealed to, under the context it was
@@ -208,6 +209,29 @@ describe('share suite 4', () => {
         await expect(
             sealShareKey(nodeKey, { ...keysOf(guest), kemPublicKey: null }, signerOf(owner), ctx),
         ).rejects.toThrow(/no post-quantum key/);
+    });
+
+    test('opens as it was checked, though the caller’s buffer holds another share by then', async () => {
+        const [owner, guest, intruder] = await Promise.all([
+            account(OWNER),
+            account(GUEST),
+            account(CHILD),
+        ]);
+        const nodeKey = crypto.getRandomValues(new Uint8Array(32));
+        const envelope = await sealShareKey(nodeKey, keysOf(guest), signerOf(owner), ctx);
+        // Anybody can seal a key to the guest. Only its signature isn't the owner's.
+        const next = await sealShareKey(
+            crypto.getRandomValues(new Uint8Array(32)),
+            keysOf(guest),
+            signerOf(intruder),
+            ctx,
+        );
+        const signed = next.length - HYBRID_SIGNATURE_BYTES;
+        next.set(envelope.subarray(signed), signed);
+        const opened = await reusedWhileHashing(envelope, next, (buffer) =>
+            openShareKey(buffer, granterOf(owner), secretsOf(guest), ctx),
+        );
+        expect(opened).toEqual(nodeKey);
     });
 
     test('is refused, before anything is decapsulated, unless the pinned granter signed it', async () => {

@@ -41,14 +41,26 @@ export function sealAddTicket(ticket: AddTicket) {
 
 /* What a ticket says, or null for one this server didn't make or whose time is up. */
 export function openAddTicket(sealed: string, now = new Date()): AddTicket | null {
+    const ticket = read(sealed);
+    return ticket && ticket.endsAt > now ? ticket : null;
+}
+
+/*
+ * The visit an earlier ticket of the same link was for, its time up or not: somebody who sends for
+ * longer than one ticket lasts, and shows the pass again, goes on with the uploads they began.
+ */
+export function visitOfTicket(sealed: string, linkId: string) {
+    const ticket = read(sealed);
+    return ticket?.linkId === linkId ? ticket.visitId : null;
+}
+
+function read(sealed: string): AddTicket | null {
     const body = tickets.open(sealed, ABOUT);
     if (!body) return null;
-    const endsAt = new Date(Number(body.readBigUInt64BE(2 * ID_BYTES + 4)));
-    if (endsAt <= now) return null;
     return {
         linkId: idText(body.subarray(0, ID_BYTES)),
         generation: body.readUInt32BE(ID_BYTES),
         visitId: idText(body.subarray(ID_BYTES + 4, 2 * ID_BYTES + 4)),
-        endsAt,
+        endsAt: new Date(Number(body.readBigUInt64BE(2 * ID_BYTES + 4))),
     };
 }

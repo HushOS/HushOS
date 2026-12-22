@@ -129,7 +129,15 @@ test.each(named(cases.kept))('locked again: %s', async (_, { row, nodeKey, trust
 /* One read off the wire is opened first and checked after: both have to be about the same bytes. */
 test('a record locked again is judged as it was when it was asked about', async () => {
     const { row, nodeKey, trust } = cases.kept.find((at) => at.name === 'a name, listed')!;
-    const [signed, origin] = [recordOf(row.signed), originOf(row.origin)];
+    const signed = {
+        ...recordOf(row.signed),
+        envelope: Buffer.from(row.signed.envelope, 'base64url'),
+    };
+    const origin = {
+        ...originOf(row.origin),
+        envelope: Buffer.from(row.origin.envelope, 'base64url'),
+        keyEnvelope: Buffer.from(row.origin.keyEnvelope, 'base64url'),
+    };
     const served = { ...row, signed, signature: bytes(row.signature), origin } as RekeyedRow;
     const by = { rekeyer: trusted(trust!.rekeyer), origin: trusted(trust!.origin) };
     const asked = keptIntegrity(served, bytes(nodeKey), by);

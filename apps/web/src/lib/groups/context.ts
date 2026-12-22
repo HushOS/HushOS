@@ -5,6 +5,7 @@ import type {
     GroupPin,
     GroupView,
     GroupWriter,
+    PinHistory,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
 import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact-guard';
@@ -103,21 +104,21 @@ export type GroupSettings = LoadedSettings['settings'] & { groups?: Record<strin
  * This device's family guard (docs/optional-verification.md 2.8): the latest
  * pin it accepted for each family, kept apart from the device record and the
  * settings, never cleared by anything the server answers. `read` throws when
- * it could not be read (never "none"); `keep` merges a pin in, never lower,
+ * it could not be read (never "none"); `keep` merges a pin in, by its chain's digests, never lower,
  * and throws when nothing was written.
  */
 export type FamilyGuard = {
     read(groupId: string): Promise<GroupPin | null>;
-    keep(groupId: string, pin: GroupPin): Promise<GroupPin>;
+    keep(groupId: string, pin: GroupPin, history: PinHistory): Promise<GroupPin>;
 };
 /* One account's family guard, from the store that keeps every account's (lib/trust/contact-guard.ts). */
 export function familyGuardOf(store: () => FamilyGuardStore, userId: string): FamilyGuard {
     return {
         read: (groupId) => store().family(userId, groupId),
-        keep: (groupId, pin) => {
+        keep: (groupId, pin, history) => {
             // Best-effort storage may be cleared by the browser: the loss residual of 2.8.
             void askPersistentStorage();
-            return store().keepFamily(userId, groupId, pin);
+            return store().keepFamily(userId, groupId, pin, history);
         },
     };
 }

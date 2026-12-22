@@ -3,12 +3,14 @@ import { eq, sql, TransactionRollbackError } from 'drizzle-orm';
 import { afterAll, beforeEach, expect, test } from 'vitest';
 import { registered, registration, sha256, signedIn } from '../test/accounts';
 import {
+    addLinkInput,
     closeDatabase,
     createTestAccount,
     createTestFamily,
     createTestIdentity,
     holdOwnWorkspace,
     resetDatabase,
+    sentFileInput,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import * as auth from './auth';
@@ -23,7 +25,12 @@ import {
     accountSecurityEvents,
     affiliateEarnings,
     affiliates,
+    driveAddLinks,
     driveLinks,
+    driveNodes,
+    driveObjectDeletions,
+    driveObjects,
+    driveSentFiles,
     driveShares,
     groupBillingCustomers,
     groupHolds,
@@ -35,6 +42,7 @@ import {
     workspaceKeys,
     workspaces,
 } from './schema';
+import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
 
 /*
  * Deleting an account someone else's rows still name. Those rows stay, so every key they name the
@@ -43,6 +51,7 @@ import {
  */
 
 const GIB = 1_073_741_824n;
+const MIB = 1_048_576n;
 const DAY = 24 * 60 * 60 * 1000;
 
 beforeEach(resetDatabase);
@@ -245,6 +254,57 @@ test('a rehearsal answers as the deletion would and changes nothing', async () =
         code,
     });
     expect(await inviter.remove()).toBe(true);
+});
+
+test('what was sent through their links goes with them: a family gets its space back, and the store is told', async () => {
+    const maker = await leaving();
+    const organizer = await createTestAccount();
+    const { areaIds } = await createTestFamily({
+        organizerId: organizer.userId,
+        members: [{ userId: maker.userId }],
+    });
+    await holdOwnWorkspace(maker);
+    await db.insert(workspaceKeys).values({
+        workspaceId: areaIds[0]!,
+        userId: maker.userId,
+        keyVersion: 1,
+        wrappingSalt: randomBytes(32),
+        wrappingNonce: randomBytes(24),
+        encryptedKey: randomBytes(48),
+    });
+    const sentTo = async (workspaceId: string) => {
+        const nodeId = randomUUID();
+        await db.insert(driveNodes).values({
+            id: nodeId,
+            workspaceId,
+            kind: 'folder',
+            keyEpoch: 1,
+            parentKeyEpoch: 1,
+            keyEnvelope: randomBytes(72),
+            metadataEnvelope: randomBytes(100),
+            changeSeq: 1,
+        });
+        const link = addLinkInput({ workspaceId, nodeId, makerUserId: maker.userId });
+        await db.insert(driveAddLinks).values(link);
+        const files = [sentFileInput(link), sentFileInput(link)];
+        for (const file of files) expect(await beginSentFile(file)).toEqual({ status: 'ok' });
+        // One is whole, the other still on its way.
+        const started = await startReceiving(files[0]!.visit, files[0]!.id);
+        if (started.status !== 'ok') throw new Error(started.status);
+        await finishReceiving(started.row, started.row.ciphertextSize);
+        return files.map(({ object }) => object.id);
+    };
+    const family = await sentTo(areaIds[0]!);
+    await sentTo(maker.workspaceId);
+    expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: MIB, reserved: MIB });
+
+    expect(await maker.remove()).toBe(true);
+
+    expect(await db.select().from(driveSentFiles)).toEqual([]);
+    expect(await db.select().from(driveObjects)).toEqual([]);
+    expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: 0n, reserved: 0n });
+    const queued = (await db.select().from(driveObjectDeletions)).map(({ objectId }) => objectId);
+    expect(queued).toEqual(expect.arrayContaining(family));
 });
 
 /*

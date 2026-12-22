@@ -256,11 +256,12 @@ class FamilyFixture(val server: FakeDrive) {
         com.hushos.core.DocumentContext(workspaceId, kind, version.toULong()), areaKey, json))
 
     /* Maya's pin over `rosters`, as joining on the web left it. */
-    fun pin(rosters: List<SignedGroupStatement>, checkedAt: String = "2026-10-18T09:00:00.000Z"): GroupPin {
-        val accepted: AcceptedRosters = (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), rosters, emptyList(), signerKeys,
+    fun accepted(rosters: List<SignedGroupStatement>): AcceptedRosters =
+        (acceptRosters(groupId, groupPublicKey(groupSeed), GroupAnchor.CREATED, emptyList(), rosters, emptyList(), signerKeys,
             OwnIdentities(member.id.lowercase(), listOf(member.servedKeys())), null) as RosterChain.Accepted).chain
-        return pinAfter(emptyList(), accepted, checkedAt)
-    }
+
+    fun pin(rosters: List<SignedGroupStatement>, checkedAt: String = "2026-10-18T09:00:00.000Z"): GroupPin =
+        pinAfter(emptyList(), accepted(rosters), checkedAt)
 
     /* The family's pin in the stored settings, as another device saved it. */
     fun storePin(pin: GroupPin) = server.editSettings { it.setGroupPin(groupId, pin) }

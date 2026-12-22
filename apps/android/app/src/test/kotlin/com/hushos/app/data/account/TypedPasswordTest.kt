@@ -97,6 +97,27 @@ class TypedPasswordTest {
         assertEquals(2, tries(session(server)))
     }
 
+    /*
+     * A method removed under words that say the step stays on, when the others went elsewhere meanwhile: the server
+     * is told what was said, its refusal is told apart, and only the press after it turns the step off.
+     */
+    @Test
+    fun removingTheOnlyMethodLeftIsRefusedUntilThePersonWasToldWhatItDoes() {
+        val said = "This is your only method now, so removing it turns two-step sign-in off."
+        opening(held)
+        ScriptedServer { path, body, nth ->
+            when {
+                path == "/api/auth/two-step/reauth" -> ScriptedServer.ok(JSONObject().put("attemptToken", "attempt $nth").put("loginResponse", "$nth"))
+                body.opt("stepStays") == true -> ScriptedServer.refused(409, said, "last-method")
+                else -> ScriptedServer.ok(JSONObject().put("removed", true).put("on", false))
+            }
+        }.use { server ->
+            val refused = assertThrows(StepRefused::class.java) { TwoStep.removeMethod(session(server), "m", held, null, stepStays = true) }
+            assertEquals(com.hushos.core.StepRefusal.LAST_METHOD to said, refused.refusal to refused.message)
+            assertEquals(false, TwoStep.removeMethod(session(server), "m", held, null, stepStays = false))
+        }
+    }
+
     /* The account of `held`, as `security/start` hands it over; `judge` sees what the server was sent. */
     private fun change(to: String, judge: (ScriptedServer, Throwable?) -> Unit) {
         val key = randomBytes(64u)

@@ -636,7 +636,16 @@ pub fn merge_result(c: &Value) -> Value {
             )
         })
         .collect();
-    match merge_pin(c["groupId"].as_str().unwrap().into(), current.clone(), next, opened) {
+    let digests = |kind: &str| -> Vec<String> {
+        let list = c["history"][kind].as_array().unwrap();
+        list.iter().map(|digest| digest.as_str().unwrap().into()).collect()
+    };
+    let history = pin_history(
+        c["history"]["groupId"].as_str().unwrap().into(),
+        digests("rosterDigests"),
+        digests("groupKeyDigests"),
+    );
+    match merge_pin(c["groupId"].as_str().unwrap().into(), current.clone(), next, history, opened) {
         Err(_) => json!("refused"),
         Ok(PinMerge::Behind) => json!("behind"),
         Ok(PinMerge::Conflict) => json!("conflict"),

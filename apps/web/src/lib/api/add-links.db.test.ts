@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { newId } from '@hushos/crypto/ids';
 import { linkKeyFrom, passwordKey } from '@hushos/crypto/links';
-import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import * as addFiles from '../../../../../packages/crypto/src/drive/add-files';
 import type { driveRepository, openAddTicket } from '@hushos/db';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
@@ -11,8 +11,20 @@ import { loadEdge, type Edge, type Reply } from '@/test/auth-edge.server';
 /*
  * A link that lets people add files, over HTTP and Postgres: made by a device with the real crypto,
  * opened by a stranger's page with nothing but the address and the password. What decides who may
- * make, change and end one is tested in packages/db (add-links.test.ts, family-shares.test.ts).
+ * make, change and end one is tested in packages/db (add-links.test.ts, family-shares.test.ts), and
+ * what stops an upload through one there and in packages/drive (sent-files.test.ts). The store is
+ * a stand-in: it takes the bytes' word for their size.
  */
+
+vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
+    ...(await original<object>()),
+    primaryStore: () => ({
+        createMultipart: async () => 'multipart',
+        abortMultipart: async () => {},
+        completeMultipart: async () => ({ size: 1_048_576 }),
+        presignPart: async (key: string) => `https://store.test/${key}`,
+    }),
+}));
 
 let edge: Edge;
 let drive: typeof driveRepository;
@@ -130,8 +142,10 @@ const visitor = (token: string) => {
     const as = { api: '/api/drive', headers: { ...headers, 'x-link-token': token } };
     return {
         open: () => edge.call('GET', '/add-links/open', undefined, as),
-        visit: (pass: Uint8Array) =>
-            edge.call('POST', '/add-links/visits', { pass: b64(pass) }, as),
+        visit: (pass: Uint8Array, ticket?: string) =>
+            edge.call('POST', '/add-links/visits', { pass: b64(pass), ticket }, as),
+        send: (method: 'POST' | 'DELETE', path: string, body: object) =>
+            edge.call(method, `/add-links/files${path}`, body, as),
     };
 };
 /* What the page works out from the reply, the address's secret and what the sender typed. */
@@ -179,6 +193,75 @@ test('a stranger with the address and the password opens what the maker’s devi
         status: 403,
         body: { code: 'forbidden' },
     });
+});
+
+test('what a stranger sends waits sealed, and opens for the maker with what they kept', async () => {
+    const who = await someone();
+    const { link, settingsKey, secret, token } = await madeBy(who);
+    const visitors = visitor(token);
+    const opened = await page(await visitors.open(), secret, PASSWORD);
+    const { ticket } = (await visitors.visit(opened.pass)).body;
+    const object = await newId('object', who.workspaceId);
+    const ctx = {
+        workspaceId: who.workspaceId,
+        linkId: link.id,
+        dropId: randomUUID(),
+        objectId: object.id,
+    };
+    // The longest a name and a sender's can be, so that no length is refused on the way.
+    const details = {
+        name: 'é'.repeat(100) + '.jpg',
+        mime: 'image/jpeg',
+        modified: '2026-12-01T09:00:00.000Z',
+        from: 'Erik',
+    };
+    const record = {
+        contentKey: new Uint8Array(randomBytes(32)),
+        plaintextSize: 1_000_000,
+        thumbnailBytes: 0,
+    };
+    const drop = await addFiles.sealDrop(record, details, await opened.keys(), ctx);
+    const begun = await visitors.send('POST', '', {
+        ticket,
+        id: ctx.dropId,
+        objectId: object.id,
+        objectIdSeed: object.seed,
+        keyEnvelope: b64(drop.keyEnvelope),
+        body: b64(drop.bodyEnvelope),
+        contentSuite: 3,
+        chunkCount: 1,
+        contentNonce: b64(randomBytes(16)),
+        ciphertextSize: '1048576',
+    });
+    expect(begun.status).toBe(200);
+    expect(begun.body.parts).toEqual([
+        { partNumber: 1, length: 1_048_576, url: expect.stringContaining(object.id) },
+    ]);
+    const more = await visitors.send('POST', `/${ctx.dropId}/parts`, { ticket, from: 1, count: 1 });
+    expect(more.body.parts).toEqual(begun.body.parts);
+    const again = (await visitors.visit(opened.pass, ticket)).body.ticket;
+    const parts = [{ partNumber: 1, etag: 'etag' }];
+    const whole = await visitors.send('POST', `/${ctx.dropId}/complete`, { ticket: again, parts });
+    expect(whole).toMatchObject({ status: 200, body: { received: true } });
+    expect((await visitors.send('DELETE', `/${ctx.dropId}`, { ticket })).status).toBe(409);
+
+    // Stopped, the link still keeps what opens it.
+    await who.call('DELETE', `/add-links/${link.id}`, { workspaceId: who.workspaceId });
+    const [row] = await edge.db.select().from(edge.schema.driveAddLinks);
+    const [file] = await edge.db.select().from(edge.schema.driveSentFiles);
+    const { seed } = await addFiles.openMakerRecord(row!.makerRecord!, settingsKey, {
+        userId: who.userId,
+        workspaceId: who.workspaceId,
+        nodeId: who.folder,
+        linkId: link.id,
+        generation: row!.generation,
+    });
+    const received = await addFiles.openDrop(
+        { keyEnvelope: file!.keyEnvelope, bodyEnvelope: file!.body },
+        await addFiles.addFilesKeys(seed, link.id),
+        ctx,
+    );
+    expect(received).toMatchObject({ details, record });
 });
 
 test('a new password keeps the address, and the old one opens nothing more', async () => {

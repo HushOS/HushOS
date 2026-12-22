@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers';
 import { decryptKey, encryptKey } from './aead';
 import { CryptoError } from './errors';
+import { copyOf } from './keys';
 import { hybridKeyWithSalt } from './hybrid';
 import { kemDecapsulate, kemEncapsulate } from './pq';
 import { kem1024Decapsulate, kem1024Encapsulate } from './pq-v3';
@@ -179,8 +180,7 @@ export async function openV3(
     opener: SealOpener,
     kind: SealKindV3,
 ) {
-    // The checks are awaited, so what was checked is what is opened, whatever becomes of the caller's buffer.
-    const envelope = served.slice();
+    const envelope = copyOf(served);
     await sodium.ready;
     const pair = PAIRS.find((at) => sealLength(at, payloadBytes) === envelope.length);
     if (!pair) throw new CryptoError(kind.invalid);

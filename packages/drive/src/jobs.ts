@@ -3,6 +3,7 @@ import {
     endExpiredAddLinks,
     groupsRepository,
     reportsRepository,
+    sentFilesRepository,
 } from '@hushos/db';
 import { TOMBSTONE_DAYS, TRASH_RETENTION_DAYS } from './protocol';
 import type { ObjectStore } from './storage';
@@ -139,9 +140,31 @@ export async function purgeDue(options: { passes?: number } = {}) {
     return { trash, descendants, versions, tombstones, areas };
 }
 
-/* Links that let people add files, past their end date: ended, and what they held cleared. */
-export async function endAddLinks() {
-    return { ended: await endExpiredAddLinks() };
+/*
+ * Links that let people add files, past their end date: ended, and what they held cleared. Then the
+ * uploads nothing will come of: of a link that ended, or past their own time. One the store has been
+ * putting together for an hour was cut off there, and is finished as its request would have.
+ */
+export async function endAddLinks({ primary }: Pick<Stores, 'primary'>) {
+    const ended = await endExpiredAddLinks();
+    let received = 0;
+    let released = 0;
+    for (const row of await sentFilesRepository.listUnfinishedSentFiles()) {
+        if (row.status === 'completing') {
+            const stored = await primary.head(row.objectKey);
+            const { status } = await sentFilesRepository.finishReceiving(
+                row,
+                stored && BigInt(stored.size),
+            );
+            if (status === 'received') {
+                received++;
+                continue;
+            }
+        } else if (!(await sentFilesRepository.releaseSentFile(row))) continue;
+        released++;
+        await primary.abortMultipart(row.objectKey, row.multipartId!).catch(() => {});
+    }
+    return { ended, received, released };
 }
 
 /* Accounting drift, for the log. */

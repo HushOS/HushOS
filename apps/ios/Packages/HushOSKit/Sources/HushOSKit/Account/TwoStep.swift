@@ -290,6 +290,8 @@ public enum StepError: Error, LocalizedError, Sendable, Equatable {
         case .wrong, .expired, .frozen, .limited, .unavailable, .required, .setupRequired, .updateRequired: true
         // Approving on another device: each is the step's own, whichever route said it.
         case .pending, .deviceUnavailable, .deviceBusy, .deviceLimited, .deviceChoice, .deviceMismatch, .deviceCode, .approvalOver, .approvalTaken, .approvalRefused: true
+        // Removing a method that turned out to be the only one: the route's, but told apart, for the form to say what the change does now.
+        case .lastMethod: true
         case .busy, .other: false
         }
     }
@@ -376,7 +378,7 @@ public enum StepOutcome: Sendable, Equatable {
                 // A request to another device ended, or (turning the method on) named no device to ask, or was confirmed
                 // with a code that was not that device's. The step's token is as it was, and every way is still there.
                 return .again(message: message, field: false, methods: methods)
-            case .expired, .required, .setupRequired, .updateRequired, .other:
+            case .expired, .required, .setupRequired, .updateRequired, .lastMethod, .other:
                 return .over(message: message.isEmpty ? StepWords.over : message)
             }
         case is CoreError:
@@ -1181,12 +1183,18 @@ public enum TwoStep {
         }
     }
 
-    /* Removes a method: the password and the step. Returns whether the step is still on; removing the last turns it off and deletes the codes. */
+    /*
+     * Removes a method: the password and the step. Returns whether the step is still on; removing the
+     * last turns it off and deletes the codes. `stepStays`: the person was told that the step stays on
+     * without this method. The server refuses (`last-method`) when it would not, and nothing is
+     * removed; one from before it drops the field.
+     */
     @discardableResult
-    public static func removeMethod(_ id: String, password: String, twoStep: StepAnswer?) async throws -> Bool {
+    public static func removeMethod(_ id: String, password: String, twoStep: StepAnswer?, stepStays: Bool) async throws -> Bool {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let (body, asked) = try await change(password, twoStep)
+        var (body, asked) = try await change(password, twoStep)
+        if stepStays { body["stepStays"] = true }
         let reply = try await Auth.call("/api/auth/two-step/methods/\(id)", method: "DELETE", body: body, as: asked, whole: true, lost: StepWords.lostTurnedOff)
         guard let on = removed(reply) else { throw StepError.lost(StepWords.lostTurnedOff) }
         return on
@@ -1452,7 +1460,8 @@ public struct StepUp: Sendable, Equatable {
             tried = false
             draft.approved = nil
             return .again
-        case .setupRequired, .updateRequired, .busy, .other:
+        // `last-method`: nothing was removed and the answer was not used up, so it stays for the press that agrees.
+        case .setupRequired, .updateRequired, .lastMethod, .busy, .other:
             return .notStep
         }
     }

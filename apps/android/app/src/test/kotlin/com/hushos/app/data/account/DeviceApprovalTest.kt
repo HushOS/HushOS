@@ -143,6 +143,37 @@ class DeviceApprovalTest {
     }
 
     @Test
+    fun aRevealThatCameTooLateIsAnsweredByWhereTheRequestStandsNow() {
+        for (purpose in listOf("login", "device-approval")) {
+            // The other device pressed Deny, or a newer request replaced this one, between the look and the reveal.
+            for ((ended, why) in listOf("refused" to ApprovalEnded.REFUSED, "replaced" to ApprovalEnded.REPLACED)) {
+                val server = ApprovalServer()
+                val ask = begin(server, purpose = purpose)
+                server.open()
+                server.movesOnAtReveal = "ended"
+                server.ended = ended
+                assertEquals(DeviceAsk.State.Ended(why), ask.poll())
+                assertEquals(1, server.calls("/reveal").size)
+            }
+            // An earlier reveal, whose answer was lost, landed first: the server has it, and the request goes on.
+            val server = ApprovalServer()
+            val ask = begin(server, purpose = purpose)
+            server.open()
+            server.movesOnAtReveal = "revealed"
+            val state = ask.poll()
+            assertTrue("$state", if (ask.turnsOn) state == DeviceAsk.State.Opened else state is DeviceAsk.State.Code)
+            assertEquals(1, server.calls("/reveal").size)
+            // Still open by the server's own word, so nothing was shown to the other device: the refusal, and no code.
+            val open = ApprovalServer()
+            val refused = begin(open, purpose = purpose)
+            open.open()
+            open.movesOnAtReveal = "opened"
+            val said = assertThrows(StepRefused::class.java) { refused.poll() }
+            assertEquals("This request can’t be revealed now.", said.message)
+        }
+    }
+
+    @Test
     fun theStepIsAnsweredOnlyOnceApprovedAndAPendingAnswerKeepsWaitingWithoutAnError(): Unit = runBlocking {
         val server = ApprovalServer()
         val ask = begin(server)

@@ -9,6 +9,7 @@ import com.hushos.app.data.trust.GuardFile
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.core.GroupPin
+import com.hushos.core.PinHistory
 import com.hushos.core.PinMerge
 import com.hushos.core.SettingsKeyEnvelope
 import com.hushos.core.contactGuardOpen
@@ -84,7 +85,7 @@ class FamilyGuardStore(
      * `pin` merged into what is stored for the family (never lower), and what is stored after. Behind what is stored,
      * or adding nothing to it: nothing written. Another history: FamilyGuardConflict, nothing written.
      */
-    fun keep(groupId: String, pin: GroupPin): GroupPin {
+    fun keep(groupId: String, pin: GroupPin, history: PinHistory): GroupPin {
         val id = groupId.lowercase()
         val began = ContactGuard.GENERATION
         if (!signedIn()) throw GuardUnsaved()
@@ -93,7 +94,7 @@ class FamilyGuardStore(
             val held = sealed()
             val record = if (held == null) LinkedHashMap() else open(held, runCatching { keys(held.key, false) }.getOrNull() ?: throw GuardUnreadable())
             val current = record[id]
-            val merged = when (val merge = mergePin(id, current, pin, emptyList())) {
+            val merged = when (val merge = mergePin(id, current, pin, history, emptyList())) {
                 is PinMerge.Conflict -> throw FamilyGuardConflict()
                 is PinMerge.Behind -> return current ?: throw GuardUnsaved()
                 is PinMerge.Merged -> merge.pin

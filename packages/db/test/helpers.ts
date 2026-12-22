@@ -13,6 +13,7 @@ import { SIZES } from '@hushos/crypto/sizes';
 import type { AddLinkSeal, CreateAddLink } from '../src/add-links';
 import { db } from '../src/client';
 import type { CreateLink, CreateShare } from '../src/drive';
+import type { BeginSentFile } from '../src/sent-files';
 import {
     accountKeys,
     accountIdentities,
@@ -509,6 +510,32 @@ export function addLinkSeal(): AddLinkSeal {
         makerRecord: randomBytes(SIZES.addFiles.makerRecord),
         passHash: randomBytes(32),
         hasPassword: true,
+    };
+}
+/* A file as a visitor sends it, its sealed parts random bytes of the right length. */
+export function sentFileInput(
+    link: Pick<CreateAddLink, 'id' | 'workspaceId' | 'tokenHash'>,
+    over: Partial<BeginSentFile> & { size?: bigint; visitId?: string; generation?: number } = {},
+): BeginSentFile {
+    const { size = 1_048_576n, visitId = randomUUID(), generation = 1, ...rest } = over;
+    const objectId = randomUUID();
+    return {
+        visit: { linkId: link.id, tokenHash: link.tokenHash, generation, visitId },
+        id: randomUUID(),
+        keyEnvelope: randomBytes(SIZES.addFiles.dropKey),
+        body: randomBytes(340),
+        object: {
+            id: objectId,
+            objectKey: `ws/${link.workspaceId}/${objectId}`,
+            contentSuite: 3,
+            chunkSize: 8_388_608,
+            chunkCount: 1,
+            contentNonce: randomBytes(16),
+            ciphertextSize: size,
+        },
+        multipartId: `multipart-${objectId}`,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        ...rest,
     };
 }
 /*

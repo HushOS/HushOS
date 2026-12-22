@@ -1,3 +1,10 @@
+import {
+    archiveView,
+    jsonView,
+    officeViewer,
+    pdfViewer,
+    richText,
+} from '@/components/drive/viewers/late';
 import { claimDiagramsForPreload } from '@/lib/viewers/markdown/diagram-owner';
 
 /*
@@ -28,21 +35,14 @@ export function preloadViewers() {
         // One after another, so the fetches never crowd out what the person is doing.
         void (async () => {
             const steps: (() => Promise<unknown>)[] = [
-                () => import('@/components/drive/viewers/pdf-viewer').then((m) => m.preloadPdf()),
-                () =>
-                    import('@/components/drive/viewers/office-viewer').then((m) =>
-                        m.preloadOffice(),
-                    ),
-                () => import('@/components/drive/viewers/rich-text'),
+                () => pdfViewer.load().then((m) => m.preloadPdf()),
+                () => officeViewer.load().then((m) => m.preloadOffice()),
+                () => richText.load(),
                 // pele and its twelve diagram types, one worker file (lib/viewers/markdown/mermaid.ts), never per type.
                 () => import('@/lib/viewers/markdown/mermaid').then((m) => m.preloadMermaid()),
-                () =>
-                    import('@/components/drive/viewers/json-view').then((m) => m.preloadJsonView()),
+                () => jsonView.load().then((m) => m.preloadJsonView()),
                 // The archive reader opens like a viewer (docs/file-tools-design.md, "Dependencies").
-                () =>
-                    import('@/components/drive/viewers/archive-view').then((m) =>
-                        m.preloadArchive(),
-                    ),
+                () => archiveView.load().then((m) => m.preloadArchive()),
                 () => import('@/lib/viewers/highlight').then((m) => m.preloadGrammars()),
                 () => import('@/lib/viewers/thumbnails').then((m) => m.preloadThumbnailer()),
             ];
