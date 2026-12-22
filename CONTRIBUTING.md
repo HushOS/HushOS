@@ -682,6 +682,7 @@ bun run e2e -- --project=webkit
 - The Chromium suite is split into four shards and the families one into three, by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
 - A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck, and the phone app's own job (`Android`, `HushOSKit on macOS`): no web unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent. `Android` runs again there whenever the change reaches the app, since its caches are saved from `main`.
 - The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes, or the pull request has the `full-ci` label. Every push to `main` builds and publishes it.
+- `full-ci` runs every suite and builds the images, whatever a pull request touches, with two exceptions: `Android` and `HushOSKit on macOS` run only where the change can reach them, as on `main`, and WebKit has a label of its own (below).
 - Jobs install packages with `bun scripts/ci-install.ts`, which tries `bun install --frozen-lockfile` again when a download stalls. Use it in a new job too.
 - `CI ok` passes when every job that ran passed. It is the one check to require.
 
@@ -696,8 +697,9 @@ bun run e2e -- --project=webkit
 WebKit is not part of CI and gates neither pull requests nor deploys.
 
 - `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way.
-- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `full-ci`.
-- Add `full-ci` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
+- It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit`. `full-ci` doesn't start it.
+- Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
+- Before a release, run it by hand on `main` and wait for it.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue. A run cancelled because no macOS runner was free does not.
 - Linux has only WebKitGTK, which behaves unlike Safari, so it runs on macOS.
 - That runner has no Docker. `scripts/infra-native.sh` starts Postgres, Mailpit and Garage from Homebrew.
