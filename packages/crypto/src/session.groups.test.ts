@@ -715,8 +715,25 @@ describe('creating, accepting and opening a family', () => {
         await expect(accept(true)).rejects.toThrow(/not signed by the group key/);
         await expect(versions()).resolves.toEqual({ versions: [] });
         expect(await listed()).toMatchObject({ metadata: { name: 'Family' } });
-        // The last attempt refused: the cached key and the listed one are both held back.
-        await expect(accept(false)).rejects.toThrow(/not signed by the group key/);
+        // The last attempt refused: the cached key and the listed one are both held back. It is said
+        // to be what was served that was refused, as nothing else that fails here is.
+        const refusal: unknown = await accept(false).catch((error: unknown) => error);
+        expect(refusal).toMatchObject({
+            message: expect.stringMatching(/not signed by the group key/),
+            refusedChain: true,
+        });
+        const unread: unknown = await alice
+            .call('groupAccept', {
+                userId: ALICE,
+                groupId,
+                served: junk(),
+                record: f.marks.alice.record,
+                checkedAt: CHECKED,
+                guard: 'unreadable',
+            })
+            .catch((error: unknown) => error);
+        expect(unread).toBeInstanceOf(Error);
+        expect(unread).not.toHaveProperty('refusedChain');
         await expect(versions()).rejects.toThrow('Open the containing folder first.');
         expect(await listed()).toEqual({
             id: area.root.id,
@@ -4793,6 +4810,33 @@ describe('the device store and the lock', () => {
         await expect(
             openDeviceRecord(alice.root, ALICE, otherGroup, 'chains', f.marks.alice.record!),
         ).rejects.toThrow(/could not be opened/);
+    });
+
+    test('where the account stands with a family opens only as that: not for another account or family, nor from another store, nor changed', async () => {
+        const { alice, bob, groupId, created } = await family();
+        const sealed = async (store: 'outbox' | 'states', value: unknown) =>
+            (await alice.call('groupStoreSeal', { userId: ALICE, groupId, store, value })).envelope;
+        const said = { membership: 'member', trust: 'ok', leaving: false, folders: {} };
+        const envelope = await sealed('states', said);
+        const open = (envelope: string, at = {}) =>
+            alice.call('groupStoreOpen', {
+                userId: ALICE,
+                groupId,
+                store: 'states',
+                envelope,
+                ...at,
+            });
+        await expect(open(envelope)).resolves.toEqual({ value: said });
+        const changed = decode(envelope);
+        changed[changed.length - 1]! ^= 1;
+        for (const other of [
+            open(encode(changed)),
+            open(JSON.stringify(said)),
+            open(await sealed('outbox', said)),
+            open(envelope, { groupId: created.body.area.workspaceId }),
+            bob.call('groupStoreOpen', { userId: BOB, groupId, store: 'states', envelope }),
+        ])
+            await expect(other).resolves.toEqual({ unreadable: true });
     });
 
     test('a record sealed under another account root is reported unreadable, and nothing is accepted', async () => {

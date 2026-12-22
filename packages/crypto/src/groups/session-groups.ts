@@ -529,7 +529,8 @@ type GrantInput = {
  * join's escalation) are this worker's alone, as `chains` is: a joins record
  * the data layer could seal would commit a family nobody compared.
  */
-export type DeviceStore = 'outbox';
+export type DeviceStore = 'outbox' | 'states';
+const DEVICE_STORES: readonly string[] = ['outbox', 'states'] satisfies DeviceStore[];
 
 export type GroupRequests = {
     /*
@@ -1208,7 +1209,7 @@ export type GroupHost = {
  * verifies from version 1 against the settings pin alone (a family with no pin
  * either is then unchecked on this device).
  * `chains` (the cache and the device pin) and `staged` (a roster call's
- * secrets) are opened only here; `outbox` and `joins` are the data layer's.
+ * secrets) are opened only here; `outbox`, `joins` and `states` are the data layer's.
  */
 const STORE_INFO = 'hushos/group/device-store/v1';
 const STORE_DOMAIN = 'hushos/group/device-store';
@@ -4438,7 +4439,7 @@ export function createGroupSession(host: GroupHost) {
     }
 
     async function storeSeal(input: GroupRequests['groupStoreSeal']) {
-        if (input.store !== 'outbox')
+        if (!DEVICE_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
         const { userId, root } = host.unlocked();
         try {
@@ -4457,7 +4458,7 @@ export function createGroupSession(host: GroupHost) {
         }
     }
     async function storeOpen(input: GroupRequests['groupStoreOpen']) {
-        if (input.store !== 'outbox')
+        if (!DEVICE_STORES.includes(input.store))
             throw new CryptoError('This is not a family record this device keeps.');
         const { userId, root } = host.unlocked();
         try {

@@ -204,6 +204,7 @@ async function invitedFamily() {
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: bob.identity, history: [] }),
             forgetFolders: async () => {},
+            forgetCopies: async () => {},
             rotations: null,
         };
         return {

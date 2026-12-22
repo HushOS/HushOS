@@ -11,6 +11,7 @@ import {
     createIndexedDbGroupStore,
     createUnavailableGroupStore,
     areaMirrors,
+    deleteAreaMirrors,
     type GroupStore,
 } from './store';
 
@@ -73,6 +74,7 @@ export function groupContext(userId: string): GroupContext {
         // Loaded with the first wipe only: it brings the uploads and the editor's drafts with it.
         forgetFolders: async (workspaceIds) =>
             (await import('./forget-folders')).forgetFolders(userId, workspaceIds),
+        forgetCopies: deleteAreaMirrors,
         mirrored: areaMirrors,
         get rotations() {
             return rotations;

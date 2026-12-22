@@ -204,6 +204,8 @@ export type GroupContext = {
      * uploads, drafts and mirrors (forget-folders.ts). Rejects while any of it is left.
      */
     forgetFolders(workspaceIds: readonly string[]): Promise<void>;
+    /* Only their mirrors, for folders deleted from a family this account stays in. */
+    forgetCopies(workspaceIds: readonly string[]): Promise<void>;
     /*
      * The family folders with a mirror on this device, whatever its records say: each of `named`
      * that has one, at least (all a browser that doesn't list its databases can be asked).

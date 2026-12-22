@@ -14,6 +14,7 @@ import { groupContext } from '@/lib/groups/client';
 import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
+import type { FailedSync } from '@/lib/groups/refused';
 import { syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
@@ -79,7 +80,7 @@ export function useUnlocked(userId: string) {
 }
 
 export type FamiliesSync = {
-    results: Map<string, SyncResult | { status: 'failed'; error: string }>;
+    results: Map<string, SyncResult | FailedSync>;
     notices: GroupNotice[];
     /* The checks of each family announced before this pass asked anything (`checksAnnounced`). */
     checksBefore: ReadonlyMap<string, number>;
