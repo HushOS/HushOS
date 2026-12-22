@@ -277,9 +277,15 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     <EmptyState
                         title={building ? 'Nothing yet' : 'Nothing has this tag'}
                         body={
-                            building
-                                ? 'Still loading. More items may appear.'
-                                : 'Select items in a folder and press T to tag them.'
+                            building ? (
+                                'Still loading. More items may appear.'
+                            ) : (
+                                <>
+                                    Select items in a folder
+                                    <span className="pointer-coarse:hidden"> and press T</span> to
+                                    tag them.
+                                </>
+                            )
                         }
                     />
                 </div>

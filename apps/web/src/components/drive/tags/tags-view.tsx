@@ -177,7 +177,16 @@ export function TagsView({
             {count === 0 && !loading && !failed && (
                 <EmptyState
                     title="No tags yet"
-                    body="Make one, or select items in a folder and press T."
+                    body={
+                        // No T to press where there's only a finger.
+                        <>
+                            Make one
+                            <span className="pointer-coarse:hidden">
+                                , or select items in a folder and press T
+                            </span>
+                            .
+                        </>
+                    }
                 />
             )}
             {creating && (
