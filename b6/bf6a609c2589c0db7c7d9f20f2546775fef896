@@ -1,0 +1,21 @@
+.github/try/run.sh
+  s_ed6391d986d94d::t_50d7484ccaa7ec 1-17
+.github/workflows/try.yml
+  s_ed6391d986d94d::t_8dcc157d3a3a3d 1-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6bf6a609c2589c0db7c7d9f20f2546775fef896",
+  "prompts": {},
+  "sessions": {
+    "s_ed6391d986d94d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29c8d-3661-7092-a976-0737ca486b56",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
