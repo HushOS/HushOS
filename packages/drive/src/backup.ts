@@ -105,31 +105,40 @@ export function createBackupRecord(deps: {
     }
 
     /*
-     * The folders photos arrive in that letting somebody into `item` opens: the item itself or one below
+     * The folders photos arrive in that letting somebody into `items` opens: an item itself or one below
      * it, and for a year's folder the one above it. Null when there is none, and when the record isn't to
      * be gone by: then nothing is said and nothing written, and the phone asks.
      */
-    async function said(item: DriveNode): Promise<BackupSaid | null> {
-        if (item.kind !== 'folder') return null;
+    async function said(
+        items: DriveNode | readonly DriveNode[],
+        /* A year's folder on its own is left behind when it is moved: new photos go into another. */
+        { moving = false } = {},
+    ): Promise<BackupSaid | null> {
+        const among = [items].flat().filter(({ kind }) => kind === 'folder');
+        if (!among.length) return null;
         const { record } = await marks.alone(() => look(''));
         if (!record) return null;
         const folders: BackupFolder[] = [];
         for (const { name: device, to } of record.devices)
             for (const place of to) {
-                if (place.space !== item.workspaceId) continue;
+                const near = among.filter(({ workspaceId }) => workspaceId === place.space);
+                if (!near.length) continue;
                 const known = folders.find((folder) => folder.place.folder === place.folder);
                 if (known) {
                     name(known.devices, device);
                     continue;
                 }
-                const year = item.parentId === place.folder && YEAR.test(item.name);
-                const here = place.folder === item.id || year;
-                const path = here ? null : await deps.pathOf(place);
-                if (here || path?.above.includes(item.id))
+                const own = near.find(
+                    ({ id, parentId, name }) =>
+                        id === place.folder ||
+                        (!moving && parentId === place.folder && YEAR.test(name)),
+                );
+                const path = own ? null : await deps.pathOf(place);
+                if (own || near.some(({ id }) => path?.above.includes(id)))
                     folders.push({
                         place,
-                        name: path?.name ?? item.name,
-                        here,
+                        name: path?.name ?? own!.name,
+                        here: own !== undefined,
                         devices: [device],
                     });
             }
@@ -209,5 +218,45 @@ export function createBackupRecord(deps: {
         return applied.every(Boolean);
     }
 
-    return { said, inside, agreed };
+    /*
+     * After a move. `folders`: each folder that has another id now, sent again to another drive; every device
+     * that backs up to one follows it. `open`: who the dialog said will see the photos where they are now,
+     * each with the shares they can open it by. Someone without a share is known to this device only: no yes
+     * covers them, and the phone asks. One write, so that no phone finds the place without its yeses. With
+     * `folders`, a folder not among them is where it was, and gets none; without, all kept their ids.
+     */
+    async function moved(
+        folders: readonly { from: BackupPlace; to: BackupPlace }[],
+        said: BackupSaid | null,
+        open: readonly { who: string; shares: readonly string[] }[],
+    ): Promise<boolean> {
+        const now = (place: BackupPlace) =>
+            folders.find(({ from }) => from.space === place.space && from.folder === place.folder)
+                ?.to ?? (folders.length ? null : place);
+        const yeses = (said?.folders ?? []).flatMap(({ place }): BackupChange[] => {
+            const at = now(place);
+            if (!at) return [];
+            return open.flatMap(({ who, shares }): BackupChange[] => {
+                const [kind, id] = who.split(':') as [string, string];
+                if (kind === 'person' && !shares.length) return [];
+                return [
+                    {
+                        do: 'yes',
+                        ...at,
+                        who: `${kind}:${idOf(id)}`,
+                        shares: shares.map(idOf),
+                        asked: said!.asked,
+                    },
+                ];
+            });
+        });
+        if (!folders.length && !yeses.length) return true;
+        const applied = await change([
+            ...folders.map(({ from, to }): BackupChange => ({ do: 'moved', from, to })),
+            ...yeses,
+        ]).catch(() => null);
+        return applied !== null && applied.slice(folders.length).every(Boolean);
+    }
+
+    return { said, inside, agreed, moved };
 }
