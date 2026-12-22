@@ -1078,7 +1078,7 @@ function ImagePreview({
     useEffect(() => {
         if (!reader) return;
         let active = true;
-        // Set when the cache didn't keep the URL (an image over 16 MB): this view owns it then.
+        // Set when the cache didn't keep the URL (an image past the usual limit): this view owns it then.
         let release: (() => void) | null = null;
         readAll(reader, limit, (value) => active && setProgress(value))
             .then(({ bytes }) => {
@@ -1111,6 +1111,7 @@ function ImagePreview({
             url={state.url}
             standIn={misplaced ? null : standIn}
             onMisplaced={() => setMisplaced(true)}
+            opening={<Opening name={node.name} progress={progress} />}
             progress={progress}
             node={node}
             large={limit > PREVIEW_LIMITS.image}
@@ -1119,11 +1120,16 @@ function ImagePreview({
     );
 }
 
-/* The picture; one the browser can't decode (damaged, or too big for this device) says so. */
+/*
+ * The picture; one the browser can't decode (damaged, or too big for this device) says so. What stood
+ * in its place (the thumbnail, or the spinner) lies over it until it is decoded: taken away at its load,
+ * which comes sooner, or before the picture under it was whole, the empty window showed through.
+ */
 function ImageFrame({
     url,
     standIn = null,
     onMisplaced,
+    opening,
     progress = null,
     node,
     large = false,
@@ -1134,6 +1140,8 @@ function ImageFrame({
     standIn?: StandIn | null;
     /* The stand-in's place can't be told in this window: the caller goes back to its spinner. */
     onMisplaced?: () => void;
+    /* What showed before the picture came, where there is no stand-in; none for a remembered one. */
+    opening?: ReactNode;
     progress?: ReadProgress | null;
     node: DriveNode;
     /* Opened past the usual limit, where a failed decode most likely means too big for this device. */
@@ -1141,14 +1149,7 @@ function ImageFrame({
     onDownload?: () => void;
 }) {
     const [broken, setBroken] = useState(false);
-    // A picture that finds a stand-in fades in over it; one that finds none is simply there.
-    const [fades, setFades] = useState(standIn !== null && standIn !== undefined);
-    const [loaded, setLoaded] = useState(false);
-    useEffect(() => {
-        if (!loaded || !fades) return;
-        const timer = setTimeout(() => setFades(false), 200);
-        return () => clearTimeout(timer);
-    }, [loaded, fades]);
+    const [drawn, setDrawn] = useState(false);
     if (broken)
         return (
             <Notice
@@ -1165,22 +1166,27 @@ function ImageFrame({
             tabIndex={-1}
             className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 outline-none sm:p-6"
         >
-            {standIn && fades && <StandInPicture standIn={standIn} onMisplaced={onMisplaced} />}
             {url ? (
                 <img
                     src={url}
                     alt={node.name}
-                    onLoad={() => setLoaded(true)}
+                    // Drawn in one go with the rest of the window, never a frame after it.
+                    decoding="sync"
+                    onLoad={({ currentTarget }) => {
+                        const done = () => setDrawn(true);
+                        // Refused for a picture that is too large to decode ahead, and drawn all the same.
+                        currentTarget.decode().then(done, done);
+                    }}
                     onError={() => setBroken(true)}
-                    className={cn(
-                        'relative max-h-full max-w-full rounded-sm object-contain',
-                        fades &&
-                            'transition-opacity duration-150 ease-out motion-reduce:transition-none',
-                        fades && !loaded && 'opacity-0',
-                    )}
+                    className="max-h-full max-w-full rounded-sm object-contain"
                 />
             ) : (
                 <StandInProgress progress={progress} />
+            )}
+            {standIn ? (
+                <StandInPicture standIn={standIn} gone={drawn} onMisplaced={onMisplaced} />
+            ) : (
+                opening && !drawn && <div className="absolute inset-0 flex">{opening}</div>
             )}
         </div>
     );
@@ -1189,9 +1195,17 @@ function ImageFrame({
 /*
  * The thumbnail exactly where the picture will be: in the middle of the same space, as large as the
  * picture there and no larger than its own size. Where the picture may turn out smaller than this window
- * has room for, its place isn't known, and nothing is drawn.
+ * has room for, its place isn't known, and nothing is drawn. It fades off the picture once that is drawn.
  */
-function StandInPicture({ standIn, onMisplaced }: { standIn: StandIn; onMisplaced?: () => void }) {
+function StandInPicture({
+    standIn,
+    gone,
+    onMisplaced,
+}: {
+    standIn: StandIn;
+    gone: boolean;
+    onMisplaced?: () => void;
+}) {
     const space = useRef<HTMLDivElement>(null);
     const [placed, setPlaced] = useState(!standIn.atLeast);
     const { url, width, height, atLeast } = standIn;
@@ -1208,7 +1222,10 @@ function StandInPicture({ standIn, onMisplaced }: { standIn: StandIn; onMisplace
         <div
             ref={space}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-4 [container-type:size] flex items-center justify-center sm:inset-6"
+            className={cn(
+                'pointer-events-none absolute inset-4 [container-type:size] flex items-center justify-center transition-opacity duration-150 ease-out motion-reduce:transition-none sm:inset-6',
+                gone && 'opacity-0',
+            )}
         >
             {placed && (
                 <div

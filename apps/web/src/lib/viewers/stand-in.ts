@@ -38,7 +38,11 @@ export function pictureSize(
     return { width: width * scale, height: height * scale, atLeast: true };
 }
 
-/* The stand-in for a file about to open; undefined for the moment it takes to decode, null where there is none. */
+/*
+ * The stand-in for a file about to open; undefined for the moment it takes to decode, null where there is
+ * none. Null too while one that came only later decodes: a spinner is up by then, and stays until it can
+ * give way to the thumbnail, with no empty window between them.
+ */
 export function useStandIn(
     node: DriveNode | null,
     kind: 'image' | 'pdf',
@@ -46,28 +50,39 @@ export function useStandIn(
     const url = useHeldThumbnail(node);
     const bytes = node ? (nodeSize(node) ?? 0) : 0;
     const mime = node && kind === 'image' ? servedMime(node, 'image') : '';
-    const [seen, setSeen] = useState<{ url: string; standIn: StandIn | null } | null>(null);
+    const standInOf = (image: HTMLImageElement) => {
+        const { naturalWidth: width, naturalHeight: height, src } = image;
+        const size =
+            kind === 'pdf'
+                ? { width, height, atLeast: true }
+                : pictureSize({ width, height }, bytes, mime);
+        return { url: src, standIn: size && { url: src, ...size } };
+    };
+    const [atOnce] = useState(url !== null);
+    const [seen, setSeen] = useState<{ url: string; standIn: StandIn | null } | null>(() => {
+        if (!url) return null;
+        const image = new Image();
+        image.src = url;
+        // On show in the list already, so the browser has it: the viewer's first frame can have it too.
+        return image.complete && image.naturalWidth > 0 ? standInOf(image) : null;
+    });
+    const known = seen?.url === url;
     useEffect(() => {
-        if (!url) return;
+        if (!url || known) return;
         let active = true;
         const image = new Image();
         image.src = url;
         image.decode().then(
-            () => {
-                if (!active) return;
-                const { naturalWidth: width, naturalHeight: height } = image;
-                const size =
-                    kind === 'pdf'
-                        ? { width, height, atLeast: true }
-                        : pictureSize({ width, height }, bytes, mime);
-                setSeen({ url, standIn: size && { url, ...size } });
-            },
+            () => active && setSeen(standInOf(image)),
             () => active && setSeen({ url, standIn: null }),
         );
         return () => {
             active = false;
         };
-    }, [url, kind, bytes, mime]);
+        // What the size is worked out from is the version's, as the thumbnail's URL is.
+        // oxlint-disable-next-line react-hooks/exhaustive-deps
+    }, [url, known]);
     if (!url) return null;
-    return seen?.url === url ? seen.standIn : undefined;
+    if (seen?.url === url) return seen.standIn;
+    return atOnce ? undefined : null;
 }
