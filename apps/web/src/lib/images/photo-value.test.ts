@@ -20,6 +20,14 @@ const { fingerprint: _, ...nothing } = UNKNOWN_PHOTO;
 /* 16:20:05 by the camera's clock, an hour ahead of UTC. */
 const taken = { state: 'local', at: Date.UTC(2026, 10, 30, 16, 20, 5), offsetMinutes: 60 };
 
+/* A small JPEG with `tiff` (hex) as its EXIF. */
+function jpegWith(tiff: string) {
+    const exif = Buffer.concat([Buffer.from('Exif\0\0'), Buffer.from(tiff, 'hex')]);
+    const length = exif.length + 2;
+    const head = [0xff, 0xd8, 0xff, 0xe1, length >> 8, length & 0xff];
+    return Uint8Array.from([...head, ...exif, 0xff, 0xd9]);
+}
+
 describe('what a picture’s record says of it', () => {
     it('keeps the camera’s own clock and offset, and the place in millionths of a degree', async () => {
         const said = await of('edit/details/camera.jpg', 'image/jpeg');
@@ -39,11 +47,7 @@ describe('what a picture’s record says of it', () => {
             blocks: { tiff: string; info: { offMap?: boolean; place?: unknown } }[];
         };
         const { tiff } = table.blocks.find(({ info }) => info.offMap && info.place)!;
-        const exif = Buffer.concat([Buffer.from('Exif\0\0'), Buffer.from(tiff, 'hex')]);
-        const length = exif.length + 2;
-        const head = [0xff, 0xd8, 0xff, 0xe1, length >> 8, length & 0xff];
-        const jpeg = Uint8Array.from([...head, ...exif, 0xff, 0xd9]);
-        const elsewhere = await readPhoto({ name: 'a.jpg', type: 'image/jpeg' }, [jpeg]);
+        const elsewhere = await readPhoto({ name: 'a.jpg', type: 'image/jpeg' }, [jpegWith(tiff)]);
         expect(elsewhere.place).toEqual({ state: 'unknown' });
         // A page of text named like a photo: nothing is said for it.
         const text = new TextEncoder().encode('not a photo');
@@ -74,18 +78,30 @@ describe('what a picture’s record says of it', () => {
     });
 });
 
-describe('what kind of file it is', () => {
-    it('knows a photo, a video and a RAW by name or type, and doesn’t guess at the rest', async () => {
-        const kind = async (name: string, type = '') =>
-            (await readPhoto({ name, type }, null)).kind;
-        expect(await kind('IMG_1.HEIC')).toBe('picture');
-        expect(await kind('DSC_1.NEF')).toBe('picture');
-        expect(await kind('IMG_1.MOV', 'video/quicktime')).toBe('video');
-        expect(await kind('CLIP.MTS', 'video/mp2t')).toBe('video');
-        expect(await kind('notes.pdf', 'application/pdf')).toBe('other');
-        expect(await kind('notes.md')).toBe('other');
-        expect(await kind('backup')).toBe('unknown');
-        // TypeScript to some systems, a camcorder's recording to others.
-        expect(await kind('00001.ts', 'video/mp2t')).toBe('unknown');
+/* Written by hand; the phones' twin (crates/hushos-core/src/tools/photo_said.rs) is held to it too. */
+type Row = { taken: unknown; place: unknown };
+const table = JSON.parse(readFileSync(join(IMAGES, 'said.json'), 'utf8')) as {
+    kinds: [name: string, type: string, kind: string][];
+    files: (Row & { file: string })[];
+    blocks: (Row & { name: string })[];
+};
+
+describe('what both clients’ readers are held to', () => {
+    it.each(table.kinds)('%s (%s) is %s', async (name, type, kind) => {
+        expect((await readPhoto({ name, type }, null)).kind).toBe(kind);
+    });
+
+    it.each(table.files)('$file', async ({ file, taken, place }) => {
+        expect(await of(file)).toEqual({ ...nothing, kind: 'picture', taken, place });
+    });
+
+    it.each(table.blocks)('$name', async ({ name, taken, place }) => {
+        const { blocks } = JSON.parse(new TextDecoder().decode(bytes('info/info.json'))) as {
+            blocks: { name: string; tiff: string }[];
+        };
+        const said = await readPhoto({ name: 'a.jpg', type: '' }, [
+            jpegWith(blocks.find((block) => block.name === name)!.tiff),
+        ]);
+        expect(said).toEqual({ ...nothing, kind: 'picture', taken, place });
     });
 });

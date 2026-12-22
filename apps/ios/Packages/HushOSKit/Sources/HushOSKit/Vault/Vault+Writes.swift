@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HushOSCore
 
@@ -227,23 +228,29 @@ extension Vault {
             guard let opened = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
             key = opened
         }
+        let name = try await sealedName(of: item, as: metadata, key: key, family: family, named: named)
+        try sendingIntoFamily(item.node.workspaceId)
+        let node = try await api.rename(
+            nodeId: nodeId, workspaceId: item.node.workspaceId, metadataVersion: name.metadataVersion, keyEpoch: name.keyEpoch,
+            metadataEnvelope: name.metadataEnvelope, metadataSignature: name.metadataSignature, changeSeq: name.changeSeq
+        )
+        guard node.id.lowercased() == nodeId.lowercased() else { throw DriveAPIError.server(500, "HushOS answered for a different item.") }
+        return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: metadata, in: item.node.workspaceId)
+    }
+
+    /* `item`'s record sealed again as `metadata`, as a rename sends it, or a new version's completion. */
+    private func sealedName(of item: Opened, as metadata: NodeMetadata, key: Data, family: Bool, named: Bool = true) async throws -> DriveAPI.CompletedName {
         let sealed = try metadataSeal(
-            ctx: MetadataContext(workspaceId: item.node.workspaceId, nodeId: nodeId, metadataVersion: item.node.metadataVersion + 1),
+            ctx: MetadataContext(workspaceId: item.node.workspaceId, nodeId: item.id, metadataVersion: item.node.metadataVersion + 1),
             nodeKey: key, metadata: metadata
         )
         // The record goes out beside its other fields (type, size, date), which this signature vouches for
         // too: ordinary only when the record verified as it was, re-sealed otherwise, and nothing sent without the check.
         let prior = try await priorMetadata(of: item.node, family: family)
-        let signature = try await signMetadata(workspaceId: item.node.workspaceId, nodeId: nodeId, kind: item.isFolder ? .folder : .file,
+        let signature = try await signMetadata(workspaceId: item.node.workspaceId, nodeId: item.id, kind: item.isFolder ? .folder : .file,
                                                version: item.node.metadataVersion + 1, envelope: sealed, signing: .after(prior))
-        try sendingIntoFamily(item.node.workspaceId)
-        let node = try await api.rename(
-            nodeId: nodeId, workspaceId: item.node.workspaceId, metadataVersion: item.node.metadataVersion,
-            keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature,
-            changeSeq: named ? seen(item.node, under: key) : nil
-        )
-        guard node.id.lowercased() == nodeId.lowercased() else { throw DriveAPIError.server(500, "HushOS answered for a different item.") }
-        return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: metadata, in: item.node.workspaceId)
+        return DriveAPI.CompletedName(metadataVersion: item.node.metadataVersion, keyEpoch: item.node.keyEpoch, metadataEnvelope: base64urlEncode(bytes: sealed),
+                             metadataSignature: signature, changeSeq: named ? seen(item.node, under: key) : nil)
     }
 
     private func rewrap(_ item: Opened, under parent: Opened, named: Bool = true) async throws -> DriveAPI.Rewrapped {
@@ -453,7 +460,7 @@ extension Vault {
         let from = MoveSource(workspaceId: source.node.workspaceId, nodeId: source.id, versionId: current.id, changeSeq: source.node.changeSeq)
         func send() async throws -> Opened {
             try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
-                             signing: (metadata, version), attributes: source.metadata.attributes, moveOf: from) { progress(0.5 + $0 / 2) }
+                             signing: (metadata, version), attributes: source.metadata.attributes, copied: ownPhoto(of: source), moveOf: from) { progress(0.5 + $0 / 2) }
         }
         do {
             let moved: Opened
@@ -929,8 +936,10 @@ extension Vault {
         let replacing: Bool
         /* The version this upload publishes, as minted. */
         let versionId: String
-        /* A tool's new version (the save path): the file's name record is left as it is, never signed again. */
+        /* A tool's new version (the save path): what its name record says is kept, but for the photo value (`name`). */
         let keepName: Bool
+        /* A tool's new version: the record that lands with it, and what it says. Nil where none is sent (`begin`), and `final` stands. */
+        let name: LandingName?
         /* What a replacement's name record may be re-signed against once it lands (`Landing`). */
         let landing: Landing?
         let expiresAt: Date?
@@ -952,6 +961,14 @@ extension Vault {
         }
 
         func holds(_ node: NodeView) -> Bool { node.currentVersion?.id == versionId && node.metadataVersion == metadataVersion }
+    }
+
+    /* A record put in with a version, and the metadata it seals. */
+    struct LandingName {
+        let sent: DriveAPI.CompletedName
+        let metadata: NodeMetadata
+
+        func holds(_ node: NodeView) -> Bool { node.metadataVersion == sent.metadataVersion + 1 && node.metadataEnvelope == sent.metadataEnvelope }
     }
 
     /*
@@ -979,12 +996,13 @@ extension Vault {
 
     /*
      * Reads a source's chunks: a file through one handle, kept open while the upload runs; a stream in order, as it comes.
-     * One upload's own, read by it alone, one chunk at a time.
+     * One upload's own, read by it alone, one chunk at a time and each once, so that what was read is hashed on the way.
      */
     final class PlainReader: @unchecked Sendable {
         private let handle: FileHandle?
         private let data: Data?
         private let stream: EntryStream?
+        private var hash = SHA256()
 
         init(_ source: PlainSource) throws {
             switch source {
@@ -996,6 +1014,30 @@ extension Vault {
 
         func read(at offset: UInt64, length: UInt64) async throws -> Data {
             if let stream { return try await stream.read(at: offset, length: length) }
+            return try take(at: offset, length: length)
+        }
+
+        private func take(at offset: UInt64, length: UInt64) throws -> Data {
+            let bytes = try held(at: offset, length: length)
+            hash.update(data: bytes)
+            return bytes
+        }
+
+        /* Every byte once, for its hash alone. */
+        func readThrough(each: () throws -> Void) throws {
+            var offset: UInt64 = 0
+            while true {
+                try each()
+                let read = try autoreleasepool { try UInt64(take(at: offset, length: 1 << 20).count) }
+                if read == 0 { return }
+                offset += read
+            }
+        }
+
+        /* The SHA-256 of what was read, as a record has it. */
+        var fingerprint: String { base64urlEncode(bytes: Data(hash.finalize())) }
+
+        private func held(at offset: UInt64, length: UInt64) throws -> Data {
             if let data {
                 let start = Int(min(offset, UInt64(data.count)))
                 let end = Int(min(offset + length, UInt64(data.count)))
@@ -1014,8 +1056,9 @@ extension Vault {
     /*
      * `expected`: the version a new version must find current at begin; the replaced file's as
      * held unless the save path names the one its work started from.
+     * `photo`: what `source`'s bytes say of themselves (PhotoValue.swift), sealed into the record.
      */
-    private func begin(source: PlainSource, name: String, mime: String?, parentId: String, replacing given: Opened?, thumbnailBytes: UInt32,
+    private func begin(source: PlainSource, photo: PhotoSaid, name: String, mime: String?, parentId: String, replacing given: Opened?, thumbnailBytes: UInt32,
                        signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], waited: Bool = false,
                        moveOf: MoveSource? = nil, expected: String?? = nil, keepName: Bool = false, held: NodeRef? = nil,
                        editSession: EditSessionSave? = nil) async throws -> Begun {
@@ -1057,11 +1100,13 @@ extension Vault {
         let (versionId, objectId) = (madeVersion.id, madeObject.id)
         let contentKey = try randomBytes(length: 32)
         let contentNonce = try randomBytes(length: 16)
+        let photoValue = try self.photoValue(photo, contentKey: contentKey, workspaceId: workspace.workspaceId, objectId: objectId)
 
         let nodeId: String
         let nodeKey: Data
         var nodeInput: [String: Any]
         let final: NodeMetadata
+        var landingName: LandingName?
         // A new node's key the ledger made: dropped unless the server takes the begin (the web's forgetNodeKey).
         var madeKey: String?
         var begunHere = false
@@ -1069,8 +1114,7 @@ extension Vault {
         if let replacing {
             // The replacement re-signs the record's name when it completes (see `complete`): without whom to trust, nothing is
             // sent. In a family folder that is the family's judgement, asked at completion.
-            // A tool's new version (`keepName`) leaves the name record as it is (docs/editing-design.md section 3, as the web
-            // does): nothing is signed again, so nothing waits on whom to trust.
+            // A tool's new version (`keepName`) keeps the name it has: it isn't refused for want of whom to trust.
             if !family, !keepName { _ = try await changeSigners() }
             nodeId = replacing.id
             // In a family folder the file's key only as the ledger holds it rooted at the folder's current key (KEY_CHANGE_PENDING otherwise).
@@ -1091,10 +1135,24 @@ extension Vault {
             // session's version it amends, else a fresh one, so only an amend (a session's later save) says it is an edit.
             nodeInput["editSessionId"] = editSession?.id ?? UUID().uuidString.lowercased()
             nodeInput["amends"] = editSession?.amends ?? NSNull()
-            // A new version has a new size and date; the sealed metadata says so too, as the lists read it.
-            final = keepName ? replacing.metadata
-                : NodeMetadata(name: replacing.metadata.name, mime: mime ?? replacing.metadata.mime, size: plaintextSize, modified: modified,
-                               attributes: replacing.metadata.attributes)
+            // A new version has a new size and date, and a photo value of its own; the sealed metadata says so too, as the lists
+            // read it. A tool's has only the photo value replaced (docs/editing-design.md section 3): a place it took out of the
+            // photo is not to stay in the file's record.
+            let old = replacing.metadata
+            let attributes = old.attributes.with(photo: photoValue)
+            if keepName {
+                final = old
+                // It lands with the version, in one step. Not for a session's later save (`amends`), as on the web: the
+                // session's first took the old value out, and a document saved every few seconds would get a record each time.
+                // Not for a record this key doesn't open, whose name would be lost. Where it can't be sealed the version goes
+                // without: the value there is the version's before, and doesn't open with this one's key.
+                if editSession?.amends == nil, replacing.node.opens(under: nodeKey) {
+                    let now = NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: attributes)
+                    landingName = (try? await sealedName(of: replacing, as: now, key: nodeKey, family: family)).map { LandingName(sent: $0, metadata: now) }
+                }
+            } else {
+                final = NodeMetadata(name: old.name, mime: mime ?? old.mime, size: plaintextSize, modified: modified, attributes: attributes)
+            }
         } else {
             let parent = try await destination()
             // The folder's key as the ledger holds it, before anything is asked of the server: a key change that hasn't
@@ -1106,7 +1164,8 @@ extension Vault {
             let wrapped: Data
             (nodeKey, wrapped) = try await newKey(nodeId, under: parent, keyEpoch: keyEpoch, family: family)
             madeKey = family ? nodeId : nil
-            final = NodeMetadata(name: try checkName(name: name), mime: mime, size: plaintextSize, modified: modified, attributes: attributes)
+            final = NodeMetadata(name: try checkName(name: name), mime: mime, size: plaintextSize, modified: modified,
+                                 attributes: attributes.with(photo: photoValue))
             let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspace.workspaceId, nodeId: nodeId, metadataVersion: 1), nodeKey: nodeKey, metadata: final)
             nodeInput = ["existing": false, "id": nodeId, "idSeed": made.seed, "parentId": parent.id, "keyEpoch": keyEpoch,
                          "parentKeyEpoch": parent.node.keyEpoch, "keyEnvelope": base64urlEncode(bytes: wrapped),
@@ -1145,7 +1204,7 @@ extension Vault {
         return Begun(
             workspaceId: workspace.workspaceId, uploadId: begun.upload.id, nodeId: nodeId, parentId: parentId, nodeKey: nodeKey, keyEpoch: replacing?.node.keyEpoch ?? 1,
             content: content, chunkCount: layout.chunkCount, chunkBytes: layout.chunkBytes, plaintextSize: plaintextSize,
-            urls: urls, final: final, replacing: replacing != nil, versionId: versionId, keepName: keepName,
+            urls: urls, final: final, replacing: replacing != nil, versionId: versionId, keepName: keepName, name: landingName,
             landing: replacing.map { Landing(versionId: versionId, metadataVersion: $0.node.metadataVersion) },
             expiresAt: parseDate(begun.upload.expiresAt)
         )
@@ -1165,8 +1224,9 @@ extension Vault {
 
     /* Completes on the server with every part's ETag; a replacement's metadata is sealed again with its new size and date. */
     private func complete(uploadId: String, workspaceId: String, nodeId: String, parentId: String, replacing given: Bool,
-                          final: NodeMetadata, nodeKey known: (key: Data, epoch: UInt64)?, etags: [Int: String], landing: Landing?, keepName: Bool = false) async throws -> Opened {
-        // A tool's new version keeps the name record as it is: completed as a new file is, adopted with the record unchanged.
+                          final: NodeMetadata, nodeKey known: (key: Data, epoch: UInt64)?, etags: [Int: String], landing: Landing?, keepName: Bool = false,
+                          name: LandingName? = nil) async throws -> Opened {
+        // A tool's new version brings its name record along, or keeps the one there is: completed as a new file is, nothing to sign after.
         let replacing = given && !keepName
         // Built here, not passed in: a dictionary of Any made in this call can be handed to the API; a parameter could not.
         let parts: [[String: Any]] = etags.keys.sorted().map { ["partNumber": $0, "etag": etags[$0]!] }
@@ -1181,7 +1241,7 @@ extension Vault {
             familyName = (try known?.key ?? writableKey(of: item), try await priorMetadata(of: item.node, family: true))
         }
         try sendingIntoFamily(workspaceId)
-        let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts)
+        let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts, name: name?.sent)
         guard let node = completed.node else { throw DriveAPIError.server(500, "Upload completed without a node") }
         // The reply must name the item written, in its workspace (Android's checkWritten): another is never adopted under
         // this upload's key and name.
@@ -1217,8 +1277,14 @@ extension Vault {
         // The file is on the server from here: a row this process won't keep now (its family let go of meanwhile) is an upload
         // that landed, never one that failed (for a move, its source is already deleted).
         if let known {
-            // A tool's new version keeps the name record as it is: one another device changed while the version went up is
-            // the server's now, opened as it is served (its signature checked), never kept with the name this upload began from.
+            // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it,
+            // or changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with
+            // the name this upload began from.
+            if let name, name.holds(node) {
+                do { return try adopt(node, nodeKey: known.key, metadata: name.metadata, in: workspaceId) } catch {
+                    throw UploadLanded(landed: Opened(node: node, metadata: name.metadata, nodeKey: nil))
+                }
+            }
             if given, keepName, let landing, node.metadataVersion != landing.metadataVersion {
                 do {
                     _ = try await resolve(parentId)
@@ -1244,17 +1310,18 @@ extension Vault {
     /*
      * `signing` is `.own` for what this person uploads; a copy that travels as an upload (into
      * another drive, or saved from a link or a share) passes the verdicts it is signed by, and its
-     * source's `attributes`. A new version keeps the replaced file's attributes whatever is passed.
+     * source's `attributes`, and in `copied` what this account's own photo value said of that source (`ownPhoto`).
+     * A new version keeps the replaced file's attributes whatever is passed. Never the photo value: that is always the new bytes'.
      * `moveOf`: the file this upload moves here from another of this person's workspaces, which the
      * server deletes as the upload completes (see `relocate`).
      */
     public func upload(
         fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data? = nil, signing: (metadata: Signing, version: Signing) = (.own, .own), attributes: [String: String] = [:],
-        moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in }
+        copied: PhotoSaid? = nil, moveOf: MoveSource? = nil, progress: @Sendable (Double) -> Void = { _ in }
     ) async throws -> Opened {
         try await upload(source: .file(fileURL), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail,
-                         signing: signing, attributes: attributes, moveOf: moveOf, progress: progress)
+                         signing: signing, attributes: attributes, copied: copied, moveOf: moveOf, progress: progress)
     }
 
     /* The ids a result's upload was begun under, for its run's row (SaveRuns.swift). */
@@ -1269,101 +1336,120 @@ extension Vault {
     /* `settles`: a completion no answer came to is asked again, as a move's is: the server answers it with the file as it landed. */
     func upload(
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
-        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil,
         moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
         onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
         editSession: EditSessionSave? = nil, settles: Bool = false
     ) async throws -> Opened {
         return try await writing {
-            let begun = try await begin(source: source, name: name, mime: mime, parentId: parentId, replacing: replacing,
-                                        thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: signing, attributes: attributes, moveOf: moveOf,
-                                        expected: expected, keepName: keepName, held: held, editSession: editSession)
-            // A result's run writes these ids down first: if it can't, nothing is sent and the reservation goes.
-            do {
-                try onBegun(BegunIds(workspaceId: begun.workspaceId, uploadId: begun.uploadId, nodeId: begun.nodeId, versionId: begun.versionId))
-            } catch {
-                await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-                throw error
+            func send(saying photo: PhotoSaid) async throws -> Opened {
+                try await uploadOnce(source: source, photo: photo, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, signing: signing,
+                                     attributes: attributes, moveOf: moveOf, expected: expected, keepName: keepName, onBegun: onBegun, onCompleting: onCompleting,
+                                     progress: progress, held: held, editSession: editSession, settles: settles)
             }
-            var urls = begun.urls
-            let handle = try PlainReader(source)
-            defer { handle.close() }
-            var etags: [Int: String] = [:]
-            do {
-                // The parts, under the upload's own content key, outside the write's turn: a sync goes ahead meanwhile.
-                try await outsideWriteTurn {
-                for index in 0 ..< begun.chunkCount {
-                    try Task.checkCancellation()
-                    let partNumber = Int(index) + 1
-                    if urls[partNumber] == nil {
-                        let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: partNumber, count: 64)
-                        for part in more.parts { urls[part.partNumber] = part }
-                    }
-                    guard let part = urls[partNumber], let url = URL(string: part.url) else {
-                        throw DriveAPIError.server(500, "No URL for part \(partNumber)")
-                    }
-                    let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
-                    // A part the network dropped is sent again; an expired address is fetched fresh first.
-                    var partURL = url
-                    let etag = try await Resumable.run(onExpired: {
-                        let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: partNumber, count: 64)
-                        for part in more.parts { urls[part.partNumber] = part }
-                        if let fresh = urls[partNumber].flatMap({ URL(string: $0.url) }) { partURL = fresh }
-                    }) {
-                        try await api.putPart(partURL, data: sealed)
-                    }
-                    etags[partNumber] = etag
-                    progress(FileProgress.fraction(size: begun.plaintextSize, through: index + 1))
-                }
-                }
-                // A sync that broke off meanwhile left the own drive's rows behind the server: brought up to date as patiently as
-                // a part is sent, before the completion, which is refused otherwise with every byte already in the store.
-                if begun.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() {
-                    try await Resumable.run(sleep: { seconds in try await outsideWriteTurn { try await Task.sleep(for: .seconds(seconds)) } }) {
-                        try await catchUpBeforeWriting()
-                    }
-                }
-            } catch {
-                await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-                throw error
+            let photo = try await photoRead(of: source, name: name, mime: mime, copied: copied)
+            do { return try await send(saying: photo) } catch is SourceChanged {
+                return try await send(saying: photoUnread(name: name, mime: mime))
             }
-            // Its completion goes out from here: what a save run's clean-up may then find landed. A run that stopped
-            // meanwhile refuses it: nothing is completed, and the reservation goes.
-            do {
-                try onCompleting(begun.uploadId)
-            } catch {
-                await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-                throw error
-            }
-            do {
-                // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
-                // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
-                var attempt = 0
-                while true {
-                    do {
-                        return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
-                                                  replacing: begun.replacing, final: begun.final, nodeKey: (begun.nodeKey, begun.keyEpoch), etags: etags, landing: begun.landing,
-                                                  keepName: begun.keepName)
-                    } catch DriveAPIError.transport(let why) {
-                        attempt += 1
-                        guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
-                        try await Task.sleep(for: .seconds(attempt))
-                    }
+        }
+    }
+
+    private func uploadOnce(
+        source: PlainSource, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
+        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
+        moveOf: MoveSource?, expected: String??, keepName: Bool, onBegun: @Sendable (BegunIds) throws -> Void,
+        onCompleting: @Sendable (String) throws -> Void, progress: @Sendable (Double) -> Void, held: NodeRef?,
+        editSession: EditSessionSave?, settles: Bool
+    ) async throws -> Opened {
+        let begun = try await begin(source: source, photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
+                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: signing, attributes: attributes, moveOf: moveOf,
+                                    expected: expected, keepName: keepName, held: held, editSession: editSession)
+        // A result's run writes these ids down first: if it can't, nothing is sent and the reservation goes.
+        do {
+            try onBegun(BegunIds(workspaceId: begun.workspaceId, uploadId: begun.uploadId, nodeId: begun.nodeId, versionId: begun.versionId))
+        } catch {
+            await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+            throw error
+        }
+        var urls = begun.urls
+        let handle = try PlainReader(source)
+        defer { handle.close() }
+        var etags: [Int: String] = [:]
+        do {
+            // The parts, under the upload's own content key, outside the write's turn: a sync goes ahead meanwhile.
+            try await outsideWriteTurn {
+            for index in 0 ..< begun.chunkCount {
+                try Task.checkCancellation()
+                let partNumber = Int(index) + 1
+                if urls[partNumber] == nil {
+                    let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: partNumber, count: 64)
+                    for part in more.parts { urls[part.partNumber] = part }
                 }
-            } catch let landed as UploadLanded {
-                // Here and now there is no queue to come back: the name is repaired once if it can be, and the item is
-                // answered as the server holds it (a caller such as Files must never take a landed version for a failure and
-                // send it again). Only a row that can't be looked up at all is thrown, still as landed.
-                return try await repairOnce(landed, nodeId: begun.nodeId, parentId: begun.parentId, in: begun.workspaceId, final: begun.final)
-            } catch {
-                // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
-                // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
-                switch error {
-                case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-                default: break
+                guard let part = urls[partNumber], let url = URL(string: part.url) else {
+                    throw DriveAPIError.server(500, "No URL for part \(partNumber)")
                 }
-                throw error
+                let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                // A part the network dropped is sent again; an expired address is fetched fresh first.
+                var partURL = url
+                let etag = try await Resumable.run(onExpired: {
+                    let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: partNumber, count: 64)
+                    for part in more.parts { urls[part.partNumber] = part }
+                    if let fresh = urls[partNumber].flatMap({ URL(string: $0.url) }) { partURL = fresh }
+                }) {
+                    try await api.putPart(partURL, data: sealed)
+                }
+                etags[partNumber] = etag
+                progress(FileProgress.fraction(size: begun.plaintextSize, through: index + 1))
             }
+            }
+            if let read = photo.fingerprint, handle.fingerprint != read { throw SourceChanged() }
+            // A sync that broke off meanwhile left the own drive's rows behind the server: brought up to date as patiently as
+            // a part is sent, before the completion, which is refused otherwise with every byte already in the store.
+            if begun.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() {
+                try await Resumable.run(sleep: { seconds in try await outsideWriteTurn { try await Task.sleep(for: .seconds(seconds)) } }) {
+                    try await catchUpBeforeWriting()
+                }
+            }
+        } catch {
+            await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+            throw error
+        }
+        // Its completion goes out from here: what a save run's clean-up may then find landed. A run that stopped
+        // meanwhile refuses it: nothing is completed, and the reservation goes.
+        do {
+            try onCompleting(begun.uploadId)
+        } catch {
+            await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+            throw error
+        }
+        do {
+            // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
+            // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
+            var attempt = 0
+            while true {
+                do {
+                    return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
+                                              replacing: begun.replacing, final: begun.final, nodeKey: (begun.nodeKey, begun.keyEpoch), etags: etags, landing: begun.landing,
+                                              keepName: begun.keepName, name: begun.name)
+                } catch DriveAPIError.transport(let why) {
+                    attempt += 1
+                    guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
+                    try await Task.sleep(for: .seconds(attempt))
+                }
+            }
+        } catch let landed as UploadLanded {
+            // Here and now there is no queue to come back: the name is repaired once if it can be, and the item is
+            // answered as the server holds it (a caller such as Files must never take a landed version for a failure and
+            // send it again). Only a row that can't be looked up at all is thrown, still as landed.
+            return try await repairOnce(landed, nodeId: begun.nodeId, parentId: begun.parentId, in: begun.workspaceId, final: begun.final)
+        } catch {
+            // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
+            // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
+            switch error {
+            case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+            default: break
+            }
+            throw error
         }
     }
 
@@ -1506,10 +1592,19 @@ extension Vault {
             if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId).node.workspaceId }
             var since = waiting?.since
             var attempt = 0
+            // Kept from one look to the next: a file waiting for a key change isn't read again at each pass.
+            var photo: PhotoSaid
+            if let read = photosRead[fileURL] { photo = read } else { photo = try await photoRead(of: .file(fileURL), name: name, mime: mime) }
+            photosRead[fileURL] = photo
             while true {
                 do {
-                    return try await sealUploadOnce(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing,
-                                                    thumbnail: thumbnail, into: directory, waited: since != nil)
+                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo, name: name, mime: mime, in: parentId, replacing: replacing,
+                                                          thumbnail: thumbnail, into: directory, waited: since != nil)
+                    photosRead[fileURL] = nil
+                    return sealed
+                } catch is SourceChanged {
+                    photo = photoUnread(name: name, mime: mime)
+                    photosRead[fileURL] = photo
                 } catch {
                     // In a family folder, or this person's own drive while a key change (another device's walk, or this one's)
                     // hasn't reached the folder or the file yet: the server's 409 `rotating`.
@@ -1622,9 +1717,9 @@ extension Vault {
         throw DriveAPIError.notFound("This item no longer exists.")
     }
 
-    private func sealUploadOnce(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
+    private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
                                 thumbnail: Data?, into directory: URL, waited: Bool) async throws -> SealedUpload {
-        let begun = try await begin(source: .file(fileURL), name: name, mime: mime, parentId: parentId, replacing: replacing,
+        let begun = try await begin(source: .file(fileURL), photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
                                     thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1638,6 +1733,7 @@ extension Vault {
                     let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
                     try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
                 }
+                if let read = photo.fingerprint, handle.fingerprint != read { throw SourceChanged() }
                 if urls.count < Int(begun.chunkCount) {
                     var from = urls.count + 1
                     while from <= Int(begun.chunkCount) {
@@ -2036,9 +2132,11 @@ extension Vault {
             // Read only: outside the write's turn, as an upload's parts are.
             try await outsideWriteTurn { try await download(source.id, to: file) { progress($0 / 2) } }
             let thumbnail = try? await thumbnail(source.id)
+            // Not where a newer version came down than the row says: its value isn't these bytes'.
+            let current = opened[source.ref]?.node.currentVersion?.id == source.node.currentVersion?.id
             try copyStillBound()
             return try await upload(fileURL: file, name: name ?? source.name, mime: source.metadata.mime, in: parentId, replacing: nil, thumbnail: thumbnail,
-                                    signing: (metadata, version), attributes: source.metadata.attributes) { progress(0.5 + $0 / 2) }
+                                    signing: (metadata, version), attributes: source.metadata.attributes, copied: current ? ownPhoto(of: source) : nil) { progress(0.5 + $0 / 2) }
         }
     }
 }

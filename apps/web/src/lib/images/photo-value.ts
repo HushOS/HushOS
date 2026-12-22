@@ -7,6 +7,7 @@ import type { PhotoInfo } from './photo-info';
 /*
  * What a new file's record says of it (docs/photos-design.md 5.2), from its own bytes alone: the same
  * reading Info shows. A video's time, place and length, and a RAW's, aren't read on the web yet: not known.
+ * The phones' twin is crates/hushos-core/src/tools/photo_said.rs; e2e/fixtures/images/said.json holds both.
  */
 export const readPhoto: ReadPhoto = async ({ name, type }, bytes) => {
     const { fingerprint: _, ...nothing } = UNKNOWN_PHOTO;

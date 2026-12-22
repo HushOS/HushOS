@@ -159,9 +159,9 @@ extension Vault {
     }
 
     /* On a thread of its own: the core's reads wait on the network or the disk, never on the cooperative pool. */
-    static func reading(_ control: RunControl, _ read: @escaping @Sendable () throws -> PhotoInfo) async throws -> PhotoInfo {
+    static func reading<Read: Sendable>(_ control: RunControl, _ read: @escaping @Sendable () throws -> Read) async throws -> Read {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (done: CheckedContinuation<PhotoInfo, Error>) in
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Read, Error>) in
                 let thread = Thread { done.resume(with: Result { try read() }) }
                 thread.stackSize = 8 << 20
                 thread.start()

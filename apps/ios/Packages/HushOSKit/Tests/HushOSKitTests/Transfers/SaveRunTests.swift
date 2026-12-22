@@ -2419,10 +2419,10 @@ extension OnFakeDrive {
         }
 
         /*
-         * A tool's new version leaves the file's name record as it is (docs/editing-design.md section 3, as the web
-         * does): nothing signed again, and nothing waits on whom to trust. A vault with no trust set loaded still saves.
+         * A tool's new version brings the file's record again only where it can be signed as the one there is judged: a vault
+         * with no trust set loaded still saves, under the record as it was.
          */
-        @Test func aToolsNewVersionLeavesTheNameRecordAndNeedsNoTrustSet() async throws {
+        @Test func aToolsNewVersionNeedsNoTrustSet() async throws {
             let server = try FakeDrive()
             FakeDrive.current = server
             let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())

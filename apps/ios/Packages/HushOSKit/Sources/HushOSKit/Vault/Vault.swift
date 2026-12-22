@@ -87,6 +87,8 @@ public actor Vault {
     public nonisolated let api: DriveAPI
     let session: SharedKeychain.Session
     private var accountKey: Data?
+    /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
+    var photosRead: [URL: PhotoSaid] = [:]
     /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }

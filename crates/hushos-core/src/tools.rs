@@ -11,6 +11,7 @@ pub(crate) mod image_marks;
 pub(crate) mod images_pdf;
 pub(crate) mod pdf_tools;
 pub(crate) mod photo_info;
+pub(crate) mod photo_said;
 pub(crate) mod table_edit;
 pub(crate) mod tar;
 pub(crate) mod text_edit;

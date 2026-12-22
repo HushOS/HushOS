@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HushOSCore
 import Testing
@@ -1615,6 +1616,17 @@ extension OnFakeDrive {
             // Named by the photo's own epoch, not the folder's: what the server checks the wrapped key by.
             #expect((moved["keyEpoch"] as? NSNumber)?.uint64Value == 3)
 
+            // What this account said of the photo before: a time its bytes don't name, no place, and the hash of something else.
+            await vault.adopt(accountKey: try randomBytes(length: 32))
+            let before = try #require(await vault.item(family.photo.id))
+            var old = photoUnread(name: "Beach.jpg", mime: "image/jpeg")
+            (old.taken, old.place, old.fingerprint) = (.utc(at: 5), .none, base64urlEncode(bytes: Data(repeating: 9, count: 32)))
+            let its = try await vault.openVersion(before).content
+            let value = try await vault.photoValue(old, contentKey: its.key, workspaceId: family.workspaceId, objectId: its.objectId)
+            let said = NodeMetadata(name: before.metadata.name, mime: before.metadata.mime, size: before.metadata.size, modified: before.metadata.modified,
+                                    attributes: before.metadata.attributes.with(photo: value))
+            _ = try await vault.adopt(before.node, nodeKey: family.photoKey, metadata: said, in: family.workspaceId)
+
             server.clearRequests()
             let across = try await vault.relocate(family.photo.id, to: family.personalRoot.id)
             #expect(across.across)
@@ -1637,7 +1649,7 @@ extension OnFakeDrive {
             let metadata = try metadataOpen(ctx: MetadataContext(workspaceId: family.personal, nodeId: nodeId, metadataVersion: 1), nodeKey: key,
                                             envelope: try base64urlDecode(value: try #require(node["metadataEnvelope"] as? String)))
             #expect(metadata.name == "Beach.jpg")
-            #expect(metadata.attributes == FamilyFixture.attributes)
+            #expect(metadata.attributes.filter { $0.key != photoAttribute() } == FamilyFixture.attributes)
             let objectId = try #require(begin.body["objectId"] as? String)
             let suite = UInt32(try #require((begin.body["contentSuite"] as? NSNumber)?.intValue))
             let version = try versionOpen(
@@ -1652,6 +1664,11 @@ extension OnFakeDrive {
                 plaintext.append(try chunkDecrypt(content: content, index: UInt64(part - 1), ciphertext: sealed))
             }
             #expect(plaintext == family.photoBytes)
+            // Its photo value is of these bytes, sealed anew. The old one lends only what they weren't read for, and never that there is no place.
+            let landed = try #require(await vault.item(NodeRef(workspaceId: family.personal, nodeId: nodeId)))
+            let own = try #require(await vault.ownPhoto(of: landed))
+            #expect(own.taken == .utc(at: 5) && own.place != .none)
+            #expect(own.fingerprint == base64urlEncode(bytes: Data(SHA256.hash(data: family.photoBytes))))
             // The server deleted the photo with the completion; nothing was sent to the Trash, and the row left this phone.
             #expect(server.node(family.photo.id) == nil)
             #expect(!server.writes.contains { $0.hasSuffix("/trash") || $0.hasSuffix("/trash-batch") })
