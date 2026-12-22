@@ -60,6 +60,8 @@ fn main() {
             Ok(request) => answer(&request),
             Err(_) => json!({ "error": "a request is one JSON line" }),
         };
+        // A name may hold U+2028 or U+2029, where the runners' line reader would also end the line.
+        let reply = reply.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
         writeln!(out, "{reply}").expect("stdout");
         out.flush().expect("stdout");
     }
