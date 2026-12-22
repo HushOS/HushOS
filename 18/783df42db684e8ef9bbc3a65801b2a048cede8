@@ -1,0 +1,45 @@
+apps/web/src/components/auth/code-step.tsx
+  s_4677cab5ae2f49::t_4234d2d77bbed1 15
+apps/web/src/components/auth/verified-email-step.tsx
+  s_4677cab5ae2f49::t_c2f1c3a1d55be7 2,12-18,26-27,34-37,59,72-76,129-149
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_c8c96fc83f9286 295-299,303,316
+apps/web/src/lib/api/reset-tabs.db.test.ts
+  s_4677cab5ae2f49::t_aa30dca6ec6bd1 1-80
+apps/web/src/routes/recover/complete.tsx
+  s_4677cab5ae2f49::t_a7becb8e5bccd8 1,34-36,49,119,130-134
+apps/web/src/routes/register/complete.tsx
+  s_4677cab5ae2f49::t_d5a87ae3fe14e4 3,40-42
+apps/web/src/test/auth-edge.server.ts
+  s_4677cab5ae2f49::t_3ecc1fe52d173f 287-291,303-308,313,354-355
+docs/opaque-auth-design.md
+  s_4677cab5ae2f49::t_f66d2e8d97ad86 153
+e2e/recover.spec.ts
+  s_4677cab5ae2f49::t_7ffe5697bb77a1 11,113-143
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_bc6f3c3add65f2 453-454,463
+packages/auth/src/client.test.ts
+  s_4677cab5ae2f49::t_5ff8b88303304c 460-462
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_4f51ba3540a0b3 1354,1357,1364
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_bbf9386d825547 951
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_65872e0d0ee010 408-409,418-421,423,425-430,1826-1830,1835,1872,1878
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "18783df42db684e8ef9bbc3a65801b2a048cede8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
