@@ -988,7 +988,7 @@ async function keySeal(data: Uint8Array) {
                 ),
                 'a key seal opened whose statement does not build',
             );
-            const key = (await groupKeyPair(seed)).publicKey;
+            const key = (await groupKeyPair(seed, 'ml-dsa-65')).publicKey;
             invariant(
                 accepted.groupKeys.some((k) => sameGroupKey(k, key)),
                 'a key seal opened to a key the chain does not have',

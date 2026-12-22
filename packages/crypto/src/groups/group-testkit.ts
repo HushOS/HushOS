@@ -337,7 +337,7 @@ export async function linkBetween(
 
 /* The group key at `version`, from a fixed seed. */
 export async function groupKeyAt(version: number) {
-    return groupKeyPair(pattern(64, 90 + version));
+    return groupKeyPair(pattern(64, 90 + version), 'ml-dsa-65');
 }
 
 export function sortedMembers(members: RosterMember[]) {
@@ -1453,7 +1453,7 @@ export async function groupCases(): Promise<GroupCase[]> {
             input: { ...fromOne(h), successions: [...h.successions, far] },
             expected: accepted(9),
         });
-        const own = (await groupKeyPair(pattern(64, 200))).publicKey;
+        const own = (await groupKeyPair(pattern(64, 200), 'ml-dsa-65')).publicKey;
         const inOrder = await signedBy(
             groupSuccessionStatement({
                 ...real,
@@ -1913,7 +1913,7 @@ export async function groupCases(): Promise<GroupCase[]> {
         // signers' signatures, group-signed again by the server's key. The roster statements name
         // no group key, so only the code holds the first keys: with the join roster under key 1
         // the code names key 1, and the chain's is the server's, the warning.
-        const made = await groupKeyPair(pattern(64, 150));
+        const made = await groupKeyPair(pattern(64, 150), 'ml-dsa-65');
         const remade = async (at: SignedGroupStatement) => ({
             ...at,
             signature: await signGroup(at.statement, made),

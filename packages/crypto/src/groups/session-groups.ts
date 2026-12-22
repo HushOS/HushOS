@@ -1161,7 +1161,10 @@ export type GroupHost = {
     randomUint32?: () => number;
     /* The account, with a copy of its root the caller zeroes. */
     unlocked(): { userId: string; root: Uint8Array<ArrayBuffer>; keyVersion: number };
-    /* The open version 2 identity and the earlier version 2 ones, as proven when opened. */
+    /*
+     * The open version 2 identity and the earlier version 2 ones, as proven when opened: `served` is
+     * the public half of the keys this device opened, in the shape a server serves, never what it served.
+     */
     identity(): { userId: string; served: ServedIdentity; history: ServedIdentity[] };
     hybridKeys(): HybridSigningKey;
     granteeSecrets(keyVersion: number): GranteeSecrets;
@@ -1452,12 +1455,12 @@ function unwire(value: SignedStatementWire): SignedGroupStatement {
     }
 }
 /*
- * The set of a family key this device makes: the larger one once its own
- * identity has it, and never a smaller one than the key it replaces
+ * The set of a family key this device makes: the larger one once the identity
+ * it opened (GroupHost.identity) has it, and never a smaller one than the key it replaces
  * (docs/identity-v3-design.md 3). It waits for no other manager: each gets it
  * sealed to the keys they have.
  */
-function newGroupKeySet(own: ServedKeys, replaced: GroupPublicKey | null = null) {
+function newGroupKeySet(own: ServedIdentity, replaced: GroupPublicKey | null = null) {
     if (replaced && groupKeySet(replaced) === 'ml-dsa-87') return 'ml-dsa-87';
     return isMlDsa87PublicKey(own.mlDsaPublicKey) ? 'ml-dsa-87' : 'ml-dsa-65';
 }

@@ -466,7 +466,10 @@ describe('the family key with ML-DSA-87', () => {
 
     test('signs for itself alone', async () => {
         const seed = pattern(64, 92);
-        const [small, large] = [await groupKeyPair(seed), await groupKeyPair(seed, 'ml-dsa-87')];
+        const [small, large] = [
+            await groupKeyPair(seed, 'ml-dsa-65'),
+            await groupKeyPair(seed, 'ml-dsa-87'),
+        ];
         const signature = await signGroup(message, large);
         expect(signature.mlDsa).toHaveLength(4627);
         expect(await verifyGroup(message, signature, large.publicKey)).toBe(true);
@@ -549,7 +552,7 @@ describe('the family key with ML-DSA-87', () => {
             ),
         );
         expect(parseGroupSuccession(statement)).toEqual(succession);
-        const small = (await groupKeyPair(pattern(64, 93))).publicKey;
+        const small = (await groupKeyPair(pattern(64, 93), 'ml-dsa-65')).publicKey;
         const down = {
             ...succession,
             oldEd25519PublicKey: next.publicKey.ed25519PublicKey,

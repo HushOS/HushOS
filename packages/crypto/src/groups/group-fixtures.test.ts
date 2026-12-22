@@ -161,15 +161,18 @@ describe('group records made by the Rust core', () => {
     it('has the same group keys and fingerprint', async () => {
         for (const [index, key] of core.groupKeys.entries()) {
             expect(decode(key.seed)).toEqual(pattern(64, 91 + index));
-            const derived = await groupKeyPair(decode(key.seed));
+            const derived = await groupKeyPair(decode(key.seed), 'ml-dsa-65');
             expect(derived.publicKey).toEqual({
                 ed25519PublicKey: key.ed25519PublicKey,
                 mlDsaPublicKey: key.mlDsaPublicKey,
             });
         }
-        expect(await groupFingerprint(GROUP, (await groupKeyPair(pattern(64, 91))).publicKey)).toBe(
-            core.fingerprint,
-        );
+        expect(
+            await groupFingerprint(
+                GROUP,
+                (await groupKeyPair(pattern(64, 91), 'ml-dsa-65')).publicKey,
+            ),
+        ).toBe(core.fingerprint);
     });
 
     it('rebuilds every roster and succession to the core’s bytes', async () => {
@@ -183,7 +186,9 @@ describe('group records made by the Rust core', () => {
             previous = statement;
         }
         const keys = await Promise.all(
-            [91, 92].map(async (seed) => (await groupKeyPair(pattern(64, seed))).publicKey),
+            [91, 92].map(
+                async (seed) => (await groupKeyPair(pattern(64, seed), 'ml-dsa-65')).publicKey,
+            ),
         );
         for (const served of core.successions) {
             const statement = decode(served.statement);
@@ -419,7 +424,7 @@ describe('group records made by the Rust core', () => {
         const folded = core.foldedSealer;
         const chain = await acceptRosters({
             groupId: GROUP,
-            firstKeys: (await groupKeyPair(pattern(64, 91))).publicKey,
+            firstKeys: (await groupKeyPair(pattern(64, 91), 'ml-dsa-65')).publicKey,
             rosters: folded.rosters.map(signed),
             successions: [],
             ...READER,

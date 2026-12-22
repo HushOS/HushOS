@@ -130,10 +130,7 @@ export function newGroupSeed() {
 }
 
 /* The group key pair of `set` that a 64-byte seed expands to. */
-export async function groupKeyPair(
-    seed: Uint8Array,
-    set: GroupKeySet = 'ml-dsa-65',
-): Promise<GroupKeyPair> {
+export async function groupKeyPair(seed: Uint8Array, set: GroupKeySet): Promise<GroupKeyPair> {
     if (seed.length !== GROUP_SEED_BYTES) throw new CryptoError(INVALID_GROUP_KEY);
     await sodium.ready;
     const classical = sodium.crypto_sign_seed_keypair(seed.subarray(0, 32));
