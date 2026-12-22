@@ -141,6 +141,29 @@ mod tests {
         assert_eq!(open(&key, &envelope, b"aad").unwrap(), b"hello");
     }
 
+    /* The cipher works on several blocks at once and finishes the rest one by one, in code chosen by
+     * the processor. A slip at one length would seal what no other client opens. The digest is
+     * libsodium's, over the same messages in the same order. */
+    #[test]
+    fn every_length_seals_to_the_bytes_libsodium_makes() {
+        use sha2::{Digest as _, Sha256};
+        let file: Vec<u8> = (0..8usize << 20).map(|i| (i * 31 >> 3) as u8).collect();
+        let mut all = Sha256::new();
+        for length in (0..=1100).chain([file.len()]) {
+            let plain = &file[..length];
+            let sealed = seal_with_nonce(&[7; KEY_BYTES], &[9; NONCE_BYTES], plain, b"aad").unwrap();
+            assert!(
+                open_with_nonce(&[7; KEY_BYTES], &[9; NONCE_BYTES], &sealed, b"aad").unwrap() == plain,
+                "{length} bytes don't open again"
+            );
+            all.update(&sealed);
+        }
+        assert_eq!(
+            format!("{:x}", all.finalize()),
+            "be29422517183ea253c5771734b4c435ea10ee2d128c97cb76f71ba8b100f4c8"
+        );
+    }
+
     #[test]
     fn opening_fails_on_a_flipped_byte_a_wrong_key_or_a_wrong_context() {
         let key = [1u8; KEY_BYTES];

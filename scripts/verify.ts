@@ -325,7 +325,7 @@ function plan(files: string[]) {
     });
     if (
         options.all ||
-        touches(/^(crates\/|Cargo\.|rust|packages\/crypto\/)/) ||
+        touches(/^(crates\/|Cargo\.|\.cargo\/|rust|packages\/crypto\/)/) ||
         rustReads(files.filter((file) => /^(apps\/web|e2e|packages)\//.test(file)))
     )
         steps.push({
