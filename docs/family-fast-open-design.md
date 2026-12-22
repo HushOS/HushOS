@@ -331,6 +331,11 @@ The web goes first: it already has a copy of each family folder and the write ga
 **The web.**
 
 5. **Family state on the device:** the inventory, `suspended` and removed kept across a restart, refusals carried apart from failures, store generations, acceptance generations, and the self-grant after settlement. With tests, and before any device draw.
+    - Built. `FamilyState` in `apps/web/src/lib/groups/store.ts` holds the membership, the trust, the leave intent and the folders whose key opened here under the family. It is written in one transaction per change, and before what follows from it: a wipe notes `removed` first, a leave is noted before it is asked.
+    - An acceptance's areas and proofs belong to it. When settlement accepts again, they are opened again, and nothing is kept, sent or handed to a folder's client before settlement is through.
+    - A refusal (`lib/groups/refused.ts`) withdraws the family from search and Recent as a fork does. A check that got no answer changes nothing.
+    - The store generation per workspace needed nothing new here: each family folder has its own mirror database, whose id is written when it is made and checked by every write in the same transaction (`TreeMirror.database` in `packages/drive/src/mirror.ts`). A cleanup deletes the database, and a pull begun before it is refused.
+    - Left for 7: the `confirmed` mark, and the checks before a draw that read this state.
 6. **The kept keys:** the area key, and the members' keys and names for the marks (3.1), sealed and wiped with the family. One PR with 7 if 5 and this turn out small, since keys nothing uses are hard to review alone.
 7. **The draw from the device** (3.2, 3.3): the device ledger in the worker, the provisional gates, the sidebar from the inventory. This is the change that should be felt. Then the numbers again, written here; the pool for family records (3.5) is decided from them.
 

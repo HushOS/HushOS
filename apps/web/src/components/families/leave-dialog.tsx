@@ -21,9 +21,9 @@ import {
     lapsedEndsWords,
     lapsedPlanShown,
 } from '@/lib/families/family-billing';
-import { GroupApiError, groupsApi, lapsedPlansIn } from '@/lib/groups/api';
+import { GroupApiError, lapsedPlansIn } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
-import { wipeGroup } from '@/lib/groups/sync';
+import { leaveFamily } from '@/lib/groups/sync';
 import { backsUp, backupRecord } from '@/lib/drive/backup-here';
 import { driveKeys, groupOfSpace } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
@@ -78,11 +78,11 @@ export function LeaveDialog({
         setBusy(true);
         setError('');
         try {
-            await groupsApi.leave(groupId, { endsLapsed: asked?.ids ?? planShown?.ids ?? [] });
-            // This device forgets the family (chain, keys, records, outbox, folder mirrors); the
-            // settings pin stays as a mark (D7). Its folders' clients go with it.
-            const ctx = familyContext(userId);
-            const wiped = await ctx.lock(groupId, () => wipeGroup(ctx, groupId)).catch(() => false);
+            // This device forgets the family with it (chain, keys, records, outbox, folder mirrors);
+            // the settings pin stays as a mark (D7). Its folders' clients go too.
+            const { wiped } = await leaveFamily(familyContext(userId), groupId, {
+                endsLapsed: asked?.ids ?? planShown?.ids ?? [],
+            });
             familySynced(groupId, { status: 'wiped' });
             cue('close');
             // The leave landed either way; a wipe that failed is said, not hidden behind it.

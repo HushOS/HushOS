@@ -9,11 +9,13 @@ import {
 import {
     GroupApiError,
     isNotMember,
+    isRefusal,
     type MemberIdentity,
     type ServedRosterPage,
     type SpaceList,
 } from './api';
 import {
+    GUARD_UNREADABLE,
     GuardConflictError,
     GuardRacedError,
     GuardUnreadableError,
@@ -23,15 +25,18 @@ import { guardTurn } from '@/lib/trust/guard-turn';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import { flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
+import { failedSync, FamilyRefusedError, isFamilyRefused, type FailedSync } from './refused';
+import type { FamilyState } from './store';
 
 /*
  * Syncing one family (the 1c plan, section 2 "Sync", and 1.4): the member
  * list from route 5, accepted in the worker against this person's marks; the
  * device record and the settings pin written from that committed acceptance
- * only; then every family folder from route 25 opened, a self-grant stored
- * where the worker made one, and each folder's root listed, since the worker
- * counts an area writable only once it has opened a root under the area's
- * write version itself.
+ * only; then every family folder from route 25 opened, and each folder's root
+ * listed, since the worker counts an area writable only once it has opened a
+ * root under the area's write version itself; and, once the settings pin is
+ * settled, a self-grant stored where the worker made one, and where this
+ * account stands kept on the device (`FamilyState`).
  *
  * This module never vouches for first keys on its own: it passes `creating`
  * only for the creator's own outbox entry (outbox.ts), and never `joining`
@@ -313,8 +318,17 @@ export async function acceptServed(
             // more, quietly; the next run either lands or, for a split view, answers the fork.
             if (!lostRace(error)) throw error;
             if (attempt >= 2)
-                throw new Error(servedRaceMessage((error as Error).message === SPLIT_CHAIN));
+                throw new FamilyRefusedError(
+                    new Error(servedRaceMessage((error as Error).message === SPLIT_CHAIN)),
+                );
         }
+}
+
+/* The worker's error to an acceptance: a refusal, but for what says nothing of the family served. */
+function chainRefusal(error: unknown) {
+    if (accountError(error)) return error;
+    if (error instanceof Error && error.message === GUARD_UNREADABLE) return error;
+    return new FamilyRefusedError(error);
 }
 
 async function acceptOnce(
@@ -330,19 +344,24 @@ async function acceptOnce(
         const { served } = await fetchServed(ctx, groupId, after);
         // Writes into the family wait from here until its guard is stored, or was not.
         kept ??= guardTurn(groupId);
-        const result = await ctx.rpc('groupAccept', {
-            userId: ctx.userId,
-            groupId,
-            served,
-            record: row?.envelope ?? null,
-            checkedAt: ctx.now().toISOString(),
-            creating: options.creating ? { stagedEnvelope: options.creating } : null,
-            // The family guard is a mark like the record's pin: a `not-member` wipe never clears it.
-            guard: await heldGuard(ctx, groupId),
-            ...(withoutCache ? { withoutCache } : {}),
-            // A refusal the ladder retries keeps the family committed (and its folders readable).
-            ...(retried ? { retried } : {}),
-        });
+        // The family guard is a mark like the record's pin: a `not-member` wipe never clears it.
+        const guard = await heldGuard(ctx, groupId);
+        const result = await ctx
+            .rpc('groupAccept', {
+                userId: ctx.userId,
+                groupId,
+                served,
+                record: row?.envelope ?? null,
+                checkedAt: ctx.now().toISOString(),
+                creating: options.creating ? { stagedEnvelope: options.creating } : null,
+                guard,
+                ...(withoutCache ? { withoutCache } : {}),
+                // A refusal the ladder retries keeps the family committed (and its folders readable).
+                ...(retried ? { retried } : {}),
+            })
+            .catch((error: unknown) => {
+                throw chainRefusal(error);
+            });
         // Only a join answers these, and a sync never joins.
         if (
             result.status === 'changed' ||
@@ -396,9 +415,9 @@ async function acceptOnce(
 /*
  * Every family folder route 25 lists for the group, opened in the worker:
  * the self-grant where the worker found it current, else the area grant with
- * its granter's keys from route 6. A self-grant the worker made is stored
- * (route 23). Then each root is listed, which is what lets the worker count
- * the area writable (a null root never is).
+ * its granter's keys from route 6. Then each root is listed, which is what
+ * lets the worker count the area writable (a null root never is). Nothing is
+ * sent: a self-grant the worker made waits for the settings pin (afterAccept).
  */
 export async function openAreas(
     ctx: GroupContext,
@@ -450,13 +469,6 @@ export async function openAreas(
                     : null,
                 selfGrant: area.selfGrant,
             });
-            if (state.opened.selfGrantToStore)
-                await ctx.api
-                    .putSelfGrant(groupId, area.workspaceId, state.opened.selfGrantToStore)
-                    // area-moved: the area rotated meanwhile; the next sync wraps the new key.
-                    .catch((error: unknown) => {
-                        if (isNotMember(error)) throw error;
-                    });
             const root = area.root;
             if (root) {
                 const listed = await ctx.rpc('driveOpenNodes', {
@@ -495,11 +507,90 @@ export async function openAreas(
     return out;
 }
 
+/* The self-grants the worker made, stored (route 23): a new member's change feed answers only with one. */
+async function putSelfGrants(ctx: GroupContext, groupId: string, areas: readonly AreaState[]) {
+    for (const { workspaceId, opened } of areas)
+        if (opened?.selfGrantToStore)
+            await ctx.api
+                .putSelfGrant(groupId, workspaceId, opened.selfGrantToStore)
+                // area-moved: the area rotated meanwhile; the next sync wraps the new key.
+                .catch((error: unknown) => {
+                    if (isNotMember(error)) throw error;
+                });
+}
+
+/*
+ * What an accepted and settled check says of this account, kept on the device: a member or not, no
+ * longer suspended, and no leave on its way, since a leave holds the family's write lock from
+ * before it is asked to its answer (leaveFamily): any check since began after it. A folder counts
+ * once its key opened here. One the member list has no more was deleted from the family (a member
+ * list only ever loses one so), and its copy here goes. `pinned`: the folders the settings pin
+ * names, each opened on one of the account's devices, for a device that kept no state yet.
+ */
+async function keepState(
+    ctx: GroupContext,
+    groupId: string,
+    view: GroupView,
+    areas: readonly AreaState[],
+    pinned: readonly string[],
+) {
+    const me = ctx.userId.toLowerCase();
+    const active = view.members.some((at) => at.userId === me && at.status === 'active');
+    await ctx.store.putState(ctx.userId, groupId, (state) => {
+        const folders: FamilyState['folders'] = {};
+        for (const id of state ? Object.keys(state.folders) : pinned)
+            if (!(id in view.areas)) folders[id] = 'retired';
+            else if (state) folders[id] = 'open';
+        for (const { workspaceId, opened } of areas) if (opened) folders[workspaceId] = 'open';
+        return {
+            userId: ctx.userId,
+            groupId,
+            membership: active ? 'member' : 'removed',
+            trust: 'ok',
+            leaving: false,
+            folders,
+        };
+    });
+    // Tried again at the next check while any of it is left.
+    await forgetRetired(ctx, groupId).catch(() => {});
+}
+async function forgetRetired(ctx: GroupContext, groupId: string) {
+    const { folders = {} } = (await ctx.store.state(ctx.userId, groupId)) ?? {};
+    const retired = Object.keys(folders).filter((id) => folders[id] === 'retired');
+    if (!retired.length) return;
+    await ctx.forgetCopies(retired);
+    await changeState(ctx, groupId, (state) => ({
+        folders: Object.fromEntries(
+            Object.entries(state.folders).filter(([id]) => !retired.includes(id)),
+        ),
+    }));
+}
+/* A part of the family's state changed, where one is kept: a family never checked here has none. */
+function changeState(
+    ctx: GroupContext,
+    groupId: string,
+    part: (state: FamilyState) => Partial<Omit<FamilyState, 'userId' | 'groupId'>>,
+) {
+    return ctx.store.putState(
+        ctx.userId,
+        groupId,
+        (state) => state && { ...state, ...part(state) },
+    );
+}
+/* Another history than this device checked: nothing of the family shows until one is accepted, after a restart too. */
+const suspend = (ctx: GroupContext, groupId: string) =>
+    // Said as the refusal it is, whatever became of the note.
+    changeState(ctx, groupId, () => ({ trust: 'suspended' })).catch(() => {});
+
 /*
  * What follows a committed acceptance: open the areas, then bring the
  * settings pin up to it with the areas just opened. Shared by sync and the
  * join flow's last step. A fork a re-acceptance meets (the settings carried
  * another device's conflicting pin) is the answer, and nothing is saved.
+ *
+ * The areas and their proofs are the acceptance's own: accepting again opens
+ * them again, and only those of the acceptance that settled are kept, sent
+ * and handed to the folders' clients.
  */
 export async function afterAccept(
     ctx: GroupContext,
@@ -508,26 +599,38 @@ export async function afterAccept(
     notices: GroupNotice[] = [],
     options: { created?: boolean } = {},
 ): Promise<Extract<SyncResult, { status: 'accepted' }> | Fork> {
-    const areas = accepted.record ? await openAreas(ctx, groupId, accepted.view) : [];
-    if (accepted.record) ctx.rotations?.opened?.(groupId, areas);
-    const opened = areas.flatMap((area) => (area.opened ? [area.opened.pinArea] : []));
-    let view = accepted.view;
+    const began = ctx.session?.();
+    let { view } = accepted;
+    let areas = accepted.record ? await openAreas(ctx, groupId, view) : [];
+    const proofs = () => areas.flatMap((area) => (area.opened ? [area.opened.pinArea] : []));
     const settled = await settlePin(
         ctx,
         groupId,
         { ...accepted, created: options.created },
         {
-            opened,
+            opened: proofs,
             reaccept: async () => {
                 const again = await acceptServed(ctx, groupId);
                 if (again.status === 'record-unreadable')
                     throw new Error('This device’s saved check of the family could not be opened.');
-                if (again.status === 'accepted') view = again.view;
+                if (again.status === 'accepted') {
+                    view = again.view;
+                    if (again.record) areas = await openAreas(ctx, groupId, view);
+                }
                 return again;
             },
         },
     );
-    if (settled.status === 'fork') return settled;
+    if (settled.status === 'fork') {
+        await suspend(ctx, groupId);
+        return settled;
+    }
+    if (accepted.record) {
+        sameSession(ctx, began);
+        await keepState(ctx, groupId, view, areas, Object.keys(settled.pin?.areas ?? {}));
+        ctx.rotations?.opened?.(groupId, areas);
+        await putSelfGrants(ctx, groupId, areas);
+    }
     return { status: 'accepted', view, areas, pinSaved: true, notices };
 }
 
@@ -570,7 +673,7 @@ export async function forgetInWorker(ctx: GroupContext, groupId: string): Promis
  * still a mark, so the history it fixes is checked and joining stays refused.
  * So do this device's family guard and its marks of the folders' lists of shares.
  *
- * The folders are those the record names and those the marks say opened here (a record that went
+ * The folders are those the record and the state name and those the marks say opened here (a record that went
  * on its own leaves its mirrors behind). Their clients close before their uploads, drafts and
  * mirrors go, and the record goes last: what can't be deleted now leaves it, so the next pass
  * finds the family held here still and asks again. False when the worker kept the family
@@ -581,7 +684,10 @@ export async function wipeGroup(
     groupId: string,
     areas: readonly string[] = [],
 ): Promise<boolean> {
+    // First, so one interrupted anywhere below leaves nothing that would still show.
+    await changeState(ctx, groupId, () => ({ membership: 'removed' }));
     const row = await ctx.store.chain(ctx.userId, groupId);
+    const state = await ctx.store.state(ctx.userId, groupId);
     const pin = await ctx.settings.read().then(
         ({ settings }) => settings.groups?.[groupId],
         () => undefined,
@@ -594,6 +700,7 @@ export async function wipeGroup(
     await ctx.forgetFolders([
         ...new Set([
             ...(row?.areas ?? []),
+            ...Object.keys(state?.folders ?? {}),
             ...areas,
             ...Object.keys(pin?.areas ?? {}),
             ...(guard && guard !== 'unreadable' ? Object.keys(guard.areas) : []),
@@ -607,6 +714,33 @@ export const NOT_WIPED = 'Some family data is still on this device. HushOS will 
 async function wiped(ctx: GroupContext, groupId: string): Promise<{ status: 'wiped' }> {
     if (!(await wipeGroup(ctx, groupId))) throw new Error(NOT_WIPED);
     return { status: 'wiped' };
+}
+
+/*
+ * Leaves the family (route 20), and wipes it from this device once the server says it is left:
+ * `wiped` says whether all of it went. Under the family's write lock from before the leave is
+ * asked, with the leave noted on the device first: until an answer settles it nothing of the family
+ * shows from the device alone. A definite refusal takes the note back; no answer leaves it to the
+ * next check, which begins after this one gave up.
+ */
+export function leaveFamily(
+    ctx: GroupContext,
+    groupId: string,
+    confirm: Parameters<GroupContext['api']['leave']>[1],
+): Promise<{ wiped: boolean }> {
+    const noted = (leaving: boolean) =>
+        // A device that can't write it down now may still leave.
+        changeState(ctx, groupId, () => ({ leaving })).catch(() => {});
+    return ctx.lock(groupId, async () => {
+        await noted(true);
+        try {
+            await ctx.api.leave(groupId, confirm);
+        } catch (error) {
+            if (isRefusal(error) && !isNotMember(error)) await noted(false);
+            throw error;
+        }
+        return { wiped: await wipeGroup(ctx, groupId).catch(() => false) };
+    });
 }
 
 /*
@@ -659,7 +793,10 @@ export async function syncLocked(
                 notices.push({ kind: 'record-reset', groupId });
                 continue;
             }
-            if (accepted.status === 'fork') return accepted;
+            if (accepted.status === 'fork') {
+                await suspend(ctx, groupId);
+                return accepted;
+            }
             // The creator's own entry (`owner`) finishing: its seed vouched for the family.
             const synced = await afterAccept(ctx, groupId, accepted, notices, {
                 created: Boolean(options.owner),
@@ -683,8 +820,9 @@ export async function syncLocked(
         }
         throw new Error('This device’s saved check of the family could not be opened.');
     } catch (error) {
-        if (!isNotMember(error)) throw error;
-        return wiped(ctx, groupId);
+        if (isNotMember(error)) return wiped(ctx, groupId);
+        if (isFamilyRefused(error)) await suspend(ctx, groupId);
+        throw error;
     }
 }
 
@@ -748,16 +886,12 @@ export async function syncAll(
     listed?: Awaited<ReturnType<GroupContext['api']['listGroups']>>['groups'],
 ) {
     const groups = listed ?? (await ctx.api.listGroups()).groups;
-    const out = new Map<string, SyncResult | { status: 'failed'; error: string }>();
-    const failed = (error: unknown) => ({
-        status: 'failed' as const,
-        error: error instanceof Error ? error.message : 'Please try again.',
-    });
+    const out = new Map<string, SyncResult | FailedSync>();
     for (const group of groups)
-        out.set(group.id, await syncGroup(ctx, group.id, { state: group.state }).catch(failed));
+        out.set(group.id, await syncGroup(ctx, group.id, { state: group.state }).catch(failedSync));
     for (const groupId of await heldFamilies(ctx)) {
         if (out.has(groupId)) continue;
-        const gone = await ctx.lock(groupId, () => askUnlisted(ctx, groupId)).catch(failed);
+        const gone = await ctx.lock(groupId, () => askUnlisted(ctx, groupId)).catch(failedSync);
         if (gone) out.set(groupId, gone);
     }
     return out;
