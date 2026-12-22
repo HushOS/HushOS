@@ -228,6 +228,14 @@ function normalizeIntent(intent: SignupIntent | undefined) {
     // Only with a plan to price: a currency on its own means nothing.
     if (clean.plan && typeof intent.currency === 'string' && /^[a-z]{3}$/.test(intent.currency))
         clean.currency = intent.currency;
+    // As is a count of people; the plan's own limits are checked where it is read and at checkout.
+    if (
+        clean.plan &&
+        Number.isInteger(intent.people) &&
+        intent.people! >= 1 &&
+        intent.people! <= 10_000
+    )
+        clean.people = intent.people;
     return Object.keys(clean).length ? clean : undefined;
 }
 

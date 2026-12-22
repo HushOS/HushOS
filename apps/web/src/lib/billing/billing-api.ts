@@ -19,8 +19,8 @@ const group = (id: string) => api().groups({ id });
 /* A family's plan (docs/groups-design.md 3.5). */
 export const groupBillingApi: GroupBillingApi = {
     summary: (groupId) => unwrap(group(groupId).get()),
-    checkout: (groupId, productId, currency, endLapsed) =>
-        unwrap(group(groupId).checkout.post({ productId, currency, endLapsed })),
+    checkout: (groupId, productId, currency, endLapsed, units) =>
+        unwrap(group(groupId).checkout.post({ productId, currency, endLapsed, units })),
     setUnits: (groupId, units, from) => unwrap(group(groupId).units.post({ units, from })),
     changePlan: (groupId, productId) => unwrap(group(groupId).plan.post({ productId })),
     portal: (groupId) => unwrap(group(groupId).portal.post({})),

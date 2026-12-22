@@ -1,5 +1,5 @@
 import type { BillingSummary, Catalogue, FamilyPlan } from '@hushos/billing/api';
-import { DEFAULT_CURRENCY } from '@hushos/billing/protocol';
+import { DEFAULT_CURRENCY, familyPlaces } from '@hushos/billing/protocol';
 import { checkGroupName, GROUP_NAME_MAX } from '@hushos/groups/protocol';
 import { pickCurrency, type LocaleHint } from '@/lib/billing/currency';
 import { currenciesOf, familyPrice } from '@/lib/billing/plans';
@@ -109,7 +109,7 @@ export function familyCheckoutCurrency(plan: FamilyPlan, requested: string | und
 
 export type FamilyLanding =
     | { to: '/app/settings/storage' }
-    | { to: '/app/family'; search?: { create: string; currency: string } };
+    | { to: '/app/family'; search?: { create: string; currency: string; people?: number } };
 
 /*
  * Where the first visit after signing up for a family tier goes:
@@ -124,6 +124,8 @@ export function familyLanding(input: {
     tier: string;
     /* The currency Pricing showed the tier in, if signup carried one. */
     currency?: string | null;
+    /* How many people the site priced it for, if signup carried that. */
+    people?: number | null;
     groupsEnabled: boolean;
     families: readonly Membership[];
     catalogue: Pick<Catalogue, 'plans' | 'families'>;
@@ -135,7 +137,14 @@ export function familyLanding(input: {
     const currency =
         plan && familySignupCurrency(input.catalogue, plan, input.hint, input.currency);
     if (!plan || !currency) return { to: '/app/settings/storage' };
-    return { to: '/app/family', search: { create: plan.id, currency } };
+    return {
+        to: '/app/family',
+        search: {
+            create: plan.id,
+            currency,
+            ...(input.people && familyPlaces(plan, input.people) ? { people: input.people } : {}),
+        },
+    };
 }
 
 /* What the first landing after setup reads, and how it forgets the tier: injected, for tests. */
@@ -181,6 +190,7 @@ export async function firstLanding(deps: FirstLandingDeps): Promise<FirstLanding
             const to = familyLanding({
                 tier: summary.intendedFamily.plan,
                 currency: summary.intendedFamily.currency,
+                people: summary.intendedFamily.people,
                 groupsEnabled,
                 families,
                 catalogue,

@@ -1,0 +1,37 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "b82ecac3-5c21-4263-962d-eb55e523e6d8",
+    "prevIds": ["a6cf773d-ff4f-4ead-8d18-b4a49c8c9c4c"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "account_intents", "people"],
+            "writes": [
+                "s|col|public.account_intents.people",
+                "n|col|public.account_intents.people",
+                "e|col|public.account_intents.people"
+            ],
+            "reads": ["n|tbl|public.account_intents", "n|sch|public"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "account_intents",
+                "name": "people",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        }
+    ]
+}

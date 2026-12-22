@@ -9,12 +9,13 @@ export const Route = createFileRoute('/register/')({
 
 /* A plan picked on the pricing page, or a code from an invite, rides along with the email request. */
 function RegisterEmail() {
-    const { plan, ref, currency } = layout.useSearch();
+    const { plan, ref, currency, people } = layout.useSearch();
     const intent =
         plan || ref
             ? {
                   ...(plan ? { plan } : {}),
                   ...(plan && currency ? { currency } : {}),
+                  ...(plan && people ? { people } : {}),
                   ...(ref ? { referral: ref } : {}),
                   source: ref ? 'referral' : 'pricing',
               }

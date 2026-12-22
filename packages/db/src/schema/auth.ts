@@ -22,7 +22,13 @@ export const bytea = customType<{ data: Buffer; driverData: Buffer }>({
     codec: 'bytea',
 });
 
-export type SignupIntent = { plan?: string; referral?: string; source?: string; currency?: string };
+export type SignupIntent = {
+    plan?: string;
+    referral?: string;
+    source?: string;
+    currency?: string;
+    people?: number;
+};
 
 /*
  * Secrets the server minted for itself on first start and must keep for as long
