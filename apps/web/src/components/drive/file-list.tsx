@@ -437,7 +437,7 @@ export function RowName({
             </button>
             <span
                 className={cn(
-                    'flex min-w-0 flex-col justify-center gap-0.5 py-1',
+                    'flex min-w-0 flex-col justify-center gap-0.5 py-1 pr-3',
                     !restored && tagsClass,
                 )}
             >
