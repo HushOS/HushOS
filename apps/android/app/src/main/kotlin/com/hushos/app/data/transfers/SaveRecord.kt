@@ -1,5 +1,6 @@
 package com.hushos.app.data.transfers
 
+import com.hushos.app.data.drive.Refused
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -22,10 +23,13 @@ class SaveRecord(private val file: File, replaces: String? = null) {
         private set
 
     init {
-        // One that is there and can't be read fails the upload: never taken for one that has no version yet.
-        if (file.isFile) JSONObject(file.readText()).let {
-            this.replaces = it.opt("replaces") as? String
-            keyChangeSince = (it.opt("keyChangeSince") as? Number)?.toLong()
+        // One that is there and doesn't say both, or says them wrong, refuses the upload: never taken for one with no version yet.
+        if (file.isFile) try {
+            val said = JSONObject(file.readText())
+            this.replaces = if (said.isNull("replaces") && said.has("replaces")) null else said.get("replaces") as String
+            keyChangeSince = if (said.isNull("keyChangeSince") && said.has("keyChangeSince")) null else (said.get("keyChangeSince") as Number).toLong()
+        } catch (_: Exception) {
+            throw Refused("Couldn’t upload", UNREADABLE)
         }
         this.replaces = this.replaces ?: replaces
     }
@@ -41,6 +45,7 @@ class SaveRecord(private val file: File, replaces: String? = null) {
 
     /* Whole or not at all, and synced. Never makes the folder: once that is gone, so is the upload. */
     private fun write(version: String?, since: Long?) {
+        beforeWrite?.invoke()
         val incoming = File(file.parentFile, "${file.name}.next")
         java.io.FileOutputStream(incoming).use { out ->
             out.write(JSONObject().put("replaces", version ?: JSONObject.NULL).put("keyChangeSince", since ?: JSONObject.NULL).toString().toByteArray())
@@ -53,6 +58,13 @@ class SaveRecord(private val file: File, replaces: String? = null) {
 
     companion object {
         const val NAME = "save.json"
+
+        const val UNREADABLE = "This upload can’t be finished. Upload the file again."
+        /* The version of a save whose record can't be read, once it is kept aside (WriteBacks.repaired): no file is ever at it. */
+        const val LOST = "lost"
+
+        /* Tests: runs before a record is written (a full disk refusing it). */
+        @Volatile internal var beforeWrite: (() -> Unit)? = null
 
         /* An upload's from the app: in its folder of the queue, beside `contents`. */
         fun beside(contents: File, replaces: String? = null) = SaveRecord(File(contents.parentFile, NAME), replaces)

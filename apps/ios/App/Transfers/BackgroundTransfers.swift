@@ -131,6 +131,8 @@ final class BackgroundTransfers {
     private var networkToken: UUID?
     /* Family uploads being sealed (or waiting out a key change) in a task of their own, a few at a time. */
     private var sealing: [UUID: Task<Void, Never>] = [:]
+    /* Uploads whose version to go over isn't on disk yet (`goesOver`). */
+    private var unkept: Set<UUID> = []
     private static let sealingAtOnce = 2
     /* Each family whose kept files are being planned or finished, and when one that had to wait is looked at again. */
     private var keepingFamilies: [String: Task<Void, Never>] = [:]
@@ -452,6 +454,7 @@ final class BackgroundTransfers {
      * (`keyChangeSince`), and a later pass looks again; the rest of the queue goes on meanwhile.
      */
     private func seal(_ record: Record, _ vault: Vault) async throws {
+        try versionKept(record.id)
         let directory = folder(record.id)
         let content = directory.appendingPathComponent("content")
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
@@ -476,10 +479,20 @@ final class BackgroundTransfers {
         }
     }
 
-    /* The version of the file an upload that names none goes over, on disk with its record before anything of it is sent. */
+    /*
+     * The version of the file an upload that names none goes over, on disk with its record before anything of it is sent. One
+     * that couldn't be written stays the upload's, and a Retry writes it before anything else (`versionKept`).
+     */
     private func goesOver(_ version: String, _ id: UUID) throws {
         update(id) { $0.replacingVersionId = version }
+        unkept.insert(id)
         if !save() { throw CocoaError(.fileWriteUnknown) }
+        unkept.remove(id)
+    }
+
+    /* Before an upload is sealed: the version its record names and the disk doesn't is written, or nothing is sent. */
+    private func versionKept(_ id: UUID) throws {
+        if unkept.contains(id), let version = record(id)?.replacingVersionId { try goesOver(version, id) }
     }
 
     /*
@@ -493,6 +506,7 @@ final class BackgroundTransfers {
         guard var upload = record.familyUpload, sealing[record.id] == nil, sealing.count < Self.sealingAtOnce,
               let families = FamilySync.shared(for: vault) else { return }
         let id = record.id
+        do { try versionKept(id) } catch { return fail(id, error) }
         let directory = folder(id)
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }

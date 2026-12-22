@@ -516,7 +516,8 @@ object WriteBacks {
         fun kept(edit: File): Boolean = runCatching { records.all() }.getOrDefault(emptyList()).any { it.file == edit.path }
         generations.maxByOrNull { it.generation }?.let { newest ->
             // With the version it goes over, once it had one: its Retry, a save of its own by then, goes over that one still.
-            val save = newest.copy(target = newest.target.copy(replaces = recordOf(File(dir, newest.id + BIN), newest.target.replaces).replaces))
+            val over = try { recordOf(File(dir, newest.id + BIN), newest.target.replaces).replaces } catch (_: Exception) { SaveRecord.LOST }
+            val save = newest.copy(target = newest.target.copy(replaces = over))
             val rescued = File(editDirOf(context, save.target), "rescued-${save.id}")
             // There only once copied whole: written beside it and synced, then renamed into place (a copy cut short leaves
             // only the one beside it, which is never taken for the rescue and is made again).

@@ -106,7 +106,8 @@ object TransferQueue {
 
     /*
      * Queues `staged` (moved into the queue's own folder) for upload into `folderId`, as `session`'s account's; returns the job's id.
-     * `replacingVersion`: the version of `replacingId` the person chose to replace, the only one it goes over (SaveRecord).
+     * `replacingVersion`: the version of `replacingId` the person chose to replace, the only one it goes over (SaveRecord). When
+     * that can't be written down (a full disk), nothing is queued: the copy goes, and a failed row says to pick the file again.
      */
     fun upload(context: Context, staged: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
                session: Shared.Session? = Shared.session(context), replacingVersion: String? = null): UUID {
@@ -114,7 +115,18 @@ object TransferQueue {
         val dir = File(context.filesDir, "queue/$id").also { it.mkdirs() }
         val file = File(dir, "content")
         if (!staged.renameTo(file)) { staged.copyTo(file, overwrite = true); staged.delete() }
-        replacingVersion?.let { SaveRecord.beside(file).goesOver(it) }
+        if (replacingVersion != null) try {
+            SaveRecord.beside(file).goesOver(replacingVersion)
+        } catch (error: Exception) {
+            android.util.Log.w("HushOS", "an upload's record wasn't kept", error)
+            dir.deleteRecursively()
+            runCatching {
+                FailedTransfers.of(context).record(FailedTransfer(id.toString(), UPLOAD, name, "The file isn’t there any more. Pick it again.", System.currentTimeMillis(),
+                    mime = mime, folder = folderId, replacing = replacingId, family = family?.groupId, familyWorkspace = family?.workspaceId))
+            }
+            FailedTransfers.changed()
+            return id
+        }
         return enqueueUpload(context, id, file, name, mime, folderId, replacingId, family, session = session)
     }
 
@@ -375,6 +387,8 @@ object TransferQueue {
         // The account it's pressed in: what it keeps and queues is that account's, or nothing (a sign-out since took the slot).
         val generation = Reservations.generation
         val records = FailedTransfers.of(context)
+        // A failure ended its wait for a key change (`recordFailure`), or couldn't write that: ended here then, so it has its half hour.
+        if (failed.kind == UPLOAD && failed.stage == null) failed.file?.let { runCatching { SaveRecord.of(File(it)).waitEnded() } }
         when (failed.kind) {
             // A save that couldn't be kept in its slot: kept now (its edit as it was left), then sent. Not kept again: the row stays.
             UPLOAD -> if (failed.stage != null) {
@@ -556,11 +570,15 @@ object TransferQueue {
             }
             // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone). As the
             // server has it now after a wait, when it goes over no version yet (this look's is kept for good), and when the row
-            // held here is at another version than that one: this phone may be the one behind.
+            // held here is at another version than that one: this phone may be the one behind. No row held: one look too, never
+            // two, or a version saved between them would be taken for the one to replace.
             val replacing = replacingId?.let { id ->
-                val held = vault.resolve(id)
+                val held = vault.item(id)
                 val over = record.replaces
-                if (waited || over == null || held.node.currentVersion?.id != over) FamilyUploads.served(vault, held) else held
+                // Where it was last; the drive is that folder's (a share's is its owner's).
+                val within = if (held != null) held.node.parentId else vault.parents[id] ?: folder
+                if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
+                else FamilyUploads.served(vault, held?.node?.workspaceId ?: vault.workspaceOf(within!!), id, within)
             }?.also(chosen)
             vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
         }

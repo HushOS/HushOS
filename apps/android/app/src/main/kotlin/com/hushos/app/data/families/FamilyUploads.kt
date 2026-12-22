@@ -107,18 +107,17 @@ object FamilyUploads {
     }
 
     /*
-     * `given`, a file of this account's own (or a share's), as the server serves it now, never the row held here: in its folder,
-     * else where the change feed has it since (another device moved it). A key change between two looks re-keys it, and the row
-     * held would be refused for good.
+     * `nodeId`, a file of this account's own (or a share's), as the server serves it now, never the row held here: in `folderId`,
+     * where it was last, else where the change feed has it since (another device moved it), at the version the feed says. A key
+     * change between two looks re-keys it, and the row held would be refused for good.
      */
-    fun served(vault: Vault, given: Opened): Opened {
-        val ws = given.node.workspaceId
+    fun served(vault: Vault, workspaceId: String, nodeId: String, folderId: String?): Opened {
         val gone = { NotFound("This item no longer exists.") }
-        listedIn(vault, ws, given.node.parentId, given.id)?.let { return it }
-        if (!ws.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
+        listedIn(vault, workspaceId, folderId, nodeId)?.let { return it }
+        if (!workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
         vault.sync()
-        val moved = vault.item(ws, given.id)?.node?.parentId?.takeIf { it != given.node.parentId } ?: throw gone()
-        return listedIn(vault, ws, moved, given.id) ?: throw gone()
+        val moved = vault.item(workspaceId, nodeId)?.node?.takeIf { it.parentId != folderId } ?: throw gone()
+        return listedIn(vault, workspaceId, moved.parentId, nodeId)?.also { found -> moved.currentVersion?.id?.let { notMoved(found, it) } } ?: throw gone()
     }
 
     /*
@@ -156,16 +155,20 @@ object FamilyUploads {
     private fun relocated(vault: Vault, workspaceId: String, nodeId: String): Opened? {
         var cursor = 0
         var parent: String? = null
+        var version: String? = null
         while (true) {
             val page = vault.api.changes(workspaceId, cursor)
             for (change in page.changes) {
                 val node = change.node ?: continue
-                if (node.id.equals(nodeId, ignoreCase = true) && node.workspaceId.equals(workspaceId, ignoreCase = true)) parent = node.parentId.takeIf { node.trashedAt == null }
+                if (node.id.equals(nodeId, ignoreCase = true) && node.workspaceId.equals(workspaceId, ignoreCase = true)) {
+                    parent = node.parentId.takeIf { node.trashedAt == null }
+                    version = node.currentVersion?.id
+                }
             }
             if (!page.hasMore || page.nextCursor <= cursor) break
             cursor = page.nextCursor
         }
-        return listedIn(vault, workspaceId, parent, nodeId)
+        return listedIn(vault, workspaceId, parent, nodeId)?.also { found -> version?.let { notMoved(found, it) } }
     }
 
     /* How long a waiting upload pauses between looks (iOS's and the web's cadence, never growing with the tries). */

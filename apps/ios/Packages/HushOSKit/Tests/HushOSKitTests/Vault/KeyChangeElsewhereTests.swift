@@ -125,6 +125,49 @@ extension OnFakeDrive {
         #expect(server.begins.isEmpty)
     }
 
+    /*
+     * A process that holds no row of the file, for a record that names no version: the version its one look finds is the one,
+     * and a newer one another device saves as that look is answered is never replaced. Fails if the file is looked up twice and
+     * the second answer is taken.
+     */
+    @Test func theFirstAnswerAboutAFileNotHeldIsTheVersionItGoesOver() async throws {
+        let server = try FakeDrive()
+        let vault = try await launched(server)
+        // Its folder is known, as this device's index keeps it; its row isn't here.
+        await vault.forget(server.f)
+        #expect(await vault.item(server.f) == nil)
+        let saved = Tally()
+        await vault.listingPage {
+            guard saved.count == 0 else { return }
+            saved.add()
+            _ = try? server.locked { try server.savedElsewhere(server.f) }
+        }
+        let kept = HookLog<String>()
+        await #expect(throws: (any Error).self) {
+            _ = try await look(vault, try file(), in: server.a, replacing: server.f, goesOver: { kept.add($0) }, since: nil, now: Date())
+        }
+        #expect(saved.count == 1 && server.nodes[server.f]?.currentVersion?.id != server.fVersion)
+        #expect(kept.all == [server.fVersion])
+        // Refused before anything of the newer version is replaced.
+        #expect(server.begins.isEmpty)
+    }
+
+    /*
+     * The same for a file in a folder someone shared with this person, which is in that person's drive (here the fake's; this
+     * account's own is another). Fails if it is looked for in this account's own, which says it no longer exists.
+     */
+    @Test func aFileNotHeldInASharedFolderIsLookedUpInItsOwnersDrive() async throws {
+        let server = try FakeDrive()
+        let vault = try await launched(server)
+        await vault.forget(server.f)
+        await vault.adopt(workspace: WorkspaceView(workspaceId: UUID().uuidString.lowercased(), changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
+        let kept = HookLog<String>()
+        _ = try await look(vault, try file(), in: server.a, replacing: server.f, goesOver: { kept.add($0) }, since: nil, now: Date())
+        #expect(kept.all == [server.fVersion])
+        let sent = server.begins.compactMap { $0["node"] as? [String: Any] }
+        #expect(sent.count == 1 && sent.first?["expectedVersionId"] as? String == server.fVersion)
+    }
+
     /* The newer version came before the first look, with no wait: refused too. */
     @Test func aVersionSavedElsewhereBeforeTheFirstLookIsNeverReplaced() async throws {
         let server = try FakeDrive()

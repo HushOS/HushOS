@@ -883,8 +883,11 @@ class FilesSaveOrderTest {
      * The same for a save a rebuild of unreadable numbers kept aside after its first try: its Retry, a new save of the slot by
      * then, goes over the version the first try found. Fails if the version stays behind with the save it was kept for.
      */
-    @Test
-    fun aSaveKeptAsideAfterItsFirstTryNeverReplacesAVersionSavedSince() {
+    @Test fun aSaveKeptAsideAfterItsFirstTryNeverReplacesAVersionSavedSince() = aSaveKeptAsideIsNeverSentOverAnother(damaged = false)
+    /* Nor when what it kept can't be read any more: it is refused, and another save of the file still goes. */
+    @Test fun aSaveKeptAsideWithARecordThatCannotBeReadIsNeverSent() = aSaveKeptAsideIsNeverSentOverAnother(damaged = true)
+
+    private fun aSaveKeptAsideIsNeverSentOverAnother(damaged: Boolean) {
         val provider = provider()
         val notes = notes(provider)
         val slot = slotOf(provider, notes)
@@ -892,6 +895,7 @@ class FilesSaveOrderTest {
         server.extraRoutes = { method, segments, _, _ -> if (method == "POST" && segments == listOf("drive", "uploads")) 503 to JSONObject().put("message", "Busy.") else null }
         assertEquals(ListenableWorker.Result.retry(), runSlot(slot))
         server.extraRoutes = null
+        if (damaged) WriteBacks.dir(app, slot).listFiles()!!.single { it.name.endsWith(".save") }.writeText("{}")
         File(app.filesDir, "${WriteBacks.NUMBERS}/$slot").writeText("not the numbers")
         WriteBacks.forgetHere()
         TransferQueue.reconcileEdits(app, startup = true)
@@ -900,6 +904,11 @@ class FilesSaveOrderTest {
         assertEquals(TransferQueue.Retry.SENT, TransferQueue.retryOutcome(app, aside))
         assertEquals(ListenableWorker.Result.failure()::class, runSlot(slot)::class)
         assertEquals("another device's", serverText(notes))
+        if (damaged) {
+            save(provider, notes, "mine again")
+            assertEquals(ListenableWorker.Result.success(), runSlot(slot))
+            assertEquals("mine again", serverText(notes))
+        }
     }
 
     /*

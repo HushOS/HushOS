@@ -171,6 +171,82 @@ class KeyChangeElsewhereTest {
         assertEquals(1, begun())
     }
 
+    /*
+     * A process that holds no row of the file, for a save that names no version: the version its one look finds is the one, and
+     * a newer one another device saves right after that look is never replaced. Fails if the file is looked up twice and the
+     * second answer is taken.
+     */
+    @Test
+    fun theFirstAnswerAboutAFileNotHeldIsTheVersionItGoesOver() {
+        val first = current(planId)
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!))
+        assertNull(fresh.item(planId))
+        var theirs: String? = null
+        server.dropReply = { method, path ->
+            if (theirs == null && method == "GET" && path.endsWith("nodes/$plansId/children")) {
+                server.newVersion(planId, "theirs".toByteArray())
+                theirs = current(planId)
+            }
+            false
+        }
+        assertThrows(Exception::class.java) { replacePlan(null, fresh) }
+        assertNotNull("the file was never looked up", theirs)
+        assertEquals("a newer version was replaced", theirs, current(planId))
+        assertEquals(first, record("job").replaces)
+    }
+
+    /*
+     * The same for a file in a folder someone shared with this person, which is in that person's drive. Fails if it is looked
+     * for in this account's own, which says it no longer exists.
+     */
+    @Test
+    fun aFileNotHeldInASharedFolderIsLookedUpInItsOwnersDrive() {
+        val folder = server.folder(server.graceRoot, "Theirs")
+        val file = server.file(folder, "plan.md", "theirs".toByteArray())
+        server.shareWithMe(folder)
+        server.pinGrace()
+        vault.mountShares()
+        assertNull(vault.item(file))
+        val first = current(file)
+        TransferQueue.runUpload(context, vault, "job", File(context.cacheDir, "plan.md").apply { writeText("mine") }, "plan.md", "text/plain", folder, file, null,
+            record("job"), pause = { clock += 60_000L }, waiting = {}, progress = {}, now = { clock })
+        assertEquals(first, record("job").replaces)
+        assertTrue("nothing landed", current(file) != first)
+    }
+
+    /*
+     * A wait goes on in a new process whose catalogue holds the file as a row that doesn't open; the server's opens again
+     * during the wait, and the upload lands. Fails if each try reads the row this phone holds, until the half hour is up.
+     */
+    @Test
+    fun aRowThatOpensAgainDuringTheWaitLetsTheUploadLand() {
+        val envelope = server.node(planId).metadataEnvelope
+        val chosen = current(planId)
+        freshMirror()
+        server.damage(planId)
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!)).also { it.buildCatalogue() }
+        assertNull(fresh.item(planId))
+        record("job", chosen).waitsSince(clock)
+        replacePlan(chosen, fresh, pause = { clock += 60_000L; server.node(planId).metadataEnvelope = envelope })
+        assertTrue("nothing landed", current(planId) != chosen)
+    }
+
+    /*
+     * A record that is there and doesn't say which version, or says it wrong, refuses the upload in words that say what to do,
+     * and nothing is sent. Fails if it is taken for a save that has no version yet, which goes over whatever the server holds.
+     */
+    @Test
+    fun aRecordThatCannotBeReadRefusesTheUpload() {
+        val before = current(planId)
+        for (damaged in listOf("{}", """{"keyChangeSince":null}""", """{"replaces":7,"keyChangeSince":null}""", """{"replaces":null}""", "not a record", "")) {
+            File(context.cacheDir, "job.save").writeText(damaged)
+            val error = assertThrows(damaged, Exception::class.java) { replacePlan(null) }
+            assertEquals(damaged, SaveRecord.UNREADABLE, Problems.of(error).body)
+        }
+        assertEquals(before, current(planId))
+        assertEquals(0, server.requests.count { it == "POST /api/drive/uploads" })
+    }
+
     /* The process killed while an upload waits, as a test can. */
     private class Killed : Error()
 

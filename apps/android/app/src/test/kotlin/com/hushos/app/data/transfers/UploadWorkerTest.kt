@@ -537,6 +537,48 @@ class UploadWorkerTest {
     }
 
     /*
+     * A queued replacement whose record can't be read any more, the file at a newer version by then: the job fails in words
+     * that say what to do, and nothing is sent, on its Retry either. Fails if it goes over whatever the server holds.
+     */
+    @Test
+    fun aReplacementWhoseRecordCannotBeReadIsNeverSent() {
+        freshMirror()
+        val file = server.file(server.root, "Plan.txt", ByteArray(64) { 1 })
+        val id = TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, file, replacingVersion = server.node(file).version!!.id)
+        server.newVersion(file, "theirs".toByteArray())
+        File(app.filesDir, "queue/$id/${SaveRecord.NAME}").writeText("{}")
+        assertTrue(run(queuedWorker(id)) is ListenableWorker.Result.Failure)
+        val row = FailedTransfers.of(app).all().single()
+        assertEquals(SaveRecord.UNREADABLE, row.reason)
+        val before = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().map { it.id }.toSet()
+        assertTrue(TransferQueue.retry(app, row))
+        val again = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().single { it.id !in before }
+        assertTrue(run(queuedWorker(again.id)) is ListenableWorker.Result.Failure)
+        assertEquals(0, begins())
+    }
+
+    /*
+     * The version the person chose can't be written down (a full disk): the app goes on, nothing is queued, no copy of the file
+     * is left, and a failed row says to pick it again. Fails if the write's failure reaches the screen that queued it.
+     */
+    @Test
+    fun anUploadWhoseVersionCannotBeKeptFailsWithoutLeavingACopy() {
+        val file = server.file(server.root, "Plan.txt", ByteArray(64) { 1 })
+        SaveRecord.beforeWrite = { throw java.io.IOException("No space left on device") }
+        val id = try {
+            TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, file, replacingVersion = server.node(file).version!!.id)
+        } finally {
+            SaveRecord.beforeWrite = null
+        }
+        assertEquals(emptyList<File>(), File(app.filesDir, "queue").walkTopDown().filter { it.isFile }.toList())
+        assertFalse(File(app.cacheDir, "plan").exists())
+        assertEquals(emptyList<WorkInfo>(), WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get())
+        val row = FailedTransfers.of(app).all().single()
+        assertEquals(id.toString() to "Plan.txt", row.id to row.name)
+        assertTrue(row.sourceGone())
+    }
+
+    /*
      * The account signs out, and another signs in, while an upload's begin is being refused for a key change: the wait is not
      * written into the next account's files, and nothing more is sent. Fails if the wait is kept outside the queue the sign-out
      * empties, or makes its folder there again.

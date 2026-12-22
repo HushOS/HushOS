@@ -1484,11 +1484,21 @@ extension Vault {
         struct NextPass: Error {}
         var replacing: Opened?
         if let replacingId {
-            var found = try await resolve(replacingId)
+            let found: Opened
             // As the server has it now: after a wait, when it goes over no version yet (this look's is kept for good), or when the
-            // row held here is at another version than that one (this phone may be the one behind).
-            if since != nil || version == nil || found.node.currentVersion?.id != version {
-                do { found = try await servedNow(found) } catch let shut as RowShut {
+            // row held here is at another version than that one (this phone may be the one behind). No row held: one look too,
+            // never two, or a version saved between them would be taken for the one to replace.
+            let held = opened[replacingId]
+            if let held, since == nil, let version, held.node.currentVersion?.id == version {
+                found = held
+            } else {
+                // Where it was last; the drive is that folder's (a share's is its owner's).
+                let ref: NodeRef, folder: String?
+                if let held { (ref, folder) = (held.ref, held.node.parentId) } else {
+                    let last = lastSeen(replacingId) ?? parentId
+                    (ref, folder) = (NodeRef(workspaceId: try await workspaceId(of: last), nodeId: replacingId), last)
+                }
+                do { found = try await servedNow(ref, in: folder) } catch let shut as RowShut {
                     // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
                     guard let since else { throw shut.reason }
                     guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
@@ -1515,25 +1525,28 @@ extension Vault {
     private struct RowShut: Error { let reason: any Error }
 
     /*
-     * `item`, of this person's own drive, as the server serves it now, never the row held here: in its folder, else where the
-     * change feed has it since (another device moved it). Outside a write's turn, which the feed waits for. `RowShut` when it is
-     * listed and doesn't open, whatever older row of it is held.
+     * `item`, of this person's own drive, as the server serves it now, never the row held here: in `folder`, where it was last,
+     * else where the change feed has it since (another device moved it), at the version the feed says. Outside a write's turn,
+     * which the feed waits for. `RowShut` when it is listed and doesn't open, whatever older row of it is held.
      */
-    private func servedNow(_ item: Opened) async throws -> Opened {
+    private func servedNow(_ item: NodeRef, in last: String?) async throws -> Opened {
         func listed(in folder: String?) async throws -> Opened? {
             guard let folder else { return nil }
             let found: OpenedListing
-            do { found = try await openListing(of: folder, in: item.node.workspaceId) } catch DriveAPIError.notFound { return nil } catch DriveAPIError.trashed { return nil }
-            guard let row = found.listing.children.first(where: { $0.ref == item.ref }) else { return nil }
+            do { found = try await openListing(of: folder, in: item.workspaceId) } catch DriveAPIError.notFound { return nil } catch DriveAPIError.trashed { return nil }
+            guard let row = found.listing.children.first(where: { $0.ref == item }) else { return nil }
             // The row just served, or a newer one the feed brought since.
             if let held = opened[row.ref], held.node == row || row.isOlder(than: held.node) { return held }
             do { _ = try open(row, replacing: true) } catch { throw RowShut(reason: error) }
             throw RowShut(reason: DriveAPIError.stale(Self.changedSinceOpened))
         }
-        if let here = try await listed(in: item.node.parentId) { return here }
+        if let here = try await listed(in: last) { return here }
         // What the feed changed is still a screen's to be told: owed to the next sync, whose answer is shown.
         if let changed = try await sync() { catalogueOwed.formUnion(changed) }
-        if let moved = opened[item.ref]?.node.parentId, moved != item.node.parentId, let there = try await listed(in: moved) { return there }
+        if let moved = opened[item]?.node, moved.parentId != last, let there = try await listed(in: moved.parentId) {
+            if there.node.currentVersion?.id != moved.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
+            return there
+        }
         throw DriveAPIError.notFound("This item no longer exists.")
     }
 
