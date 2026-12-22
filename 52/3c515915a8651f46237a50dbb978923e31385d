@@ -1,0 +1,51 @@
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_343c7daf788e51 607
+packages/auth/src/notifications.ts
+  s_4677cab5ae2f49::t_2fa8ae29cd83c9 149
+packages/db/drizzle/20261222230828_link_notices/migration.sql
+  s_4677cab5ae2f49::t_28185641974c5d 4-5,14,21
+packages/db/drizzle/20261222230828_link_notices/snapshot.json
+  s_4677cab5ae2f49::t_4a4840611ba9ab 195
+packages/db/src/add-links.ts
+  s_919dfcf416da97::t_e1a69de6959d48 187,207,209
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_ef18275d303cb7 13,1387-1391,1467-1469,1483-1504
+packages/db/src/link-notices.off.test.ts
+  s_4677cab5ae2f49::t_46cede0b499946 1-23
+packages/db/src/link-notices.test.ts
+  s_4677cab5ae2f49::t_e9bb32bbadda6d 3-9,16,35,50-60,84,90,92-93,95-121,173-182,215,221-264
+packages/db/src/link-notices.ts
+  s_4677cab5ae2f49::t_84d4057a951878 1,7,14-16,27,37-39,52,79-82,84-87,101-108,119-126,148-152
+packages/db/src/notifications.ts
+  s_4677cab5ae2f49::t_53848b0ff10260 143-153,191-193,261
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_ca261e9baadd2f 724-725,782
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_e8ce56cde557bf 388-390,392-393,399-400
+packages/db/src/take-in.test.ts
+  s_4677cab5ae2f49::t_7215ef3bb8b32d 171-175,454
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "523c515915a8651f46237a50dbb978923e31385d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_919dfcf416da97": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "690529ce-ccd8-4ceb-aa5d-6be2078f5ae5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
