@@ -1,5 +1,12 @@
 import { afterAll, beforeEach, expect, test } from 'vitest';
-import { closeDatabase, createTestFamily, resetDatabase } from '../../db/test/helpers';
+import { db } from '../../db/src/client';
+import { groupHolds } from '../../db/src/schema';
+import {
+    closeDatabase,
+    createTestFamily,
+    resetDatabase,
+    setTestMember,
+} from '../../db/test/helpers';
 import {
     account,
     driveOf,
@@ -18,18 +25,23 @@ import * as server from './server';
 let maya: Account;
 let ben: Account;
 let folder: ReturnType<typeof driveOf>;
+let top: Item;
 let doc: Item;
+let groupId: string;
 
 beforeEach(async () => {
     await resetDatabase();
     [maya, ben] = [await account(), await account()];
-    const { areaIds } = await createTestFamily({
+    const family = await createTestFamily({
         organizerId: maya.userId,
         members: [{ userId: ben.userId }],
     });
+    const { areaIds } = family;
+    groupId = family.groupId;
     for (const person of [maya, ben]) await holdKey(areaIds[0]!, person.userId);
     folder = driveOf(areaIds[0]!, maya.userId);
-    doc = await folder.file(await folder.root(), 'doc');
+    top = await folder.root();
+    doc = await folder.file(top, 'doc');
     await (await folder.upload({ onto: doc }, ben.userId)).finish();
 });
 afterAll(closeDatabase);
@@ -62,6 +74,49 @@ test('a member can’t empty the Trash or everyone’s earlier versions; a manag
         remaining: 0,
     });
     expect(await server.emptyTrash(maya.userId, ws())).toEqual({ purged: 1, remaining: 0 });
+});
+
+test('a manager who stops managing between two earlier versions deletes no more, and is told', async () => {
+    const other = await folder.file(top, 'other');
+    await (await folder.upload({ onto: other }, ben.userId)).finish();
+    // Their role goes with the first version deleted, so before the second one's transaction.
+    await db.execute(
+        `create function test_demote() returns trigger language plpgsql as $$ begin
+            update group_memberships set roles = '{}' where user_id = '${maya.userId}'; return new;
+        end $$`,
+    );
+    await db.execute(
+        `create trigger test_demote after update on file_versions for each row
+            when (new.status = 'purged' and old.status <> 'purged')
+            execute function test_demote()`,
+    );
+    try {
+        expect(await refusal(server.discardSupersededVersions(maya.userId, ws()))).toEqual([
+            403,
+            'forbidden',
+            'Only a family manager can delete everyone’s earlier versions.',
+        ]);
+    } finally {
+        await db.execute(`drop function test_demote() cascade`);
+    }
+    const left = [doc, other].map(
+        async (item) => (await server.listVersions(ben.userId, ws(), item.id)).versions.length,
+    );
+    expect(new Set(await Promise.all(left))).toEqual(new Set([1, 2]));
+});
+
+test('a manager whose changes are paused deletes no earlier version', async () => {
+    await setTestMember({ groupId, userId: ben.userId, state: 'active', roles: ['members'] });
+    await db.insert(groupHolds).values({
+        groupId,
+        userId: maya.userId,
+        heldBy: ben.userId,
+        expiresAt: new Date(Date.now() + 3600_000),
+    });
+    await expect(server.discardSupersededVersions(maya.userId, ws())).rejects.toMatchObject({
+        reason: 'held',
+    });
+    expect((await server.listVersions(maya.userId, ws(), doc.id)).versions).toHaveLength(2);
 });
 
 test('one item, several and a version each say who can', async () => {

@@ -889,9 +889,11 @@ export async function trashNode(userId: string, workspaceId: string, nodeId: str
  * theirs alone (packages/db/src/deletes.ts). Apps from before the rule show these words as they are.
  */
 const notYoursToDelete = () => forbidden('Only a family manager can delete this for good.');
-async function requireHolder(userId: string, workspaceId: string, message: string) {
+const notEveryVersion = () =>
+    forbidden('Only a family manager can delete everyone’s earlier versions.');
+async function requireHolder(userId: string, workspaceId: string, refused: () => DriveError) {
     await requireMember(userId, workspaceId);
-    if (!(await driveRepository.holdsDrive(workspaceId, userId))) throw forbidden(message);
+    if (!(await driveRepository.holdsDrive(workspaceId, userId))) throw refused();
 }
 
 /*
@@ -1646,21 +1648,23 @@ export async function putWorkspaceDocument(
     return { document: documentView(result.document) };
 }
 
-/* Removes every file's earlier version now, a batch at a time; current versions are never touched. */
+/*
+ * Removes every file's earlier version now, a batch at a time; current versions are never touched.
+ * Refused part of the way too, once the person no longer manages the family: the rest stay.
+ */
 export async function discardSupersededVersions(userId: string, workspaceId: string) {
-    await requireHolder(
-        userId,
-        workspaceId,
-        'Only a family manager can delete everyone’s earlier versions.',
-    );
-    const purged = await driveRepository.purgeExpiredSupersededVersions(0, 200, workspaceId);
+    await requireHolder(userId, workspaceId, notEveryVersion);
+    const { status, purged } = await driveRepository.discardSupersededVersions(workspaceId, userId);
+    if (status === 'forbidden') throw notEveryVersion();
     const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).supersededVersions;
     return { purged, remaining };
 }
 
 /* Empties the trash a batch of roots at a time; the client calls until nothing remains. */
 export async function emptyTrash(userId: string, workspaceId: string) {
-    await requireHolder(userId, workspaceId, 'Only a family manager can empty this Trash.');
+    await requireHolder(userId, workspaceId, () =>
+        forbidden('Only a family manager can empty this Trash.'),
+    );
     return driveRepository.emptyTrash(workspaceId, 100, userId);
 }
 

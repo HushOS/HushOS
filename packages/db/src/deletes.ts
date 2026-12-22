@@ -41,16 +41,21 @@ async function theirsAlone(
         const first = looked === 0;
         // What is in the Trash on its own isn't in the index on a folder's children, so it is looked
         // up in the workspace's Trash.
-        const { rows } = await tx.execute<{ id: string; parent_id: string; theirs: boolean }>(
+        const { rows } = await tx.execute<{
+            id: string;
+            parent_id: string;
+            kind: 'folder' | 'file';
+            theirs: boolean;
+        }>(
             first
-                ? sql`select n.id, n.parent_id, ${theirs} from drive_nodes n
+                ? sql`select n.id, n.parent_id, n.kind, ${theirs} from drive_nodes n
                       where n.id = ${uuids(nodeIds)} and n.workspace_id = ${workspaceId}`
-                : sql`select n.id, n.parent_id, ${theirs} from (
-                          select id, parent_id, created_by from drive_nodes
+                : sql`select n.id, n.parent_id, n.kind, ${theirs} from (
+                          select id, parent_id, kind, created_by from drive_nodes
                           where parent_id = ${uuids(level.keys())}
                             and trashed_at is null and purged_at is null
                           union all
-                          select id, parent_id, created_by from drive_nodes
+                          select id, parent_id, kind, created_by from drive_nodes
                           where workspace_id = ${workspaceId} and trashed_at is not null
                             and purged_at is null and parent_id = ${uuids(level.keys())}
                           limit ${most - looked + 1}
@@ -69,7 +74,8 @@ async function theirsAlone(
                 alone.has(id),
             );
             if (!row.theirs) for (const id of within) alone.delete(id);
-            else if (within.length) inside.set(row.id, within);
+            // A file is settled here: only what is in a folder can still change the answer.
+            else if (within.length && row.kind === 'folder') inside.set(row.id, within);
         }
         if (!rows.length) break;
         level = new Map(

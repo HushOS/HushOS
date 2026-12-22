@@ -483,7 +483,9 @@ describe('the sweeps', () => {
             expect(breakdown.supersededVersions).toBe(1);
 
             // Discarding earlier versions frees exactly that, in this workspace only, and keeps the current one.
-            expect(await drive.purgeExpiredSupersededVersions(0, 200, account.workspaceId)).toBe(1);
+            expect(
+                await drive.discardSupersededVersions(account.workspaceId, account.userId),
+            ).toEqual({ status: 'ok', purged: 1 });
             expect(await storage()).toEqual({
                 used: inTop.ciphertext + loose.ciphertext + size,
                 reserved: 0n,

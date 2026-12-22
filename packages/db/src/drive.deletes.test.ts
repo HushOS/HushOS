@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { CREATED_METADATA_VERSION, madeWith, nothingMade } from '@hushos/crypto/made';
 import { and, eq, isNull } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
@@ -16,7 +16,7 @@ import { db } from './client';
 import { mayDelete } from './deletes';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, fileVersions } from './schema';
+import { driveNodes, driveUploads, fileVersions } from './schema';
 
 /*
  * Who may delete for good (deletes.ts): the owner of a drive or a family's manager anything, anyone
@@ -177,6 +177,35 @@ describe('a family folder’s Trash', () => {
         expect(await gone(box)).toBe(false);
     });
 
+    test('a clean-up keeps his folder whole once someone else added to it, his own file from it too', async () => {
+        const box = await folder.folder(top, 'box', ben.userId);
+        const his = await folder.file(box, 'his', ben.userId);
+        await folder.file(box, 'hers', cleo.userId);
+        await trash(his, box);
+        const madeAs = async (item: Item, parent: Item) => {
+            const row = await rowOf(item.id);
+            const made = madeWith(nothingMade(), {
+                id: item.id,
+                parentId: parent.id,
+                metadataVersion: CREATED_METADATA_VERSION,
+                versionId: row.currentVersionId,
+            });
+            return [item.id, { ...made, trashedAt: row.trashedAt! }] as const;
+        };
+        // The file alone is still exactly what he made, and his: only the folder around it changed.
+        const outcomes = await drive.purgeNodes({
+            workspaceId: folder.workspaceId,
+            nodeIds: [box.id, his.id],
+            made: new Map([await madeAs(box, top), await madeAs(his, box)]),
+            writer: ben.userId,
+        });
+        expect(outcomes).toEqual([
+            { id: box.id, status: 'refused', reason: 'forbidden' },
+            { id: his.id, status: 'refused', reason: 'changed' },
+        ]);
+        expect(await gone(his)).toBe(false);
+    });
+
     test('a clean-up naming someone else’s file exactly as it is deletes nothing', async () => {
         const hers = await folder.file(top, 'hers', cleo.userId);
         await trash(hers);
@@ -240,17 +269,83 @@ describe('a family folder’s Trash', () => {
         expect(await move(await folder.file(top, 'his', ben.userId))).toBe('ok');
     });
 
+    test('a manager who stops managing while a move is under way moves the file, and can’t delete the copy', async () => {
+        await holdKey(family.areaIds[1]!, maya.userId);
+        const other = driveOf(family.areaIds[1]!, maya.userId);
+        const there = await other.root();
+        const manages = (roles: ['members'] | []) =>
+            setTestMember({
+                groupId: family.groupId,
+                userId: maya.userId,
+                state: 'active',
+                roles,
+            });
+        const begin = async (file: Item) =>
+            other.upload({
+                into: there,
+                moveOf: {
+                    workspaceId: folder.workspaceId,
+                    nodeId: file.id,
+                    versionId: (await rowOf(file.id)).currentVersionId!,
+                },
+            });
+        const deleteCopy = async (nodeId: string) => {
+            await drive.trashNode({ workspaceId: other.workspaceId, nodeId });
+            const { status } = await drive.purgeNode({
+                workspaceId: other.workspaceId,
+                nodeId,
+                writer: maya.userId,
+            });
+            return status;
+        };
+
+        const hers = await folder.file(top, 'hers', cleo.userId);
+        const moving = await begin(hers);
+        await manages([]);
+        await moving.finish();
+        expect(await gone(hers)).toBe(true);
+        expect(await deleteCopy(moving.item.id)).toBe('forbidden');
+
+        // Landing after a conflict, as another file beside it.
+        await manages(['members']);
+        const late = await folder.file(top, 'late', cleo.userId);
+        const conflicted = await begin(late);
+        await drive.startCompleting(other.workspaceId, conflicted.uploadId);
+        await db
+            .update(driveUploads)
+            .set({ status: 'conflicted' })
+            .where(eq(driveUploads.id, conflicted.uploadId));
+        await manages([]);
+        const id = randomUUID();
+        const attached = await signed.attachUpload(other.workspaceId, conflicted.uploadId, {
+            userId: maya.userId,
+            contentKeyEnvelope: randomBytes(72),
+            mode: 'sibling',
+            node: {
+                id,
+                parentId: there.id,
+                keyEpoch: (await drive.allocateKeyEpochs(other.workspaceId, 1))!.from,
+                parentKeyEpoch: there.epoch,
+                keyEnvelope: randomBytes(72),
+                metadataEnvelope: randomBytes(100),
+            },
+        });
+        expect(attached.status).toBe('published');
+        expect(await gone(late)).toBe(true);
+        expect(await deleteCopy(id)).toBe('forbidden');
+    });
+
     test('what is too big to look through is left to a manager', async () => {
         const box = await folder.folder(top, 'box', ben.userId);
         for (const name of ['a', 'b', 'c']) await folder.file(box, name, ben.userId);
         const small = await folder.folder(top, 'small', ben.userId);
+        const loose = await folder.file(top, 'loose', ben.userId);
+        const asked = [box.id, small.id, loose.id];
         const ask = (most: number) =>
-            db.transaction((tx) =>
-                mayDelete(tx, folder.workspaceId, ben.userId, [box.id, small.id], most),
-            );
-        expect(await ask(5)).toEqual(new Set([box.id, small.id]));
-        // Past the limit nothing still being looked through counts as his.
-        expect(await ask(4)).toEqual(new Set());
+            db.transaction((tx) => mayDelete(tx, folder.workspaceId, ben.userId, asked, most));
+        expect(await ask(6)).toEqual(new Set(asked));
+        // Past the limit no folder still being looked through counts as his; a file was settled.
+        expect(await ask(5)).toEqual(new Set([loose.id]));
     });
 
     test('the 30-day sweep asks nobody', async () => {

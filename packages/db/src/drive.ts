@@ -2402,11 +2402,6 @@ async function beginUploadOnce(input: UploadBegin) {
             if ('status' in source) return { status: source.status };
             move = source;
         }
-        // Whoever moves a file sends it again, which must not make somebody else's work theirs to delete:
-        // unless they could delete the source themselves, the copy's writer isn't known.
-        const theirs =
-            move === null ||
-            (await mayDelete(tx, move.workspaceId, input.userId, [move.nodeId])).size > 0;
         const storage = await freeBytes(tx, input.workspaceId);
         if (!storage) return { status: 'not-found' as const };
         // Within one pool a move is pool-neutral: it reserves only what the copy takes beyond
@@ -2466,7 +2461,8 @@ async function beginUploadOnce(input: UploadBegin) {
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 signerId: input.userId,
                 signature: input.version.signature,
-                writtenBy: theirs ? input.userId : null,
+                // A move's copy may lose it again as it lands (settleMove).
+                writtenBy: input.userId,
                 status: 'pending',
             })
             .onConflictDoNothing()
@@ -2851,8 +2847,17 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
 /*
  * A move's copy is published: its source is purged in the same transaction, and
  * the upload forgets where it came from, so no row links the two once it is done.
+ *
+ * Whoever moves a file sends it again, which must not make somebody else's work theirs to delete:
+ * unless they could delete the source for good (deletes.ts), the copy's writer isn't known. Asked
+ * here, under both workspaces' locks, and not at begin: a manager may have stopped being one since.
  */
-async function settleMove(tx: Tx, uploadId: string, move: MoveRecord) {
+async function settleMove(tx: Tx, { id: uploadId, versionId }: UploadRow, move: MoveRecord) {
+    if (!(await mayDelete(tx, move.workspaceId, move.by, [move.nodeId])).size)
+        await tx
+            .update(fileVersions)
+            .set({ writtenBy: null })
+            .where(eq(fileVersions.id, versionId));
     const sourceSeq = await nextChangeSeq(tx, move.workspaceId);
     await purgeOne(tx, move.workspaceId, move.nodeId, sourceSeq);
     await tx
@@ -3006,7 +3011,7 @@ async function settleCompletion(
     }
 
     const published = await publishUpload(tx, row, chain.ancestors, node.currentVersionId);
-    if (move) await settleMove(tx, uploadId, move);
+    if (move) await settleMove(tx, row, move);
     return published;
 }
 
@@ -3187,7 +3192,7 @@ async function attachUploadOnce(
         if (refused) return { status: refused };
         // A move's source goes with the copy's publish, in this transaction (finishCompleting).
         const settled = async <T extends object>(published: T) => {
-            if (move) await settleMove(tx, uploadId, move);
+            if (move) await settleMove(tx, row, move);
             return { ...published, shareId };
         };
         if (row.status === 'completed')
@@ -4167,7 +4172,6 @@ export async function purgeNodes(input: {
             const chain = walks.get(id)!;
             return { id, chain, refusal: purgeRefusal(chain, workspaceId) as PurgeRefusal | null };
         });
-        // Before what covers what is decided: an item in a folder that stays can still go itself.
         const possible = checked.filter((entry) => !entry.refusal);
         const allowed = await mayDelete(
             tx,
@@ -4177,8 +4181,11 @@ export async function purgeNodes(input: {
         );
         inTime();
         for (const entry of possible) if (!allowed.has(entry.id)) entry.refusal = 'forbidden';
+        // What a person asks for goes even when the folder it is in, asked for too, isn't theirs to
+        // delete and stays. A clean-up nobody asked for keeps such a folder whole (below).
         const passed = new Set(checked.filter((entry) => !entry.refusal).map((entry) => entry.id));
         if (made) {
+            const named = new Set(possible.map((entry) => entry.id));
             // Put in the Trash by the caller and there since; small enough to look through at all; and
             // of those, as many as one request looks through, the rest waiting for the next.
             const looked = new Map<string, Made>();
@@ -4206,7 +4213,7 @@ export async function purgeNodes(input: {
                 if (
                     !entry.refusal &&
                     (!asMade.has(entry.id) ||
-                        entry.chain!.ancestors.some((ancestor) => passed.has(ancestor.id)))
+                        entry.chain!.ancestors.some((ancestor) => named.has(ancestor.id)))
                 )
                     entry.refusal = 'changed';
             // So none of what is left is inside another.
@@ -4403,11 +4410,28 @@ export async function purgeExpiredTrash(retentionDays: number, limit = 100) {
  * Superseded versions past retention. A current version is never touched,
  * whatever its timestamps say: the check is on the node's pointer, not the row.
  */
-export async function purgeExpiredSupersededVersions(
-    retentionDays: number,
-    limit = 500,
-    workspaceId?: string,
-) {
+export async function purgeExpiredSupersededVersions(retentionDays: number, limit = 500) {
+    return (await purgeSupersededVersions({ retentionDays, limit })).purged;
+}
+
+/*
+ * A person's: every earlier version in a drive now, a batch at a time, for who holds it (deletes.ts).
+ * Asked again under the lock of each one's own transaction, so somebody who stops managing the family
+ * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone.
+ */
+export async function discardSupersededVersions(workspaceId: string, deleter: string, limit = 200) {
+    return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
+}
+
+async function purgeSupersededVersions({
+    retentionDays,
+    limit,
+    person,
+}: {
+    retentionDays: number;
+    limit: number;
+    person?: { workspaceId: string; deleter: string };
+}) {
     const rows = await db.execute<{ id: string; workspace_id: string }>(sql`
         select v.id, v.workspace_id
         from file_versions v
@@ -4416,14 +4440,15 @@ export async function purgeExpiredSupersededVersions(
           and v.superseded_at is not null
           and v.superseded_at < now() - make_interval(days => ${retentionDays})
           and n.current_version_id is distinct from v.id
-          ${workspaceId ? sql`and v.workspace_id = ${workspaceId}` : sql``}
+          ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql``}
         order by v.superseded_at
         limit ${limit}
     `);
     let purged = 0;
     for (const row of rows.rows) {
-        await db.transaction(async (tx) => {
-            await lockWorkspace(tx, row.workspace_id);
+        const allowed = await db.transaction(async (tx) => {
+            await lockWorkspace(tx, row.workspace_id, person?.deleter);
+            if (person && !(await isHolder(tx, row.workspace_id, person.deleter))) return false;
             const [version] = (await tx
                 .select({
                     id: fileVersions.id,
@@ -4440,12 +4465,14 @@ export async function purgeExpiredSupersededVersions(
                 .from(driveNodes)
                 .innerJoin(fileVersions, eq(fileVersions.nodeId, driveNodes.id))
                 .where(eq(fileVersions.id, row.id));
-            if (!version || version.status !== 'ready' || node?.current === version.id) return;
+            if (!version || version.status !== 'ready' || node?.current === version.id) return true;
             await purgeVersion(tx, row.workspace_id, version);
             purged++;
+            return true;
         });
+        if (!allowed) return { status: 'forbidden' as const, purged };
     }
-    return purged;
+    return { status: 'ok' as const, purged };
 }
 
 /*
