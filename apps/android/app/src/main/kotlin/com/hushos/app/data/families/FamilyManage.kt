@@ -184,7 +184,9 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
     data class Removal(val userId: String, val first: String, val endsLapsed: List<String>, val demote: Boolean, val confirmed: Membership?,
         val demoted: Membership? = null,
         /* The outbox entry this removal staged last (its demotion, a mark-left or the removal), linked before it is written. */
-        val outboxId: String? = null) {
+        val outboxId: String? = null,
+        /* When the manager confirmed it (ms), or when one kept without a time was first seen. */
+        val at: Long? = null) {
         /* Whether `member` (their active entry now) is exactly the membership this removal was confirmed against, or the one its own demotion leaves. */
         fun bound(member: FamilyMember): Boolean {
             val now = Membership.of(member)
@@ -226,7 +228,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
                 val plans = row.getJSONArray("endsLapsed")
                 Removal(row.getString("userId").takeIf(FamilyRecords::valid) ?: throw OutboxUnreadable(), row.getString("first"),
                     (0 until plans.length()).map(plans::getString), row.getBoolean("demote"), Membership.from(row.optJSONObject("confirmed")),
-                    Membership.from(row.optJSONObject("demoted")), row.optString("outboxId").takeIf(FamilyRecords::valid))
+                    Membership.from(row.optJSONObject("demoted")), row.optString("outboxId").takeIf(FamilyRecords::valid), row.optLong("at").takeIf { it > 0 })
             }
         } catch (unreadable: OutboxUnreadable) {
             throw unreadable
@@ -246,7 +248,7 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
             folder.mkdirs()
             val json = org.json.JSONArray(list.map {
                 JSONObject().put("userId", it.userId.lowercase()).put("first", it.first).put("endsLapsed", org.json.JSONArray(it.endsLapsed)).put("demote", it.demote)
-                    .apply { it.confirmed?.let { m -> put("confirmed", m.json()) }; it.demoted?.let { m -> put("demoted", m.json()) }; it.outboxId?.let { id -> put("outboxId", id) } }
+                    .apply { it.confirmed?.let { m -> put("confirmed", m.json()) }; it.demoted?.let { m -> put("demoted", m.json()) }; it.outboxId?.let { id -> put("outboxId", id) }; it.at?.let { at -> put("at", at) } }
             })
             val next = File(file.path + ".next")
             next.writeText(json.toString())
@@ -624,6 +626,19 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         outbox.delete(userId, groupId, current.outboxId)
         return end
     }
+    /*
+     * A kept removal that went through with nobody waiting on it (its own turn, `goesOn`, says it itself): kept to be said,
+     * once, if the member list read since no longer has them. Its call may have landed long ago, and they were let in again.
+     */
+    fun landed(): CallEnd {
+        val about = (on as? ChainRoute.Remove)?.takeIf { !goesOn }?.userId
+        val removal = about?.let { person -> outbox.removals(userId, groupId).firstOrNull { it.userId.equals(person, ignoreCase = true) } }
+        finish(CallEnd.Landed)
+        val now = syncRevised(summary).state
+        if (removal != null && now is FamilyState.Accepted && !inFamily(now.view, removal.userId))
+            try { outbox.keepEnd(userId, groupId, KeptEnd(current.outboxId.lowercase(), KeptEnd.SAID, removedWords(removal.first, summary.name))) } catch (_: OutboxUnsaved) {}
+        return CallEnd.Landed
+    }
     while (true) {
         // The settings read afresh first: the core judges an admission against this account's pin of them now. A read
         // that fails sends nothing (the ledger still holds the last settings, whose pin another device may have
@@ -676,8 +691,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
                 }
             }
             is OutboxCall.Landed -> {
-                finish(CallEnd.Landed)
-                syncRevised(summary)
+                landed()
                 // Landed before (an answer lost): whatever it left owed goes now, as after a send.
                 return if (fillDueGrants(summary)) CallEnd.Wiped else CallEnd.Landed
             }
@@ -686,8 +700,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         val answer = api.sendCall(groupId, route, body)
         when (outboxStep(answer.status.toUShort(), answer.code)) {
             OutboxStep.LANDED -> {
-                finish(CallEnd.Landed)
-                syncRevised(summary)
+                landed()
                 // A call owing more grants than fit carried a full 256: the rest go now, on route 22.
                 if (fullOfGrants(body) && fillDueGrants(summary)) return CallEnd.Wiped
                 return CallEnd.Landed

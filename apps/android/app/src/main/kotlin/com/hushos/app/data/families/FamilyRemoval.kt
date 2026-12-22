@@ -300,12 +300,16 @@ private class NotConfirmed(val present: Boolean) : Exception("not the membership
  * retryable, a change kept before it, a sync that got no answer, a failure of the network's or the server's for now, or any
  * failure while a call of it is still in the outbox (it may have landed). Every other end drops it: removed, changed,
  * refused, plans to confirm, wiped, and a failure said as it is, after which only a new press removes anyone (`pressed`).
- * One that went on by itself was said to be kept, so a family that can't be checked, or a lost session, leaves it.
+ * One that went on by itself was said to be kept, so a family that can't be checked, or a lost session, leaves it, but
+ * never for ever (`lapsedWords`).
  */
 private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.Removal, names: (String) -> String?, pressed: Boolean, onStep: (RemovalStep) -> Unit): RemovalEnd {
-    outbox.keepRemoval(userId, summary.id, removal)
+    // Counted from the press; one kept without a time from now, as one a clock set back since put ahead.
+    val now = System.currentTimeMillis()
+    val asked = removal.copy(at = if (pressed) now else minOf(removal.at ?: now, now))
+    outbox.keepRemoval(userId, summary.id, asked)
     // The intent as the turn last wrote it (its demotion's version, its last entry): what a pending end keeps.
-    val turn = RemovalTurn(removal)
+    val turn = RemovalTurn(asked, pressed)
     var end = try {
         removeInTurn(summary, turn, names, onStep)
     } catch (moved: NotConfirmed) {
@@ -368,7 +372,45 @@ private fun FamilySync.syncedView(summary: GroupSummary, turn: RemovalTurn): Pai
 }
 
 private fun manages(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) && "members" in it.roles }
-private fun inFamily(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) }
+internal fun inFamily(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) }
+
+/* What a removal says once they're out, wherever it ended. */
+fun removedWords(first: String, family: String) = "$first is no longer in $family."
+
+/* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */
+internal const val GOES_ON_MS = 3 * 24 * 60 * 60_000L
+
+/*
+ * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't manage the family any
+ * more, or confirmed it too long ago. Null while it may.
+ */
+private fun lapsedWords(removal: FamilyOutbox.Removal, view: FamilyView, me: String, family: String): String? {
+    val now = System.currentTimeMillis()
+    val said = "${removal.first} wasn’t removed from $family."
+    return when {
+        !manages(view, me) -> said
+        now - (removal.at ?: now) > GOES_ON_MS -> "$said Remove them again if you still want to."
+        else -> null
+    }
+}
+
+/*
+ * The family's page on a phone whose account doesn't manage it now: removals confirmed before that are let go of, or they
+ * would go on if it ever did again, and each is kept to be said once. One whose signed call may still land stays.
+ */
+fun FamilySync.letGoOfRemovals(summary: GroupSummary) {
+    if (outbox.removals(userId, summary.id).isEmpty()) return
+    exclusive(summary.id) {
+        val view = (syncRevised(summary).state as? FamilyState.Accepted)?.view ?: return@exclusive
+        if (manages(view, userId)) return@exclusive
+        for (removal in outbox.removals(userId, summary.id).filter { !unresolved(summary.id, it) }) {
+            if (inFamily(view, removal.userId)) lapsedWords(removal, view, userId, summary.name)?.let {
+                outbox.keepEnd(userId, summary.id, KeptEnd(java.util.UUID.randomUUID().toString(), KeptEnd.SAID, it))
+            }
+            outbox.dropRemoval(userId, summary.id, removal.userId)
+        }
+    }
+}
 
 /* The web's words for a removal kept for the next open. */
 private fun keptForLater(family: String) =
@@ -379,7 +421,7 @@ private fun keptForLater(family: String) =
  * whose entry another manager or their own account changed, is Changed (nothing staged over them), never removed unasked.
  * The builds check the very list the call is signed over.
  */
-private class RemovalTurn(var removal: FamilyOutbox.Removal) {
+private class RemovalTurn(var removal: FamilyOutbox.Removal, val pressed: Boolean) {
     /* It failed with nothing said for good: the family couldn't be checked, or kept changing. */
     var undecided = false
 
@@ -436,6 +478,8 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     var (view, stop) = syncedView(summary, turn)
     if (view == null) return stop!!
     if (!inFamily(view, userId)) return RemovalEnd.Changed
+    // Going on by itself begins only once no call is left unresolved (resumeOutbox): nothing of it may still land.
+    if (!turn.pressed) lapsedWords(removal, view!!, this.userId, family)?.let { return RemovalEnd.Failed(it) }
     requireBound(view!!)
     // Asked first, before anything changes: the plans they pay for that give nothing, which removing them ends. One not
     // confirmed yet stops here; one that can't be ended is said in the server's words.

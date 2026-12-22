@@ -29,6 +29,7 @@ import {
 } from '@/lib/trust/contact-guard';
 import { guardTurn } from '@/lib/trust/guard-turn';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
+import { sayRemoved, type KeptRemoval } from './kept-removals';
 import { flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
 import {
@@ -801,7 +802,8 @@ export function leaveFamily(
  * signed (`flush`), so a call that landed is known to have before its staged
  * roster turns up among the served ones; the outbox itself passes `flush:
  * false`. `creating` is the creator's staged envelope, passed by the outbox
- * only while nothing marks the family on this device.
+ * only while nothing marks the family on this device. `own`: a removal's own
+ * turn (outbox.ts, SendMode).
  */
 export async function syncLocked(
     ctx: GroupContext,
@@ -811,9 +813,11 @@ export async function syncLocked(
         owner?: string | null;
         state?: string;
         flush?: boolean;
+        own?: string;
     } = {},
 ): Promise<SyncResult> {
     const notices: GroupNotice[] = [];
+    let removed: KeptRemoval[] = [];
     try {
         // Accepted but not admitted: the join flow's (join.ts), never a sync's. Only where this
         // device has no record of the family: with one the join finished here, so it is synced as
@@ -824,8 +828,9 @@ export async function syncLocked(
             return { status: 'waiting' };
         }
         if (options.flush !== false) {
-            const flushed = await flushOutbox(ctx, groupId);
+            const flushed = await flushOutbox(ctx, groupId, options.own);
             if (flushed.wiped) return { status: 'wiped' };
+            removed = flushed.removed;
             notices.push(...flushed.notices);
         }
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -868,6 +873,7 @@ export async function syncLocked(
                 await wiped(ctx, groupId);
                 return { status: 'waiting' };
             }
+            if (synced.status === 'accepted') sayRemoved(ctx, removed, synced.view);
             return synced;
         }
         throw new Error('This device’s saved check of the family could not be opened.');
@@ -879,7 +885,11 @@ export async function syncLocked(
 }
 
 /* Syncs one family, holding its write lock so no tab's roster call runs meanwhile. */
-export function syncGroup(ctx: GroupContext, groupId: string, options: { state?: string } = {}) {
+export function syncGroup(
+    ctx: GroupContext,
+    groupId: string,
+    options: { state?: string; own?: string } = {},
+) {
     return ctx.lock(groupId, () => syncLocked(ctx, groupId, options));
 }
 

@@ -1,7 +1,7 @@
 import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { keptFirst } from '@/lib/drive/kept-items';
 import { familyContext } from '@/lib/families/families';
-import { replaceKeys, runDue } from '@/lib/groups/removal';
+import { continueRemovals, replaceKeys, runDue } from '@/lib/groups/removal';
 import type { SyncResult } from '@/lib/groups/sync';
 import { openArea, seeFamilyShares, walkArea, walkPending } from '@/lib/families/spaces';
 import { itemRunToWalk } from '@/lib/groups/walks';
@@ -14,9 +14,10 @@ export { useFamilyWork, type FamilyWork } from '@/lib/families/family-work-state
  * What a family page does on its own after each sync (1c step 7): what route
  * 3 says is due (grants for everyone; for those who manage the family,
  * departures marked left, fold-ins, folders owed new keys, a previous
- * top-folder key to repair), then every key change still walking a folder,
- * in the background. One pass per family at a time; the latest sync that
- * came while one ran starts the next. Loaded with the family pages only.
+ * top-folder key to repair), then the removals that stopped part way, then
+ * every key change still walking a folder, in the background. One pass per
+ * family at a time; the latest sync that came while one ran starts the next.
+ * Loaded with the family pages only.
  */
 
 const passes = new Map<string, Promise<void>>();
@@ -32,7 +33,12 @@ export function startFamilyWork(
     userId: string,
     groupId: string,
     result: SyncResult,
-    options: { manager: boolean; onChanged: () => void },
+    options: {
+        manager: boolean;
+        /* The family's name, for what a removal that goes on here says. */
+        family: string;
+        onChanged: () => void;
+    },
 ) {
     if (result.status !== 'accepted') return;
     if (passes.has(groupId)) {
@@ -52,7 +58,10 @@ export function startFamilyWork(
                 areas: result.areas,
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
-            if (report.done.length > 0) options.onChanged();
+            // A removal confirmed here that stopped part way goes on, now that what was due is done.
+            // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
+            const removed = await continueRemovals(ctx, groupId, options.family);
+            if (report.done.length > 0 || removed) options.onChanged();
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it
             // saw it listed while they were here.
