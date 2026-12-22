@@ -23,7 +23,11 @@ export function onFamilySynced(listener: Listener) {
         listeners.delete(listener);
     };
 }
+/* How many checks of each family were announced here, so one can tell whether another came between. */
+const announced = new Map<string, number>();
+export const checksAnnounced = (): ReadonlyMap<string, number> => new Map(announced);
 export function familySynced(...checked: Parameters<Listener>) {
+    if (checked[0] !== null) announced.set(checked[0], (announced.get(checked[0]) ?? 0) + 1);
     familyChecked(checked[0], checked[1].status);
     for (const listener of listeners) listener(...checked);
 }
