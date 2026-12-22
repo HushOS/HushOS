@@ -299,7 +299,9 @@ function LandingPage() {
             <main className="flex-1 text-[17px] leading-[1.6]">
                 <div className="id-band pt-9 pb-10 sm:pt-15">
                     <div className={container}>
-                        <H1 className="text-[43px] lg:text-[72px]">Nobody else can look inside.</H1>
+                        <H1 className="text-[43px] leading-[1.02] lg:text-[72px] lg:leading-[1.02]">
+                            Nobody else can look inside.
+                        </H1>
                         <p className="mt-5 max-w-[34em] text-lg leading-normal text-pretty sm:text-[21px]">
                             HushOS is a drive for your photos, your papers and the folders you
                             share. It locks everything on your phone or computer first. See for
@@ -460,7 +462,7 @@ function LandingPage() {
                                     What the apps do
                                 </TextLink>
                             </div>
-                            <div className="flex h-88 justify-center gap-4 overflow-hidden pt-2 sm:gap-7 lg:h-[460px]">
+                            <div className="flex h-78 justify-center gap-4 overflow-hidden pt-2 sm:gap-7 lg:h-[460px]">
                                 {phones.map((platform) => (
                                     <PhoneShot
                                         key={platform}
@@ -562,7 +564,7 @@ function PriceLine({ price }: { price: StartingPrice }) {
             {price.paid}{' '}
             <Link
                 to="/pricing"
-                className="font-semibold text-primary underline-offset-4 hover:text-primary-hover hover:underline"
+                className="font-semibold text-primary underline underline-offset-4 hover:text-primary-hover"
             >
                 See plans
             </Link>

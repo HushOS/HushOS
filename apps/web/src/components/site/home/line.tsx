@@ -216,6 +216,8 @@ export function Line() {
     const root = useRef<HTMLDivElement>(null);
     const input = useRef<HTMLInputElement>(null);
     const frame = useRef<HTMLDivElement>(null);
+    /* Where a finger came down, until it is clear whether it is dragging the line or scrolling. */
+    const down = useRef<{ x: number; y: number } | null>(null);
     /* True once someone has touched the line: it never moves by itself again. */
     const touched = useRef(false);
     const [at, setAt] = useState(REST);
@@ -289,16 +291,28 @@ export function Line() {
             <div
                 ref={frame}
                 onPointerDown={(event) => {
-                    // A finger may be about to scroll: the line waits for it to move sideways or lift.
                     touched.current = true;
                     event.currentTarget.setPointerCapture(event.pointerId);
                     if (event.pointerType === 'mouse') follow(event);
+                    else down.current = { x: event.clientX, y: event.clientY };
                     input.current?.focus({ preventScroll: true });
                 }}
                 onPointerMove={(event) => {
-                    if (event.currentTarget.hasPointerCapture(event.pointerId)) follow(event);
+                    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                    if (down.current) {
+                        const across = Math.abs(event.clientX - down.current.x);
+                        const along = Math.abs(event.clientY - down.current.y);
+                        if (across < 6 || across < along) return;
+                        down.current = null;
+                    }
+                    follow(event);
                 }}
-                onPointerUp={follow}
+                onPointerUp={(event) => {
+                    // A tap puts the line there; the browser cancels a scroll instead of lifting it.
+                    down.current = null;
+                    follow(event);
+                }}
+                onPointerCancel={() => (down.current = null)}
                 className="@container relative aspect-[440/900] cursor-ew-resize touch-pan-y overflow-hidden rounded-[30px] bg-white shadow-overlay select-none max-md:mx-auto max-md:max-w-[350px] md:aspect-[1280/800] md:rounded-2xl dark:bg-black"
             >
                 <Yours />
