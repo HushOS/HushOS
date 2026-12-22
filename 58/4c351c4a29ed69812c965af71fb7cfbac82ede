@@ -1,0 +1,26 @@
+DESIGN.md
+  h_f7ba60a6997566 661
+apps/web/src/components/site/pricing/fit-answer.test.ts
+  h_f7ba60a6997566 3,138-155
+apps/web/src/components/site/pricing/fit-answer.ts
+  h_f7ba60a6997566 1,116-118,120-123,125-134
+apps/web/src/components/site/pricing/fit-planner.tsx
+  h_f7ba60a6997566 2,4,6,8,12-13,15-16,25-26,41-42,45-46,52,75,84-85,103,178-206,208-217,232-233,247-248,251,267-274,291-304,309,311,318-325,339,347-348,352,357,364-367,369,372-412,414-419,422-429,431
+apps/web/src/identities.css
+  h_f7ba60a6997566 550-596
+apps/web/src/lib/billing/plans.ts
+  h_f7ba60a6997566 79
+apps/web/src/routes/pricing/route.tsx
+  h_f7ba60a6997566 432-433,435,639
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "584c351c4a29ed69812c965af71fb7cfbac82ede",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
