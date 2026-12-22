@@ -1,0 +1,5 @@
+# The file cipher's NEON code on ARM: iPhones, Macs and nearly every Android phone. chacha20 0.9 has it behind this
+# flag; from 0.10, which waits for opaque-ke (it holds the other RustCrypto crates), it is on by itself and this file can go.
+# A RUSTFLAGS in the environment replaces this list: crates/hushos-native refuses to build without the flag.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "chacha20_force_neon"]

@@ -99,7 +99,7 @@ jobs:
                                       return 0
                                   fi
                                   ;;
-                              crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
+                              crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
                               e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
                           esac
                       done
@@ -130,7 +130,7 @@ jobs:
                               apps/android/scripts/build-core.sh) return 0 ;;
                               apps/android/scripts/*) ;;
                               apps/android/* | .github/actions/android-toolchain/* | packages/tokens/generated/Alpine.kt) return 0 ;;
-                              crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
+                              crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
                               e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
                           esac
                       done
@@ -204,7 +204,7 @@ jobs:
                       esac
                       # The core, its bindings, and the TypeScript twin its fixtures are checked against.
                       case "$file" in
-                          crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | packages/crypto/* | .github/workflows/ci.yml) rust=true ;;
+                          crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | packages/crypto/* | .github/workflows/ci.yml) rust=true ;;
                       esac
                       # The relay's image compiles hushos-push alone, which uses no other crate here;
                       # cargo reads the other members' manifests, not one deeper down (the fuzz
@@ -558,7 +558,7 @@ jobs:
                       apps/android/core/src/main/jniLibs
                       apps/android/core/src/main/kotlin
                       target/release/libhushos_native.so
-                  key: android-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh', '.github/actions/android-toolchain/**') }}
+                  key: android-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh', '.github/actions/android-toolchain/**') }}
             - uses: Swatinem/rust-cache@v2
               if: steps.core.outputs.cache-hit != 'true'
               with:
