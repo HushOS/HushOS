@@ -214,5 +214,5 @@ fun checkShare(share: ShareView, ownWorkspace: String) {
 
 /* A node the server answered a write with must be the one written, in the workspace written to; otherwise nothing is kept. */
 fun checkWritten(node: NodeView, workspaceId: String, nodeId: String) {
-    if (node.workspaceId != workspaceId || node.id != nodeId) throw ApiError(502, "HushOS answered with a different item, so nothing was saved.")
+    if (node.workspaceId != workspaceId || node.id != nodeId) throw ApiError(502, "HushOS answered with a different item. Refresh to see what was saved.")
 }

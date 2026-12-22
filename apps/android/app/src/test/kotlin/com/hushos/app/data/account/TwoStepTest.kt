@@ -341,8 +341,8 @@ class TwoStepTest {
             assertEquals(Reset.Settled.Refused("This link has expired."), Reset.settle(Reset.Sent.Refused("This link has expired."), proved))
         assertEquals("This link has expired. ${StepWords.NOT_RESET}", Reset.refusal("This link has expired.", StepWords.NOT_RESET))
         assertEquals(StepWords.NOT_ROTATED, Reset.refusal(" ", StepWords.NOT_ROTATED))
-        assertEquals("Your password wasn’t changed, and your recovery phrase is still the same. Try again.", StepWords.NOT_RESET)
-        assertEquals("Nothing changed. Your recovery phrase is still the same. Try again.", StepWords.NOT_ROTATED)
+        assertEquals("Your password and recovery phrase weren’t changed. Try again.", StepWords.NOT_RESET)
+        assertEquals("Your account key and recovery phrase weren’t changed. Try again.", StepWords.NOT_ROTATED)
     }
 
     @Test

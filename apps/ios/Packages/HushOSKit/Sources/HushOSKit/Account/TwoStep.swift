@@ -166,11 +166,11 @@ public enum StepWords {
     /* The ways ran out after refusals (a paused app, a spent budget): updating would not help. */
     public static let noWayLeft = "No other way works from here right now. Try again later."
     /* A rotation whose reply was lost, and the session then said it had not happened. */
-    public static let notRotated = "Nothing changed. Your recovery phrase is still the same. Try again."
+    public static let notRotated = "Your account key and recovery phrase weren’t changed. Try again."
     /* A rotation whose reply was lost, and nothing could say whether it happened: the words are shown, and the old ones kept. */
     public static let rotationUncertain = "We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both."
     /* A phrase reset whose reply was lost, and the account still shows its old versions: nothing changed, and the new words are not handed over. */
-    public static let notReset = "Your password wasn’t changed, and your recovery phrase is still the same. Try again."
+    public static let notReset = "Your password and recovery phrase weren’t changed. Try again."
     /* A phrase reset whose reply was lost, and nothing could say whether it happened. */
     public static let resetUncertain = "We couldn’t confirm the change. If your new password works, these words are your phrase; if not, your old ones are. Keep both until you’ve signed in."
     /*
@@ -179,8 +179,8 @@ public enum StepWords {
      * line under the words, and its way on.
      */
     public static let newPhraseTitle = "Save your new recovery phrase"
-    public static let newPhraseAfterReset = "Your password is changed, and your old phrase no longer works. Save these 24 words."
-    public static let newPhraseAfterRotation = "Your old phrase no longer works. Save these 24 words."
+    public static let newPhraseAfterReset = "Your password is changed, and your old phrase no longer resets it. Save these 24 words now, then destroy your old kit."
+    public static let newPhraseAfterRotation = "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit."
     public static let newPhraseOnce = "They’re shown only once."
     public static let newPhraseSaved = "I’ve saved these words"
     /* After a reset nothing confirmed: the password is not said to have changed. */
@@ -188,7 +188,7 @@ public enum StepWords {
     /* After a reset whose sign-in didn't happen. */
     public static let signInAfterReset = "Your password was changed. Sign in with your new password."
     /* The removal of other devices, asked for while turning the step on, did not happen. */
-    public static let othersNotRemoved = "Your other devices are still signed in. Remove them under Devices."
+    public static let othersNotRemoved = "We couldn’t check whether your other devices were removed. Look under Devices."
     /* A password exchange that waited a minute for its turn behind another: nothing was sent. The web's words for its own timeout. */
     public static let tookTooLong = "This took too long. Please try again."
     /* A change that waited its turn while this phone was signed out, and maybe into another account. */
@@ -244,7 +244,7 @@ public enum StepWords {
     /* A request that left this phone's list while it was being answered: the server's own words for one that is over. */
     public static let approvalOver = "This request is over."
     /* The server answered an open with another value than this phone made: it chose this phone's half of the code itself. */
-    public static let approvalChanged = "The server changed the code on the way, so nothing was approved. Ask again on the other device."
+    public static let approvalChanged = "The approval didn’t match, so nothing was approved. Ask again on the other device."
     /* The list says this phone opened the request, and this run of the app holds no value for it. */
     public static let approvalRestarted = "This request ended. Ask again on the other device."
     /* Under the sheet's title, when the asking device named this one to answer. */

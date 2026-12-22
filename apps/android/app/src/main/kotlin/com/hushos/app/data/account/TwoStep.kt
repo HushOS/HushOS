@@ -400,11 +400,11 @@ object StepWords {
     /* The ways ran out after refusals (a paused app, a spent budget): updating would not help. */
     const val NO_WAY_LEFT = "No other way works from here right now. Try again later."
     /* A rotation the server refused, after its own words: nothing changed. Said only after an answered refusal. */
-    const val NOT_ROTATED = "Nothing changed. Your recovery phrase is still the same. Try again."
+    const val NOT_ROTATED = "Your account key and recovery phrase weren’t changed. Try again."
     /* A rotation whose request left without an answered refusal, and nothing showed it was made: the words are shown, and the old ones kept. */
     const val ROTATION_UNCERTAIN = "We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both."
     /* A phrase reset the server refused, after its own words: nothing changed. Said only after an answered refusal. */
-    const val NOT_RESET = "Your password wasn’t changed, and your recovery phrase is still the same. Try again."
+    const val NOT_RESET = "Your password and recovery phrase weren’t changed. Try again."
     /* A phrase reset whose request left without an answered refusal, and nothing showed it was made. */
     const val RESET_UNCERTAIN = "We couldn’t confirm the change. If your new password works, these words are your phrase; if not, your old ones are. Keep both until you’ve signed in."
     /*
@@ -413,8 +413,8 @@ object StepWords {
      * line under the words, and its way on.
      */
     const val NEW_PHRASE_TITLE = "Save your new recovery phrase"
-    const val NEW_PHRASE_AFTER_RESET = "Your password is changed, and your old phrase no longer works. Save these 24 words."
-    const val NEW_PHRASE_AFTER_ROTATION = "Your old phrase no longer works. Save these 24 words."
+    const val NEW_PHRASE_AFTER_RESET = "Your password is changed, and your old phrase no longer resets it. Save these 24 words now, then destroy your old kit."
+    const val NEW_PHRASE_AFTER_ROTATION = "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit."
     const val NEW_PHRASE_ONCE = "They’re shown only once."
     const val NEW_PHRASE_SAVED = "I’ve saved these words"
     /* After a reset nothing confirmed: the password is not said to have changed. */
@@ -422,7 +422,7 @@ object StepWords {
     /* After a reset whose sign-in didn't happen. */
     const val SIGN_IN_AFTER_RESET = "Your password was changed. Sign in with your new password."
     /* The removal of other devices, asked for while turning the step on, did not happen. */
-    const val OTHERS_NOT_REMOVED = "Your other devices are still signed in. Remove them under Devices."
+    const val OTHERS_NOT_REMOVED = "We couldn’t check whether your other devices were removed. Look under Devices."
     /* A password exchange that waited a minute for its turn behind another: nothing was sent. The web's words for its own timeout. */
     const val TOO_LONG = "This took too long. Please try again."
     /* A step that ended with nothing said. */
@@ -473,7 +473,7 @@ object StepWords {
     /* The request names this phone as the one to answer: no other device is shown it. */
     const val APPROVAL_CHOSEN = "The other device asked for this device to approve."
     /* The server answered an open with a value this phone did not make: ended, nothing signed. */
-    const val APPROVAL_STEERED = "The server changed the code on the way, so nothing was approved. Ask again on the other device."
+    const val APPROVAL_STEERED = "The approval didn’t match, so nothing was approved. Ask again on the other device."
     /* The server says this phone opened the request, and this process holds no value for it: ended, nothing signed. */
     const val APPROVAL_RESTARTED = "This request ended. Ask again on the other device."
     /* Settings. */

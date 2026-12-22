@@ -691,7 +691,7 @@ class DeviceApprovalTest {
         // The server answers the open with a value of its own: it has seen the commitment by now, and could pick one to steer the code.
         server.echoes = random32()
         val refused = assertThrows(ApprovalProblem.NotOwnValue::class.java) { phone.flow.open() }
-        assertEquals("The server changed the code on the way, so nothing was approved. Ask again on the other device.", refused.message)
+        assertEquals("The approval didn’t match, so nothing was approved. Ask again on the other device.", refused.message)
         // What went out was this phone's own; what came back was not, and the request is ended as a mismatch (not a failed step).
         assertNotEquals(server.echoes, server.calls("/open").single().body.getString("ephemeralKey"))
         assertEquals("mismatch", server.deniedFor)

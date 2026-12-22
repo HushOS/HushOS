@@ -727,7 +727,7 @@ private func wrong(_ code: String) -> String {
         await #expect(throws: ApprovalProblem.changed) { try await phone.flow.approve(typed: code) }
         #expect(server.calls("/approve").isEmpty)
         #expect(server.signature == nil)
-        #expect(ApprovalProblem.changed.errorDescription == "The server changed the code on the way, so nothing was approved. Ask again on the other device.")
+        #expect(ApprovalProblem.changed.errorDescription == "The approval didn’t match, so nothing was approved. Ask again on the other device.")
     }
 
     @Test func aRequestAlreadyOpenedThatThisRunHoldsNoValueForIsEndedWithoutOpeningIt() async throws {

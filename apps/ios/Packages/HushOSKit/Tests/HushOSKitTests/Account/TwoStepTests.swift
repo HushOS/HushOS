@@ -297,8 +297,8 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         }
         #expect(Reset.refusal("This link has expired.", notMade: StepWords.notReset) == "This link has expired. \(StepWords.notReset)")
         #expect(Reset.refusal(" ", notMade: StepWords.notRotated) == StepWords.notRotated)
-        #expect(StepWords.notReset == "Your password wasn’t changed, and your recovery phrase is still the same. Try again.")
-        #expect(StepWords.notRotated == "Nothing changed. Your recovery phrase is still the same. Try again.")
+        #expect(StepWords.notReset == "Your password and recovery phrase weren’t changed. Try again.")
+        #expect(StepWords.notRotated == "Your account key and recovery phrase weren’t changed. Try again.")
     }
 
     @Test func onlyA4xxInTheServersOwnWordsIsAnAnsweredRefusal() {
