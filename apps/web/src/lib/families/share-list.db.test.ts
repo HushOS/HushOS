@@ -7,6 +7,7 @@ import {
     createDriveClient,
     RotationWaitsError,
     type FamilyCarried,
+    type FamilyKeyChange,
     type FamilyPair,
     type FamilySharing,
     type Rpc,
@@ -161,6 +162,7 @@ async function deviceOf(who: Person, pins: Person[]) {
     const marks = new Map<string, FamilySharesMark>();
     const pending = new Map<string, FamilyPair[]>();
     const carried: FamilyCarried[] = [];
+    const changes: FamilyKeyChange[] = [];
     const ending: FamilyPair[][] = [];
     let groupId = '';
     const rosters = async () =>
@@ -180,7 +182,17 @@ async function deviceOf(who: Person, pins: Person[]) {
         },
         readPending: (ws) => pending.get(ws) ?? [],
         writePending: (ws, pairs) => void pending.set(ws, pairs),
-        onCarried: (report) => void carried.push(report),
+        onCarried: (change) => {
+            changes.push(change);
+            const total: FamilyCarried = { carried: 0, ended: 0, fromRemoved: 0 };
+            for (const item of change.items.values()) {
+                total.carried += item.carried;
+                total.ended += item.ended;
+                total.fromRemoved += item.fromRemoved;
+                if (item.listUnchecked) total.listUnchecked = true;
+            }
+            carried.push(total);
+        },
         live: async (ws) => {
             const { shares, links } = await groupsApi.familyShares(groupId);
             return [
@@ -276,6 +288,7 @@ async function deviceOf(who: Person, pins: Person[]) {
         marks,
         pending,
         carried,
+        changes,
         ending,
         rosters,
         open,
@@ -541,6 +554,44 @@ describe('a member who wrote versions nobody saw, then is removed', () => {
         expect(await walk(f.a, f.groupId)).toBe('walked');
         expect((await f.a.open(f.groupId)).state.view.rotation).toBeNull();
         expect(f.a.carried.at(-1)).toMatchObject({ carried: 2, ended: 0 });
+    });
+
+    test('a removed member’s share kept by a device that never saw the list is told of the item it is on', async () => {
+        const { f, m, one, three, ws } = await shared();
+        expect(
+            (await m.client.share(await nodeOn(m, three.id), contact(f.dave), 'viewer')).listed,
+        ).toBe(true);
+        (await (await f.a.open(f.groupId)).client.seenFamilyShares(ws)).keep();
+        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+            status: 'removed',
+        });
+        // Bob's device is new here: it can't tell whether she listed it before she was removed.
+        f.b.marks.delete(ws);
+        expect(await walk(f.b, f.groupId)).toBe('walked');
+        const { items } = f.b.changes.at(-1)!;
+        expect(items.get(three.id)).toEqual({ carried: 1, ended: 0, fromRemoved: 1 });
+        expect(items.get(one.id)).toEqual({ carried: 1, ended: 0, fromRemoved: 0 });
+    });
+
+    test('the folder’s key change is told whole, with no shares in it and its listing out of reach at first', async () => {
+        const f = await family();
+        const one = await folderIn(await f.a.open(f.groupId), 'One');
+        expect(await removeMember(f.a.ctx, f.groupId, f.mallory.userId, { family: 'L' })).toEqual({
+            status: 'removed',
+        });
+        const at = await f.a.open(f.groupId);
+        const run = at.state.view.rotation!;
+        const children = f.a.driveApi.children.bind(f.a.driveApi);
+        let failed = 0;
+        f.a.driveApi.children = async (...args) => {
+            if (failed++ === 0) throw new Error('offline');
+            return children(...args);
+        };
+        await at.client.walkRotation({ nodeId: run.nodeId, targetEpoch: run.targetEpoch });
+        expect(failed).toBeGreaterThan(1);
+        const change = f.a.changes.at(-1)!;
+        expect(change).toMatchObject({ whole: true, epoch: run.targetEpoch });
+        expect(change.items.get(one.id)).toEqual({ carried: 0, ended: 0, fromRemoved: 0 });
     });
 
     test('with the family’s top folder shared, the removal is never refused over the list', async () => {

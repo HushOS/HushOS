@@ -274,10 +274,14 @@ export function writePending(
  * What this tab's key changes did with a family's shares, for the manager who ran them. Kept until
  * the sign-out: someone is removed on one tab of the family's page and the shares are listed on
  * another, so whoever shows it may not be on the page when it comes. A removal gives every folder
- * new keys, and each reports for itself, so the folders are told apart: what was kept is as each
- * folder's latest change left it, and what ended adds up, never replaced by a later report.
+ * new keys, and each reports for itself. What an item keeps is what its latest key change kept, so
+ * no share is counted twice or left out; what ended adds up, never replaced by a later report.
  */
-type FolderCarried = { report: FamilyCarried; epoch: number | null };
+type FolderCarried = {
+    kept: Map<string, { epoch: number; carried: number; fromRemoved: number }>;
+    ended: number;
+    listUnchecked: boolean;
+};
 type HeldCarried = {
     session: SharesSession;
     folders: Map<string, FolderCarried>;
@@ -290,41 +294,37 @@ export function lastCarried(groupId: string) {
     const held = carried.get(groupId);
     return held && stillOn(held.session) ? held.total : null;
 }
-const added = (a: FamilyCarried, b: FamilyCarried): FamilyCarried => ({
-    carried: a.carried + b.carried,
-    ended: a.ended + b.ended,
-    fromRemoved: a.fromRemoved + b.fromRemoved,
-    ...(a.listUnchecked || b.listUnchecked ? { listUnchecked: true as const } : {}),
-});
-/* A folder's report joined with what it reported before. */
-function joined(
-    before: FolderCarried | undefined,
-    report: FamilyCarried,
-    { whole, epoch }: FamilyKeyChange,
-): FolderCarried {
-    const at = whole ? epoch : null;
-    if (!before) return { report, epoch: at };
-    const ended = { ...before.report, carried: 0, fromRemoved: 0 };
-    // The rest of a change that stopped part way.
-    if (whole && before.epoch === epoch) return { report: added(before.report, report), epoch };
-    // A new one of the whole folder: what it kept is all there is to keep.
-    if (whole) return { report: added(ended, report), epoch };
-    // One item's: its shares are already among those the folder kept, unless they ended now.
-    return {
-        report: added(before.report, { ...report, carried: 0, fromRemoved: 0 }),
-        epoch: before.epoch,
-    };
-}
-function keepCarried(
-    groupId: string,
-    session: SharesSession,
-    report: FamilyCarried,
-    change: FamilyKeyChange,
-) {
+function keepCarried(groupId: string, session: SharesSession, change: FamilyKeyChange) {
     const held = carried.get(groupId);
-    const folders = new Map(held && stillOn(held.session) ? held.folders : []);
-    folders.set(change.workspaceId, joined(folders.get(change.workspaceId), report, change));
-    const total = [...folders.values()].map((folder) => folder.report).reduce(added);
+    const folders = held && stillOn(held.session) ? held.folders : new Map<string, FolderCarried>();
+    const folder = folders.get(change.workspaceId) ?? {
+        kept: new Map(),
+        ended: 0,
+        listUnchecked: false,
+    };
+    folders.set(change.workspaceId, folder);
+    for (const [id, item] of change.items) {
+        folder.ended += item.ended;
+        folder.listUnchecked ||= item.listUnchecked === true;
+        if (item.carried)
+            folder.kept.set(id, {
+                epoch: change.epoch,
+                carried: item.carried,
+                fromRemoved: item.fromRemoved,
+            });
+        else folder.kept.delete(id);
+    }
+    if (change.whole)
+        for (const [id, { epoch }] of folder.kept) if (epoch < change.epoch) folder.kept.delete(id);
+    const total: FamilyCarried = { carried: 0, ended: 0, fromRemoved: 0 };
+    for (const { kept, ended, listUnchecked } of folders.values()) {
+        total.ended += ended;
+        if (listUnchecked) total.listUnchecked = true;
+        for (const item of kept.values()) {
+            total.carried += item.carried;
+            total.fromRemoved += item.fromRemoved;
+        }
+    }
     carried.set(groupId, { session, folders, total });
     for (const listener of carriedListeners) listener();
 }
@@ -376,8 +376,8 @@ export function familySharing(
         writeMark: (workspaceId, mark, seen) => writeMark(userId, workspaceId, mark, seen, session),
         readPending: (workspaceId) => readPending(userId, workspaceId),
         writePending: (workspaceId, pairs) => writePending(userId, workspaceId, pairs, session),
-        onCarried: (report, change) => {
-            if (stillOn(session)) keepCarried(groupId, session, report, change);
+        onCarried: (change) => {
+            if (stillOn(session)) keepCarried(groupId, session, change);
         },
         live: (workspaceId) => liveShares(groupId, workspaceId),
         onRepaired: (workspaceId, ending) => {
