@@ -1,0 +1,182 @@
+CONTRIBUTING.md
+  h_f7ba60a6997566 186,188-189
+DESIGN.md
+  h_f7ba60a6997566 346-347,405,641,824-829,836
+apps/web/src/components/account/account-devices.tsx
+  h_f7ba60a6997566 35,83
+apps/web/src/components/account/account-two-step.test.tsx
+  h_f7ba60a6997566 9-10,42-50,55-57,82-97,107-111,113,129,131-134,138,141,144-148,150-151,154,162-166,169,172-209,213-214,223-224,270-273,276,281,331,333,355-356,387,426,428,438-440,458,461,471-477,480-482,484-486,498,500-501,508,529-531,534,538-548,550,553-555,557,571-572,589,591,596-597,601,608-615,618,628,631-633,641-642,649,657-659,661,667-792,800,802,807,829-833,836,838,840-841,844-845,861,866
+apps/web/src/components/account/account-two-step.tsx
+  h_f7ba60a6997566 1,6-16,18-19,21-23,25-27,39-47,50,52,54-58,66-68,71-74,79-83,87-89,95,107-112,126-138,140-141,143-148,154-162,171,181-184,188-194,199-218,220,238,259-331,337-351,355-378,381-382,384,386-398,402-403,405,412-416,431-436,444-448,466-468,470-483,486-523,526-527,529-566,569-570,573-574,576-580,582-589,591-600,606,610,613-622,624-640,642-649,651-657,659-661,666-667,676-678,684-685,688-690,692-811,873-900,908-910,926,929,932,935-940,944-947,949,953,957-1008,1045,1062,1069,1071,1073,1086-1095,1099,1102,1104-1113,1121-1122,1132-1136,1138,1146-1149,1154-1161,1164,1176,1180-1184,1187,1198,1200,1203-1204,1207,1211-1224,1253,1261-1274,1280-1281,1283,1287-1291,1305-1311,1317-1323,1327,1332-1333,1336-1342,1350,1353-1360,1362,1372,1384-1388,1396,1428-1429,1432-1436,1444,1460,1464-1465,1467-1468,1472-1484,1486-1490,1513-1514,1516,1520-1524,1538-1544,1575,1577,1579,1598-1602,1605,1608,1639-1646,1650,1655,1677,1681-1682,1688-1702,1708,1730,1746-1747,1749,1753-1757,1764-1765,1767-1784,1786-1787,1789-1801,1803-1805,1807-1811,1815,1823-1824,1828,1842,1846,1859,1869-1870,1876,1902,1906-1907,1913-1921,1928,1931-1933,1936,1943-1948,1965-1967,1975-1976,1992-1994,1999,2001,2028,2030,2037-2038,2041,2044,2073,2075,2081-2086,2091-2092,2099
+apps/web/src/components/account/recovery-phrase.tsx
+  h_f7ba60a6997566 5-12,23-28,38-39,134-140,143,157,167-174,205,211,228-244,246-287,319,330,336-366,478,482-483,497,514,527-528,531,534
+apps/web/src/components/account/security-activity.tsx
+  h_f7ba60a6997566 1-154
+apps/web/src/components/auth/auth-layout.tsx
+  h_f7ba60a6997566 11,26,30-33,42-43,55-57,61-64,90-131
+apps/web/src/components/auth/code-field.tsx
+  h_f7ba60a6997566 1-3,5-22,24-28,30-44,46-54,57-95,97-121,123,125,127,129
+apps/web/src/components/auth/code-step.tsx
+  h_f7ba60a6997566 1-154
+apps/web/src/components/auth/device-ask.tsx
+  h_f7ba60a6997566 4,67-68,71,122-123,149
+apps/web/src/components/auth/email-step.tsx
+  h_f7ba60a6997566 7,19,37-44,48-52,55-61,73-75,77-81,88,91,124-126,142,147,199-226,231,235-261,268-276,278,286,288,291-292,302,313-316,320,338,343-345
+apps/web/src/components/auth/sign-in-step.tsx
+  h_f7ba60a6997566 3,22,42,52-53,61-63,98,138-140,147,162,170,184,207-208,213-216,218-238,249-274
+apps/web/src/components/auth/steps.tsx
+  h_f7ba60a6997566 1-136
+apps/web/src/components/auth/two-step-answer.tsx
+  h_f7ba60a6997566 4-5,8-9,21-23,33-39,41-50,55-80,92,113-114,116-129,134-135,137,140,144,158,172-183,185-191,193-194,196,198-253,255-256,260-387
+apps/web/src/components/auth/unlock-device.test.tsx
+  h_f7ba60a6997566 2,149,154-155,159-160,162,172,175,187-188,191,193-212,214,230-231,263-265,273,277,279-280,286,307,374-375,388,408-410,439-441,446-448,458-459,469,483,494-504,508-509,511,523-525
+apps/web/src/components/auth/unlock-device.tsx
+  h_f7ba60a6997566 9,80-90,92-175
+apps/web/src/components/auth/verified-email-step.tsx
+  h_f7ba60a6997566 45-51,86-88,91,94-96,106
+apps/web/src/components/auth/way-list.tsx
+  h_f7ba60a6997566 1-111
+apps/web/src/content/blog/two-step-sign-in.mdx
+  h_f7ba60a6997566 36
+apps/web/src/content/security.mdx
+  h_f7ba60a6997566 623
+apps/web/src/lib/account/day-words.ts
+  h_f7ba60a6997566 1-11
+apps/web/src/lib/api/auth-responses.server.ts
+  h_f7ba60a6997566 216-217,219-222,225,452-459,462,493-494,517
+apps/web/src/lib/api/auth-responses.test.ts
+  h_f7ba60a6997566 465-468,731,792-795,1214
+apps/web/src/lib/api/auth.server.ts
+  h_f7ba60a6997566 33,118-119,129,132-155,175-179,183,190,485-490,495,515,555,590
+apps/web/src/lib/api/shared.server.ts
+  h_f7ba60a6997566 951-955
+apps/web/src/lib/api/signup-code.db.test.ts
+  h_f7ba60a6997566 1-219
+apps/web/src/lib/api/two-step-device.db.test.ts
+  h_f7ba60a6997566 232,236,252-257,261-268,271-280
+apps/web/src/lib/api/two-step-off.db.test.ts
+  h_f7ba60a6997566 170-175,192
+apps/web/src/lib/api/two-step-passkeys.db.test.ts
+  h_f7ba60a6997566 771-852,935-1019
+apps/web/src/lib/auth/auth-api.ts
+  h_f7ba60a6997566 9-15,62-67
+apps/web/src/lib/auth/code-flow.test.ts
+  h_f7ba60a6997566 1-263
+apps/web/src/lib/auth/code-flow.ts
+  h_f7ba60a6997566 1-129
+apps/web/src/lib/auth/link-sent.test.ts
+  h_f7ba60a6997566 1-55
+apps/web/src/lib/auth/link-sent.ts
+  h_f7ba60a6997566 1-2,4-9,15-24,38-39,48,57-92,101-123,126,137-141
+apps/web/src/lib/auth/two-step.ts
+  h_f7ba60a6997566 120-121,228-229
+apps/web/src/routeTree.gen.ts
+  h_f7ba60a6997566 89,515-520,633,711,799,886,964,1051,1648-1654,1747,1763-1764
+apps/web/src/routes/_authenticated/app/settings/route.tsx
+  h_f7ba60a6997566 22-26,37-38,51
+apps/web/src/routes/_authenticated/app/settings/security/activity.tsx
+  h_f7ba60a6997566 1-22
+apps/web/src/routes/_authenticated/setup/recovery-key.tsx
+  h_f7ba60a6997566 5,8
+apps/web/src/routes/login/route.tsx
+  h_f7ba60a6997566 17,23,193,195-207,210-324
+apps/web/src/routes/register/check-email.tsx
+  h_f7ba60a6997566 2,4
+apps/web/src/routes/register/complete.tsx
+  h_f7ba60a6997566 2-3,19-23,40,45-72,96,119-125,130,137,141-145,148-149,158-159
+apps/web/src/styles.css
+  h_f7ba60a6997566 606-641
+apps/web/src/test/auth-edge.server.ts
+  h_f7ba60a6997566 36-42,90-91,105,109-112,211-217,221-222,517
+docs/devices-design.md
+  h_f7ba60a6997566 440
+docs/opaque-auth-design.md
+  h_f7ba60a6997566 149,153,159-226
+docs/self-hosting.md
+  h_f7ba60a6997566 415-419,494,930
+docs/two-step-design.md
+  h_f7ba60a6997566 193,324,439-449,471,652,865-866,868
+e2e/areas.ts
+  h_f7ba60a6997566 208,212-213,224-227,234
+e2e/helpers.ts
+  h_f7ba60a6997566 371-382,457-462,466-467,470,487-488,498-504
+e2e/referrals.spec.ts
+  h_f7ba60a6997566 77-78,103-106,108,112
+e2e/screenshots-two-step.spec.ts
+  h_f7ba60a6997566 39-42,167-168,171-173,198,204,216,218-223,246,249,263,267-269,272-274,277
+e2e/signup.spec.ts
+  h_f7ba60a6997566 1-281
+e2e/two-step-device.spec.ts
+  h_f7ba60a6997566 21-22,31-32,34-39,133,135-137,140,143-147,149-152,156,189,197,225,248-253,255,300,309-310,322-324,327
+e2e/two-step-passkeys.spec.ts
+  h_f7ba60a6997566 40,94-108,111,153-157,160-162,177,192,199-200,205-206,222,230-231,250-251,253-255,257,265,268-270,272-280,287-288,290-298,301,303-304,308,310-314,325,341
+e2e/two-step.spec.ts
+  h_f7ba60a6997566 79-93,97,106,109-110,112-118,157,164,206-210,215-216,225,231,233,241,243-245,248,257-259,263-264,347-349,363,400,403-404,413,475,499-519,531,574-575,580,620-621,626,648-649,687-688,693
+packages/auth/src/api.ts
+  h_f7ba60a6997566 315-322,325-332,334,380-389,398,411
+packages/auth/src/client.test.ts
+  h_f7ba60a6997566 451
+packages/auth/src/client.ts
+  h_f7ba60a6997566 15,1296-1297,1644-1649,1653-1662,1670,1703,1720,1834,1841,1860,1863,1865
+packages/auth/src/client.two-step.test.ts
+  h_f7ba60a6997566 486,678-679
+packages/auth/src/device-step.test.ts
+  h_f7ba60a6997566 169-199
+packages/auth/src/device-step.ts
+  h_f7ba60a6997566 3,142-144,149-153,156-193,472,474-477
+packages/auth/src/login-reply.ts
+  h_f7ba60a6997566 180-194,197,201,203-206,300,305-306
+packages/auth/src/server.ts
+  h_f7ba60a6997566 53-63,120,124,243-247,249-250,254-262,292-293,302,325-393,406-412,417,421-424,431,437,471,478
+packages/auth/src/signup-code.test.ts
+  h_f7ba60a6997566 1-675
+packages/auth/src/signup-code.ts
+  h_f7ba60a6997566 1-196
+packages/auth/src/tokens.ts
+  h_f7ba60a6997566 42-48,66,75-79
+packages/auth/src/two-step.ts
+  h_f7ba60a6997566 33-39,251-270,1215-1216,1222,1257,1288-1293,1298-1299,1304,1322,1328-1338,1431-1436,1483,1518-1523,2083,2104,2135-2140
+packages/db/drizzle/20261222021027_signup_code/migration.sql
+  h_f7ba60a6997566 1-4
+packages/db/drizzle/20261222021027_signup_code/snapshot.json
+  h_f7ba60a6997566 1-118
+packages/db/src/auth.devices.test.ts
+  h_f7ba60a6997566 3,820-851
+packages/db/src/auth.ts
+  h_f7ba60a6997566 127-173,798-840,867-892,911-919,922-924,926-927,929-940
+packages/db/src/readiness.ts
+  h_f7ba60a6997566 14
+packages/db/src/schema/auth.ts
+  h_f7ba60a6997566 288-292,307-310
+packages/db/src/two-step.approvals.test.ts
+  h_f7ba60a6997566 482
+packages/db/src/two-step.approvals.ts
+  h_f7ba60a6997566 3,1110,1130-1131,1144,1209-1214,1289
+packages/db/src/two-step.core.ts
+  h_f7ba60a6997566 439-440
+packages/db/src/two-step.test.ts
+  h_f7ba60a6997566 321,408-413,562,2218
+packages/db/src/two-step.ts
+  h_f7ba60a6997566 15,370,389-391,401,429-434,493,509-510,523-525,531,543-548,759,773,784,814-819,872-877
+packages/emails/scripts/render.tsx
+  h_f7ba60a6997566 50,55-56,61-62,69-70
+packages/emails/src/rendered/verify-email.ts
+  h_f7ba60a6997566 7-10
+packages/emails/src/service.ts
+  h_f7ba60a6997566 160-161,163-169,176,178
+packages/emails/src/templates/verify-email.tsx
+  h_f7ba60a6997566 37,44-45,95-97,186-188,191-222,304-306
+packages/logging/src/privacy.ts
+  h_f7ba60a6997566 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "68e0e01ba1fa0f3024a6a1d0d0c635f5406aae07",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
