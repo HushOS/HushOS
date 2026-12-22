@@ -141,7 +141,7 @@ public enum Devices {
      * the server's reply only with the right password), so nothing is finished or changed there.
      */
     static func checkPassword(_ password: String, as owner: SharedKeychain.Session) async throws {
-        try await PasswordTurn.take()
+        try await PasswordTurn.take(session: { owner })
         defer { PasswordTurn.shared.leaveSoon() }
         _ = try await passwordProof(password, as: owner)
     }

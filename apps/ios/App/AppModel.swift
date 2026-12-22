@@ -296,8 +296,8 @@ final class AppModel {
         guard openDrive(as: user) else { return false }
         // Words checked with no session to say so (a rotation's, a reset's): recorded now, if they were this sign-in's.
         // Best effort: unrecorded, they are only asked about again. The server refuses any version but the current one.
-        if let version = ownChange.signedIn(userId: user.id, origin: origin) {
-            Task { try? await Auth.confirmRecovery(recoveryVersion: version) }
+        if let version = ownChange.signedIn(userId: user.id, origin: origin), let session = vault?.api.session {
+            Task { try? await Auth.confirmRecovery(recoveryVersion: version, as: session) }
         }
         // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to this server's account.
         confirmed(user, at: origin, of: SharedKeychain.session)
@@ -700,17 +700,6 @@ final class AppModel {
     private var phraseMade: Foreground.Stay?
     func takePhraseMade() -> Foreground.Stay? { defer { phraseMade = nil }; return phraseMade }
 
-    /*
-     * The vault of `owner`, for words of theirs this phone still holds. Another account can sign in through the Files app
-     * meanwhile: its password opens none of them.
-     */
-    func vault(of owner: AccountOwner?) throws -> Vault {
-        guard let vault, let owner, owner == AccountOwner(vault.api.session), owner == .signedIn else {
-            throw AuthError.message("You’re signed in to another account.")
-        }
-        return vault
-    }
-
     func startSignup() { signingUp = true }
 
     /*
@@ -826,14 +815,23 @@ final class AppModel {
             ownChange.hold()
         }
         // Either way the words are on the reset's screen now, and a link still waits until they are saved (`recoveryDone`).
-        return NewWords(account: account, owner: account.user == nil ? nil : owner, asked: asked)
+        return NewWords(account: account, asked: asked)
     }
 
-    /* A reset's new words: whose they are, when it left the app signed in, and when the reset was asked for. */
+    /* A reset's new words, and when the reset was asked for. */
     struct NewWords {
         let account: RecoveredAccount
-        let owner: AccountOwner?
         let asked: Foreground.Stay
+    }
+
+    /*
+     * A reset's words that are the account's, when that account is no longer the one signed in here: its session ended
+     * (`ended`), or another signed in through the Files app. The reset's screen covers everything and nothing on it could
+     * be finished, so it goes. The words stay marked as waiting (WordsWaiting): the account's next sign-in shows them first.
+     */
+    func resetWordsWait(ended: SharedKeychain.Session?) {
+        if let ended { sessionLost(ended: ended) }
+        recoveryDone()
     }
 
     /*

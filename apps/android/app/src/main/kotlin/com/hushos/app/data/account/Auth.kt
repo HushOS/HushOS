@@ -1127,7 +1127,7 @@ object Auth {
         json.getString("backupNonce"), json.getString("encryptedRecoveryKey"), json.getString("publicKey"),
     )
 
-    private fun json(recovery: com.hushos.core.RecoveryEnvelope): JSONObject = JSONObject()
+    internal fun json(recovery: com.hushos.core.RecoveryEnvelope): JSONObject = JSONObject()
         .put("version", recovery.version.toInt()).put("keyVersion", recovery.keyVersion.toLong()).put("recoveryVersion", recovery.recoveryVersion.toLong())
         .put("wrappingSalt", recovery.wrappingSalt).put("wrappingNonce", recovery.wrappingNonce).put("encryptedKey", recovery.encryptedKey)
         .put("backupNonce", recovery.backupNonce).put("encryptedRecoveryKey", recovery.encryptedRecoveryKey).put("publicKey", recovery.publicKey)
@@ -1326,9 +1326,13 @@ object Auth {
         (it.optJSONObject("recovery") ?: throw NoRecoveryKey()) to it.optBoolean("confirmed")
     }
 
-    /* Marks the phrase as saved, as the web does after its check; the server refuses an older phrase's version. */
-    fun confirmRecovery(context: Context, recoveryVersion: Long) {
-        call(context, "/api/auth/recovery-key/confirm", JSONObject().put("recoveryVersion", recoveryVersion))
+    /*
+     * Marks the phrase as saved, as the web does after its check; the server refuses an older phrase's version. Under the
+     * session of the account the words are of, never whichever is stored by now: that one's phrase, often of the same
+     * version, would count as saved when nobody saved it.
+     */
+    fun confirmRecovery(session: Shared.Session, recoveryVersion: Long) {
+        callAt(session, "/api/auth/recovery-key/confirm", JSONObject().put("recoveryVersion", recoveryVersion))
     }
 
     /* `as`: the session to ask as (a view model's own vault's), not whichever is stored by then. */

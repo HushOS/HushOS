@@ -1,5 +1,6 @@
 package com.hushos.app.data.account
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -31,6 +32,9 @@ private object Passed : PhrasePass
  *   the person has just proved who they are, and has to save them.
  * - The app leaving the screen ends all of it (`Foreground`): the words go, an answer under way opens nothing, a typed
  *   password is forgotten, and coming back asks.
+ * - One leaving while the phone's check is up is the check's own: some phones ask for the passcode on a page over which
+ *   the app is off the screen (Android 10 does). What it answers counts for the stay it returns to, if that comes at once.
+ *   It gives nobody anything: a yes still means someone passed just now, and leaving for real ends the check with a no.
  *
  * It protects the screen, not the key: the phone still holds what opens the words. Main thread only.
  */
@@ -40,14 +44,14 @@ class PhraseCheck<W : Any>(
     /* The stay in which making the words was asked for, taken before the request went out. */
     madeIn: Foreground.Stay? = null,
     private val memoryOnly: Boolean = false,
-    /* Android 10: the phone's passcode is a page of its own, over which the app is off the screen. */
-    private val asksOnAPage: Boolean = false,
     /* The phone's check (ui/account/ScreenLock). */
     private val system: suspend () -> ScreenLockAnswer,
     /* Returns when the password is that of the account the words are of, throws otherwise. */
     private val password: suspend (String) -> Unit,
     /* The words, or null when they couldn't be had. */
     private val read: suspend (PhrasePass) -> W?,
+    /* Milliseconds since some fixed moment. */
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     sealed interface State<out W> {
         /* Nothing shown. `asks`: the screen asks by itself the next time it is in front; false once the person said no. */
@@ -61,8 +65,10 @@ class PhraseCheck<W : Any>(
 
     private var made = madeIn
     private var job: Job? = null
-    /* The one leaving a passcode page of its own accounts for has happened. */
-    private var onPage = false
+    /* The one leaving the phone's check accounts for has happened. */
+    private var left = false
+    /* Asked by itself after a check that ended with the app away. Not twice in a row: a page dismissed would come straight back, for ever. */
+    private var again = false
     private val now = MutableStateFlow<State<W>>(State.Closed(asks = true))
     val state: StateFlow<State<W>> = now
     /* The password being typed: only until it is sent, or the app leaves the screen. A rotation keeps it. */
@@ -79,15 +85,23 @@ class PhraseCheck<W : Any>(
     /* Asks the phone. The button's too, after a no. */
     fun ask() {
         if (now.value !is State.Closed) return
-        onPage = false
+        left = false
         step(State.Asking) { began ->
             val answer = system()
-            // Back from the passcode's page: what it said counts for the stay it returned to.
-            val stay = if (onPage) foreground.back() else began
-            when (answer) {
-                ScreenLockAnswer.PASSED -> open(stay)
-                ScreenLockAnswer.REFUSED -> change(stay, State.Closed(asks = false))
-                ScreenLockAnswer.UNAVAILABLE -> if (memoryOnly) open(stay) else change(stay, State.Password())
+            if (!currentCoroutineContext().isActive) return@step
+            if (answer == ScreenLockAnswer.REFUSED) {
+                // The app was put away with the prompt up, or a passcode's page was dismissed: nothing tells which.
+                again = left && !again
+                now.value = State.Closed(asks = again)
+                return@step
+            }
+            val answered = clock()
+            val stay = if (left) foreground.back() else began
+            again = false
+            when {
+                left && clock() - answered > RETURNS_WITHIN -> change(stay, State.Closed(asks = true))
+                answer == ScreenLockAnswer.PASSED || memoryOnly -> open(stay)
+                else -> change(stay, State.Password())
             }
         }
     }
@@ -119,7 +133,7 @@ class PhraseCheck<W : Any>(
         made = null
         typed = ""
         if (now.value is State.Closed) return
-        if (now.value == State.Asking && asksOnAPage && !onPage) { onPage = true; return }
+        if (now.value == State.Asking && !left) { left = true; return }
         job?.cancel()
         now.value = State.Closed(asks = true)
     }
@@ -148,6 +162,9 @@ class PhraseCheck<W : Any>(
         return true
     }
 }
+
+/* How long after its answer the app may take to come back from the check's page: longer, and it wasn't the page it was away for. */
+internal const val RETURNS_WITHIN = 5_000L
 
 /* What the phone's own check came back with: passed, not passed (or dismissed), or it can't be made here. */
 enum class ScreenLockAnswer { PASSED, REFUSED, UNAVAILABLE }

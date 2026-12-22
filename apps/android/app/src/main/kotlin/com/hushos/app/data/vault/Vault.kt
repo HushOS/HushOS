@@ -2118,9 +2118,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun recoveryPhrase(@Suppress("UNUSED_PARAMETER") pass: com.hushos.app.data.account.PhrasePass): OwnPhrase {
         val (recovery, confirmed) = Auth.recoveryBackup(api.session)
-        return OwnPhrase(recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryEnvelope(recovery)), recovery, confirmed)
+        return OwnPhrase(recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryEnvelope(recovery)), recovery, confirmed, api.session)
     }
-    class OwnPhrase(val phrase: String, val recovery: JSONObject, val confirmed: Boolean)
+    /* `session`: the one they were read under, which they are recorded as saved under. */
+    class OwnPhrase(val phrase: String, val recovery: JSONObject, val confirmed: Boolean, val session: Shared.Session)
 
     /* The workspace a node lives in: a share's subtree belongs to the granter's. */
     internal fun workspaceOf(nodeId: String): String = nodes.find(nodeId)?.node?.workspaceId ?: familyNodes[nodeId] ?: workspaceId

@@ -158,6 +158,59 @@ class DriveViewModelTest {
     }
 
     /*
+     * The recovery words are being picked back out of the kit when a file picker's sign-in replaces the session. They are
+     * recorded as saved for the account they were read from; the other's words, which nobody saved, never are, and the end
+     * of the words' own session ends nothing of the other's. Fails if the record goes out under whichever session is stored.
+     */
+    @Test
+    fun wordsAreRecordedAsSavedForTheAccountTheyAreOf() {
+        val app = RuntimeEnvironment.getApplication()
+        val made = com.hushos.core.recoveryCreate(server.userId, server.accountKey, 4uL, 1uL)
+        val saved = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        server.extraRoutes = { method, segments, _, body ->
+            when (method to segments) {
+                "GET" to listOf("auth", "recovery-key") -> 200 to org.json.JSONObject().put("recovery", com.hushos.app.data.account.Auth.json(made.envelope)).put("confirmed", false)
+                "POST" to listOf("auth", "recovery-key", "confirm") -> { saved.add(body.getLong("recoveryVersion")); 200 to org.json.JSONObject().put("success", true) }
+                else -> null
+            }
+        }
+        // A session the server can end, unlike the one the test began with.
+        val first = Shared.session(app)!!.copy(token = "words-" + java.util.UUID.randomUUID())
+        server.renewed.add(first.token)
+        Shared.writeSession(app, first)
+        DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(first.userId, "", "", 0uL))
+        main()
+        val vault = model.currentVault!!
+        assertEquals(first, vault.api.session)
+        val check = com.hushos.app.data.account.PhraseCheck(model.viewModelScope, com.hushos.app.data.account.Foreground().apply { entered() },
+            system = { com.hushos.app.data.account.ScreenLockAnswer.PASSED }, password = {},
+            read = { pass -> DriveViewModel.RecoveryKit(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vault.recoveryPhrase(pass) }) })
+        check.present()
+        eventually("the words are shown") { check.state.value is com.hushos.app.data.account.PhraseCheck.State.Shown }
+        val kit = (check.state.value as com.hushos.app.data.account.PhraseCheck.State.Shown).words
+        assertEquals(made.phrase, kit.phrase)
+        fun record(): Boolean? {
+            val asked = model.viewModelScope.async { model.confirmRecovery(kit) }
+            eventually("the record was answered") { asked.isCompleted }
+            return asked.getCompleted()
+        }
+
+        // The server knows no such session: a record sent under it is refused.
+        val picked = first.copy(token = "picked-" + java.util.UUID.randomUUID())
+        Shared.writeSession(app, picked)
+        assertEquals(true, record())
+        assertEquals(listOf(4L), saved.toList())
+        assertEquals(picked, Shared.session(app))
+
+        server.renewed.add(picked.token)
+        server.renewed.remove(first.token)
+        assertEquals("said as an ended session", null, record())
+        repeat(20) { main(); Thread.sleep(20) }
+        assertEquals("the words' session took the next one with it", picked, Shared.session(app))
+        assertEquals(1, saved.size)
+    }
+
+    /*
      * Move is open for a search hit when another device renames it, so the search finds it no more: the picker keeps the file
      * it was opened for, under its new name. When it goes to the Trash there is nothing left to move, and the picker closes.
      * Fails if the picker follows the list behind it, which crashes it on an empty one.

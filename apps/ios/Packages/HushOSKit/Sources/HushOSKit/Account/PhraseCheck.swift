@@ -46,6 +46,8 @@ public final class PhraseCheck<Words: Sendable> {
 
     @ObservationIgnored private var made: Foreground.Stay?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /* The vault whose words these are, for `own`. */
+    @ObservationIgnored fileprivate var reads: Vault?
     private let foreground: Foreground
     private let memoryOnly: Bool
     private let system: @MainActor () async -> ScreenLockAnswer
@@ -109,6 +111,14 @@ public final class PhraseCheck<Words: Sendable> {
     /* The words couldn't be had after the check was passed: only they are asked for again. */
     public func retry() { if case .failed = state { open() } }
 
+    /* Done with for good, as when the session it was for was replaced: the prompt goes, and nothing of it shows or asks again. */
+    public func retire() {
+        task?.cancel()
+        made = nil
+        typed = ""
+        state = .closed(asks: false)
+    }
+
     /* The app left the screen: whatever was under way or shown is over. */
     private func away() {
         task?.cancel()
@@ -138,6 +148,70 @@ public final class PhraseCheck<Words: Sendable> {
     }
 
     private func still(_ stay: Foreground.Stay) -> Bool { !Task.isCancelled && foreground.stands(stay) }
+}
+
+/* Recovery words on screen, with what to record them as saved with. */
+public struct OwnPhrase: Hashable, Sendable {
+    public let phrase: String
+    /* Which phrase it is: the check confirms these words, never a kit made since elsewhere. */
+    public let version: UInt64
+    /* Whether the server has them as saved. */
+    public let confirmed: Bool
+    /*
+     * The session they were read under: they are recorded as saved, and their recovery key is read, under it and no
+     * other, since another account can sign in through the Files app meanwhile. Nil for words with no session of theirs.
+     */
+    public let session: SharedKeychain.Session?
+
+    public init(phrase: String, version: UInt64, confirmed: Bool = false, session: SharedKeychain.Session?) {
+        (self.phrase, self.version, self.confirmed, self.session) = (phrase, version, confirmed, session)
+    }
+}
+
+extension PhraseCheck where Words == OwnPhrase {
+    /*
+     * For the words of `vault`'s account, read back from it. `last`, the check there was, stands while it is that same
+     * vault's; a session replaced since ends it, and the new one asks for itself.
+     */
+    public static func own(_ vault: Vault, after last: PhraseCheck?, foreground: Foreground = .shared,
+                           system: @escaping @MainActor () async -> ScreenLockAnswer = { await ScreenLock.ask(PhraseAskWords.ask) }) -> PhraseCheck {
+        if let last, last.reads === vault { return last }
+        last?.retire()
+        let check = PhraseCheck(foreground: foreground, system: system, password: { try await vault.checkPassword($0) }) { try await vault.recoveryPhrase($0) }
+        check.reads = vault
+        return check
+    }
+
+    /*
+     * For words this phone has just made for `owner` and still holds, asked for in `stay`. `onlyHere`: no session came of
+     * them, or nothing says they are the account's, so a phone that can't check shows them.
+     *
+     * Otherwise they are the account's, and shown only while the vault in use is `owner`'s. Once it isn't (another account
+     * signed in through the Files app, or the session ended), `gone` says so, with the session that ended if one did: the
+     * account can be asked for them again, and a screen with no other way out must not stay.
+     */
+    public static func made(_ phrase: String, version: UInt64, of owner: AccountOwner, in stay: Foreground.Stay, onlyHere: Bool,
+                            foreground: Foreground = .shared,
+                            system: @escaping @MainActor () async -> ScreenLockAnswer = { await ScreenLock.ask(PhraseAskWords.ask) },
+                            vault: @escaping @MainActor () -> Vault?,
+                            gone: @escaping @MainActor (SharedKeychain.Session?) -> Void) -> PhraseCheck {
+        func theirs() throws -> Vault {
+            guard let vault = vault(), AccountOwner(vault.api.session) == owner else {
+                gone(nil)
+                throw AuthError.message("You’re signed in to another account.")
+            }
+            return vault
+        }
+        return PhraseCheck(madeIn: stay, memoryOnly: onlyHere, foreground: foreground, system: system, password: { typed in
+            let vault = try theirs()
+            do { try await vault.checkPassword(typed) } catch {
+                if endsSession(error, current: vault.api.session) { gone(vault.api.session) }
+                throw error
+            }
+        }) { _ in
+            OwnPhrase(phrase: phrase, version: version, session: onlyHere ? nil : try theirs().api.session)
+        }
+    }
 }
 
 /*

@@ -319,9 +319,9 @@ private struct SignupDetails: View {
 struct FirstKitView: View {
     @Environment(AppModel.self) private var model
     /* Words made just now are shown at once; the same words at a later start, or after the app was away, ask. */
-    @State private var check: PhraseCheck<WordsToCheck>?
+    @State private var check: PhraseCheck<OwnPhrase>?
     @State private var saved = false
-    @State private var checking: WordsToCheck?
+    @State private var checking: OwnPhrase?
 
     var body: some View {
         NavigationStack {
@@ -336,7 +336,7 @@ struct FirstKitView: View {
                     Section {
                         // Not filled: the screen's one filled button is Continue, below.
                         Button {
-                            KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "")
+                            KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "", as: words.session)
                         } label: { Text("Save the kit").frame(maxWidth: .infinity) }
                             .buttonStyle(SecondaryCapsuleStyle())
                             .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
@@ -350,12 +350,13 @@ struct FirstKitView: View {
             .navigationTitle("Save your recovery kit")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: $checking) { words in
-                CheckWordsView(phrase: words.phrase, recoveryVersion: words.version, done: {
+                CheckWordsView(words: words, done: {
                     NoticeCenter.shared.show("Recovery phrase saved")
                     model.wordsChecked()
-                }, sessionEnded: { model.sessionLost() })
+                }, sessionEnded: { model.sessionLost(ended: $0) })
             }
-            .phraseGate(check, inFront: checking == nil)
+            // Under a reset's screen, which shows the same words, it asks for nothing until that has gone.
+            .phraseGate(check, inFront: checking == nil && !model.recovering)
             // Again when the session is replaced (a sign-in from the Files app): the words are that session's.
             .task(id: model.vault.map { ObjectIdentifier($0).hashValue } ?? 0) { await prepare() }
         }
@@ -363,20 +364,20 @@ struct FirstKitView: View {
 
     private func prepare() async {
         check = nil
-        // Checked already (on the web, or before this phone was stopped): nothing waits.
         let model = model
-        if let key = try? await Self.minding(model, { try await Auth.recoveryKey() }), key.confirmed { model.wordsChecked(); return }
+        // One vault for all of it: another account's sign-in from Files makes a check of its own.
+        guard let vault = model.vault else { return }
+        // Checked already (on the web, or before this phone was stopped): nothing waits.
+        if let key = try? await Self.minding(model, { try await Auth.recoveryKey(as: vault.api.session) }), key.confirmed { model.wordsChecked(); return }
         // The session ended: sign-in is on screen, and nobody is asked for a check first.
         guard !Task.isCancelled, model.state == .signedIn else { return }
-        // One vault for the password and the words: another account's sign-in from Files makes a check of its own.
-        guard let vault = model.vault else { return }
         check = PhraseCheck(madeIn: model.takePhraseMade(), password: { typed in
             try await Self.minding(model) { try await vault.checkPassword(typed) }
         }) { pass in
             try await Self.minding(model) {
                 let words = try await vault.recoveryPhrase(pass)
                 if words.confirmed { model.wordsChecked() }
-                return WordsToCheck(phrase: words.phrase, version: words.version)
+                return words
             }
         }
     }

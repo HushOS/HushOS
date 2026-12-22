@@ -43,26 +43,6 @@ struct PhraseSections<Words: Sendable, Content: View>: View {
     }
 }
 
-/* A phrase being picked back out of the kit: a copy of its own, so the kit can be looked up in another app meanwhile. */
-struct WordsToCheck: Hashable {
-    let phrase: String
-    /* The recovery version of the words shown: the check confirms these, never a kit replaced since. */
-    var version: UInt64?
-}
-
-extension PhraseCheck where Words == String {
-    /*
-     * For words this phone has just made and still holds, asked for in `stay`. `onlyHere`: no session came of them, or
-     * nothing says they are the account's, so a phone that can't check shows them. Otherwise they are `owner`'s alone.
-     */
-    static func made(_ phrase: String, in stay: Foreground.Stay, of owner: AccountOwner?, onlyHere: Bool, _ model: AppModel) -> PhraseCheck {
-        PhraseCheck(madeIn: stay, memoryOnly: onlyHere, password: { try await model.vault(of: owner).checkPassword($0) }) { _ in
-            if !onlyHere { _ = try model.vault(of: owner) }
-            return phrase
-        }
-    }
-}
-
 extension View {
     /*
      * Has `check` ask when the words' screen is in front. They go by themselves when the app leaves it (`Foreground`), as

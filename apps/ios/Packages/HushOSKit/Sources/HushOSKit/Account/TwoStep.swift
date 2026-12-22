@@ -70,7 +70,7 @@ public struct CheckedWords: Sendable, Equatable {
 
     /* The version to confirm for a sign-in as `userId` on `origin`, or nil when the words were someone else's. */
     public func confirms(userId: String, origin: String) -> UInt64? {
-        self.userId.lowercased() == userId.lowercased() && self.origin == origin && recoveryVersion > 0 ? recoveryVersion : nil
+        AccountOwner(userId: self.userId, origin: self.origin) == AccountOwner(userId: userId, origin: origin) && recoveryVersion > 0 ? recoveryVersion : nil
     }
 }
 

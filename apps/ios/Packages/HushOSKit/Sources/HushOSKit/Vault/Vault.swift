@@ -826,13 +826,13 @@ public actor Vault {
     }
 
     /*
-     * The 24 words again, for someone the phone has just checked (PhraseCheck). With their recovery version, so a check
-     * confirms the words it showed, not a kit made since elsewhere, and whether the server has them as saved.
+     * The 24 words again, for someone the phone has just checked (PhraseCheck): this vault's account's, whoever is
+     * signed in by now.
      */
-    public func recoveryPhrase(_: PhrasePass) async throws -> (phrase: String, version: UInt64, confirmed: Bool) {
+    public func recoveryPhrase(_: PhrasePass) async throws -> OwnPhrase {
         let (envelope, confirmed) = try await Auth.recoveryKey(as: session)
         let phrase = try HushOSCore.recoveryPhrase(userId: session.userId, accountKey: try unlockAccount(), envelope: envelope)
-        return (phrase, envelope.recoveryVersion, confirmed)
+        return OwnPhrase(phrase: phrase, version: envelope.recoveryVersion, confirmed: confirmed, session: session)
     }
 
     /* Returns when `typed` is the password of the account `recoveryPhrase` reads, whoever is signed in by now; a wrong one throws. */

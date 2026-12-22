@@ -8,7 +8,6 @@ import androidx.compose.runtime.getValue
 import android.app.Application
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -679,7 +678,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
-        if (checkedVersion != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(context, checkedVersion) } }
+        val theirs = vault?.api?.session
+        if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }
         // Notifications this account turned on here: the token again, in case Google replaced it.
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { com.hushos.app.data.PushTokens.refresh(context) }
@@ -3249,8 +3249,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun recoveryWordsUnsaved(): Boolean? =
         com.hushos.app.data.account.RecoveryWords.answer(withContext(Dispatchers.IO) { runCatching { Auth.recoveryBackup(context).second } })
 
-    /* The phrase, the recovery key for the kit file, and whether the phrase was confirmed as saved. */
-    data class RecoveryKit(val phrase: String, val recovery: org.json.JSONObject, val confirmed: Boolean)
+    /*
+     * The phrase, the recovery key for the kit file, whether the phrase was confirmed as saved, and the session it was read
+     * under. Null for words held with no session of theirs: the sign-in that follows records them.
+     */
+    data class RecoveryKit(val phrase: String, val recovery: org.json.JSONObject, val confirmed: Boolean, val session: Shared.Session? = null) {
+        constructor(read: Vault.OwnPhrase) : this(read.phrase, read.recovery, read.confirmed, read.session)
+    }
 
     /*
      * The check before the account's words are on screen (PhraseCheck), for a screen just opened. `fresh`: a screen for
@@ -3262,13 +3267,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         phraseMade = null
         // One vault for the password and the words: another account's sign-in (a file picker's) proves nothing about them.
         val owner by lazy(LazyThreadSafetyMode.NONE) { vault }
-        return com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = made, asksOnAPage = Build.VERSION.SDK_INT < 30, system = ::askScreenLock,
-            password = { checkPassword(owner, it) }, read = { pass -> owner?.let { of -> ioOn(of) { it.recoveryPhrase(pass) }?.let { RecoveryKit(it.phrase, it.recovery, it.confirmed) } } })
+        return com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = made, system = ::askScreenLock,
+            password = { checkPassword(owner, it) }, read = { pass -> owner?.let { of -> ioOn(of) { it.recoveryPhrase(pass) }?.let(::RecoveryKit) } })
     }
 
     /* The same for words only this phone's memory holds (heldWords), with no session left to check a password with. */
     internal fun phraseCheck(held: HeldWords): com.hushos.app.data.account.PhraseCheck<RecoveryKit> =
-        com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = held.asked, memoryOnly = true, asksOnAPage = Build.VERSION.SDK_INT < 30, system = ::askScreenLock,
+        com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = held.asked, memoryOnly = true, system = ::askScreenLock,
             password = {}, read = { held.kit })
 
     private suspend fun askScreenLock() = com.hushos.app.ui.account.ScreenLock.ask(context, com.hushos.app.data.account.PhraseAskWords.ASK)
@@ -3283,15 +3288,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     internal val foreground = com.hushos.app.data.account.Foreground()
     private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
-    /* After the check: the server records that this phrase was saved. */
     /*
+     * After the check: the server records that this phrase was saved, for the account it was read from. Another can have
+     * signed in through a file picker since: neither its phrase nor its session is touched.
+     *
      * True when recorded; false when it couldn't be; null when the session had ended, which goes back to sign-in (the
      * words still marked as waiting, so they come first after it): a kit screen stands in for the drive, so nothing
      * else would notice, and every retry would fail the same way.
      */
     suspend fun confirmRecovery(kit: RecoveryKit): Boolean? {
-        val asked = Shared.session(context)
-        val result = withContext(Dispatchers.IO) { runCatching { Auth.confirmRecovery(context, kit.recovery.getLong("recoveryVersion")) } }
+        val asked = kit.session ?: return false
+        val result = withContext(Dispatchers.IO) { runCatching { Auth.confirmRecovery(asked, kit.recovery.getLong("recoveryVersion")) } }
         if (result.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
         return result.isSuccess
     }

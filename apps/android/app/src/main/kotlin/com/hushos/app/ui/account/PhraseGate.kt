@@ -6,7 +6,6 @@ import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,9 +16,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.retain.RetainedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -81,11 +81,14 @@ internal object ScreenLock {
  */
 @Composable
 internal fun PhraseGate(check: PhraseCheck<*>, inFront: Boolean) {
-    val activity = LocalActivity.current
-    DisposableEffect(check) { onDispose { if (activity?.isChangingConfigurations != true) check.leave() } }
+    // The page went for good (not a rotation or a fold), or another check took this one's place.
+    RetainedEffect(check) { onRetire { check.leave() } }
     val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val ready = inFront && state == Lifecycle.State.RESUMED
-    LaunchedEffect(ready, check) { if (ready) check.present() }
+    // An answer can come after the app is back in front (`asks` again), so that starts it too.
+    val now by check.state.collectAsState()
+    val asks = (now as? PhraseCheck.State.Closed)?.asks == true
+    LaunchedEffect(ready, asks, check) { if (ready) check.present() }
 }
 
 /* What stands where the words will: the wait, the button that asks again, or the password on a phone that can't check. */

@@ -489,7 +489,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - It asks the phone (`ScreenLock`: a face, a finger or the PIN), every time a page of words opens.
     - No screen lock on the phone: the password of the account the words are of, through the vault that reads them, whoever a file picker has signed in since. Too many wrong tries is a no, never the way to the password.
     - `Foreground` counts the times the app left the screen (`MainActivity`; a rotation is not leaving). The check and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
-    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. On Android 10 the phone's passcode is a page of its own, so the one leaving it causes is allowed for (`asksOnAPage`).
+    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen (Android 10 does).
     - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
     - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
 - A new page of words uses `PhraseGate` and `PhraseAsk`.
