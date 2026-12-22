@@ -460,10 +460,13 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
     // Set aside itself, and it opens after all: its new keys come from a change begun for that.
     val thawing = page.isFrozen(verdict.id)
     val newKeys = todo.newKeys
-    // With no key put back, only the key change makes it whole: said once that is done.
-    val whole = todo.key?.back ?: true
+    // Nothing is sealed in an item set aside: the change that gives it new keys puts its name back.
+    val inChange = thawing && newKeys && todo.name != null
+    val alone = todo.name.takeIf { !inChange }
+    // With no key put back, or a name to come, only the key change makes it whole: said once that is done.
+    val whole = !inChange && todo.key?.back ?: true
     val family = isFamilyWorkspace(ws)
-    val putsBack = todo.key?.back == true || todo.name != null
+    val putsBack = todo.key?.back == true || alone != null
     val pending = PendingRotations.of(context)
     // Owed from before anything goes out, as a stopped share's is, so the app's end after it leaves the change to the next opening.
     val owed = if (newKeys && !family && pending.entry(ws, item.node.id) == null) runCatching { pending.add(ws, item.node.id) }.getOrNull() else null
@@ -475,7 +478,7 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
             writing {
                 familyTarget(ws)
                 todo.key?.takeIf { it.back }?.let { node = putBack(node, it, page, ws); landed = true }
-                todo.name?.let { node = nameBack(it, item, node, page.judged.nameOf(verdict.id), ws); landed = true }
+                alone?.let { node = nameBack(it, item, node, page.judged.nameOf(verdict.id), ws); landed = true }
             }
         } catch (error: Exception) {
             if (landed) heard()
@@ -501,7 +504,7 @@ private fun Vault.repair(verdict: KeptVerdict, page: KeptPage, ws: String, resto
         if (family) return if (putsBack) Repaired.DONE else Repaired.LEFT
         false
     }
-    if (rekeyed && !whole && putsBack) restored(RestoredItem(ws, item.node.id, todo.by))
+    if (rekeyed && !whole && (putsBack || inChange)) restored(RestoredItem(ws, item.node.id, todo.by))
     if (rekeyed || putsBack) return Repaired.DONE
     // Its keys are still to change: an owed one at its own pace (finishRotations), and looked at again here in some hours.
     return left()

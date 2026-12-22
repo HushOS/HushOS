@@ -500,8 +500,11 @@ extension Vault {
         guard case .repair(let key, let name, let newKeys, let by) = verdict.answer,
               let item = page.rows.items.first(where: { $0.node.id.lowercased() == verdict.id.lowercased() }),
               item.node.workspaceId.lowercased() == ws else { return .left }
-        // With no key put back, only the key change makes it whole: said once that is done.
-        let whole = key.map(\.back) ?? true
+        // Nothing is sealed in an item set aside: the change that gives it new keys puts its name back.
+        let inChange = page.isFrozen(verdict.id) && newKeys && name != nil
+        let alone = inChange ? nil : name
+        // With no key put back, or a name to come, only the key change makes it whole: said once that is done.
+        let whole = !inChange && key.map(\.back) ?? true
         let stamp = page.stamp(of: verdict.id)
         // In a folder that is set aside: nothing in it changes keys before the folder does, and that takes this one along.
         if page.inFrozen(verdict.id) {
@@ -516,7 +519,7 @@ extension Vault {
         // Already owed: changed at its own pace, with what else is (`OwedKeyChanges`).
         let owedBefore = !family && rotationsOwed.entries(in: ws).contains { $0.nodeId == id && (!thawing || $0.thaws == true) }
         var owed: UUID?
-        if key?.back == true || name != nil {
+        if key?.back == true || alone != nil {
             var landed = false
             do {
                 try await writing {
@@ -527,7 +530,7 @@ extension Vault {
                         node = try await putBack(node, key, on: page, in: ws)
                         landed = true
                     }
-                    if let name { try await nameBack(name, of: item, to: node, as: page.judged.nameOf(nodeId: verdict.id), in: ws) }
+                    if let alone { try await nameBack(alone, of: item, to: node, as: page.judged.nameOf(nodeId: verdict.id), in: ws) }
                     landed = true
                 }
             } catch {
@@ -543,25 +546,28 @@ extension Vault {
             owed = rotationsOwed.add(id, in: ws, quietly: true, thawing: thawing)
         }
         guard newKeys else {
-            if landedAny(key, name) { return .look }
+            if landedAny(key, alone) { return .look }
             keptLooks.leave(verdict.id, at: stamp, in: ws, for: KeptLooks.setAside)
             return .left
         }
         if family {
             do {
                 switch try await rekeyFamilyItem(id, in: ws, thawing: thawing) {
-                case .rekeyed:
-                    if !whole, landedAny(key, name) { await restored(RestoredItem(ref: ref, by: by)) }
+                case .rekeyed(let totals):
+                    if !whole, landedAny(key, name), !(inChange && totals.aside) { await restored(RestoredItem(ref: ref, by: by)) }
                     return .done
                 case .busy, .left: keptLooks.again(ws)
                 case .top: keptLooks.leave(verdict.id, at: stamp, in: ws, for: KeptLooks.setAside)
                 }
             } catch { try setAside(verdict.id, at: stamp, after: error, in: ws) }
-            return landedAny(key, name) ? .done : .left
+            return landedAny(key, alone) ? .done : .left
         }
-        guard owed != nil else { return notRekeyed(verdict.id, at: stamp, landed: landedAny(key, name), in: ws) }
-        if case .stopped = await walk(root(of: id, in: ws)) { return notRekeyed(verdict.id, at: stamp, landed: landedAny(key, name), in: ws) }
-        if !whole, landedAny(key, name) { await restored(RestoredItem(ref: ref, by: by)) }
+        guard owed != nil else { return notRekeyed(verdict.id, at: stamp, landed: landedAny(key, alone), in: ws) }
+        let change = await walk(root(of: id, in: ws))
+        if case .stopped = change { return notRekeyed(verdict.id, at: stamp, landed: landedAny(key, alone), in: ws) }
+        var aside = false
+        if case .done(let outcome) = change { aside = outcome.aside }
+        if !whole, landedAny(key, name), !(inChange && aside) { await restored(RestoredItem(ref: ref, by: by)) }
         return .done
     }
 

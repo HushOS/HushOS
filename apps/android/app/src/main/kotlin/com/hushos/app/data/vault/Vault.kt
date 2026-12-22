@@ -2511,6 +2511,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * The same for a key change, which needs the folders' keys and not their names: the rows, whether or not each opened whole,
+     * the outermost first. None where the catalogue already holds the folder open.
+     */
+    internal fun openWalkChain(folderId: String, ws: String): List<NodeView> {
+        if (ws.equals(workspaceId, ignoreCase = true) && catalogueState == CatalogueState.READY && nodes.row(ws, folderId) != null && nodes.key(ws, folderId) != null) return emptyList()
+        val page = api.children(folderId, ws, null)
+        if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
+        try { openFolder(page, ws) } catch (_: ItemUnreadable) {}
+        return page.ancestors + page.folder
+    }
+
+    /*
      * Throws on what opening a row said of more than that row: the session over, its folder let go of or proven a family's
      * meanwhile, or the folder itself not open, when every row in it would fail alike. Returns when it is the row's own problem.
      */
@@ -3052,14 +3064,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * was listed in, with nothing sealed or read. Only while it is still what was listed: one that opened since, or went, is
      * looked at again first. A family folder takes it as any trash, only while this device may write there.
      */
-    fun trashUnread(node: NodeView) = writing {
+    fun trashUnread(node: NodeView): NodeView? = writing {
         val ws = node.workspaceId
         if (nodes.unread(ws, node.id)?.parentId != node.parentId) throw Refused("Nothing was changed", "This item changed since it was opened. Refresh and retry.")
         familyTarget(ws)
         sendingIntoFamily(ws)
-        api.trash(node.id, ws)
-        remove(ws, node.id)
-        foldersChanged(listOf(node.parentId))
+        api.trash(node.id, ws).also {
+            remove(ws, node.id)
+            foldersChanged(listOf(node.parentId))
+        }
     }
 
     /* Its Undo: back in place by its id, as the server kept it. Nothing is sealed here either. */

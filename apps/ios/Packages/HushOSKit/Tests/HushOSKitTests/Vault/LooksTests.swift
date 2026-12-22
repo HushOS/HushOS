@@ -64,6 +64,90 @@ extension OnFakeDrive {
             try await changeKeys(b)
             #expect(server.freezes.isEmpty && server.running.isEmpty)
             #expect(try server.record(server.f) == "f.txt" && server.nodes[server.f]?.keyEpoch == 2)
+            // The look had the key: what is kept is not read over again for each such item.
+            #expect(b.shelf.asked.isEmpty)
+        }
+
+        /*
+         * The same, with a version nothing opens: the kept key is the file's, so it gets a new one and the version goes along. Fails if
+         * the file waits because its present envelope doesn't open: the change would stay open for good.
+         */
+        @Test func aVersionGoesAlongWithAFileAKeptKeyOpens() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.spoil(server.f, unopened: false)
+            try server.movedBy(Self.carol, server.f, to: server.a, .garbage)
+            try await changeKeys(b)
+            #expect(try server.record(server.f) == "f.txt" && server.nodes[server.f]?.keyEpoch == 2)
+            #expect(server.nodes[server.f]?.currentVersion?.unopened == true)
+            #expect(server.freezes.isEmpty && server.running.isEmpty)
+        }
+
+        /*
+         * A version whose key decrypts, though this app can't read the file by it (no size on its row): it is sealed again like any
+         * other, as the look says it opens. Fails if the walk asks more of it than the look: the change would never end.
+         */
+        @Test func aVersionThatOnlyDecryptsIsSealedAgain() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let old = try #require(server.nodes[server.f]?.currentVersion)
+            let ctx = VersionContext(workspaceId: server.workspace, nodeId: server.f, versionId: old.id, objectId: old.objectId)
+            let content = try randomBytes(length: 32)
+            let envelope = try versionReseal(ctx: ctx, suite: 1, nodeKey: try #require(server.currentKey(server.f)), content: ContentKey(key: content, plaintextSize: 0, thumbnailBytes: 0))
+            try server.mark(server.f) {
+                $0 = $0.with(version: .some(VersionView(id: old.id, objectId: old.objectId, contentKeyEnvelope: base64urlEncode(bytes: envelope), status: old.status, contentSuite: 1,
+                                                        chunkCount: old.chunkCount, contentNonce: old.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil)))
+            }
+            try await changeKeys(b)
+            let now = try #require(server.nodes[server.f]?.currentVersion)
+            #expect(now.unopened != true && server.nodes[server.f]?.keyEpoch == 2 && server.running.isEmpty)
+            #expect(try versionOpen(ctx: ctx, suite: 1, nodeKey: try #require(server.currentKey(server.f)), envelope: try base64urlDecode(value: now.contentKeyEnvelope), rowSize: 1).key == content)
+        }
+
+        /*
+         * A change another device began and left: a folder has its new key and so has one in it, each with a name nothing opens, and
+         * what they hold still has the old ones. A phone that never saw any of it, told only which item is owed, finishes it by the
+         * keys the server has beside each other. Fails if a folder's key counts as unknown because its name doesn't open.
+         */
+        @Test func aChangeIsFinishedUnderFoldersWhoseNamesDontOpen() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.movedBy(server.session.userId, server.b, to: server.a)
+            b.shelf.keys = [:]
+            for (folder, under) in [(server.a, UInt64(1)), (server.b, 2)] {
+                let before = try #require(server.nodes[folder])
+                try server.locked {
+                    if folder == server.a { server.startedElsewhere(folder) }
+                    try server.rekeyedElsewhere(folder, parentEpoch: under)
+                }
+                try server.nameless(folder)
+                try server.mark(folder) {
+                    $0.metadataUnopened = true
+                    ($0.prevKeyEnvelope, $0.prevKeyEpoch, $0.prevParentKeyEpoch) = (before.keyEnvelope, before.keyEpoch, before.parentKeyEpoch)
+                }
+            }
+            let fresh = try await kept.phone(server, b.folder)
+            _ = await fresh.rotationsOwed.add(server.a, in: server.workspace, quietly: true)
+            guard case .done = await fresh.changeKeys(of: await fresh.root(of: server.a, in: server.workspace)) else { Issue.record("the change wasn't finished"); return }
+            #expect([server.f, server.g].allSatisfy { server.nodes[$0]?.keyEpoch == server.nodes[server.a]?.keyEpoch })
+            #expect(try [server.f, server.g].map(server.record) == ["f.txt", "g.txt"])
+            // Every key was there to be had: nothing had to be looked at.
+            #expect(server.running.isEmpty && server.looks.isEmpty)
+        }
+
+        /*
+         * The change's own item opens for nobody, on a phone that knows it only as owed: set aside in one turn, the change is found
+         * ended in the next, and is said to have set it aside. Fails if it is said to have its new keys.
+         */
+        @Test func anItemSetAsideInAnEarlierTurnIsSaidToBe() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try shut(server, server.f)
+            let fresh = try await kept.phone(server, b.folder)
+            _ = await fresh.rotationsOwed.add(server.f, in: server.workspace, quietly: true)
+            guard case .done(let outcome) = await fresh.changeKeys(of: await fresh.root(of: server.f, in: server.workspace)) else { Issue.record("the change wasn't finished"); return }
+            #expect(outcome.aside && server.nodes[server.f]?.frozen == true && server.running.isEmpty)
+            #expect(await fresh.rotationsOwed.entries(in: server.workspace).isEmpty)
         }
 
         /*
@@ -153,10 +237,91 @@ extension OnFakeDrive {
             try shut(server, server.a)
             // A phone that never held the folder's key.
             let fresh = try await kept.phone(server, b.folder)
+            // A stop is owed for it, as when someone's access to it ended: set aside, it owes nothing more here.
+            _ = await fresh.rotationsOwed.add(server.f, in: server.workspace, quietly: true)
             #expect(try await fresh.rotate(item).aside)
             #expect(server.nodes[server.f]?.frozen == true && server.nodes[server.f]?.keyEpoch == 1)
             #expect(server.nodes[server.a]?.frozen != true && server.running.isEmpty)
             #expect(await fresh.rotationsOwed.entries(in: server.workspace).isEmpty)
+        }
+
+        /*
+         * The same, but another device's batch of this change gave the item its new key already: it is not set aside, which would put
+         * its old key back and lose what was sealed under the new one since. The change stays open.
+         */
+        @Test func anItemWithItsNewKeyIsNotSetAsideForTheFolderAboveIt() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.movedBy(server.session.userId, server.b, to: server.a)
+            b.shelf.keys = [:]
+            for folder in [server.root, server.a, server.b] { _ = try await b.vault.listChildren(of: folder) }
+            let item = try #require(await b.vault.item(server.b))
+            try server.locked {
+                server.startedElsewhere(server.b)
+                try server.rekeyedElsewhere(server.b)
+            }
+            try shut(server, server.a)
+            let fresh = try await kept.phone(server, b.folder)
+            await #expect(throws: (any Error).self) { try await fresh.rotate(item) }
+            #expect(!server.freezes.contains([server.b]) && server.nodes[server.b]?.frozen != true)
+            #expect(server.nodes[server.b]?.keyEpoch == 2 && server.running[server.b] == 2)
+        }
+
+        /*
+         * A look that left something out finds an earlier name, and nothing for the version: the name goes back, and the server is told
+         * to keep what it has of the item, since what was left out may open the version. Fails if it isn't told: it would drop it all
+         * as the change ends.
+         */
+        @Test func whatIsKeptStaysAfterALookThatWasCut() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            try server.renamedBy(Self.carol, server.f, to: nil)
+            try server.spoil(server.f, unopened: false)
+            b.shelf.cut = true
+            try await changeKeys(b)
+            #expect(server.nodes[server.f]?.keyEpoch == 2 && server.running.isEmpty)
+            #expect(b.shelf.names[server.f]?.isEmpty == false)
+        }
+
+        /*
+         * A folder with newer keys than the change gives, and an old file in it: the file gets the change's keys, wrapped under the
+         * folder's own. Fails if it is wrapped as under the change's, which the server refuses: it would keep the key someone was
+         * just stopped from using.
+         */
+        @Test func anOldFileInAFolderWithNewerKeysGetsItsNewKey() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let me = server.session.userId
+            try server.movedBy(me, server.b, to: server.a)
+            server.locked { server.nodes[server.g] = nil }
+            for _ in 1 ... 2 { try server.rekeyedBy(me, server.b) }
+            try server.movedBy(me, server.f, to: server.b)
+            b.shelf.keys = [:]
+            for folder in [server.root, server.a, server.b] { _ = try await b.vault.listChildren(of: folder) }
+            try await changeKeys(b)
+            #expect(server.nodes[server.b]?.keyEpoch == 3)
+            #expect(server.nodes[server.f]?.keyEpoch == 2 && server.nodes[server.f]?.parentKeyEpoch == 3)
+            #expect(try server.record(server.f) == "f.txt" && server.running.isEmpty)
+        }
+
+        /*
+         * A file whose name and version an earlier change took along unopened, its own key broken since: with no look to be had it
+         * waits as it is. Fails if it is taken along again, under a new key: the old one, which may open them yet, would be gone.
+         */
+        @Test func whatWasTakenAlongIsNotTakenWithAKeyNothingOpens() async throws {
+            let b = try await kept.bench(sibling: true)
+            let server = b.server
+            try server.mark(server.f) {
+                $0.metadataUnopened = true
+                var version = try #require($0.currentVersion)
+                version.unopened = true
+                $0 = $0.with(version: .some(version))
+            }
+            try shut(server, server.f)
+            server.intercept = { _, path, _ in path.last == "look" ? (404, ["message": "No"]) : nil }
+            await #expect(throws: (any Error).self) { try await changeKeys(b) }
+            #expect(server.nodes[server.f]?.keyEpoch == 1 && server.nodes[server.f2]?.keyEpoch == 2)
+            #expect(server.running[server.a] == 2)
         }
 
         // MARK: Trying a set-aside item again
@@ -177,7 +342,16 @@ extension OnFakeDrive {
         @Test func oneThatOpensByNowGetsItsKeysBack() async throws {
             let b = try await kept.bench()
             let server = b.server
-            #expect(try await tryAgain(b, try await aside(b, keyKept: true)) == .opened)
+            let item = try await aside(b, keyKept: true)
+            // Too many looks just now: a rest, and once more, never an answer about the item.
+            await b.vault.rest(.milliseconds(20))
+            let asked = KeptTests.Sent()
+            server.intercept = { _, path, body in
+                guard path.last == "look" else { return nil }
+                asked.add(path, body)
+                return asked.all.count == 1 ? (429, ["message": "Too many requests"]) : nil
+            }
+            #expect(try await tryAgain(b, item) == .opened)
             // Each turn of the change begins as one of a set-aside item.
             #expect(Set(server.starts.map(\.id)) == [server.f] && server.starts.allSatisfy(\.frozen))
             #expect(server.nodes[server.f]?.frozen != true && server.nodes[server.f]?.keyEpoch == 2 && server.running.isEmpty)
@@ -192,9 +366,8 @@ extension OnFakeDrive {
             let item = try await aside(b, keyKept: false)
             let sent = KeptTests.Sent()
             server.intercept = { method, path, body in
-                guard method != "GET" else { return nil }
-                sent.add(path, body)
-                return method == "DELETE" || path.last == "purge" ? (200, ["purged": true]) : nil
+                if method != "GET" { sent.add(path, body) }
+                return nil
             }
             // A server's word that it is set aside is not enough.
             #expect(!item.opensNowhere)
@@ -204,8 +377,74 @@ extension OnFakeDrive {
             #expect(server.starts.isEmpty)
             let now = try await row(b, server.f)
             #expect(now.opensNowhere)
-            try await b.vault.deleteForever(now)
-            #expect(sent.all.last?.path.contains(server.f) == true && server.trashed == [server.f])
+            #expect(try await b.vault.deleteForever(now) == .gone)
+            // Asked for as it is in the Trash: set aside, at that change number.
+            let asked = try #require(sent.bodies("purge-batch").first?["frozen"] as? [[String: Any]])
+            #expect(asked.count == 1 && asked.first?["id"] as? String == server.f && (asked.first?["changeSeq"] as? Int ?? 0) > (now.changeSeq ?? 0))
+            #expect(server.nodes[server.f] == nil && server.nodes[server.a] != nil)
+        }
+
+        /*
+         * Between the Trash and the delete another device gives the item its keys back: the server deletes nothing, and it is put
+         * back. Changed in between and still set aside, it stays in the Trash and is not said to be gone. Fails if it is deleted
+         * whatever became of it.
+         */
+        @Test func oneChangedAsItIsDeletedStays() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let envelope = try #require(server.nodes[server.f]?.keyEnvelope)
+            let item = try await aside(b, keyKept: false)
+            #expect(try await tryAgain(b, item) == .shut)
+            let opens = Raced()
+            server.intercept = { _, path, _ in
+                guard path.last == "purge-batch" else { return nil }
+                try server.mark(server.f) {
+                    guard opens.value else { return }
+                    $0 = $0.at(epoch: $0.keyEpoch, parentKeyEpoch: $0.parentKeyEpoch, keyEnvelope: envelope)
+                    $0.frozen = nil
+                }
+                return nil
+            }
+            let first = try await row(b, server.f)
+            await #expect(throws: (any Error).self) { try await b.vault.deleteForever(first) }
+            #expect(server.nodes[server.f]?.trashedAt != nil && server.nodes[server.f]?.frozen == true)
+            try await b.vault.restore(first)
+            #expect(try await tryAgain(b, try await row(b, server.f)) == .shut)
+            opens.value = true
+            #expect(try await b.vault.deleteForever(try await row(b, server.f)) == .opens)
+            #expect(server.nodes[server.f] != nil && server.nodes[server.f]?.trashedAt == nil)
+        }
+
+        private final class Raced: @unchecked Sendable { var value = false }
+
+        /*
+         * Another device gave the item its keys back after this phone listed it: it is never deleted. It stays where it was, or in
+         * the Trash if it was put there elsewhere. Fails if the listed row is taken for the server's.
+         */
+        @Test func oneThatOpensAgainSinceItWasListedIsNeverDeleted() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            let envelope = try #require(server.nodes[server.f]?.keyEnvelope)
+            let item = try await aside(b, keyKept: false)
+            #expect(try await tryAgain(b, item) == .shut)
+            let listed = try await row(b, server.f)
+            try server.mark(server.f) {
+                $0 = $0.at(epoch: $0.keyEpoch, parentKeyEpoch: $0.parentKeyEpoch, keyEnvelope: envelope)
+                $0.frozen = nil
+            }
+            let deletes = KeptTests.Sent()
+            server.intercept = { method, path, body in
+                if method == "DELETE" || path.last == "purge-batch" { deletes.add(path, body) }
+                return nil
+            }
+            #expect(try await b.vault.deleteForever(listed) == .opens)
+            #expect(server.trashed.isEmpty && server.nodes[server.f]?.trashedAt == nil)
+            _ = try await b.vault.listChildren(of: server.a)
+            #expect(await b.vault.item(server.f)?.name == "f.txt")
+            // Trashed elsewhere, while this phone still has the list from before.
+            server.locked { server.nodes[server.f] = server.nodes[server.f]?.with(trashedAt: .some("2026-12-01T00:00:00.000Z")) }
+            #expect(try await b.vault.deleteForever(listed) == .inTrash)
+            #expect(deletes.all.isEmpty)
         }
 
         /* Something was left out of the answer: not said to open nowhere, so not to be deleted. */

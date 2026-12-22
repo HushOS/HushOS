@@ -158,6 +158,26 @@ extension OnFakeDrive {
     }
 
     /*
+     * The same file, and what the server keeps as its envelope from before: one a device that goes on with the change can open
+     * with the folder's old key, as the label says. Fails if the mislabelled one is kept, which opens for nobody once the change is on.
+     */
+    @Test func itsEnvelopeFromBeforeIsPutRightToo() async throws {
+        final class Seen: @unchecked Sendable { var row: NodeView? }
+        let (server, vault) = try await plantedUnderTheNewKey()
+        let (seen, old) = (Seen(), try #require(server.previousKeys[server.a]?[1]))
+        server.intercept = { _, path, _ in
+            if path.last == "work", let row = server.nodes[server.f], row.keyEpoch == 2 { seen.row = row }
+            return nil
+        }
+        _ = try await vault.rotate(try await vault.resolve(server.a))
+        let row = try #require(seen.row)
+        let (envelope, epoch, under) = (try #require(row.prevKeyEnvelope), try #require(row.prevKeyEpoch), try #require(row.prevParentKeyEpoch))
+        #expect(under == 1)
+        _ = try nodeOpen(ctx: NodeKeyContext(workspaceId: server.workspace, nodeId: server.f, parentId: server.a, parentKeyEpoch: under, keyEpoch: epoch),
+                         parentKey: old, keyEnvelope: try base64urlDecode(value: envelope))
+    }
+
+    /*
      * The same file, its version sealed under another key than the one that opens its name: not counted as recovered, never sent,
      * and the change stays stuck as before. Fails if the walk carries a file whose contents don't open.
      */
@@ -1026,8 +1046,10 @@ final class FakeDrive: @unchecked Sendable {
                 guard let rewrapped = rewrapped(old, under: root, toRoot) else { return Self.stale }
                 old = rewrapped
             }
+            if goes, old.trashedAt != nil { return (409, ["code": "trashed", "message": "This item is already in the trash."]) }
             if goes { trashed.insert(id) } else { trashed.remove(id) }
-            nodes[id] = old.with(trashedAt: .some(goes ? "2026-12-01T00:00:00.000Z" : nil))
+            let now = old.with(trashedAt: .some(goes ? "2026-12-01T00:00:00.000Z" : nil))
+            nodes[id] = shelf == nil ? now : now.placed(now.parentId, parentKeyEpoch: now.parentKeyEpoch, keyEnvelope: now.keyEnvelope, changeSeq: bump(old))
             return (200, ["node": try json(nodes[id]!)])
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
@@ -1219,7 +1241,7 @@ final class FakeDrive: @unchecked Sendable {
                 // One whose envelope opens for nobody under its label has no key before to keep (the real server opens nothing).
                 if rotated != nil {
                     if let before = planted.contains(nodeId) || shelf != nil ? try? serverKey(nodeId) : try serverKey(nodeId) { previousKeys[nodeId, default: [:]][old.keyEpoch] = before }
-                    if rotated?["hold"] as? Bool != true { shelf?.names[nodeId] = nil }
+                    if rotated?["hold"] as? Bool == true { shelf?.held.insert(nodeId) } else { shelf?.names[nodeId] = nil }
                 }
                 nodes[nodeId] = NodeView(
                     id: old.id, workspaceId: old.workspaceId, parentId: old.parentId, kind: old.kind,

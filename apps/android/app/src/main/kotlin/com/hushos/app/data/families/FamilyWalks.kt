@@ -25,6 +25,7 @@ import com.hushos.app.data.vault.writing
 import com.hushos.core.AgainAt
 import com.hushos.core.CarriedNode
 import com.hushos.core.CoreException
+import com.hushos.core.ItemAt
 import com.hushos.core.KeptKeys
 import com.hushos.core.NodeKind
 import com.hushos.core.ReplacedName
@@ -311,7 +312,6 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         // listed through a folder that opens for nobody.
         val giving = deferChildren(look.extra)
         if (giving.isNotEmpty()) {
-            look.extra.removeAll(giving)
             work = RotationWork(work.targetEpoch, giving, work.nextCursor, done = false)
         }
         // Another run than the one this walk was given (a newer key change): left to the sync that names it.
@@ -454,6 +454,16 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         } else judged?.mark?.let { familyShares.keepMark(api.session.userId, ws, it) }
         if (tally.any) carried(tally)
         progress(done)
+        if (giving.isNotEmpty()) {
+            // They are no work, so nothing else would come back to one the server didn't take: kept while what is kept for it is still
+            // to be read, and otherwise looked at again.
+            val (landed, refused) = giving.partition { it.node.id in kept }
+            look.extra.removeAll(landed)
+            if (!wanted) {
+                look.extra.removeAll(refused)
+                look.walk.notGiven(refused.map { ItemAt(it.node.id, (it.node.changeSeq ?: 0).toULong()) })
+            }
+        }
         // What didn't open is looked at with everything kept for it. A way through, and the work is read again from its top.
         if (look.walk.wanted() && takeLooks(look, checkStop)) {
             cursor = WorkCursor()
@@ -462,12 +472,12 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             notCarried = false
             continue
         }
-        if (giving.isNotEmpty()) continue
         if (wanted) {
             // The same page again, with what is kept to open it with.
             spares.load(this, ws, rootId)
             continue
         }
+        if (giving.isNotEmpty()) continue
         for (entry in work.nodes) if (entry.node.parentId in refusedNow) refusedNow.add(entry.node.id)
         val goesOn = cursor.next(work, kept.size, settled = work.nodes.all { it.node.id in kept || it.node.id in refusedNow })
         // From the start again, parents first: what was refused is tried once more.

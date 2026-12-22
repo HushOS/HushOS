@@ -333,6 +333,60 @@ class KeptFamilyTest {
     }
 
     /*
+     * The same, and that device gave a file in the folder new keys too, wrapped under the one nobody else has. Once the folder has
+     * another, the file gets another as well, from the keys it had before. Fails if the file waits: the change would never end.
+     */
+    @Test fun whatWasWrappedUnderTheDeadKeyGetsAnotherToo() = wrappedUnderADeadKey(held = false)
+    @Test fun whatWasWrappedUnderTheDeadKeyOfAFolderHeldFromBeforeGetsAnotherToo() = wrappedUnderADeadKey(held = true)
+    private fun wrappedUnderADeadKey(held: Boolean) {
+        // Not reached by that device: what says that the folder's key opens for nobody.
+        val old = server.file(sub, "Old.txt", "marker-old".toByteArray())
+        if (held) for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        for (id in listOf(sub, deep)) server.rekeyedElsewhere(family.rootId, id, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        val target = accepted().areas.single().walkTarget()!!
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertEquals(listOf("Trips", "Packing.txt", "Old.txt"), listOf(sub, deep, old).map { server.record(it).name })
+        assertTrue(listOf(deep, old).all { server.node(it).keyEpoch >= 100L })
+        assertFalse(server.running(family.rootId))
+    }
+
+    /*
+     * The folder changes as this phone's batch with its other key arrives, so the server refuses it: it is looked at again and
+     * given one. Fails if the folder is let go of, as no work of the change's names it.
+     */
+    @Test
+    fun aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain() {
+        // Another folder the same was done to, whose file keeps the change going.
+        val plans = server.folder(family.rootId, "Plans")
+        val later = server.file(plans, "Later.txt", "marker-later".toByteArray())
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        for (folder in listOf(sub, plans)) {
+            server.rekeyedElsewhere(family.rootId, folder, member = true)
+            server.node(folder).keyEnvelope = base64urlEncode(randomBytes(72u))
+            server.touch(folder)
+        }
+        val target = accepted().areas.single().walkTarget()!!
+        var refused = false
+        server.beforeRotationSend = { ids ->
+            if (sub in ids && !refused) {
+                refused = true
+                server.touch(sub)
+                // And what was in it goes elsewhere, so nothing there fails for the folder's key.
+                server.purgeAs(deep)
+            }
+        }
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertTrue(refused)
+        assertTrue(listOf(sub, plans).all { server.node(it).keyEpoch > 100L })
+        assertEquals(listOf("Trips", "Plans", "Later.txt"), listOf(sub, plans, later).map { server.record(it).name })
+    }
+
+    /*
      * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
      * goes past it, sets nothing aside, and leaves the change open for a manager's.
      */

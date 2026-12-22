@@ -399,6 +399,29 @@ extension OnFakeDrive {
     }
 
     /*
+     * The same with its name written over too: the key goes back, and the name with the new keys, in one change. Fails if the name is
+     * sent first, which the server refuses while the item is set aside: it would stay as it is for good.
+     */
+    @Test func anItemSetAsideGetsItsNameBackWithItsNewKeys() async throws {
+        let b = try await bench()
+        let (server, shelf) = (b.server, b.shelf)
+        try server.renamedBy(Self.carol, server.f, to: nil)
+        try server.movedBy(Self.carol, server.f, to: server.b, .garbage)
+        try server.mark(server.f) { $0.frozen = true }
+        server.intercept = { method, path, body in
+            if method == "POST" { b.sent.add(path, body) }
+            let aside = path.last == "metadata" && server.nodes[server.f]?.frozen == true
+            return aside ? (409, ["code": "frozen", "message": "This item can’t be changed right now."]) : nil
+        }
+        var restored: [RestoredItem] = []
+        for _ in 0 ..< 2 { restored += await look(b.vault, shelf, in: server.workspace) }
+        #expect(server.nodes[server.f]?.frozen != true && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(try server.record(server.f) == "f.txt")
+        #expect(restored == [RestoredItem(ref: NodeRef(workspaceId: server.workspace, nodeId: server.f), by: Self.carol)])
+        try isWhole(server, shelf)
+    }
+
+    /*
      * An item with a name nothing opens, moved so that its key doesn't either: the key goes back, and its key change takes the
      * name along as it is. Fails if the name holds up the item's change, and with it every other in the drive.
      */

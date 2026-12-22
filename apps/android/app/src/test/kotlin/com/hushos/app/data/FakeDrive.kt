@@ -183,9 +183,17 @@ class FakeDrive : AutoCloseable {
     /*
      * A purge-batch saying what was made of each item, as packages/db answers it: one in the Trash and still as made goes,
      * with everything inside it; one that isn't is `changed` and stays. Plain ids from a clean-up would be a delete
-     * without looking: never what one sends.
+     * without looking: never what one sends. One said to be set aside goes only while it is, at the change number named.
      */
     fun purgeMade(body: JSONObject): Pair<Int, JSONObject> = synchronized(lock) {
+        body.optJSONArray("frozen")?.let { frozen ->
+            val results = (0 until frozen.length()).map { frozen.getJSONObject(it) }.map { said ->
+                val (id, node) = said.getString("id") to nodes[said.getString("id")]
+                if (node?.trashedAt == null || !node.frozen || node.changeSeq != said.getInt("changeSeq")) JSONObject().put("id", id).put("status", "refused").put("reason", "changed").put("message", "This item changed.")
+                else { bury(id); JSONObject().put("id", id).put("status", "purged").put("changeSeq", changeSeq) }
+            }
+            return 200 to JSONObject().put("results", JSONArray(results))
+        }
         val made = body.optJSONArray("made") ?: return 422 to JSONObject().put("message", "Expected what was made.")
         val items = nodes.values.map { com.hushos.core.MadeItem(it.id, it.parentId.orEmpty(), it.metadataVersion.toUInt(), it.version?.id) }
         val results = (0 until made.length()).map { made.getJSONObject(it) }.map { said ->
@@ -992,7 +1000,8 @@ class FakeDrive : AutoCloseable {
             // Asked in another workspace than the node's, there is no such node (packages/db trashNode).
             post && at("drive", "nodes", "*", "trash") ->
                 if (nodes[segments[2]]?.workspaceId != body.getString("workspaceId")) 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
-                else { trash(segments[2]); ok(JSONObject()) }
+                else if (node(segments[2]).trashedAt != null) 409 to JSONObject().put("code", "trashed").put("message", "This item is already in the trash.")
+                else { trash(segments[2]); ok(JSONObject().put("node", node(segments[2]).json())) }
             method == "DELETE" && at("drive", "nodes", "*") -> {
                 // Asked in another workspace than the node's, there is no such node (packages/db purgeNode).
                 if (nodes[segments[2]]?.workspaceId != body.getString("workspaceId")) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")

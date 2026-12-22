@@ -22,6 +22,8 @@ final class KeptShelf {
     var page = 200
     /* Every answer is said to leave something out. */
     var cut = false
+    /* Items a change gave new keys on such an answer: what is kept of them stays (kept.ts, HELD). */
+    var held: Set<String> = []
     /* Pages of several items have no room for the keys kept of them: each has to be asked for by itself. */
     var crowded = false
     /* Pages asked for and confirms sent, in order: what each named. */
@@ -66,6 +68,7 @@ final class KeptShelf {
 
     /* As a key change finishes: what it re-keyed has no use for keys from before, nor for names under them. */
     func rekeyed(_ node: NodeView) {
+        if held.contains(node.id) { return }
         keys[node.id]?.removeAll { $0.node.keyEpoch < node.keyEpoch }
         names[node.id]?.removeAll { $0.keyEpoch < node.keyEpoch }
     }
@@ -327,6 +330,18 @@ extension FakeDrive {
             return (200, try shelf.look(at: items, of: nodes))
         case ("POST", ["workspaces", workspace, "kept", "confirm"]):
             return (200, shelf.confirm((try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["items"] as? [[String: Any]] ?? [], of: nodes))
+        case ("POST", ["workspaces", workspace, "purge-batch"]):
+            // As packages/db's purgeNodes: only what is in the Trash, and still set aside at the change number named.
+            let sent = (try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["frozen"] as? [[String: Any]] ?? []
+            return (200, ["results": sent.map { item -> [String: Any] in
+                let id = item["id"] as? String ?? ""
+                guard let row = nodes[id], row.trashedAt != nil, row.frozen == true, row.changeSeq == (item["changeSeq"] as? NSNumber)?.intValue else {
+                    return ["id": id, "status": "refused", "reason": "changed", "message": "This item changed."]
+                }
+                nodes[id] = nil
+                trashed.remove(id)
+                return ["id": id, "status": "purged", "changeSeq": shelf.next()]
+            }])
         case ("GET", ["workspaces", workspace, "changes"]):
             let since = asked("since").flatMap(Int.init) ?? 0
             let rows = nodes.values.filter { ($0.changeSeq ?? 0) > since }.sorted { ($0.changeSeq ?? 0, $0.id) < ($1.changeSeq ?? 0, $1.id) }

@@ -229,8 +229,6 @@ extension Vault {
                 // is listed through a folder that opens for nobody.
                 let giving = deferChildren(look.extra)
                 if !giving.isEmpty {
-                    let ids = Set(giving.map { $0.node.id })
-                    look.extra.removeAll { ids.contains($0.node.id) }
                     work = RotationWork(rotation: work.rotation, nodes: giving, nextCursor: work.nextCursor, done: false)
                 }
                 guard work.rotation.targetEpoch == epoch else { throw WalkStopped.couldNotFinish }
@@ -308,6 +306,15 @@ extension Vault {
                 }
                 done += kept.count
                 progress(done)
+                if !giving.isEmpty {
+                    // They are no work, so nothing else would come back to one the server didn't take: kept while what is kept for it
+                    // is still to be read, and otherwise looked at again.
+                    let refused = giving.filter { !kept.contains($0.node.id.lowercased()) }
+                    let waiting = spares.wanted ? Set(refused.map(\.node.id)) : []
+                    let ids = Set(giving.map(\.node.id)).subtracting(waiting)
+                    look.extra.removeAll { ids.contains($0.node.id) }
+                    look.walk.notGiven(items: refused.filter { ids.contains($0.node.id) }.map { ItemAt(id: $0.node.id, changeSeq: UInt64($0.node.changeSeq ?? 0)) })
+                }
                 // What didn't open is looked at with everything kept for it. A way through, and the work is read again from its top.
                 if look.walk.wanted(), try await takeLooks(&look) {
                     cursor = WorkCursor()

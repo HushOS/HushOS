@@ -354,6 +354,67 @@ extension OnFakeDrive {
         }
 
         /*
+         * The same, and that device gave a file in the folder new keys too, wrapped under the one nobody else has. Once the folder has
+         * another, the file gets another as well, from the keys it had before. Fails if the file waits: the change would never end.
+         */
+        @Test(arguments: [false, true]) func whatWasWrappedUnderTheDeadKeyGetsAnotherToo(held: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, family, docs) = (b.server, b.family, b.family.docs.id)
+            // Not reached by that device: what says that the folder's key opens for nobody.
+            let old = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: docs, parentKey: family.docsKey,
+                                             key: try randomBytes(length: 32), kind: .file, name: "Old.txt", writer: family.creator, parentKeyEpoch: family.docs.keyEpoch)
+            server.put(old)
+            if held { for folder in [family.rootId, docs] { _ = try await b.phone.vault.listChildren(of: folder, in: family.workspaceId) } }
+            try server.replaceKeys()
+            for id in [docs, b.deep.id] { server.rekeyedElsewhere(family.rootId, id, member: true) }
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock { server.change(docs) { $0["keyEnvelope"] = dead } }
+            #expect(try await walk(b) == .walked())
+            #expect([docs, b.deep.id, old.id].map(server.name) == ["Docs", "Packing.txt", "Old.txt"])
+            #expect([b.deep.id, old.id].allSatisfy { (server.node($0)?.keyEpoch ?? 0) >= 100 } && !server.running(family.rootId))
+        }
+
+        /*
+         * The folder changes as this phone's batch with its other key arrives, so the server refuses it: it is looked at again and
+         * given one. Fails if the folder is let go of, as no work of the change's names it.
+         */
+        @Test func aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, family, docs, deep) = (b.server, b.family, b.family.docs.id, b.deep.id)
+            // Another folder the same was done to, whose file keeps the change going.
+            let plansKey = try randomBytes(length: 32)
+            let plans = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: family.rootId, parentKey: family.rootKey,
+                                               key: plansKey, kind: .folder, name: "Plans", writer: family.creator, parentKeyEpoch: family.docs.parentKeyEpoch)
+            let later = try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.workspaceId).id, in: family.workspaceId, parent: plans.id, parentKey: plansKey,
+                                               key: try randomBytes(length: 32), kind: .file, name: "Later.txt", writer: family.creator, parentKeyEpoch: plans.keyEpoch)
+            for node in [plans, later] { server.put(node) }
+            try server.replaceKeys()
+            for folder in [docs, plans.id] {
+                server.rekeyedElsewhere(family.rootId, folder, member: true)
+                let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+                server.lock.withLock { server.change(folder) { $0["keyEnvelope"] = dead } }
+            }
+            let refused = Flag()
+            server.lock.withLock {
+                server.rotations.beforeRotationSend = { [unowned server] ids in
+                    guard ids.contains(docs), !refused.value else { return }
+                    refused.set(true)
+                    server.lock.withLock {
+                        server.change(docs) { _ in }
+                        // And what was in it goes elsewhere, so nothing there fails for the folder's key.
+                        server.tree[deep] = nil
+                    }
+                }
+            }
+            #expect(try await walk(b) == .walked())
+            #expect(refused.value)
+            #expect([docs, plans.id].allSatisfy { (server.node($0)?.keyEpoch ?? 0) > 300 })
+            #expect([docs, plans.id, later.id].map(server.name) == ["Docs", "Plans", "Later.txt"])
+        }
+
+        /*
          * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
          * goes past it, sets nothing aside, and leaves the change open for a manager's.
          */

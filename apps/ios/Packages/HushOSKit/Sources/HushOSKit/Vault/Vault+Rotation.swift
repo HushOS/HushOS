@@ -160,10 +160,10 @@ struct WorkCursor {
 }
 
 /*
- * A node of a walk's work as it opens under the keys it has now: its key, its name and each version's content key. Nothing of it
- * is nil that doesn't open, unless it may go along as it is: a part an earlier change marked, or one a look found nothing opens
- * (`CarriedParts`). A name as its sealed bytes, sealed again as they are: whatever of them this version can't show, a later app's or
- * damage, the change neither stops at it nor drops it.
+ * A node of a walk's work as it opens under the keys it has now: its key, its name, and each version sealed again under its new one.
+ * Nothing of it is nil that doesn't open, unless it may go along as it is: a part an earlier change marked, or one a look found
+ * nothing opens (`CarriedParts`). A name as its sealed bytes, and a version whatever its envelope holds: what of them this version
+ * of the app can't show, a later one's or damage, the change neither stops at nor drops, and a look says of it that it opens.
  */
 struct OpenedWork {
     enum Name {
@@ -173,19 +173,19 @@ struct OpenedWork {
         /* Nothing opens it: it goes along. */
         case carried
     }
-    /* Nil when the node's own key opens for nobody and only former ones opened what is in it (`init(_:workspaceId:under:metadata:parts:kept:)`). */
+    /* Nil when the node's present envelope opens for nobody and only former ones opened what is in it (`init(_:workspaceId:under:to:metadata:parts:kept:)`). */
     let key: Data?
     /* Nil when only the key is to be wrapped again. */
     private(set) var name: Name?
-    /* Nil for one that goes along. */
-    private(set) var versions: [ContentKey?] = []
+    /* Each version's envelope under the new key; nil for one that goes along. */
+    private(set) var versions: [Data?] = []
     /* Something may have been left out of the look: what is kept for the item stays. */
     private(set) var hold = false
     /* Its key's envelope as it should have been, for one that named another epoch of its folder's than it was made under. */
     var before: Data?
 
     /* Throws when any of it doesn't open, or its key doesn't. */
-    init(_ entry: RotationWorkNode, workspaceId ws: String, under parentKey: Data, held: Data?, metadata reads: Bool, parts: CarriedParts? = nil) throws {
+    init(_ entry: RotationWorkNode, workspaceId ws: String, under parentKey: Data, held: Data?, to fresh: Data, metadata reads: Bool, parts: CarriedParts? = nil) throws {
         let node = entry.node
         // Sealed in a format this app doesn't read: never sealed again as if it were this one, whatever its bytes decode to.
         try node.checkEnvelopeSuite()
@@ -194,23 +194,23 @@ struct OpenedWork {
         guard reads else { return }
         try read(entry, in: ws, parts: parts) { version, envelope in
             try metadataWordsOpen(ctx: MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: version), nodeKey: key, envelope: envelope)
-        } version: { ctx, suite, envelope, size in
-            try versionOpen(ctx: ctx, suite: suite, nodeKey: key, envelope: envelope, rowSize: size)
+        } version: { ctx, suite, envelope in
+            try versionRekey(ctx: ctx, suite: suite, oldKey: key, newKey: fresh, envelope: envelope)
         }
     }
 
     /*
-     * The same for a node `init(_:workspaceId:under:held:metadata:parts:)` refused, with every key its folder and it have had
+     * The same for a node `init(_:workspaceId:under:held:to:metadata:parts:)` refused, with every key its folder and it have had
      * (`KeptSpares`, or a look's), each record by the one that opens it. Nil when something of it opens under none.
      */
-    init?(_ entry: RotationWorkNode, workspaceId ws: String, under parentKey: Data?, metadata reads: Bool, parts: CarriedParts? = nil, kept: [KeptKeys]) {
+    init?(_ entry: RotationWorkNode, workspaceId ws: String, under parentKey: Data?, to fresh: Data, metadata reads: Bool, parts: CarriedParts? = nil, kept: [KeptKeys]) {
         let node = entry.node
         guard (try? node.checkEnvelopeSuite()) != nil, let envelope = try? base64urlDecode(value: node.keyEnvelope) else { return nil }
         let ctx = Self.context(of: node, in: ws)
         let own = parentKey.flatMap { try? nodeOpen(ctx: ctx, parentKey: $0, keyEnvelope: envelope) } ?? kept.first { try $0.openNode(ctx: ctx, keyEnvelope: envelope) }
         key = own
-        // Nothing goes along with an item whose key doesn't open.
-        guard own != nil || (reads && !entry.marked && parts.map { !$0.name && $0.versions.isEmpty } ?? true) else { return nil }
+        // Nothing goes along with an item whose key doesn't open. One looked at has a key that does, kept from before a move.
+        guard own != nil || (reads && (parts != nil || !entry.marked)) else { return nil }
         guard reads else { return }
         func first<T>(_ under: (Data) throws -> T, _ former: (KeptKeys) throws -> T) throws -> T {
             guard let opened = own.flatMap({ try? under($0) }) ?? kept.first(former) else { throw CoreError.Sealed(message: "") }
@@ -220,9 +220,9 @@ struct OpenedWork {
             try read(entry, in: ws, parts: parts) { version, envelope in
                 let ctx = MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: version)
                 return try first { try metadataWordsOpen(ctx: ctx, nodeKey: $0, envelope: envelope) } _: { try $0.openMetadataWords(ctx: ctx, keyEpoch: node.keyEpoch, envelope: envelope) }
-            } version: { ctx, suite, envelope, size in
-                try first { try versionOpen(ctx: ctx, suite: suite, nodeKey: $0, envelope: envelope, rowSize: size) } _: {
-                    try $0.openVersion(ctx: ctx, keyEpoch: node.keyEpoch, suite: suite, envelope: envelope, rowSize: size)
+            } version: { ctx, suite, envelope in
+                try first { try versionRekey(ctx: ctx, suite: suite, oldKey: $0, newKey: fresh, envelope: envelope) } _: {
+                    try $0.rekeyVersion(ctx: ctx, keyEpoch: node.keyEpoch, suite: suite, newKey: fresh, envelope: envelope)
                 }
             }
         } catch { return nil }
@@ -233,7 +233,7 @@ struct OpenedWork {
     }
 
     private mutating func read(_ entry: RotationWorkNode, in ws: String, parts: CarriedParts?, name open: (UInt64, Data) throws -> Data,
-                               version openVersion: (VersionContext, UInt32, Data, UInt64?) throws -> ContentKey) throws {
+                               version rekey: (VersionContext, UInt32, Data) throws -> Data) throws {
         let node = entry.node
         hold = parts?.hold ?? false
         let marked = node.metadataUnopened == true
@@ -244,10 +244,9 @@ struct OpenedWork {
         let along = Set(parts?.versions.map { $0.lowercased() } ?? [])
         for version in entry.versions {
             let ctx = VersionContext(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId)
-            let content = version.unopened == true ? nil : try? openVersion(ctx, version.contentSuite, try base64urlDecode(value: version.contentKeyEnvelope),
-                                                                             version.plaintextSize.flatMap { UInt64($0) })
-            guard content != nil || version.unopened == true || along.contains(version.id.lowercased()) else { throw CoreError.Sealed(message: "") }
-            versions.append(content)
+            let sealed = version.unopened == true ? nil : try? rekey(ctx, version.contentSuite, try base64urlDecode(value: version.contentKeyEnvelope))
+            guard sealed != nil || version.unopened == true || along.contains(version.id.lowercased()) else { throw CoreError.Sealed(message: "") }
+            versions.append(sealed)
         }
     }
 }
@@ -620,7 +619,9 @@ extension Vault {
             // Never seen here: the server hands out the top first, so its row says where it sits. Past it, it is a folder.
             let work = try await api.rotationWork(workspaceId: ws, nodeId: rootId, after: nil)
             if work.done {
-                finished()
+                // Set aside in a turn before this one, which ended the change.
+                outcome.aside = saved.map { $0.isOf(rootId, started.targetEpoch) && $0.ownAside } ?? false
+                finished(aside: outcome.aside)
                 return true
             }
             let row = work.nodes.first { $0.node.id.lowercased() == rootId }?.node
@@ -633,12 +634,9 @@ extension Vault {
         // That chain and nothing beside it: an item that doesn't open in the same folder has no part in this.
         // In the Trash a folder isn't listed: the folder above it is, or the keys are the ones the catalogue holds.
         var chain = [root.isFolder == true ? rootId : nil, root.parentId].compactMap { $0 }
+        var rows: [NodeView] = []
         while let folder = chain.first {
-            do { try await openFolderChain(folder, in: ws); break } catch DriveAPIError.trashed { chain.removeFirst() } catch where Damage.explains(error) && (folder != rootId || chain.count > 1) {
-                // Its own row opens for nobody: its former keys open what is in it, and the folder above is all a new one goes under.
-                // Where that one doesn't open either, it is looked at below.
-                chain.removeFirst()
-            }
+            do { rows = try await openWalkChain(folder, in: ws); break } catch DriveAPIError.trashed { chain.removeFirst() }
         }
         // The identity, the pins and the ledger are only needed for shares and links: a subtree with none never asks for them.
         var sharing: (keys: IdentityKeys, pins: [String: ContactPin], ledger: SharingLedger)?
@@ -664,11 +662,13 @@ extension Vault {
             return nil
         }
 
-        // A parent re-keyed at the target with a key this walk never made: another device's batch won it (this one's came
-        // back stale), or another device's run got there first. Its key is the one the server holds, opened from its row
-        // (as the server lists it now), and the one this device held stays beside it for the children still wrapped under it.
-        func adoptServedKey(_ parentId: String, from row: NodeView) {
-            guard row.id.lowercased() == parentId.lowercased(), row.workspaceId.lowercased() == ws.lowercased(), row.keyEpoch == target,
+        // A folder's key as the server holds it, opened from its row (as the server lists it now): one re-keyed with a key this walk
+        // never made (another device's batch won it, this one's coming back stale, or another device's run got there first), or one
+        // whose name nothing opens, which `open` keeps nothing of. The key before stays beside it for the children still wrapped
+        // under that: the one this device held, or the one served.
+        func adoptServedKey(from row: NodeView) {
+            let parentId = row.id.lowercased()
+            guard row.workspaceId.lowercased() == ws.lowercased(), nodeKeys[ref(parentId)] == nil || (epochs[parentId] ?? 0) < row.keyEpoch,
                   let under = parentKey(row.parentId, at: row.parentKeyEpoch),
                   let envelope = try? base64urlDecode(value: row.keyEnvelope),
                   let key = try? nodeOpen(
@@ -676,17 +676,21 @@ extension Vault {
                       parentKey: under, keyEnvelope: envelope
                   )
             else { return }
-            if let held = nodeKeys[ref(parentId)], let heldEpoch = epochs[parentId], heldEpoch != target {
+            if let held = nodeKeys[ref(parentId)], let heldEpoch = epochs[parentId] {
                 previous[parentId] = (heldEpoch, held)
-                rotatedKeys[ref(parentId)] = RotatedKey(root: rootId, epoch: target, previousEpoch: heldEpoch, previousKey: held)
+                rotatedKeys[ref(parentId)] = RotatedKey(root: rootId, epoch: row.keyEpoch, previousEpoch: heldEpoch, previousKey: held)
+            } else {
+                keepPreviousKey(of: row, key: key)
+                previous[parentId] = rotatedKeys[ref(parentId)].map { ($0.previousEpoch, $0.previousKey) }
             }
             nodeKeys[ref(parentId)] = key
-            epochs[parentId] = target
+            epochs[parentId] = row.keyEpoch
             // Its row (at the old epoch) is read again; the catalogue lists children through it.
             opened[ref(parentId)] = nil
             touched.insert(parentId)
             catalogueState = .idle
         }
+        for row in rows { adoptServedKey(from: row) }
 
         while true {
             let work = try await api.rotationWork(workspaceId: ws, nodeId: rootId, after: cursor.after)
@@ -701,14 +705,17 @@ extension Vault {
             }
             let ready = deferChildren(work.nodes)
             for parentId in Set(ready.compactMap(\.node.parentId)) where opened[ref(parentId)] == nil && epochs[parentId] == nil {
-                try? await openFolderChain(parentId, in: ws)
-                if let known = opened[ref(parentId)] { epochs[parentId] = known.node.keyEpoch }
-                // Re-keyed by a run the app's end stopped: the key before it, served beside the new one, opens what that run didn't reach.
-                if previous[parentId] == nil, let kept = rotatedKeys[ref(parentId)] { previous[parentId] = (kept.previousEpoch, kept.previousKey) }
+                for row in (try? await openWalkChain(parentId, in: ws)) ?? [] {
+                    let id = row.id.lowercased()
+                    if epochs[id] == nil, let known = opened[ref(id)] { epochs[id] = known.node.keyEpoch }
+                    // Re-keyed by a run the app's end stopped: the key before it, served beside the new one, opens what that run didn't reach.
+                    if previous[id] == nil, let kept = rotatedKeys[ref(id)] { previous[id] = (kept.previousEpoch, kept.previousKey) }
+                    adoptServedKey(from: row)
+                }
             }
             for parentId in Set(ready.filter { $0.node.id.lowercased() != rootId }.compactMap(\.node.parentId)) where parentKey(parentId, at: target) == nil {
                 guard let served = try? await api.children(of: parentId, workspaceId: ws, after: nil).folder else { continue }
-                adoptServedKey(parentId, from: served)
+                adoptServedKey(from: served)
             }
             var batch: [[String: Any]] = []
             // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
@@ -754,20 +761,21 @@ extension Vault {
                 let held = epochs[node.id] == node.keyEpoch ? nodeKeys[ref(node.id)] : nil
                 let reads = node.keyEpoch < target
                 let looked = look.parts(of: node)
+                let fresh = try randomBytes(length: 32)
                 func opened(with kept: [KeptKeys]) -> OpenedWork? {
-                    if let opened = OpenedWork(entry, workspaceId: ws, under: wrappedUnder, metadata: reads, parts: looked?.parts, kept: kept) { return opened }
+                    if let opened = OpenedWork(entry, workspaceId: ws, under: wrappedUnder, to: fresh, metadata: reads, parts: looked?.parts, kept: kept) { return opened }
                     // Under an earlier label than its folder's present key, that key is tried too: what an Android phone up to 1.15.1
                     // wrote while its own key change had the folder's batch out. Only a holder of the present key could have made
                     // such a wrap. Counted once its name and every version open, whatever its epoch, and wrapped below under the
                     // label it truly has; otherwise it waits as one that doesn't open.
                     guard !entry.marked, node.parentKeyEpoch < target, node.id.lowercased() != rootId, wrapUnder != wrappedUnder else { return nil }
-                    guard var opened = try? OpenedWork(entry, workspaceId: ws, under: wrapUnder, held: nil, metadata: true) else { return nil }
+                    guard var opened = try? OpenedWork(entry, workspaceId: ws, under: wrapUnder, held: nil, to: fresh, metadata: true) else { return nil }
                     // Wrapped as it should have been, for the server to keep as its envelope before: a device that resumes the walk
                     // opens what is still under that key with it.
                     if reads, let wrappedUnder { opened.before = opened.key.flatMap { try? nodeWrap(ctx: OpenedWork.context(of: node, in: ws), parentKey: wrappedUnder, nodeKey: $0) } }
                     return opened
                 }
-                var opens = wrappedUnder.flatMap { try? OpenedWork(entry, workspaceId: ws, under: $0, held: held, metadata: reads, parts: looked?.parts) }
+                var opens = wrappedUnder.flatMap { try? OpenedWork(entry, workspaceId: ws, under: $0, held: held, to: fresh, metadata: reads, parts: looked?.parts) }
                 if opens == nil, let looked { opens = opened(with: [looked.keys]) }
                 if opens == nil {
                     // Not broken before it was looked at with everything kept for it, and every key it and its folder have had was
@@ -793,7 +801,6 @@ extension Vault {
                     batch.append(wire)
                     continue
                 }
-                let fresh = try randomBytes(length: 32)
                 let envelope = try nodeWrap(
                     ctx: NodeKeyContext(workspaceId: ws, nodeId: node.id, parentId: node.parentId ?? ws, parentKeyEpoch: newParentEpoch, keyEpoch: target),
                     parentKey: wrapUnder, nodeKey: fresh
@@ -818,13 +825,11 @@ extension Vault {
                                                                           version: name.version, envelope: envelope, signing: .after(name.prior))
                 }
                 var versions: [[String: Any]] = []
-                for (version, content) in zip(entry.versions, opens.versions) {
-                    guard let content else {
+                for (version, resealed) in zip(entry.versions, opens.versions) {
+                    guard let resealed else {
                         versions.append(["id": version.id, "contentKeyEnvelope": NSNull(), "signature": NSNull(), "rekey": NSNull()])
                         continue
                     }
-                    let ctx = VersionContext(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId)
-                    let resealed = try versionReseal(ctx: ctx, suite: version.contentSuite, nodeKey: fresh, content: content)
                     let prior = trusted.version(id: version.id, objectId: version.objectId, contentSuite: version.contentSuite,
                                                 contentKeyEnvelope: version.contentKeyEnvelope, signer: version.signer, signature: version.signature, of: node)
                     let signature = try await signVersion(workspaceId: ws, nodeId: node.id, versionId: version.id, objectId: version.objectId,

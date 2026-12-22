@@ -11,9 +11,13 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.renamedBy
+import com.hushos.core.VersionContext
+import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
 import com.hushos.core.randomBytes
+import com.hushos.core.versionOpen
+import com.hushos.core.versionReseal
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -97,6 +101,83 @@ class LooksTest {
         assertEquals("f.txt", server.record(f).name)
         assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
         assertFalse(server.running(a))
+        // The look had the key: what is kept is not read over again for each such item.
+        assertEquals(emptyList<String>(), shelf.asked)
+    }
+
+    /*
+     * The same, with a version nothing opens: the kept key is the file's, so it gets a new one and the version goes along. Fails if
+     * the file waits because its present envelope doesn't open: the change would stay open for good.
+     */
+    @Test
+    fun aVersionGoesAlongWithAFileAKeptKeyOpens() {
+        server.node(f).version!!.contentKeyEnvelope = noise(120)
+        server.movedBy(carol, f, a, Wrapped.Garbage)
+        changeKeys()
+        assertEquals("f.txt", server.record(f).name)
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+        assertTrue(server.node(f).version!!.unopened)
+        assertEquals(emptyList<List<String>>(), server.freezes)
+        assertFalse(server.running(a))
+    }
+
+    /*
+     * A version whose key decrypts, though this app can't read the file by it (no size on its row): it is sealed again like any
+     * other, as the look says it opens. Fails if the walk asks more of it than the look: the change would never end.
+     */
+    @Test
+    fun aVersionThatOnlyDecryptsIsSealedAgain() {
+        val old = server.node(f).version!!
+        val ctx = VersionContext(server.node(f).workspaceId, f, old.id, old.objectId)
+        val content = versionOpen(ctx, old.suite, server.keyOf(f), base64urlDecode(old.contentKeyEnvelope), null)
+        server.node(f).version = FakeDrive.Version(old.id, old.objectId, base64urlEncode(versionReseal(ctx, 1u, server.keyOf(f), content)), 1u, old.chunkCount, old.contentNonce, old.signer, "")
+        server.touch(f)
+        changeKeys()
+        assertFalse(server.node(f).version!!.unopened || server.running(a))
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+        assertTrue(content.key.contentEquals(versionOpen(ctx, 1u, server.keyOf(f), base64urlDecode(server.node(f).version!!.contentKeyEnvelope), 1uL).key))
+    }
+
+    /*
+     * A change another device began and left: a folder has its new key and so has one in it, each with a name nothing opens, and
+     * what they hold still has the old ones. A phone that never saw any of it, told only which item it is, finishes it by the keys
+     * the server has beside each other. Fails if a folder's key counts as unknown because its name doesn't open.
+     */
+    @Test
+    fun aChangeIsFinishedUnderFoldersWhoseNamesDontOpen() {
+        val sub = server.folder(a, "Sub")
+        val inSub = server.file(sub, "s.txt", ByteArray(40))
+        val target = server.node(sub).keyEpoch + 100
+        server.startRun(a, target)
+        for (folder in listOf(a, sub)) {
+            server.rekeyedElsewhere(a, folder)
+            server.node(folder).metadataEnvelope = noise(300)
+            server.node(folder).metadataUnopened = true
+            server.touch(folder)
+        }
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!))
+        fresh.loadWorkspace()
+        assertTrue(fresh.finishRunning(a))
+        assertEquals(listOf(target, target, target), listOf(f, g, inSub).map { server.node(it).keyEpoch })
+        assertEquals(listOf("f.txt", "s.txt"), listOf(f, inSub).map { server.record(it).name })
+        assertFalse(server.running(a))
+        // Every key was there to be had: nothing had to be looked at.
+        assertEquals(emptyList<List<String>>(), server.looks)
+    }
+
+    /*
+     * The change's own item opens for nobody, on a phone that knows it only as owed: set aside in one turn, the change is found
+     * ended in the next, and is said to have set it aside. Fails if it is said to have its new keys.
+     */
+    @Test
+    fun anItemSetAsideInAnEarlierTurnIsSaidToBe() {
+        server.node(f).keyEnvelope = noise(72)
+        server.touch(f)
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!))
+        assertTrue(fresh.rekey(RekeyTop(server.node(f).workspaceId, f, isFolder = false, parentId = null)).aside)
+        assertTrue(server.node(f).frozen)
+        assertFalse(server.running(f))
+        assertTrue(nothingOwed())
     }
 
     /*
@@ -189,6 +270,63 @@ class LooksTest {
         assertTrue(nothingOwed())
     }
 
+    /*
+     * The same, but another device's batch of this change gave the item its new key already: it is not set aside, which would put
+     * its old key back and lose what was sealed under the new one since. The change stays open.
+     */
+    @Test
+    fun anItemWithItsNewKeyIsNotSetAsideForTheFolderAboveIt() {
+        val sub = server.folder(a, "Sub")
+        server.file(sub, "s.txt", ByteArray(40))
+        for (folder in listOf(server.root, a, sub)) vault.listChildren(folder)
+        val item = vault.item(sub)!!
+        val target = server.node(sub).keyEpoch + 100
+        server.startRun(sub, target)
+        server.rekeyedElsewhere(sub, sub)
+        server.node(a).keyEnvelope = noise(72)
+        server.touch(a)
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!))
+        assertThrows(Exception::class.java) { fresh.rekey(RekeyTop(item.node)) }
+        assertFalse(listOf(sub) in server.freezes || server.node(sub).frozen)
+        assertEquals(target, server.node(sub).keyEpoch)
+        assertTrue(server.running(sub))
+    }
+
+    /*
+     * A look that left something out finds an earlier name, and nothing for the version: the name goes back, and the server is told to
+     * keep what it has of the item, since what was left out may open the version. Fails if it isn't told: it would drop it all as the
+     * change ends.
+     */
+    @Test
+    fun whatIsKeptStaysAfterALookThatWasCut() {
+        server.renamedBy(carol, f, null)
+        server.node(f).version!!.contentKeyEnvelope = noise(120)
+        shelf.cut = true
+        changeKeys()
+        assertEquals(server.node(a).keyEpoch, server.node(f).keyEpoch)
+        assertFalse(server.running(a))
+        assertTrue(shelf.names[f].orEmpty().isNotEmpty())
+    }
+
+    /*
+     * A file whose name and version an earlier change took along unopened, its own key broken since: with no look to be had it
+     * waits as it is. Fails if it is taken along again, under a new key: the old one, which may open them yet, would be gone.
+     */
+    @Test
+    fun whatWasTakenAlongIsNotTakenWithAKeyNothingOpens() {
+        val epoch = server.node(f).keyEpoch
+        server.node(f).metadataUnopened = true
+        server.node(f).version!!.unopened = true
+        server.node(f).keyEnvelope = noise(72)
+        server.touch(f)
+        server.shelf = null
+        vault.listChildren(server.root)
+        assertThrows(RotationStuck::class.java) { vault.rotate(vault.item(a)!!) }
+        assertEquals(epoch, server.node(f).keyEpoch)
+        assertEquals(server.node(a).keyEpoch, server.node(g).keyEpoch)
+        assertTrue(server.running(a))
+    }
+
     // Trying a set-aside item again.
 
     /* As an earlier change left `f`: set aside, broken by someone's move, its key kept or not. */
@@ -203,7 +341,11 @@ class LooksTest {
     fun oneThatOpensByNowGetsItsKeysBack() {
         setAside(keyKept = true)
         val epoch = server.node(f).keyEpoch
+        // Too many looks just now: a rest, and once more, never an answer about the item.
+        var refusals = 1
+        server.extraRoutes = { _, path, _, _ -> if (path.last() == "look" && refusals-- > 0) 429 to JSONObject().put("message", "Too many requests") else null }
         assertEquals(TriedAgain.OPENED, vault.tryAgain(row(f)))
+        assertEquals(listOf(LOOK_REST_MS), rests)
         // Each turn of the change begins as one of a set-aside item.
         assertEquals(setOf(f to true), server.starts.toSet())
         assertFalse(server.node(f).frozen || server.running(f))
@@ -223,8 +365,65 @@ class LooksTest {
         assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
         assertEquals(emptyList<Pair<String, Boolean>>(), server.starts)
         assertTrue(vault.opensNowhere(row(f)))
-        vault.deleteForever(row(f))
+        assertEquals(DeletedForever.GONE, vault.deleteForever(row(f)))
         assertThrows(Throwable::class.java) { server.node(f) }
+        // By the route that asks whether it is still set aside, never the one that takes it whatever it became.
+        assertEquals(1, server.requests.count { it.endsWith("/purge-batch") })
+        assertFalse(server.requests.any { it.startsWith("DELETE") })
+    }
+
+    /*
+     * Between the Trash and the delete another device gives the item its keys back: the server deletes nothing, and it is put
+     * back. Changed in between and still set aside, it stays in the Trash and is not said to be gone. Fails if it is deleted
+     * whatever became of it.
+     */
+    @Test
+    fun oneChangedAsItIsDeletedStays() {
+        val envelope = server.node(f).keyEnvelope
+        setAside(keyKept = false)
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        var opens = false
+        server.extraRoutes = { _, path, _, _ ->
+            if (path.last() == "purge-batch") {
+                if (opens) { server.node(f).keyEnvelope = envelope; server.node(f).frozen = false }
+                server.touch(f)
+            }
+            null
+        }
+        val first = row(f)
+        assertThrows(ApiError::class.java) { vault.deleteForever(first) }
+        assertTrue(server.node(f).trashedAt != null && server.node(f).frozen)
+        vault.restoreUnread(first)
+        vault.listChildren(a)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        opens = true
+        assertEquals(DeletedForever.OPENS, vault.deleteForever(row(f)))
+        assertEquals(null, server.node(f).trashedAt)
+    }
+
+    /*
+     * Another device gave the item its keys back after this phone listed it: it is never deleted. It stays where it was, or in
+     * the Trash if it was put there elsewhere. Fails if the listed row is taken for the server's.
+     */
+    @Test
+    fun oneThatOpensAgainSinceItWasListedIsNeverDeleted() {
+        val envelope = server.node(f).keyEnvelope
+        setAside(keyKept = false)
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        assertEquals(TriedAgain.SHUT, vault.tryAgain(row(f)))
+        val listed = row(f)
+        server.node(f).keyEnvelope = envelope
+        server.node(f).frozen = false
+        server.touch(f)
+        assertEquals(DeletedForever.OPENS, vault.deleteForever(listed))
+        assertEquals(null, server.node(f).trashedAt)
+        vault.listChildren(a)
+        assertEquals("f.txt", vault.item(f)?.name)
+        server.trash(f)
+        // The list this phone still has, from before.
+        assertEquals(DeletedForever.IN_TRASH, vault.apply { nodes.putUnread(listed) }.deleteForever(listed))
+        assertTrue(server.node(f).trashedAt != null)
     }
 
     /* Something was left out of the answer: not said to open nowhere, so not to be deleted. */

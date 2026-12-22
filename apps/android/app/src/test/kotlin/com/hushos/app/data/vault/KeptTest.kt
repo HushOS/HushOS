@@ -380,6 +380,27 @@ class KeptTest {
     }
 
     /*
+     * The same with its name written over too: the key goes back, and the name with the new keys, in one change. Fails if the name is
+     * sent first, which the server refuses while the item is set aside: it would stay as it is for good.
+     */
+    @Test
+    fun anItemSetAsideGetsItsNameBackWithItsNewKeys() {
+        val epoch = server.node(f).keyEpoch
+        server.renamedBy(carol, f, null)
+        server.movedBy(carol, f, b, Wrapped.Garbage)
+        server.node(f).frozen = true
+        server.extraRoutes = { _, path, _, _ ->
+            if (path.last() == "metadata" && server.node(f).frozen) 409 to JSONObject().put("code", "frozen").put("message", "This item can’t be changed right now.") else null
+        }
+        val restored = (0 until 2).flatMap { look() }
+        assertFalse(server.node(f).frozen)
+        assertTrue(server.node(f).keyEpoch > epoch)
+        assertEquals(listOf("f.txt"), names(f))
+        assertEquals(listOf(f to carol), restored.map { it.nodeId to it.by })
+        assertTrue(shelf.isEmpty)
+    }
+
+    /*
      * An item with a name nothing opens, moved so that its key doesn't either: the key goes back, and its key change takes the
      * name along as it is. Fails if the name holds up the item's change, and with it every other in the drive.
      */

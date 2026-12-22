@@ -944,7 +944,7 @@ public actor Vault {
      * drive, which a change stopped by the app's end needs to go on; one still held from this run (Vault+Rotation) stays.
      * One that doesn't open keeps nothing.
      */
-    private func keepPreviousKey(of node: NodeView, key: Data) {
+    func keepPreviousKey(of node: NodeView, key: Data) {
         guard node.isFolder else { return }
         if node.workspaceId.lowercased() == workspace?.workspaceId.lowercased() {
             if rotatedKeys[node.ref]?.epoch == node.keyEpoch { return }
@@ -1036,6 +1036,20 @@ public actor Vault {
         let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
         try openChain(chain)
         remember(chain)
+    }
+
+    /*
+     * The same for a key change, which needs the folders' keys and not their names: the rows, the outermost first, whether or not
+     * each opened whole.
+     */
+    func openWalkChain(_ folderId: String, in workspaceId: String) async throws -> [NodeView] {
+        let page = try await api.children(of: folderId, workspaceId: workspaceId, after: nil)
+        let chain = Listing(folder: page.folder, ancestors: page.ancestors, children: [], nextCursor: nil)
+        do {
+            try openChain(chain)
+            remember(chain)
+        } catch where Damage.explains(error) {}
+        return page.ancestors + [page.folder]
     }
 
     /*
