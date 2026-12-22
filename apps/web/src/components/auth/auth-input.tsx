@@ -1,5 +1,5 @@
 import { useState, type ComponentProps, type ReactNode } from 'react';
-import { TextSwap } from '@/components/shared/motion';
+import { Spinner, TextSwap } from '@/components/shared/motion';
 import { Input } from '@/components/ui/input';
 import { SECRET_FIELD } from '@/components/auth/password-input';
 
@@ -19,6 +19,7 @@ export function messagesOf(errors: unknown[]) {
 /*
  * One field: the label above (with an optional note and an action beside it,
  * like "Forgot your password?"), the input, and the hint or the error beneath.
+ * `busy` turns a spinner inside the field, in room every such field keeps for it.
  */
 export function AuthInput({
     label,
@@ -28,6 +29,7 @@ export function AuthInput({
     className,
     optional,
     action,
+    busy,
     ...props
 }: ComponentProps<typeof Input> & {
     label: ReactNode;
@@ -35,6 +37,7 @@ export function AuthInput({
     errors: unknown[];
     optional?: boolean;
     action?: ReactNode;
+    busy?: boolean;
 }) {
     const [revealed, setRevealed] = useState(false);
     const message = messagesOf(errors);
@@ -71,13 +74,17 @@ export function AuthInput({
                             event.currentTarget.form?.requestSubmit();
                         }
                     }}
-                    className={`text-[15px] ${secret ? 'pr-16!' : ''} ${className ?? ''}`}
+                    className={`text-[15px] ${secret ? 'pr-16!' : busy === undefined ? '' : 'pr-11!'} ${className ?? ''}`}
+                    aria-busy={busy || undefined}
                     aria-invalid={invalid}
                     aria-describedby={describedBy}
                     {...props}
                     // Shown as text, a password would go to the browser's cloud spellcheck.
                     {...(secret ? SECRET_FIELD : {})}
                 />
+                {busy && (
+                    <Spinner className="pointer-events-none absolute inset-y-0 right-3.5 my-auto text-muted-foreground" />
+                )}
                 {secret && (
                     <button
                         type="button"

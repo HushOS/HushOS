@@ -73,9 +73,11 @@ test('someone who joins through the link gives both sides the bonus', async ({ b
         .getAttribute('href');
     expect(href).toBe(`/register?ref=${code}`);
     await joiner.goto(href!, { waitUntil: 'networkidle' });
-    // A code the link filled in is shown open, so the person can see it was applied.
-    await expect(joiner.getByLabel('Invite code', { exact: true })).toBeVisible();
-    await expect(joiner.getByLabel('Invite code', { exact: true })).toHaveValue(code);
+    // Whose invite it is and what it gives, never the code in a field.
+    await expect(joiner.locator('[data-invite=friend]')).toHaveText(
+        'Ines Inviter invited you · 1 GB more for you both',
+    );
+    await expect(joiner.getByLabel('Invite code', { exact: true })).toHaveCount(0);
     // The sign-up flow from here is the ordinary one; the code rides along.
     await registerAccount(joiner, 'Jo Joiner', undefined, { viaCurrentPage: true });
     await expect(storageMeter(joiner).first()).toBeVisible({ timeout: 60_000 });
@@ -100,16 +102,21 @@ test('someone who types the code at sign-up gets the bonus the same way', async 
     test.setTimeout(300_000);
     const typer = await (await newContext(browser)).newPage();
     await typer.goto('/register', { waitUntil: 'networkidle' });
-    // The code waits behind "I have an invite code", so it never reads as a password or as the
+    // The code waits behind "Add an invite code", so it never reads as a password or as the
     // code from the email.
     await expect(typer.getByLabel('Invite code', { exact: true })).toBeHidden();
-    await typer.getByRole('button', { name: 'I have an invite code' }).click();
+    await typer.getByRole('button', { name: 'Add an invite code' }).click();
+    await expect(typer.getByLabel('Invite code', { exact: true })).toBeFocused();
     // A code nobody issued is refused before any email goes out.
     await typer.getByLabel('Invite code', { exact: true }).fill('nobody-has-this');
     await typer.getByRole('textbox', { name: /^email/i }).fill('typo@hushos.local');
     await typer.locator('form button[type=submit]').click();
-    await expect(typer.getByText(/don’t recognise that code/)).toBeVisible();
-    await typer.getByLabel('Invite code', { exact: true }).fill(code);
+    await expect(typer.getByText('We don’t know that code.')).toBeVisible();
+    // The whole link does as well as the code in it, and says whose it is before Continue.
+    await typer
+        .getByLabel('Invite code', { exact: true })
+        .fill(`${new URL(typer.url()).origin}/r/${code.toUpperCase()}`);
+    await expect(typer.locator('[data-invite=friend]')).toContainText('Ines Inviter invited you');
     await registerAccount(typer, 'Ty Typer', undefined, { viaCurrentPage: true });
     await expect(storageMeter(typer).first()).toBeVisible({ timeout: 60_000 });
     expect(await quotaOf(typer)).toBe(baseGB + 1);

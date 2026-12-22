@@ -1,23 +1,31 @@
 import { createFileRoute, getRouteApi } from '@tanstack/react-router';
 import { EmailStep } from '@/components/auth/email-step';
+import type { LinkInvite } from '@/components/auth/invite-code';
+import { getSignupInviteServerFn } from '@/lib/billing/growth';
 
 const layout = getRouteApi('/register');
 
 export const Route = createFileRoute('/register/')({
+    loaderDeps: ({ search }) => ({ code: search.ref }),
+    // Whose invite it is, before the page is drawn. A lookup that fails never keeps anyone out.
+    loader: async ({ deps: { code } }): Promise<LinkInvite | null> =>
+        code
+            ? {
+                  code,
+                  answer: await getSignupInviteServerFn({ data: { code } }).catch(
+                      () => 'busy' as const,
+                  ),
+              }
+            : null,
     component: RegisterEmail,
 });
 
-/* A plan picked on the pricing page, or a code from an invite, rides along with the email request. */
+/* A plan picked on the pricing page, and a code from an invite, ride along with the email request. */
 function RegisterEmail() {
-    const { plan, ref, currency } = layout.useSearch();
-    const intent =
-        plan || ref
-            ? {
-                  ...(plan ? { plan } : {}),
-                  ...(plan && currency ? { currency } : {}),
-                  ...(ref ? { referral: ref } : {}),
-                  source: ref ? 'referral' : 'pricing',
-              }
-            : undefined;
-    return <EmailStep purpose="register" intent={intent} />;
+    const { plan, currency } = layout.useSearch();
+    const invite = Route.useLoaderData();
+    const intent = plan
+        ? { plan, ...(currency ? { currency } : {}), source: 'pricing' }
+        : undefined;
+    return <EmailStep key={invite?.code} purpose="register" intent={intent} invite={invite} />;
 }

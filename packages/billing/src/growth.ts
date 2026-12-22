@@ -6,6 +6,7 @@ import type {
     OfferLanding,
     ReferralLanding,
     ReferralSummary,
+    SignupInviteAnswer,
 } from './api';
 import {
     BillingError,
@@ -168,10 +169,13 @@ function affiliateTerms(affiliate: {
 }
 
 /*
- * The public offer page. `caller` names who is asking (their address) for the limit on looking up
- * unknown codes at Polar; past it the page is simply missing, as for a code that doesn't exist.
+ * What stands behind /go/<slug>. `caller` names who is asking (their address) for the limit on
+ * looking up unknown codes at Polar; past it this throws the 429.
  */
-export async function getOfferLanding(slug: string, caller: string): Promise<OfferLanding | null> {
+async function findOffer(
+    slug: string,
+    caller: string,
+): Promise<Omit<OfferLanding, 'catalogue'> | null> {
     if (!OFFER.test(slug)) return null;
     const bySlug = SLUG.test(slug) ? await growthRepository.getAffiliateBySlug(slug) : null;
     const resolved = bySlug ? null : await growthRepository.resolveCode(slug);
@@ -184,17 +188,11 @@ export async function getOfferLanding(slug: string, caller: string): Promise<Off
             terms: affiliateTerms(affiliate),
             endsAt: null,
             productIds: [],
-            catalogue: await listCatalogue(),
         };
     if (affiliate || resolved) return null;
     // A paused creator's slug and code are theirs still: no page, not the provider's code either.
     if (await growthRepository.findAffiliateByHandle(slug)) return null;
-    const discount = await findProviderDiscount(slug, `address:${caller}`).catch(
-        (error: unknown) => {
-            if (error instanceof BillingError && error.status === 429) return null;
-            throw error;
-        },
-    );
+    const discount = await findProviderDiscount(slug, `address:${caller}`);
     if (!discount) return null;
     return {
         kind: 'code',
@@ -203,8 +201,45 @@ export async function getOfferLanding(slug: string, caller: string): Promise<Off
         terms: discount.terms,
         endsAt: discount.endsAt,
         productIds: discount.productIds,
-        catalogue: await listCatalogue(),
     };
+}
+
+const askedTooOften = (error: unknown) => error instanceof BillingError && error.status === 429;
+
+/* The public offer page: past the limit it is simply missing, as for a code that doesn't exist. */
+export async function getOfferLanding(slug: string, caller: string): Promise<OfferLanding | null> {
+    const offer = await findOffer(slug, caller).catch((error: unknown) => {
+        if (askedTooOften(error)) return null;
+        throw error;
+    });
+    return offer && { ...offer, catalogue: await listCatalogue() };
+}
+
+/*
+ * What a code typed at sign-up, or brought there by a link, stands for. Of an inviter only what
+ * their invite page shows. The limit on unknown codes is the offer page's, `caller` as there.
+ */
+export async function getSignupInvite(code: string, caller: string): Promise<SignupInviteAnswer> {
+    const resolved = await growthRepository.resolveCode(code);
+    if (resolved?.kind === 'user') {
+        const { bonusBytes, signupCapBytes } = referralSettings();
+        const { signup } = await growthRepository.getReferralSummary(resolved.userId);
+        return {
+            kind: 'friend',
+            code: resolved.code,
+            inviter: resolved.name,
+            bonusBytes: bonusBytes.toString(),
+            both: signup.bytes + bonusBytes <= signupCapBytes,
+        };
+    }
+    try {
+        const offer = await findOffer(code, caller);
+        if (!offer) return 'unknown';
+        return { kind: 'offer', code: offer.code, name: offer.name, terms: offer.terms };
+    } catch (error) {
+        if (askedTooOften(error)) return 'busy';
+        throw error;
+    }
 }
 
 /* A signed-in visitor on an offer page: the code is kept for their next checkout. */
