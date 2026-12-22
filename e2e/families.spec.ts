@@ -4216,6 +4216,39 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         await page.waitForTimeout(2_000);
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
     });
+
+    test('Back to the same plan for another number of people: the checkout for the first number never opens', async ({
+        browser,
+    }) => {
+        test.setTimeout(240_000);
+        const plus = plans.find((plan) => plan.interval === 'month' && plan.tier === 'plus')!;
+        const family = 'Vik family';
+        const who = await person(browser, 'Liv Vik');
+        people.push(who);
+        const { page } = who;
+        const answer = await holdCheckout(page);
+        const address = (count: number) =>
+            `/app/family?create=${plus.id}&currency=usd&people=${count}`;
+        const [fewer, more] = [plus.includedMembers + 1, plus.includedMembers + 2];
+        await page.goto(address(fewer));
+        const dialog = page.getByRole('dialog', { name: 'Create a family' });
+        await expect(dialog).toContainText(`with ${fewer} places`, { timeout: 60_000 });
+        // The other number, within the app, so Back stays in it.
+        await page.evaluate((to) => window.history.pushState({}, '', to), address(more));
+        await expect(dialog).toContainText(`with ${more} places`);
+        await dialog.getByLabel('Name').fill(family);
+        const asked = page.waitForRequest(checkoutPath);
+        await dialog.getByRole('button', { name: 'Create and pay' }).click();
+        expect((await asked).postDataJSON()).toMatchObject({ units: more });
+        await page.goBack();
+        await expect(page).toHaveURL(new RegExp(`&people=${fewer}$`));
+        answer(`${address(fewer)}#checkout`);
+        await expect(page.getByText(`${family} created`)).toBeVisible({ timeout: 30_000 });
+        await page.waitForTimeout(2_000);
+        await expect(page).not.toHaveURL(/#checkout$/);
+        // The family is made, and its plan is chosen on its page.
+        await expect(page.locator('[data-choose-plan]')).toBeVisible({ timeout: 60_000 });
+    });
 });
 
 /*

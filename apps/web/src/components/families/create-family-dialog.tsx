@@ -112,11 +112,14 @@ export function CreateFamilyDialog({
         }
         setPending(true);
         setError('');
-        // Where the dialog is: the page and the tier chosen by address (the Family page's
-        // `create`). Other parameters may go meanwhile (Plans drops a personal checkout's
-        // `checkout_id`) without the person having gone anywhere.
-        const place = () =>
-            `${window.location.pathname}?create=${new URLSearchParams(window.location.search).get('create') ?? ''}`;
+        // Where the dialog is: the page, and the tier and number of people chosen by address (the
+        // Family page's `create` and `people`): Back to the same tier for another number must not
+        // open the checkout for this one. Other parameters may go meanwhile (Plans drops a
+        // personal checkout's `checkout_id`) without the person having gone anywhere.
+        const place = () => {
+            const search = new URLSearchParams(window.location.search);
+            return `${window.location.pathname}?create=${search.get('create') ?? ''}&people=${search.get('people') ?? ''}`;
+        };
         const from = place();
         const stillHere = () => mounted.current && place() === from;
         // From here until the browser leaves for the checkout, the page under this dialog stays
