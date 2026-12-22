@@ -124,13 +124,15 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6),
         verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3),
     ) {
-        // The gear alone at the top (Self-hosting), so nobody else has to read an address.
-        IconButton(onClick = { editingOrigin = true }, modifier = Modifier.align(Alignment.End).offset(x = 12.dp)) {
-            Icon(Icons.Outlined.Settings, contentDescription = "Self-hosting", tint = alpine.inkMuted)
-        }
-        // White on black; in the dark, black on white (DESIGN.md, Logo).
-        Box(Modifier.size(60.dp).background(if (alpine.dark) Color.White else Color.Black, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-            Image(painterResource(R.drawable.brand_mark), null, Modifier.height(36.dp), colorFilter = ColorFilter.tint(if (alpine.dark) Color.Black else Color.White))
+        Row(Modifier.fillMaxWidth().padding(top = AlpineSpace.S2), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            // White on black; in the dark, black on white (DESIGN.md, Logo).
+            Box(Modifier.size(60.dp).background(if (alpine.dark) Color.White else Color.Black, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+                Image(painterResource(R.drawable.brand_mark), null, Modifier.height(36.dp), colorFilter = ColorFilter.tint(if (alpine.dark) Color.Black else Color.White))
+            }
+            // The gear, for self-hosted HushOS only, so nobody else has to read an address. Its glyph ends at the page's edge.
+            IconButton(onClick = { editingOrigin = true }, modifier = Modifier.offset(x = 12.dp)) {
+                Icon(Icons.Outlined.Settings, contentDescription = "Self-hosting", tint = alpine.inkMuted)
+            }
         }
         Text("Sign in to HushOS", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
         if (custom) Text("Signing in to ${hostOf(state.origin)}", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
