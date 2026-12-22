@@ -7,7 +7,7 @@ import {
     useMatch,
     useNavigate,
 } from '@tanstack/react-router';
-import { RotateCcwIcon } from 'lucide-react';
+import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
 import { FamilyPage, type FamilyTab } from '@/components/families/family-page';
@@ -63,7 +63,11 @@ function FamilyTabs() {
     // whatever reading the families again answers, an error included.
     if (families.isError && !opening)
         return (
-            <EmptyState title="Your family couldn’t be opened" body={errorCopy(families.error)}>
+            <EmptyState
+                icon={UsersIcon}
+                title="Your family couldn’t be opened"
+                body={errorCopy(families.error)}
+            >
                 <Button variant="outline" onClick={() => void families.refetch()}>
                     <RotateCcwIcon />
                     Try again

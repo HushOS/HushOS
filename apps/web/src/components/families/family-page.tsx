@@ -10,6 +10,7 @@ import {
     RotateCcwIcon,
     Trash2Icon,
     UserPlusIcon,
+    UsersIcon,
 } from 'lucide-react';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -630,6 +631,7 @@ export function FamilyPeople({ checkoutId }: { checkoutId?: string }) {
             )}
             {detail.isError && (
                 <EmptyState
+                    icon={UsersIcon}
                     title="This family couldn’t be opened"
                     body={errorCopy(detail.error, { family })}
                 >
@@ -707,7 +709,11 @@ export function FamilyPlanTab() {
     if (billing.isPending) return <SkeletonRows rows={3} />;
     if (!billing.data)
         return (
-            <EmptyState title="This page couldn’t be opened" body={authError(billing.error)}>
+            <EmptyState
+                icon={UsersIcon}
+                title="This page couldn’t be opened"
+                body={authError(billing.error)}
+            >
                 <Button variant="outline" onClick={() => void billing.refetch()}>
                     <RotateCcwIcon />
                     Try again

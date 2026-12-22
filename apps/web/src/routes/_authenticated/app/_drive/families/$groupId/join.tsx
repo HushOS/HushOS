@@ -141,6 +141,7 @@ function JoinFamily() {
     if (families.isError || !summary)
         return (
             <EmptyState
+                icon={UsersIcon}
                 title="This family couldn’t be opened"
                 body={
                     families.isError

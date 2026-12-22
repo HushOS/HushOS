@@ -4,6 +4,7 @@ import { cn } from 'cn';
 import {
     ArrowLeftIcon,
     CheckIcon,
+    ContactIcon,
     EllipsisIcon,
     RotateCcwIcon,
     SearchIcon,
@@ -182,6 +183,7 @@ function People() {
             {settings.isPending && <SkeletonRows rows={3} />}
             {settings.isError && (
                 <EmptyState
+                    icon={ContactIcon}
                     title="This list couldn’t be opened"
                     body={settings.error instanceof Error ? settings.error.message : undefined}
                 >
@@ -210,6 +212,7 @@ function People() {
             )}
             {settings.data && contacts.length === 0 && (
                 <EmptyState
+                    icon={ContactIcon}
                     title="Nobody here yet"
                     body="Add someone by their email, or add them while you share."
                 />
