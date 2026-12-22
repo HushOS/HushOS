@@ -1,0 +1,57 @@
+packages/db/drizzle/20261222143726_upload_audience/migration.sql
+  s_4677cab5ae2f49::t_b3db4a4af59a4a 1-16
+packages/db/drizzle/20261222143726_upload_audience/snapshot.json
+  s_4677cab5ae2f49::t_6b8a87224424c8 1
+packages/db/src/drive.audience.test.ts
+  s_4677cab5ae2f49::t_8f8d2372b1a080 1-24
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_dd0ec1404bb5b1 1-2,66,2070-2074,2118-2122,2317-2318,2328,2330,2389,2391,2403-2409,2521,2548-2549,2574-2576,2593,2605-2607,2622-2642,2664-2668,2675,2696-2706,2736-2741,2811,3045-3056,3079-3085,3104-3121,3138,3147-3149,3185-3189,3194-3201,3360,3375-3376,3452-3465,3530-3531,3581-3582,3706-3741,3909-3911,3945-3954,3956,3960,3969-4004
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_b83e8f6f3ffaec 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_efe12b6655e4ec 375-379,452-461,476-479,495-499
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_47c76f3f1a3fdb 679-719,951-994
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_795e9300415b41 26-27,47
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_287ff7ae511410 67-72,87-96,202-206
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_e5ebbbed98cde8 16,33,63-68,598-610,1854,1863,1868,1872-1873,1886,1890,1905,1917,1921-1922,1924-1947,1951-1957,1959-1961,1975-1976,2019,2029,2074-2103,2112,2117-2131,2141,2152-2153,2168-2173,2178-2184,2191,2197-2205,2207-2209,2224,2228,2257,2262-2272,2282,2290,2305,2308-2311,2355-2566
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_46ee88184e2a6d 1-1016
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_26a27c03008853 237-240
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_6e2db5ad68d852 2,723-760
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_5250da77ec5de1 10-11,1227-1272,1633-1635
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_76a60598cf2c29 5,20-22,37-39,56-57,528,542-600,639,658
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_1fac3023dcf77a 23,510-571
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_c9b56cf4422836 49-51
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_5a26dc5357f0b1 146-151
+apps/web/src/lib/platform/server/body-caps.test.ts
+  s_4677cab5ae2f49::t_7c059ecb0a6ab7 1,124-184
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_69a27bcc1c7d69 60-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7753932101545c06c65fe6d806a21b178b685fc7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
