@@ -20,6 +20,8 @@ apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
   s_4677cab5ae2f49::t_24df145815300b 1438
 apps/ios/docs/families.md
   s_4677cab5ae2f49::t_d02ed700352545 280-281
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_f7190d893c0a38 415-416
 ---
 {
   "schema_version": "authorship/3.0.0",
