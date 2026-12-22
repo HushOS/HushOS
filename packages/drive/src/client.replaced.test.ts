@@ -20,7 +20,7 @@ import {
     rowOf,
 } from '../../db/test/kept-device';
 import { family, type Family } from '../test/family';
-import type { NodeView } from './api';
+import { DriveApiError, type NodeView } from './api';
 import { looksOfAtMost } from './client';
 import { REPAIRS, type ReplacedOptions, type ReplacedPass } from './replaced';
 import type { RestoredItem } from './kept';
@@ -454,10 +454,10 @@ describe('a repair', () => {
         await endsWithoutManager();
         const browser = await opened();
         browser.hooks.beforeBatch = () => {
-            throw new TypeError('The network is gone.');
+            throw new DriveApiError('This batch is too large.', 'too-large', 413);
         };
         for (let round = 1; round <= REPAIRS; round++) {
-            await expect(passOf(browser)).rejects.toThrow('The network is gone.');
+            await expect(passOf(browser)).rejects.toThrow('This batch is too large.');
             await repairPassed();
         }
         const last = await passOf(browser);
@@ -465,6 +465,28 @@ describe('a repair', () => {
         expect([...last.leftAt.keys()]).toEqual([file.id]);
         expect(asked(browser, 'start')).toHaveLength(REPAIRS);
         expect(await partsOf(file.id)).toHaveLength(2);
+    });
+
+    test('is made however many outages came before it', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(file);
+        await f.theirs.rotates(file.id);
+        await endsWithoutManager();
+        const browser = await opened();
+        const outages = [
+            new TypeError('The network is gone.'),
+            new DriveApiError('The server is away.', 'unavailable', 503),
+        ];
+        for (const outage of [...outages, ...outages]) {
+            browser.hooks.beforeBatch = () => {
+                throw outage;
+            };
+            await expect(passOf(browser)).rejects.toThrow(outage.message);
+            await repairPassed();
+        }
+        browser.hooks.beforeBatch = () => undefined;
+        expect(await passOf(browser)).toEqual(settled({ restored: 1 }));
+        expect(await opensFile(file)).toBe(true);
     });
 
     test('left half way is refused to a member’s browser, which finishes it later', async () => {

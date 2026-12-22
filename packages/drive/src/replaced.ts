@@ -1,8 +1,9 @@
 import type { ReplacedLook, ReplacedVerdict } from '@hushos/crypto';
-import type { DriveApi, NodeView, ReplacedPage } from './api';
+import { DriveApiError, type DriveApi, type NodeView, type ReplacedPage } from './api';
 import { chainOf, foldersOf, pageOf, type KeptOptions, type RestoredItem } from './kept';
 import { CHUNK_SIZE } from '@hushos/crypto/drive';
 import { MAX_KEPT_CONFIRM, THUMBNAIL_BATCH } from './protocol';
+import { isUnsent } from './write-gate';
 
 /*
  * The device of someone who manages the family settling what a member's batch of a key change replaced
@@ -21,9 +22,14 @@ export const KEY_CHANGES = 25;
 export const FILE_BYTES = 256 * 1024 * 1024;
 /*
  * How often one item is put right on this device before it is left as it is. A record that is replaced
- * again and again would keep a device at it for as long as that goes on.
+ * again and again would keep a device at it for as long as that goes on. A time nobody answered isn't
+ * one of them: three outages say nothing of the item.
  */
 export const REPAIRS = 3;
+const unanswered = (error: unknown) =>
+    error instanceof DriveApiError
+        ? error.status < 400 || [408, 429, 502, 503, 504].includes(error.status)
+        : isUnsent(error) || error instanceof TypeError;
 
 export type ReplacedPass = {
     confirmed: number;
@@ -251,8 +257,14 @@ export function createReplacedPass(does: {
                 done.next = options.from;
                 break;
             }
-            for (const [id] of under) repairs.set(id, (repairs.get(id) ?? 0) + 1);
-            const outcome = await options.changeKeys(nodes.get(target)!);
+            const tried = () => {
+                for (const [id] of under) repairs.set(id, (repairs.get(id) ?? 0) + 1);
+            };
+            const outcome = await options.changeKeys(nodes.get(target)!).catch((error: unknown) => {
+                if (!unanswered(error)) tried();
+                throw error;
+            });
+            tried();
             if (outcome !== 'rekeyed') {
                 for (const [id] of under) left.set(id, null);
                 if (outcome === 'refused') continue;
