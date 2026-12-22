@@ -139,8 +139,9 @@ public struct FamilyView: Sendable, Equatable {
     public var mayShare = false
 
     /*
-     * What the managers' list of shares and links was read against; another value means it is read again. A key change ends
-     * them, and one that began and ended between two checks shows only in a folder's `changeSeq`.
+     * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
+     * as its item gets new keys, which moves the folder's `changeSeq`, or with the member list. The end of a key change takes
+     * none away and moves nothing.
      */
     public var sharesAsOf: [String] { [groupId, rosterDigest] + areas.map { "\($0.workspaceId):\($0.changeSeq)" }.sorted() }
 }

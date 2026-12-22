@@ -112,7 +112,7 @@ data class FamilyArea(
     /* The key change route 25 says is running in it (a removal's, a departure's), if any. */
     val rotation: SpaceRotation? = null, val write: AreaWrite = AreaWrite.READ_ONLY,
     /* The folder's place in its change feed at this check: the server moves it for every item given new keys. */
-    val changeSeq: Int = 0,
+    val changeSeq: Long = 0,
 ) {
     val openable: Boolean get() = opened && root != null && name != null
     val rotating: Boolean get() = rotation != null
@@ -166,8 +166,9 @@ data class FamilyView(
     val mayShare: Boolean = false,
 ) {
     /*
-     * What the managers' list of shares and links was read against; another value means it is read again. A key change ends
-     * them, and one that began and ended between two checks shows only in a folder's `changeSeq`.
+     * What the managers' list of shares and links was read against; another value means it is read again. A share or link goes
+     * as its item gets new keys, which moves the folder's `changeSeq`, or with the member list. The end of a key change takes
+     * none away and moves nothing.
      */
     val sharesAsOf: Set<String> get() = areas.mapTo(hashSetOf(groupId, rosterDigest)) { "${it.workspaceId}:${it.changeSeq}" }
 }
