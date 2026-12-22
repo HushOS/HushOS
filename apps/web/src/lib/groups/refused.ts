@@ -1,3 +1,7 @@
+/* Marked in the worker where what was served is judged (`refusedChain`, group-trust.ts), never by its words. */
+export const saysRefused = (error: unknown) =>
+    (error as { refusedChain?: unknown } | null)?.refusedChain === true;
+
 /*
  * What the server served of a family is not the history this device checked (an older member list,
  * another one, one that doesn't verify), as the worker says once every attempt is through. Told

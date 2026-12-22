@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import type { NodeView } from './api';
-import { NOT_CHECKED_YET, createDeviceReader, type OpenDeviceNodes } from './device-reader';
+import { createDeviceReader, type OpenDeviceNodes } from './device-reader';
 import { PENDING } from './trust';
 
 /*
@@ -9,6 +9,9 @@ import { PENDING } from './trust';
  * is claimed, nothing is fetched, and a folder this device can't place shows nothing.
  */
 const WS = 'ws';
+const CHECKING = 'Still checking this family.';
+const readerOf = (rows: NodeView[], open: OpenDeviceNodes) =>
+    createDeviceReader(WS, rows, open, CHECKING);
 const row = (id: string, parentId: string | null, patch: Partial<NodeView> = {}) =>
     ({
         id,
@@ -64,7 +67,7 @@ const names = (listing: ReturnType<ReturnType<typeof createDeviceReader>['localL
 describe('a family folder read from the device', () => {
     test('lists the folder wanted, opening nothing else, and none of it settled or judged', async () => {
         const { open, asked } = worker();
-        const reader = createDeviceReader(WS, tree, open);
+        const reader = readerOf(tree, open);
         const heard = vi.fn();
         reader.subscribeCatalogue(heard);
         expect(reader.localListing('trips')).toBeNull();
@@ -82,7 +85,7 @@ describe('a family folder read from the device', () => {
     });
 
     test('an item that doesn’t open isn’t shown as damaged, and a folder that doesn’t shows nothing', async () => {
-        const reader = createDeviceReader(WS, tree, worker(['lease.pdf', 'trips']).open);
+        const reader = readerOf(tree, worker(['lease.pdf', 'trips']).open);
         reader.want({ folder: 'top' });
         // The trashed folder isn't listed, as the server lists none.
         await vi.waitFor(() => expect(names(reader.localListing('top'))).toEqual([]));
@@ -93,27 +96,34 @@ describe('a family folder read from the device', () => {
 
     test('shows nothing in the Trash, or whose way to the top this device doesn’t hold', async () => {
         const { open } = worker();
-        const reader = createDeviceReader(WS, tree, open);
+        const reader = readerOf(tree, open);
         for (const id of ['old', 'stray', 'elsewhere']) reader.want({ folder: id });
         await new Promise((resolve) => setTimeout(resolve, 20));
         for (const id of ['old', 'stray', 'elsewhere']) expect(reader.localListing(id)).toBeNull();
     });
 
+    test('the top folder is named without opening what is in it', async () => {
+        const { open, asked } = worker();
+        await expect(readerOf(tree, open).top()).resolves.toEqual({ id: 'top', name: 'top' });
+        expect(asked).toEqual(['top']);
+        await expect(readerOf(tree, worker(['top']).open).top()).resolves.toBeNull();
+    });
+
     test('takes no write and asks the server nothing', async () => {
-        const reader = createDeviceReader(WS, tree, worker().open);
+        const reader = readerOf(tree, worker().open);
         reader.want({ folder: 'top' });
         await vi.waitFor(() => expect(reader.localListing('top')).not.toBeNull());
         const { folder, children } = reader.localListing('top')!;
         const item = children.find((node) => node.id === 'lease.pdf')!;
-        await expect(reader.rename(item, 'x')).rejects.toThrow(NOT_CHECKED_YET);
-        await expect(reader.move(item, folder)).rejects.toThrow(NOT_CHECKED_YET);
+        await expect(reader.rename(item, 'x')).rejects.toThrow(CHECKING);
+        await expect(reader.move(item, folder)).rejects.toThrow(CHECKING);
         await expect(reader.listFolder('top')).rejects.toThrow();
-        await expect(reader.trashMany(WS, ['lease.pdf'])).rejects.toThrow(NOT_CHECKED_YET);
+        await expect(reader.trashMany(WS, ['lease.pdf'])).rejects.toThrow(CHECKING);
     });
 
     test('closed, it lists nothing, whatever was still opening', async () => {
         const { open } = worker();
-        const reader = createDeviceReader(WS, tree, open);
+        const reader = readerOf(tree, open);
         reader.want({ folder: 'top' });
         await vi.waitFor(() => expect(reader.localListing('top')).not.toBeNull());
         reader.want({ folder: 'trips' });

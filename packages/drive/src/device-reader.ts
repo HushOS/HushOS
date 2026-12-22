@@ -14,21 +14,23 @@ import { createMemoryMirror } from './mirror';
  * no write, and never reads the mirror again, which the live client's pull may be writing by then.
  */
 
-/* Said by whatever is asked of a folder only drawn from the device. */
-export const NOT_CHECKED_YET = 'HushOS is still checking this family. Try again in a moment.';
-
 export type OpenDeviceNodes = (
     nodes: CryptoRequests['driveOpenNodes']['nodes'],
 ) => Promise<CryptoResults['driveOpenNodes']>;
 
 const never = () => new Promise<never>(() => {});
-const refuse = () => Promise.reject(new Error(NOT_CHECKED_YET));
 
 export function createDeviceReader(
     workspaceId: string,
     rows: readonly NodeView[],
     open: OpenDeviceNodes,
-): DriveClient {
+    /* Said by whatever else is asked of it. */
+    refusal: string,
+): DriveClient & {
+    /* The top folder's id and name, opened alone; null when it doesn't open. */
+    top(): Promise<{ id: string; name: string } | null>;
+} {
+    const refuse = () => Promise.reject(new Error(refusal));
     const byId = new Map(rows.map((row) => [row.id, row]));
     const childrenOf = new Map<string, NodeView[]>();
     for (const row of rows) {
@@ -56,38 +58,45 @@ export function createDeviceReader(
     // What a write or anything but a listing is asked of.
     const base = createDriveClient(rpc, api, { verify: refuse });
 
-    /* The folder, the folders above it and what is in it; null where the copy doesn't reach the top. */
-    function rowsFor(folderId: string) {
+    /* The folder and those above it, from the top; null where the copy doesn't reach the top. */
+    function pathTo(folderId: string) {
         const chain: NodeView[] = [];
         for (let row = byId.get(folderId); ; row = byId.get(row.parentId)) {
             if (!row || chain.includes(row)) return null;
             chain.unshift(row);
-            if (row.parentId === null) return [...chain, ...(childrenOf.get(folderId) ?? [])];
+            if (row.parentId === null) return chain;
         }
     }
-
-    let closed = false;
-    const folders = new Map<string, DriveClient>();
-    const listeners = new Set<Parameters<DriveClient['subscribeCatalogue']>[0]>();
-    function openFolder(folderId: string) {
-        const wanted = closed || folders.has(folderId) ? null : rowsFor(folderId);
-        if (!wanted) return;
+    /* A client over `wanted` alone, opened from a mirror of its own. */
+    function opening(wanted: NodeView[]) {
         const mirror = createMemoryMirror();
         // Never judged here, so each row's check stays open rather than failed.
-        const folder = createDriveClient(rpc, api, { mirror, verify: never });
-        folders.set(folderId, folder);
-        folder.subscribeCatalogue((state) => {
-            for (const listener of listeners) listener(state);
-        });
+        const client = createDriveClient(rpc, api, { mirror, verify: never });
         const changes = wanted.map((node) => ({
             kind: 'node' as const,
             changeSeq: Math.max(1, node.changeSeq ?? 0),
             node,
         }));
         const head = Math.max(...changes.map((change) => change.changeSeq));
-        void mirror
-            .apply(workspaceId, 0, changes, head)
-            .then(() => (closed ? undefined : folder.buildCatalogue(workspaceId)));
+        const start = async () => {
+            await mirror.apply(workspaceId, 0, changes, head);
+            if (!closed) void client.buildCatalogue(workspaceId);
+        };
+        return { client, start };
+    }
+
+    let closed = false;
+    const folders = new Map<string, DriveClient>();
+    const listeners = new Set<Parameters<DriveClient['subscribeCatalogue']>[0]>();
+    function openFolder(folderId: string) {
+        const path = closed || folders.has(folderId) ? null : pathTo(folderId);
+        if (!path) return;
+        const { client, start } = opening([...path, ...(childrenOf.get(folderId) ?? [])]);
+        folders.set(folderId, client);
+        client.subscribeCatalogue((state) => {
+            for (const listener of listeners) listener(state);
+        });
+        void start();
     }
     /*
      * One that doesn't open says nothing here: whether it is damaged is the live client's to find,
@@ -100,6 +109,26 @@ export function createDeviceReader(
         return { ...listing, children: listing.children.filter((node) => !node.openError) };
     }
     return Object.assign(Object.create(base) as DriveClient, {
+        async top() {
+            const root = rows.find((row) => row.parentId === null);
+            if (!root || closed) return null;
+            const { nodes } = await open([
+                {
+                    id: root.id,
+                    parentId: root.workspaceId,
+                    parentKeyEpoch: root.parentKeyEpoch,
+                    keyEpoch: root.keyEpoch,
+                    keyEnvelope: root.keyEnvelope,
+                    metadataVersion: root.metadataVersion,
+                    metadataEnvelope: root.metadataEnvelope,
+                    version: null,
+                },
+            ]);
+            const opened = nodes[0];
+            return opened && !('error' in opened) && opened.metadata
+                ? { id: root.id, name: opened.metadata.name }
+                : null;
+        },
         want(target: Parameters<DriveClient['want']>[0]) {
             if (target && 'folder' in target) openFolder(target.folder);
         },

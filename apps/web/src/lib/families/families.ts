@@ -15,6 +15,7 @@ import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
 import type { FailedSync } from '@/lib/groups/refused';
+import { keepAreas } from '@/lib/groups/kept-state';
 import { syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
@@ -103,6 +104,10 @@ function indexFolders(
     );
 }
 
+/* The folders' keys kept for drawing them at the next launch before it asks; without them it waits, as before. */
+const keepForLaunch = (...kept: Parameters<typeof keepAreas>) =>
+    void keepAreas(...kept).catch(() => {});
+
 /*
  * The app-wide pass: what the outbox holds is sent again, then every family is
  * synced. The Drive runtime runs it once the account is unlocked and Drive is
@@ -145,6 +150,7 @@ export async function syncFamilies(
             // Its folders in search and Home's Recent, opened in the background once one's own
             // files are in (lib/families/spaces.ts openForSearch).
             indexFolders(userId, groupId, summary.name, result.areas);
+            keepForLaunch(ctx, groupId, summary.name, result.areas);
         }
     }
     // Never for one still listed: reading the list again would change nothing, and start this over.
@@ -288,6 +294,7 @@ export function useFamilySync(
                 // A folder made or let go of since the app-wide pass reaches search and Recent now.
                 if (options.index !== false)
                     indexFolders(userId, groupId, summary.name, result.areas);
+                keepForLaunch(ctx, groupId, summary.name, result.areas);
             }
             const notices = [
                 ...dropped,

@@ -124,6 +124,13 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     useEffect(() => {
         if (unlocked) void trustedSigners(user.id).catch(() => {});
     }, [unlocked, user.id]);
+    // The family's folders from this device's copy, before anything is asked of the server.
+    useEffect(() => {
+        if (unlocked)
+            void import('@/lib/families/device-family')
+                .then(({ drawFromDevice }) => drawFromDevice(user.id))
+                .catch(() => {});
+    }, [unlocked, user.id]);
     const workspaceId = opened.data?.workspaceId;
     useChangeFeed(workspaceId ?? null, opened.data?.changeSeq ?? 0);
     // What others' moves and renames replaced, looked at in the background as a feed says there is some.

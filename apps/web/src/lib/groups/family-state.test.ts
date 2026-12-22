@@ -1,6 +1,7 @@
 import type { GroupPin } from '@hushos/crypto';
 import { describe, expect, test } from 'vitest';
-import { leaveFamily, syncAll, syncGroup } from './sync';
+import { familyState } from './kept-state';
+import { leaveFamily, syncAll, syncGroup, wipeGroup } from './sync';
 import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
 
 /*
@@ -51,17 +52,20 @@ async function synced(list: Record<string, number> = { [AREA]: 1 }, options = {}
         }),
     });
     expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
-    return { ...h, family, state: () => h.store.state(USER, GROUP) };
+    return { ...h, family, state: () => familyState(h.ctx, GROUP) };
 }
 
 const offline = async () => {
     throw noAnswer();
 };
 
+/* As the worker marks a refusal of what was served, across its boundary (packages/auth). */
+const refused = (words: string) => Object.assign(new Error(words), { refusedChain: true });
+
 describe('a family whose history is refused', () => {
     test.each([
-        ['a member list that doesn’t verify', () => new Error('This member list is not signed.')],
-        ['another one at the version checked', () => new Error('shown differently')],
+        ['a member list that doesn’t verify', () => refused('This member list is not signed.')],
+        ['another one at the version checked', () => refused('shown differently')],
     ])(
         '%s suspends it until one is accepted, whatever fails to answer between',
         async (_, error) => {
@@ -106,12 +110,18 @@ describe('a family whose history is refused', () => {
         expect((await h.state())?.trust).toBe('suspended');
     });
 
-    test('no answer, a locked account and a guard that can’t be read suspend nothing', async () => {
+    test('no answer, a locked account, a failing worker and a guard that can’t be read suspend nothing', async () => {
         for (const break_ of [
             (h: Awaited<ReturnType<typeof synced>>) =>
                 Object.assign(h.ctx.api, { rosters: offline }),
             (h: Awaited<ReturnType<typeof synced>>) =>
                 h.failNext.set('groupAccept', new Error('Unlock your account first.')),
+            // The worker failing at anything but what was served, said as it says one it doesn't know.
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                h.results.groupAccept = () => {
+                    throw new Error('Something went wrong on this device. Please try again.');
+                };
+            },
             (h: Awaited<ReturnType<typeof synced>>) => {
                 h.ctx.guard.read = async () => {
                     throw new Error('The disk failed.');
@@ -128,6 +138,55 @@ describe('a family whose history is refused', () => {
             expect(result?.status).toBe('failed');
             expect(result).not.toHaveProperty('refused');
             expect((await h.state())?.trust).toBe('ok');
+        }
+    });
+});
+
+describe('the state as it is kept', () => {
+    test('is sealed: only its folders’ ids are readable, and one put in its place says nothing until the next check', async () => {
+        const h = await synced();
+        const row = (await h.store.state(USER, GROUP))!;
+        expect(row).toEqual({
+            userId: USER,
+            groupId: GROUP,
+            folders: [AREA],
+            envelope: expect.stringMatching(/^sealed:/),
+        });
+        const open = h.results.groupStoreOpen!;
+        h.results.groupStoreOpen = (input) =>
+            input.store === 'states' && input.envelope.startsWith('sealed:')
+                ? open(input)
+                : { unreadable: true as const };
+        await h.store.putState(USER, GROUP, async () => ({ ...row, envelope: 'put there' }));
+        expect(await h.state()).toBeNull();
+        expect((await syncGroup(h.ctx, GROUP)).status).toBe('accepted');
+        expect(await h.state()).toMatchObject({ trust: 'ok', folders: { [AREA]: 'open' } });
+    });
+
+    test('a removal, a leave or a refusal heard as the account locks closes it, with its folders still known', async () => {
+        for (const close of [
+            (h: Awaited<ReturnType<typeof synced>>) => wipeGroup(h.ctx, GROUP),
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                Object.assign(h.ctx.api, { leave: offline });
+                return leaveFamily(h.ctx, GROUP, {});
+            },
+            (h: Awaited<ReturnType<typeof synced>>) => {
+                h.results.groupAccept = () => {
+                    throw refused('This member list is not signed.');
+                };
+                return syncGroup(h.ctx, GROUP);
+            },
+        ]) {
+            const h = await synced();
+            h.ctx.forgetFolders = offline;
+            const { groupStoreOpen } = h.results;
+            h.results.groupStoreOpen = () => {
+                throw new Error('Unlock your account first.');
+            };
+            await expect(close(h)).rejects.toThrow();
+            h.results.groupStoreOpen = groupStoreOpen;
+            expect(await h.state()).toBeNull();
+            expect((await h.store.state(USER, GROUP))?.folders).toEqual([AREA]);
         }
     });
 });

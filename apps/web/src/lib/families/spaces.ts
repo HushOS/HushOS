@@ -73,6 +73,7 @@ import {
     type WalkTarget,
 } from '@/lib/groups/walks';
 import { followOnce } from '@/lib/families/area-follow';
+import { deviceFolderDone } from '@/lib/families/device-family';
 import { groupWriters } from '@/lib/groups/writers';
 
 /*
@@ -153,6 +154,10 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
     const gone = { mirror: false };
     const client = createDriveClient(authClient.rpc, driveApi, {
         writeGate,
+        // What a pull leaves under a check accepted here may be drawn at the next launch before its
+        // own (device-family.ts); read as it begins and as it ends.
+        confirms: () =>
+            areas.get(workspaceId)?.state.write === 'writable' && searchable(groupId, workspaceId),
         onWait: sayWaiting,
         onKept: saidKept,
         mirror:
@@ -240,7 +245,12 @@ function register(area: Area) {
 export async function openArea(userId: string, groupId: string, state: AreaState) {
     const client = areaClient(userId, groupId, state);
     const opened = await client.open(userId);
-    void client.buildCatalogue(state.workspaceId).catch(() => {});
+    void client
+        .buildCatalogue(state.workspaceId)
+        .then(() => {
+            if (client.catalogueState.phase === 'ready') deviceFolderDone(state.workspaceId);
+        })
+        .catch(() => {});
     void restoreTransfers(state.workspaceId);
     return { client, ...opened };
 }

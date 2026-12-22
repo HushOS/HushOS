@@ -26,11 +26,13 @@ import { deleteDatabase } from '@/lib/account/device-data';
  * - `holds`: a newcomer's join escalation (the held positions and the
  *   family's wrong pair), sealed by the worker, from when a join compared
  *   words here. Nothing writes or reads one now; a wipe takes what is left.
- * - `states`: where the account stands with the family as this device last heard,
- *   in the clear (`FamilyState`): kept so a restart doesn't forget it.
- * - `keys`: each family folder's key as the last check opened it, sealed by the worker, for
- *   reading the folder at the next launch before the server is asked (kept-areas.ts). Kept only
- *   while the family's state lets the folder show, and gone in the write that says it may not.
+ * - `states`: where the account stands with the family as this device last heard
+ *   (`FamilyState`), kept so a restart doesn't forget it. Sealed by the worker like the
+ *   rest, so nothing but the unlocked account says a family may show; beside it only the
+ *   ids of its folders, whose copies a wipe deletes while the account is locked too, and
+ *   each folder's key, sealed too, for reading it at the next launch before the server is
+ *   asked (device-family.ts). They are in the state's own row, so the write that says
+ *   nothing of the family may show is the write that deletes them.
  *
  * Group ids sit in the keys, so the database says which families this device
  * holds; the account's own server knows that anyway, and sign-out deletes it.
@@ -57,8 +59,6 @@ export type HoldsRow = { userId: string; groupId: string; envelope: string };
  * that is written before what follows from it.
  */
 export type FamilyState = {
-    userId: string;
-    groupId: string;
     /* `removed`: this account left or was removed, and what is kept of the family is being deleted. */
     membership: 'member' | 'removed';
     /* `suspended`: the server sent another history than this device checked. Until one is accepted again. */
@@ -71,22 +71,21 @@ export type FamilyState = {
      */
     folders: Record<string, 'open' | 'retired'>;
 };
-
-/* One family folder's key, sealed (groupKeepArea). */
-export type KeptAreaRow = {
+/*
+ * The state as it is kept. `folders` are ids in the clear, for deletions only: wrong ones only
+ * delete the wrong copies. An envelope that doesn't open, or none (written while the account was
+ * locked, when it could only be closed), says nothing of the family may show.
+ */
+export type StateRow = {
     userId: string;
     groupId: string;
-    workspaceId: string;
-    keyVersion: number;
-    envelope: string;
+    folders: string[];
+    envelope: string | null;
+    /* The folders' keys, only while the state lets the family show (kept-state.ts). */
+    keys?: KeptKey[];
 };
-/* What a launch may read of a family before the server is asked: only where its state lets it show. */
-export type KeptFamily = { groupId: string; record: string; areas: KeptAreaRow[] };
-const mayShow = (state: FamilyState | null | undefined) =>
-    state?.membership === 'member' && state.trust === 'ok' && !state.leaving;
-/* The kept keys `state` ends: a family left lets go of all of them, a folder deleted from it of its own. */
-const ended = (state: FamilyState) => (row: { workspaceId: string }) =>
-    state.membership !== 'member' || state.folders[row.workspaceId] !== 'open';
+/* One family folder's key, sealed (groupKeepArea). */
+export type KeptKey = { workspaceId: string; keyVersion: number; envelope: string };
 
 export interface GroupStore {
     /*
@@ -115,22 +114,25 @@ export interface GroupStore {
     holds(userId: string, groupId: string): Promise<HoldsRow | null>;
     putHolds(row: HoldsRow): Promise<void>;
     deleteHolds(userId: string, groupId: string): Promise<void>;
-    state(userId: string, groupId: string): Promise<FamilyState | null>;
-    /* What `change` makes of the state as it stands, in one step; null leaves it as it is. */
+    state(userId: string, groupId: string): Promise<StateRow | null>;
+    /*
+     * What `change` makes of the state as it stands (null leaves it as it is), made again from the
+     * one another tab wrote meanwhile. Bound to the session it was called in: once that is signed
+     * out of, in any tab, it is written nowhere, whoever has signed in since.
+     */
     putState(
         userId: string,
         groupId: string,
-        change: (state: FamilyState | null) => FamilyState | null,
+        change: (row: StateRow | null) => Promise<Omit<StateRow, 'userId' | 'groupId'> | null>,
     ): Promise<void>;
-    /* Keeps a folder's key, in the write that finds the family's state still lets the folder show. */
-    putKey(row: KeptAreaRow): Promise<void>;
-    keptKey(userId: string, workspaceId: string): Promise<KeptAreaRow | null>;
-    /* This account's families as a launch may read them, state, record and keys read together. */
-    kept(userId: string): Promise<KeptFamily[]>;
-    /* Everything kept of one group: its record, outbox, pending join, join escalation, state and keys. */
+    /* This account's families with a record and a state, each pair as it stood at one moment. */
+    kept(userId: string): Promise<{ state: StateRow; record: string }[]>;
+    /* Everything kept of one group: its record, outbox, pending join, join escalation and state. */
     forgetGroup(userId: string, groupId: string): Promise<void>;
 }
 
+const sameState = (a: StateRow | null, b: StateRow | null) =>
+    a === null || b === null ? a === b : a.envelope === b.envelope;
 const keyOf = (userId: string, groupId: string) => `${userId}:${groupId}`;
 const groupsIn = (userId: string, rows: { userId: string; groupId: string }[]) => [
     ...new Set(rows.filter((row) => row.userId === userId).map((row) => row.groupId)),
@@ -141,17 +143,11 @@ interface Schema extends DBSchema {
     outbox: { key: string; value: OutboxRow & { group: string }; indexes: { group: string } };
     joins: { key: string; value: JoinRow & { key: string } };
     holds: { key: string; value: HoldsRow & { key: string } };
-    states: { key: string; value: FamilyState & { key: string } };
-    /* By account and folder; `group` finds a family's. */
-    keys: {
-        key: string;
-        value: KeptAreaRow & { key: string; group: string };
-        indexes: { group: string };
-    };
+    states: { key: string; value: StateRow & { key: string } };
 }
 
-/* Version 2 added `holds`, version 3 `states`, version 4 `keys`; an older database keeps its stores and gains them. */
-const DATABASE_VERSION = 4;
+/* Version 2 added `holds`, version 3 `states`; an older database keeps its stores and gains them. */
+const DATABASE_VERSION = 3;
 function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
     if (oldVersion < 1) {
         db.createObjectStore('chains', { keyPath: 'key' });
@@ -160,9 +156,19 @@ function createStores(db: IDBPDatabase<Schema>, oldVersion: number) {
     }
     if (oldVersion < 2) db.createObjectStore('holds', { keyPath: 'key' });
     if (oldVersion < 3) db.createObjectStore('states', { keyPath: 'key' });
-    if (oldVersion < 4)
-        db.createObjectStore('keys', { keyPath: 'key' }).createIndex('group', 'group');
 }
+
+function stateIn(stored: (StateRow & { key: string }) | undefined): StateRow | null {
+    if (!stored) return null;
+    const { key: _key, ...row } = stored;
+    return row;
+}
+
+const keptIn = (userId: string, states: StateRow[], chains: ChainRow[]) =>
+    states.flatMap((state) => {
+        const chain = chains.find((row) => row.userId === userId && row.groupId === state.groupId);
+        return chain && state.userId === userId ? [{ state, record: chain.envelope }] : [];
+    });
 
 export function createIndexedDbGroupStore(
     name = GROUPS_DATABASE,
@@ -241,73 +247,44 @@ export function createIndexedDbGroupStore(
             await (await open()).delete('holds', keyOf(userId, groupId));
         },
         async state(userId, groupId) {
-            const row = await (await open()).get('states', keyOf(userId, groupId));
-            if (!row) return null;
-            const { key: _key, ...rest } = row;
-            return rest;
+            return stateIn(await (await open()).get('states', keyOf(userId, groupId)));
         },
         async putState(userId, groupId, change) {
-            const tx = (await open()).transaction(['states', 'keys'], 'readwrite');
-            const states = tx.objectStore('states');
+            // Begun before anything is waited for: the session this change belongs to.
+            const write = open.writing();
             const key = keyOf(userId, groupId);
-            const stored = await states.get(key);
-            let state: FamilyState | null = null;
-            if (stored) {
-                const { key: _key, ...rest } = stored;
-                state = rest;
+            for (;;) {
+                const row = await write(async (db) => stateIn(await db.get('states', key)));
+                const next = await change(row);
+                if (!next) return;
+                const written = await write(async (db) => {
+                    const tx = db.transaction('states', 'readwrite');
+                    const same = sameState(stateIn(await tx.store.get(key)), row);
+                    if (same) await tx.store.put({ ...next, userId, groupId, key });
+                    await tx.done;
+                    return same;
+                });
+                if (written) return;
             }
-            const next = change(state);
-            if (next) {
-                await states.put({ ...next, key });
-                const keys = tx.objectStore('keys');
-                for (const row of await keys.index('group').getAll(key))
-                    if (ended(next)(row)) await keys.delete(row.key);
-            }
-            await tx.done;
-        },
-        async putKey(row) {
-            const tx = (await open()).transaction(['states', 'keys'], 'readwrite');
-            const group = keyOf(row.userId, row.groupId);
-            const state = await tx.objectStore('states').get(group);
-            if (mayShow(state) && !ended(state!)(row))
-                await tx
-                    .objectStore('keys')
-                    .put({ ...row, key: keyOf(row.userId, row.workspaceId), group });
-            await tx.done;
-        },
-        async keptKey(userId, workspaceId) {
-            const row = await (await open()).get('keys', keyOf(userId, workspaceId));
-            if (!row) return null;
-            const { key: _key, group: _group, ...rest } = row;
-            return rest;
         },
         async kept(userId) {
-            const tx = (await open()).transaction(['chains', 'states', 'keys']);
-            const out: KeptFamily[] = [];
-            for (const state of await tx.objectStore('states').getAll()) {
-                if (state.userId !== userId || !mayShow(state)) continue;
-                const chain = await tx.objectStore('chains').get(state.key);
-                const rows = await tx.objectStore('keys').index('group').getAll(state.key);
-                const areas = rows
-                    .filter((row) => !ended(state)(row))
-                    .map(({ key: _key, group: _group, ...rest }) => rest);
-                if (chain && areas.length)
-                    out.push({ groupId: state.groupId, record: chain.envelope, areas });
-            }
+            const tx = (await open()).transaction(['chains', 'states']);
+            const [states, chains] = await Promise.all([
+                tx.objectStore('states').getAll(),
+                tx.objectStore('chains').getAll(),
+            ]);
             await tx.done;
-            return out;
+            return keptIn(userId, states.map((row) => stateIn(row)!), chains);
         },
         async forgetGroup(userId, groupId) {
             const db = await open();
-            const stores = ['chains', 'outbox', 'joins', 'holds', 'states', 'keys'] as const;
+            const stores = ['chains', 'outbox', 'joins', 'holds', 'states'] as const;
             const tx = db.transaction(stores, 'readwrite');
             const key = keyOf(userId, groupId);
             await tx.objectStore('chains').delete(key);
             await tx.objectStore('joins').delete(key);
             await tx.objectStore('holds').delete(key);
             await tx.objectStore('states').delete(key);
-            for (const row of await tx.objectStore('keys').index('group').getAllKeys(key))
-                await tx.objectStore('keys').delete(row);
             const index = tx.objectStore('outbox').index('group');
             let cursor = await index.openKeyCursor(key);
             while (cursor) {
@@ -325,8 +302,7 @@ export function createMemoryGroupStore(): GroupStore {
     const outbox = new Map<string, OutboxRow>();
     const joins = new Map<string, JoinRow>();
     const holds = new Map<string, HoldsRow>();
-    const states = new Map<string, FamilyState>();
-    const keys = new Map<string, KeptAreaRow>();
+    const states = new Map<string, StateRow>();
     const copy = <T>(value: T) => structuredClone(value);
     return {
         groups: async (userId) =>
@@ -356,38 +332,17 @@ export function createMemoryGroupStore(): GroupStore {
         deleteHolds: async (userId, groupId) => void holds.delete(keyOf(userId, groupId)),
         state: async (userId, groupId) => copy(states.get(keyOf(userId, groupId)) ?? null),
         putState: async (userId, groupId, change) => {
-            const next = change(copy(states.get(keyOf(userId, groupId)) ?? null));
-            if (!next) return;
-            states.set(keyOf(userId, groupId), copy(next));
-            for (const [key, row] of keys)
-                if (row.userId === userId && row.groupId === groupId && ended(next)(row))
-                    keys.delete(key);
+            const key = keyOf(userId, groupId);
+            for (;;) {
+                const row = copy(states.get(key) ?? null);
+                const next = await change(row);
+                if (!next) return;
+                if (!sameState(states.get(key) ?? null, row)) continue;
+                return void states.set(key, copy({ ...next, userId, groupId }));
+            }
         },
-        putKey: async (row) => {
-            const state = states.get(keyOf(row.userId, row.groupId));
-            if (mayShow(state) && !ended(state!)(row))
-                keys.set(keyOf(row.userId, row.workspaceId), copy(row));
-        },
-        keptKey: async (userId, workspaceId) =>
-            copy(keys.get(keyOf(userId, workspaceId)) ?? null),
-        kept: async (userId) =>
-            [...states.values()].flatMap((state) => {
-                const chain = chains.get(keyOf(userId, state.groupId));
-                const areas = [...keys.values()].filter(
-                    (row) =>
-                        row.userId === userId &&
-                        row.groupId === state.groupId &&
-                        !ended(state)(row),
-                );
-                if (state.userId !== userId || !mayShow(state) || !chain || !areas.length)
-                    return [];
-                return [
-                    copy({ groupId: state.groupId, record: chain.envelope, areas }),
-                ];
-            }),
+        kept: async (userId) => copy(keptIn(userId, [...states.values()], [...chains.values()])),
         forgetGroup: async (userId, groupId) => {
-            for (const [key, row] of keys)
-                if (row.userId === userId && row.groupId === groupId) keys.delete(key);
             states.delete(keyOf(userId, groupId));
             chains.delete(keyOf(userId, groupId));
             joins.delete(keyOf(userId, groupId));
@@ -427,8 +382,6 @@ export function createUnavailableGroupStore(): GroupStore {
         // Nothing is kept of a family here for it to speak of, and leaving one never waits on it.
         putState: async () => {},
         // The next launch waits for the server, as it always did here.
-        putKey: async () => {},
-        keptKey: async () => null,
         kept: async () => [],
         forgetGroup: async () => {},
     };
@@ -459,10 +412,7 @@ async function knownAreas() {
     });
     try {
         const [chains, states] = await Promise.all([db.getAll('chains'), db.getAll('states')]);
-        return [
-            ...chains.flatMap((row) => row.areas),
-            ...states.flatMap((row) => Object.keys(row.folders)),
-        ];
+        return [...chains.flatMap((row) => row.areas), ...states.flatMap((row) => row.folders)];
     } finally {
         db.close();
     }
