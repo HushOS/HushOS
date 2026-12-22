@@ -1,6 +1,6 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto';
-import type { GroupPin } from '@hushos/crypto';
+import type { GroupPin, PinHistory } from '@hushos/crypto';
 import { describe, expect, test } from 'vitest';
 import { openDB } from 'idb';
 import {
@@ -42,6 +42,18 @@ function pinAt(version: number, overrides: Partial<GroupPin> = {}): GroupPin {
     };
 }
 
+/* The digests of the chain a pin is the head of: its own, and the plain ones before it. */
+function historyOf(pin: GroupPin): PinHistory {
+    return {
+        groupId: GROUP,
+        rosterDigests: [
+            ...Array.from({ length: pin.rosterVersion - 1 }, (_, i) => digest(i + 1)),
+            pin.rosterDigest,
+        ],
+        groupKeyDigests: [pin.groupKeyDigest],
+    };
+}
+
 async function browser() {
     const me = await account(USER);
     const device = await me.device();
@@ -66,6 +78,9 @@ async function browser() {
     };
 }
 
+/* A pin with the digests of the chain it is the head of. */
+const through = (pin: GroupPin) => [pin, historyOf(pin)] as const;
+
 describe('the family guard in its store', () => {
     test('leaves the contact guard at version 3: an open tab of the earlier release keeps its connection and can open it again', async () => {
         const b = await browser();
@@ -85,7 +100,7 @@ describe('the family guard in its store', () => {
         });
         // This release, in another tab: contacts and a family guard, both opened and written.
         expect(await b.appContacts().entries(USER)).toEqual(new Map());
-        await b.appFamilies().keepFamily(USER, GROUP, pinAt(2));
+        await b.appFamilies().keepFamily(USER, GROUP, ...through(pinAt(2)));
         expect(await b.appFamilies().family(USER, GROUP)).toEqual(pinAt(2));
         expect(await b.appContacts().entries(USER)).toEqual(new Map());
         // Nothing asked the older tab to close, and it still reads; reopened, it still opens.
@@ -102,20 +117,36 @@ describe('the family guard in its store', () => {
         const b = await browser();
         const store = b.tab();
         expect(await store.family(USER, GROUP)).toBeNull();
-        expect(await store.keepFamily(USER, GROUP, pinAt(3))).toMatchObject({ rosterVersion: 3 });
+        expect(await store.keepFamily(USER, GROUP, ...through(pinAt(3)))).toMatchObject({
+            rosterVersion: 3,
+        });
         // Late, from an acceptance that finished after a later one: nothing changes.
-        expect(await store.keepFamily(USER, GROUP, pinAt(2))).toMatchObject({ rosterVersion: 3 });
+        expect(await store.keepFamily(USER, GROUP, ...through(pinAt(2)))).toMatchObject({
+            rosterVersion: 3,
+        });
         expect(await store.family(USER, GROUP)).toEqual(pinAt(3));
         // The same roster with a folder opened since: merged in, never dropped.
-        await store.keepFamily(USER, GROUP, pinAt(3, { areas: { [AREA]: 2 } }));
-        await store.keepFamily(USER, GROUP, pinAt(3, { areas: { [AREA]: 1 } }));
+        await store.keepFamily(USER, GROUP, ...through(pinAt(3, { areas: { [AREA]: 2 } })));
+        await store.keepFamily(USER, GROUP, ...through(pinAt(3, { areas: { [AREA]: 1 } })));
         expect(await store.family(USER, GROUP)).toEqual(pinAt(3, { areas: { [AREA]: 2 } }));
         // Another member list at a version it holds: two histories, refused, nothing written.
         await expect(
-            store.keepFamily(USER, GROUP, pinAt(3, { rosterDigest: digest(99) })),
+            store.keepFamily(USER, GROUP, ...through(pinAt(3, { rosterDigest: digest(99) }))),
         ).rejects.toThrow(GuardConflictError);
         await expect(
-            store.keepFamily(USER, GROUP, pinAt(4, { firstEd25519PublicKey: digest(203) })),
+            store.keepFamily(
+                USER,
+                GROUP,
+                ...through(pinAt(4, { firstEd25519PublicKey: digest(203) })),
+            ),
+        ).rejects.toThrow(GuardConflictError);
+        // A later member list that never passed through the one held: the same.
+        const rival = pinAt(4);
+        await expect(
+            store.keepFamily(USER, GROUP, rival, {
+                ...historyOf(rival),
+                rosterDigests: [1, 2, 99, 4].map(digest),
+            }),
         ).rejects.toThrow(GuardConflictError);
         expect(await store.family(USER, GROUP)).toEqual(pinAt(3, { areas: { [AREA]: 2 } }));
     });
@@ -128,8 +159,8 @@ describe('the family guard in its store', () => {
             const b = await browser();
             const [one, two] = [b.tab(), b.tab()];
             await Promise.all([
-                one.keepFamily(USER, GROUP, pinAt(order[0]!)),
-                two.keepFamily(USER, GROUP, pinAt(order[1]!)),
+                one.keepFamily(USER, GROUP, ...through(pinAt(order[0]!))),
+                two.keepFamily(USER, GROUP, ...through(pinAt(order[1]!))),
             ]);
             expect(await b.tab().family(USER, GROUP), order.join()).toMatchObject({
                 rosterVersion: 5,
@@ -139,7 +170,7 @@ describe('the family guard in its store', () => {
 
     test('is sealed: a locked worker reads nothing, and that is never “none”', async () => {
         const b = await browser();
-        await b.tab().keepFamily(USER, GROUP, pinAt(2));
+        await b.tab().keepFamily(USER, GROUP, ...through(pinAt(2)));
         b.device.locked();
         await expect(b.tab().family(USER, GROUP)).rejects.toThrow();
         await b.device.unlock();

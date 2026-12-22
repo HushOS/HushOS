@@ -45,7 +45,7 @@ import {
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { decode, encode } from '../primitives/keys';
-import { checkGroupPin, checkTime, pinTrust, type GroupPin } from '../trust/pins';
+import { checkGroupPin, checkTime, pinTrust, type GroupPin, type PinHistory } from '../trust/pins';
 import { successionPath } from './succession-path';
 import {
     decodeKemPublicKey,
@@ -1895,6 +1895,16 @@ export async function pinAfter(
         rosterVersion: chain.roster.rosterVersion,
         rosterDigest: chain.rosterDigest,
         areas,
+    };
+}
+
+/* The digests a pin of this chain is merged by (pins.ts, mergePin). */
+export async function pinHistoryOf(chain: AcceptedRosters): Promise<PinHistory> {
+    requireAccepted(chain);
+    return {
+        groupId: chain.groupId,
+        rosterDigests: chain.rosterDigests,
+        groupKeyDigests: await Promise.all(chain.groupKeys.map((key) => groupKeyDigest(key))),
     };
 }
 

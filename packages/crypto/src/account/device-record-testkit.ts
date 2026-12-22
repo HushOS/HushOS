@@ -14,7 +14,7 @@ import {
 } from '../groups/group-testkit';
 import type { GroupPublicKey, SignedGroupStatement } from '../groups/groups';
 import { decode, encode } from '../primitives/keys';
-import { mergePin, pinAhead, type GroupPin, type OpenedArea } from '../trust/pins';
+import { mergePin, pinAhead, type GroupPin, type OpenedArea, type PinHistory } from '../trust/pins';
 import { SPLIT_CHAIN } from '../protocol';
 import { acceptFromRecord, lostRace } from '../trust/record-acceptance';
 import {
@@ -683,13 +683,14 @@ export type MergeCase = {
     groupId: string;
     current: GroupPin | null;
     next: GroupPin;
+    history: PinHistory;
     opened: OpenedArea[];
     expected: 'behind' | 'conflict' | 'refused' | { merged: GroupPin; ahead: boolean };
 };
 export function mergeResult(c: MergeCase) {
     let merged;
     try {
-        merged = mergePin(c.groupId, c.current, c.next, c.opened);
+        merged = mergePin(c.groupId, c.current, c.next, c.history, c.opened);
     } catch (error) {
         if (error instanceof CryptoError) return 'refused';
         throw error;

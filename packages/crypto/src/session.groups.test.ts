@@ -1127,6 +1127,7 @@ describe('the join code a newcomer compares (groupJoinPreview)', () => {
         await expect(carol.call('groupForget', { groupId, checkedAt: CHECKED })).resolves.toEqual({
             forgotten: false,
             guard: null,
+            history: null,
             unreadable: false,
         });
         await expect(
@@ -1221,7 +1222,7 @@ describe('the join code a newcomer compares (groupJoinPreview)', () => {
         ).rejects.toThrow(/not signed by the group key/);
         await expect(
             other.call('groupForget', { groupId: f.groupId, checkedAt: CHECKED }),
-        ).resolves.toEqual({ forgotten: false, guard: null, unreadable: false });
+        ).resolves.toEqual({ forgotten: false, guard: null, history: null, unreadable: false });
     });
 
     test('rosters re-signed under made-up first keys give a code that is not Alice’s, and her code then forks', async () => {
@@ -1427,7 +1428,7 @@ describe('the join code a newcomer compares (groupJoinPreview)', () => {
         });
         // The preview set no fork: nothing to forget.
         await expect(another.call('groupForget', { groupId, checkedAt: CHECKED })).resolves.toEqual(
-            { forgotten: false, guard: null, unreadable: false },
+            { forgotten: false, guard: null, history: null, unreadable: false },
         );
     });
 });
@@ -4738,7 +4739,7 @@ describe('trusting and forgetting', () => {
         expect(first.guard).not.toBeNull();
         await expect(
             alice.call('groupForget', { groupId, guard: first.guard, checkedAt: CHECKED }),
-        ).resolves.toEqual({ forgotten: true, guard: null, unreadable: false });
+        ).resolves.toEqual({ forgotten: true, guard: null, history: null, unreadable: false });
         await expect(
             alice.call('driveOpenNodes', { workspaceId: ws, nodes: [f.rootListing] }),
         ).resolves.toMatchObject({ nodes: [{ error: expect.stringMatching(/Open Drive again/) }] });
@@ -5944,11 +5945,13 @@ describe('joining on first use (docs/optional-verification.md 3.2, 3.3, 2.8)', (
         await expect(forget(wiped.guard)).resolves.toEqual({
             forgotten: true,
             guard: null,
+            history: null,
             unreadable: false,
         });
         await expect(forget('unreadable')).resolves.toEqual({
             forgotten: false,
             guard: null,
+            history: null,
             unreadable: false,
         });
         // A held guard that is no pin is refused with no floor too.
