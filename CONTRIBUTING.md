@@ -811,7 +811,7 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 - Crash and diverging inputs are uploaded as artifacts. A failing night, or one cut off by its time limit, opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
 - The HushOSKit workflow tests the kit and compiles the Mac app on a Mac ([Suites that need a Mac](#suites-that-need-a-mac)). Nothing on GitHub runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
-- The `Android` job builds the debug app and runs its unit tests, when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
+- `Android` is two jobs side by side, one that builds the debug app and one that runs its unit tests, when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).
 
 ## Component playground
 

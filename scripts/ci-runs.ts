@@ -8,7 +8,7 @@
  *                                      run didn't see the label
  *   bun scripts/ci-runs.ts supersede   on a push to main (ci.yml): stops older runs that this one
  *                                      makes unnecessary
- *   bun scripts/ci-runs.ts tested <workflow> <job>
+ *   bun scripts/ci-runs.ts tested <workflow> <job...>
  *                                      on a push to main (ci.yml, kit.yml): names the last commit
  *                                      that job tested, and one it is still to test
  *   bun scripts/ci-runs.ts kit-newest  then, if HushOSKit is to run: stops the older runs that still
@@ -122,18 +122,20 @@ export type Tried = { sha: string; jobs: Job[]; stopped: boolean };
 /* What a suite has seen of main before this push, newest run first. `tested`: the last commit it
    passed on. A run that skipped, failed or stopped it leaves its changes still to test. `waiting`:
    a newer commit whose suite is running, or waits for a machine; none while a run is still finding
-   out whether it needs the suite, since it may take that one's place. */
-export function lastTested(before: Tried[], suite: string) {
+   out whether it needs the suite, since it may take that one's place. A suite can be several jobs. */
+export function lastTested(before: Tried[], ...suite: string[]) {
     let waiting: string | undefined;
     let undecided = false;
     for (const { sha, jobs, stopped } of before) {
-        const job = jobs.find(({ name }) => name === suite);
-        if (job?.conclusion === 'success') {
+        const parts = jobs.filter(({ name }) => suite.includes(name));
+        const ended = (conclusion: string) => (part: Job) => part.conclusion === conclusion;
+        if (parts.length === suite.length && parts.every(ended('success'))) {
             return { tested: sha, waiting: undecided ? undefined : waiting };
         }
         if (stopped) continue;
-        if (!job) undecided = true;
-        else if (!['skipped', 'failure'].includes(job.conclusion ?? '')) waiting ??= sha;
+        if (parts.some(ended('failure')) || parts.some(ended('skipped'))) continue;
+        if (parts.length < suite.length) undecided = true;
+        else waiting ??= sha;
     }
     return { tested: undefined, waiting: undecided ? undefined : waiting };
 }
@@ -379,7 +381,7 @@ async function earlier(workflow: string) {
 }
 
 async function tested() {
-    const [workflow = '', suite = ''] = process.argv.slice(3);
+    const [workflow = '', ...suite] = process.argv.slice(3);
     const { GITHUB_SHA, GITHUB_OUTPUT } = process.env;
     const before: Tried[] = [];
     // One at a time, as far back as needed: the suite's last run is usually a few pushes away.
@@ -387,10 +389,10 @@ async function tested() {
         // Past the last try, a run ended without its Mac jobs.
         const stopped = run.conclusion === 'cancelled' || run.run_attempt > MAC_TRIES;
         before.push({ sha: run.head_sha, jobs: await jobsOf(run), stopped });
-        if (lastTested(before, suite).tested) break;
+        if (lastTested(before, ...suite).tested) break;
     }
-    const found = lastTested(before, suite);
-    console.log(`${suite}, before ${GITHUB_SHA}: ${JSON.stringify(found)}`);
+    const found = lastTested(before, ...suite);
+    console.log(`${suite.join(' and ')}, before ${GITHUB_SHA}: ${JSON.stringify(found)}`);
     for (const [name, sha] of Object.entries(found)) {
         if (GITHUB_OUTPUT && sha) appendFileSync(GITHUB_OUTPUT, `${name}=${sha}\n`);
     }

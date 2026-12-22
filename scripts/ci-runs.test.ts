@@ -12,6 +12,7 @@ import {
     type Job,
     type Landing,
     type Run,
+    type Tried,
 } from './ci-runs';
 
 /* What GitHub answered on 22 December 2026 for runs of this repository: their jobs, trimmed, and
@@ -198,6 +199,27 @@ describe('what a suite has seen of main', () => {
         expect(lastTested(before, 'Android')).toEqual({ tested: 'a', waiting: 'b' });
         const noMac = [tried('b', 'cancelled'), tried('a', 'success')];
         expect(lastTested(noMac, 'Android')).toEqual({ tested: 'a', waiting: 'b' });
+    });
+
+    // Android is two jobs. A skipped matrix is one job, under a name that is neither part's.
+    test('one in two parts only where both passed', () => {
+        const parts = ['Android (app)', 'Android (unit tests)'] as const;
+        const run = (sha: string, app: string | null, tests: string | null, stopped = false) => ({
+            sha,
+            stopped,
+            jobs: [
+                job({ name: parts[0], conclusion: app }),
+                job({ name: parts[1], conclusion: tests }),
+            ],
+        });
+        const after = (newer: Tried) =>
+            lastTested([newer, run('a', 'success', 'success')], ...parts);
+        expect(after(run('b', 'success', 'success')).tested).toBe('b');
+        expect(after(run('b', 'failure', 'success')).tested).toBe('a');
+        expect(after(run('b', 'success', 'failure')).tested).toBe('a');
+        expect(after(run('b', 'success', 'cancelled', true)).tested).toBe('a');
+        expect(after(run('b', 'success', null))).toEqual({ tested: 'a', waiting: 'b' });
+        expect(after(tried('b', 'skipped')).tested).toBe('a');
     });
 
     // Such a run may yet stop the waiting one, and test other code than it would have.
