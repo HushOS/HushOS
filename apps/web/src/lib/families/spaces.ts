@@ -75,7 +75,6 @@ import {
     type WalkTarget,
 } from '@/lib/groups/walks';
 import { followOnce } from '@/lib/families/area-follow';
-
 import { groupWriters } from '@/lib/groups/writers';
 
 /*
