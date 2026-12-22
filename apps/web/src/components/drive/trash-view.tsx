@@ -200,6 +200,8 @@ export function TrashView({
     // What Empty Trash deletes and what stays, from the same reading as the list and the line under it.
     const plan = emptyPlan(rows, place.refused, trash.data?.unopened);
     const stays = staysLine(plan);
+    // Not with others' items there: it could empty only some of it.
+    const emptiable = plan.going.length > 0 && plan.others === 0;
     // Only what may be acted on is selected, so Select all and the keys skip the rest. All of it can be
     // restored; not all of it need be this person's to delete.
     const changeable = rows.filter(mayChange);
@@ -474,7 +476,9 @@ export function TrashView({
               };
     // As it closes the dialog keeps what it asked, not what the answer made of it ("0 items").
     const [said, setSaid] = useState(asking);
-    if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
+    // The list changed under the question, somebody else's item in it now: it can't be answered as asked.
+    if (confirm?.kind === 'empty' && !emptiable) setConfirm(null);
+    else if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
     const words = confirm ? asking : said;
     const empty = trash.data !== undefined && rows.length === 0 && !trash.data.unopened;
     return (
@@ -495,8 +499,7 @@ export function TrashView({
                 // Empty, the message in the middle says the same.
                 description={empty ? undefined : place.words.description}
             >
-                {/* Not with others' items there: it could empty only some of it. */}
-                {plan.going.length > 0 && plan.others === 0 && (
+                {emptiable && (
                     <Button
                         variant="outline"
                         disabled={working}

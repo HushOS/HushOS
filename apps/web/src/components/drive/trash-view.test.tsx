@@ -57,6 +57,7 @@ const row = (id: string, workspaceId: string, name: string): TrashItem => {
 };
 
 let sent: string[];
+let client: QueryClient;
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
 let after: () => void;
 let restoreTo: (node: DriveNode) => void;
@@ -100,14 +101,15 @@ async function show(items: TrashItem[]) {
         ...familyTrash({ userId: 'me', groupId: GROUP, areas } as never),
         query: {
             queryKey: ['trash'],
-            queryFn: async () => ({ items, unopened: false }),
+            queryFn: async () => ({ items: [...items], unopened: false }),
             staleTime: Infinity,
             retry: 0,
         },
         begin: () => trashRun(spaces as never, { groupId: GROUP }, () => true),
     };
+    client = new QueryClient();
     render(
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
             <TrashView place={place} />
         </QueryClientProvider>,
     );
@@ -203,4 +205,22 @@ test('what someone else added can be restored, and only a member’s own is dele
     await vi.waitFor(() => expect(screen.queryByText('Lease.pdf')).toBeNull());
     expect(sent).toEqual(['house a']);
     expect(screen.getByText('Beach.jpg')).toBeInTheDocument();
+});
+
+test('someone else’s item arriving while it asks to empty the Trash takes the question away', async () => {
+    const items = [row('a', 'house', 'Lease.pdf')];
+    const user = await show(items);
+    await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    // One more of their own changes nothing about the question.
+    items.push(row('c', 'house', 'Deed.pdf'));
+    await client.refetchQueries({ queryKey: ['trash'] });
+    await screen.findByText('Deed.pdf');
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+
+    items.push({ ...row('b', 'house', 'Beach.jpg'), mayDelete: false });
+    await client.refetchQueries({ queryKey: ['trash'] });
+    await screen.findByText('Beach.jpg');
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(sent).toEqual([]);
 });
