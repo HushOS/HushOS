@@ -165,18 +165,39 @@ fun stillRunning(spaces: Map<String, List<SpaceArea>>, groupId: String, run: Wal
 }
 
 /*
+ * The walks of this sync that ended waiting for a folder's list of shares (WalkWaits), for two minutes: a pass that runs by
+ * itself (the background work, the items due at each family check) doesn't scan the folder again before then, as the screen
+ * doesn't (FamiliesModel.startWalks). In this process only: with the app closed the hourly check always looks.
+ */
+internal class ListWaits(var now: () -> Long = android.os.SystemClock::elapsedRealtime) {
+    private val until = ConcurrentHashMap<String, Pair<Long, Boolean>>()
+    private fun key(target: WalkTarget) = "${target.workspaceId}:${target.nodeId}@${target.targetEpoch}".lowercase()
+    fun waited(target: WalkTarget, wait: WalkWaits) { until[key(target)] = now() + LIST_WAIT_MS to wait.here }
+    /* The wait still running, or null: it is over, or there was none. */
+    fun of(target: WalkTarget): WalkWaits? = until[key(target)]?.takeIf { now() < it.first }?.let { WalkWaits(it.second) }
+}
+
+/* How long a walk whose shared items wait for a family folder's list of shares is left before it is walked again by itself. */
+const val LIST_WAIT_MS = 2 * 60_000L
+
+/*
  * Walks a run to its end (the web's walkToEnd), one walk of the folder at a time: a run route 25 no longer names (another
  * device finished it while this one waited, or a 404 from its work) is ended elsewhere, never failed; a 404 while it still
- * runs is the walk failing.
+ * runs is the walk failing. `byItself`: nobody asked for this one, so one that just ended waiting for the folder's list still
+ * waits, with nothing asked of the server (ListWaits).
  */
 fun FamilySync.walk(groupId: String, target: WalkTarget, progress: (Int) -> Unit = {}, checkStop: () -> Unit = {},
-    carried: (CarryTally) -> Unit = {}, endUnvouched: Boolean = false): WalkEnd = try {
+    carried: (CarryTally) -> Unit = {}, endUnvouched: Boolean = false, byItself: Boolean = false): WalkEnd = try {
     FamilyWalkLocks.hold(target.workspaceId) {
         checkStop()
+        if (byItself) listWaits.of(target)?.let { throw it }
         if (!stillRunning(api.spaces(), groupId, target)) return@hold WalkEnd.ENDED_ELSEWHERE
         try {
             vault.walkFamilyFolder(target, progress, checkStop, carried, endUnvouched)
             WalkEnd.WALKED
+        } catch (waits: WalkWaits) {
+            listWaits.waited(target, waits)
+            throw waits
         } catch (error: NotFound) {
             if (!stillRunning(api.spaces(), groupId, target)) WalkEnd.ENDED_ELSEWHERE else throw error
         }

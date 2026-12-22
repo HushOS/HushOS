@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hushos.app.data.families.FamilyRemovedNow
+import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
 import com.hushos.app.data.families.deleteFolder
 import com.hushos.app.data.families.removeMember
@@ -1909,12 +1910,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val running = view.areas.filter { it.rotating }.map { it.workspaceId.lowercase() }.toSet()
         walks.keys.filter { walks[it]?.groupId == summary.id && it !in running && it !in walking }.forEach { walks.remove(it) }
         val due = view.areas.mapNotNull { it.walkTarget() }
-        if (due.isEmpty()) return
-        model.walkSoon()
         for (target in due) {
             val ws = target.workspaceId.lowercase()
             val key = "$ws:" + (target.rotationId ?: "${target.nodeId}@${target.targetEpoch}")
             if (ws in walking || now() < (walkEnded[key]?.second ?: 0L)) continue
+            // Handed to the background work as well, in case the app goes. Not while one waits: each check would scan its folder again.
+            model.walkSoon()
             walking.add(ws)
             walks[ws] = WalkShown(summary.id, 0, walks[ws]?.error, walks[ws]?.waiting)
             model.familyScope.launch {
@@ -1942,7 +1943,6 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                         // Nothing failed: its shared items wait for the folder's list. Two minutes, no attempt counted (the web's walks.ts).
                         walkEnded[key] = (attempts - 1) to now() + LIST_WAIT_MS
                         walks[ws] = WalkShown(summary.id, done, null, error.message)
-                        model.walkSoon()
                         return@launch
                     }
                     walks[ws] = WalkShown(summary.id, done, walkWords(error))
@@ -2333,9 +2333,6 @@ fun searchableRows(base: List<Opened>, folders: Map<String, List<Opened>>, index
  * each time, never more than ten minutes.
  */
 fun walkWait(attempts: Int): Long = minOf(10 * 60_000L, 30_000L * (1L shl (attempts - 1).coerceIn(0, 10)))
-
-/* How long a walk whose shared items wait for a family folder's list of shares is left before this screen walks it again. */
-const val LIST_WAIT_MS = 2 * 60_000L
 
 /* Why a walk stopped, said as the family page says it. */
 fun walkWords(error: Throwable): String = when (error) {

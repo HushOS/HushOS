@@ -1249,6 +1249,56 @@ class FamilySharingTest {
         assertEquals(mapOf(file.id to 1), sent())
     }
 
+    /*
+     * What this phone keeps of the folder's list, there but unreadable, is not "nothing seen, nothing owed": no list is signed
+     * without it, the shared item waits, and nothing writes over it. The list here is at a version no list could have, which a
+     * phone that keeps nothing would repair from what is live alone. Fails if the repair goes on, or the file is replaced on
+     * the way: a share ended here, still served as live, would stay listed.
+     */
+    @Test
+    fun whatIsKeptOfTheListButDoesNotReadSignsNoList() {
+        val (phone, file, grace) = sharing()
+        val shared = phone.vault.share(file, grace, "viewer")
+        val ledger = phone.vault.areaLedger
+        val rosters = phone.sync.servedRosters(family.groupId)
+        val far = 1uL shl 40
+        val carry = ledger.familyCarry(family.workspaceId, "{}", far, rosters, null)
+        val first = ledger.familySharesReplace(family.workspaceId, carry, com.hushos.core.FamilyDocumentServed(far, ByteArray(8)), phone.vault.identityKeys())!!
+        val signed = ledger.familySharesSign(family.workspaceId, first.document, null, rosters, listOf(entryOf(shared.share.id, file.id)), phone.vault.identityKeys(), null)
+        val version = family.documents.getValue(FAMILY_SHARES_KIND).first + 1
+        val stored = version to com.hushos.core.base64urlEncode(ledger.sealDocument(family.workspaceId, FAMILY_SHARES_KIND, version.toULong(), signed.document).envelope)
+        family.documents[FAMILY_SHARES_KIND] = stored
+        server.rotationShares[file.id] = mutableListOf(rotating(shared.share.id))
+        serveLive { listOf(liveRow(shared.share.id, file.id, liveRecord(shared.share.id))) }
+        val kept = java.io.File(org.robolectric.RuntimeEnvironment.getApplication().noBackupFilesDir, FamilyRecords.FOLDER).listFiles().orEmpty().single { it.name.endsWith(".shares") }
+        kept.writeText("{")
+        assertEquals(Rekey.WAITS, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+        assertEquals("a list was signed without it", stored, family.documents.getValue(FAMILY_SHARES_KIND))
+        assertEquals("written over", "{", kept.readText())
+        // Nothing kept at all, the list is written again from what is live: only the unreadable file held it back.
+        kept.delete()
+        assertEquals(Rekey.REKEYED, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
+    }
+
+    /*
+     * A folder that never shared has no list to check, so a family check asks for none of the family's member lists over it.
+     * Fails if every check of every family downloads them all again.
+     */
+    @Test
+    fun aCheckOfAFolderThatNeverSharedAsksForNoMemberLists() {
+        val (phone, _, _) = sharing()
+        val view = accepted(phone)
+        family.documents.remove(FAMILY_SHARES_KIND)
+        var asked = 0
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "rosters") asked++
+            served?.invoke(method, segments, query, body)
+        }
+        assertEquals(Looked.STOOD, phone.sync.seeFamilyShares(family.groupId, view))
+        assertEquals(0, asked)
+    }
+
     /* A share the server names nobody for is live all the same: left off, the manager is told of it. Fails if it goes unsaid. */
     @Test
     fun aLiveShareForNobodyLeftOffIsStillSaid() {
@@ -1356,8 +1406,29 @@ class FamilySharingTest {
         fun background() = com.hushos.app.data.FamilyWalkWork.run(app, phone.vault, stop = {})
         assertEquals(Rekey.WAITS, phone.vault.rekeyFamilyItem(family.workspaceId, file.id))
         family.run = Triple(java.util.UUID.randomUUID().toString(), file.id, server.rotationTarget(file.id)!!)
-        assertEquals(com.hushos.app.data.FamilyWalkWork.Outcome.DONE, background())
+        looksOnceInTwoMinutes(phone, ::background)
         assertTrue("nothing waited: the pass proved nothing", server.running(file.id))
+    }
+
+    /*
+     * Background passes over a waiting change: the first looks through the folder, another within two minutes asks for none of
+     * its work, and one after them looks again. Fails if each pass, and there is one at every check, scans the whole folder.
+     */
+    private fun looksOnceInTwoMinutes(phone: FamilyFixture.Phone, background: () -> com.hushos.app.data.FamilyWalkWork.Outcome) {
+        var clock = 1_000L
+        phone.vault.families.listWaits.now = { clock }
+        var asked = 0
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.takeLast(2) == listOf("rotation", "work")) asked++
+            served?.invoke(method, segments, query, body)
+        }
+        fun pass(): Int { val before = asked; assertEquals(com.hushos.app.data.FamilyWalkWork.Outcome.DONE, background()); return asked - before }
+        assertTrue("the first looks", pass() > 0)
+        clock += LIST_WAIT_MS - 1
+        assertEquals("looked again within two minutes", 0, pass())
+        clock += 1
+        assertTrue("not after them", pass() > 0)
     }
 
     @Test
@@ -1371,8 +1442,7 @@ class FamilySharingTest {
             if (method == "GET" && segments.joinToString("/") == "drive/workspaces/${family.workspaceId}/rekeys") 200 to JSONObject().put("nodes", JSONArray())
             else served?.invoke(method, segments, query, body)
         }
-        assertEquals(com.hushos.app.data.FamilyWalkWork.Outcome.DONE,
-            com.hushos.app.data.FamilyWalkWork.run(org.robolectric.RuntimeEnvironment.getApplication(), phone.vault, stop = {}))
+        looksOnceInTwoMinutes(phone) { com.hushos.app.data.FamilyWalkWork.run(org.robolectric.RuntimeEnvironment.getApplication(), phone.vault, stop = {}) }
         assertTrue("nothing waited: the pass proved nothing", server.running(family.rootId))
     }
 

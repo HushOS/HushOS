@@ -141,7 +141,7 @@ object FamilyWalkWork {
                 for (target in view?.areas.orEmpty().mapNotNull { it.walkTarget() }) {
                     if (!current(context, session)) return Outcome.SIGNED_OUT
                     try {
-                        families.walk(summary.id, target, checkStop = checkStop)
+                        families.walk(summary.id, target, checkStop = checkStop, byItself = true)
                     } catch (error: NotAuthenticated) {
                         throw error
                     } catch (stopped: JobStopped) {

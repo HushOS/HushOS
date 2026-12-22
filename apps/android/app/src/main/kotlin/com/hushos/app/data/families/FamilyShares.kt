@@ -95,15 +95,24 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
     private fun number(userId: String, workspaceId: String): ULong =
         numberFile(userId, workspaceId)?.takeIf { it.exists() }?.let { runCatching { it.readText().trim().toULong() }.getOrNull() } ?: 0uL
 
-    fun read(userId: String, workspaceId: String): Kept = synchronized(FamilyCopies.LOCK) {
-        val text = file(userId, workspaceId)?.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() } ?: return Kept(null)
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return Kept(null)
+    fun read(userId: String, workspaceId: String): Kept = whole(userId, workspaceId) ?: Kept(null)
+
+    /* The same for what a list is signed by (Vault.repairFamilyList): a file that is there and doesn't read throws, never "nothing kept". */
+    fun readWhole(userId: String, workspaceId: String): Kept = whole(userId, workspaceId) ?: throw java.io.IOException("not read")
+
+    /* What is kept: nothing where there is no file, and null for one that is there and doesn't read, which nothing here writes over. */
+    private fun whole(userId: String, workspaceId: String): Kept? = synchronized(FamilyCopies.LOCK) {
+        val file = file(userId, workspaceId)?.takeIf { it.exists() } ?: return Kept(null)
+        runCatching { keptIn(JSONObject(file.readText()), userId, workspaceId) }.getOrNull()
+    }
+
+    private fun keptIn(json: JSONObject, userId: String, workspaceId: String): Kept {
         val number = number(userId, workspaceId)
         val mark = json.optJSONArray("seen")?.let(::markOf)?.let { if (number > 0uL) it.copy(documentVersion = number) else it }
         val pending = json.optJSONArray("pending")?.let { list -> (0 until list.length()).map(list::getString).toSet() }.orEmpty()
         val runs = json.optJSONArray("runs")?.let { list -> (0 until list.length()).map(list::getString).toSet() }.orEmpty()
         val ending = json.optJSONArray("ending")?.let { list -> (0 until list.length()).map(list::getString) }.orEmpty()
-        Kept(mark, pending, runs, ending)
+        return Kept(mark, pending, runs, ending)
     }
 
     private fun write(userId: String, workspaceId: String, kept: Kept) {
@@ -175,7 +184,7 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
      * answered late never puts the list it read back over a newer one this phone saw meanwhile.
      */
     fun keepMark(userId: String, workspaceId: String, mark: FamilySharesMark) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = whole(userId, workspaceId) ?: return
         write(userId, workspaceId, kept.copy(mark = mergeMarks(kept.mark ?: FamilySharesMark(emptyList()), movedMark(kept.mark, mark))))
     }
 
@@ -184,14 +193,14 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
      * where the mark had moved to that version with fewer.
      */
     fun keepSeen(userId: String, workspaceId: String, row: SeenList, number: ULong? = null) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = whole(userId, workspaceId) ?: return
         // With the number of the document it was read at: the rows and the number go together.
         write(userId, workspaceId, kept.copy(mark = mergeMarks(kept.mark ?: FamilySharesMark(emptyList()), FamilySharesMark(listOf(row), number))))
     }
 
     /* A grant (`Grant.key`) whose removal from the list is owed: its share or link ended and the list write failed. */
     fun owe(userId: String, workspaceId: String, grant: String) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = readWhole(userId, workspaceId)
         if (grant !in kept.pending) write(userId, workspaceId, kept.copy(pending = kept.pending + grant))
     }
 
@@ -203,7 +212,7 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
 
     /* An item key change this phone started (kept before it is walked) or walked to its end. */
     fun started(userId: String, workspaceId: String, run: String) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = whole(userId, workspaceId) ?: return
         if (run !in kept.runs) write(userId, workspaceId, kept.copy(runs = kept.runs + run))
     }
 
@@ -214,7 +223,7 @@ class FamilySharesStore(private val folder: File, private val generation: Long =
 
     /* Shares a repair left off a folder's list, for its manager to be told (FamilySharesEnding). */
     fun tell(userId: String, workspaceId: String, nodeIds: List<String>) = synchronized(FamilyCopies.LOCK) {
-        val kept = read(userId, workspaceId)
+        val kept = readWhole(userId, workspaceId)
         write(userId, workspaceId, kept.copy(ending = kept.ending + nodeIds))
     }
 
@@ -457,8 +466,8 @@ internal fun Vault.familySharesDoc(workspaceId: String, rosters: () -> List<Stri
  * less what this device ended itself and still owes the list (the core's familySharesRepair). Sealed at the version after the
  * one it was read at and put over it, a family write; the mark kept once it is stored. Shares still live that it left off are
  * answered: their item's next key change ends them. None where another write came first; null where this device can't:
- * someone who doesn't manage the family (the server refuses them its list), a mark that holds nothing to go by, a request
- * that failed. Keys that moved on are thrown, for the family to be checked again.
+ * someone who doesn't manage the family (the server refuses them its list), a mark that holds nothing to go by, one that
+ * doesn't read, a request that failed. Keys that moved on are thrown, for the family to be checked again.
  */
 internal fun Vault.repairFamilyList(workspaceId: String, document: String, version: Int, rosters: List<String>): List<LeftOff>? {
     val ws = workspaceId.lowercase()
@@ -468,8 +477,10 @@ internal fun Vault.repairFamilyList(workspaceId: String, document: String, versi
     return try {
         // After the list: a share made since is live and not on it, never the other way round.
         val live = liveSharesOf(families.api.familyShares(groupId), ws)
-        val owed = store.read(user, ws).pending.mapNotNull(Grant::of)
-        val repaired = areaLedger.familySharesRepair(ws, document, version.toULong(), rosters, store.read(user, ws).mark, live.mapNotNull { it.second },
+        // Its mark and what it still owes the list, whole or not at all.
+        val here = store.readWhole(user, ws)
+        val owed = here.pending.mapNotNull(Grant::of)
+        val repaired = areaLedger.familySharesRepair(ws, document, version.toULong(), rosters, here.mark, live.mapNotNull { it.second },
             owed.map { FamilyListEntry("", it.nodeId, it.grantee) }, identityKeys()) ?: return null
         try {
             writing {
@@ -696,11 +707,14 @@ internal fun FamilySync.seeFamilyShares(groupId: String, view: FamilyView): Look
     val numbers = HashMap<String, ULong?>()
     for (area in areas) quietly {
         val ws = area.workspaceId.lowercase()
-        val list = vault.familySharesDoc(ws) { rosters }
+        val served = vault.familySharesDoc(ws) { rosters }
+        // A folder that never shared has nothing to see, whatever the mark, and asks for no member list over it (iOS's checkedMark).
+        val list = object : FamilySharesDoc by served {
+            override fun check(document: String?, number: ULong?, mark: FamilySharesMark?) =
+                if (document == null) throw NoSuchElementException("no list") else served.check(document, number, mark)
+        }
         // Written again first where this person manages the family and it was written out of turn.
         val read = vault.readToldList(ws, list) { vault.familyShares.read(userId, ws).mark }
-        // Nothing stored here yet: nothing to see.
-        if (read.served == null) return@quietly
         val checked = read.checked
         numbers[ws] = checked.mark.documentVersion
         // The row this list is at, whole: from its entries, since the core leaves a row already at this version as it was.
@@ -1094,7 +1108,7 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
             if (area.root?.id?.equals(run.nodeId, ignoreCase = true) != false) continue
             val mine = "${run.nodeId.lowercase()}@${run.targetEpoch}" in store.read(userId, area.workspaceId).runs
             if (!manages && !mine) continue
-            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch), checkStop = checkStop)
+            walk(summary.id, WalkTarget(area.workspaceId, run.id, run.nodeId, run.targetEpoch), checkStop = checkStop, byItself = true)
             store.walked(userId, area.workspaceId, "${run.nodeId.lowercase()}@${run.targetEpoch}")
             out.add(run.nodeId to Rekey.REKEYED)
         }

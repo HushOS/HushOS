@@ -5,6 +5,7 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Vault
@@ -50,6 +51,8 @@ class FamilyWorkScheduleTest {
         override fun updateState(change: (DriveState) -> DriveState) = state.update(change)
         override fun lostSession() {}
         override fun familyWork(inFamily: Boolean) { scheduled.add(inFamily) }
+        @Volatile var soon = 0
+        override fun walkSoon() { soon++ }
     }
 
     @Before
@@ -110,7 +113,7 @@ class FamilyWorkScheduleTest {
      * A member's phone whose key change waits for the folder's list of shares: the family page says what comes next, as no
      * failure, and the change is walked again two minutes later, however often it waited. Fails if the wait is said as a
      * stop, tried again at once or with a growing delay, or counted as an attempt (a real failure after it would then wait
-     * longer than the first one does).
+     * longer than the first one does), or if the wait, or a check during it, sends the background work to scan the folder again.
      */
     @Test
     fun aKeyChangeWaitingForTheListIsSaidAndCountsNoAttempt() {
@@ -155,10 +158,13 @@ class FamilyWorkScheduleTest {
         until("waits, and says so: ${shown()}") { shown()?.waiting == com.hushos.app.data.families.LIST_WAITS && shown()?.error == null }
         repeat(2) {
             val before = asked
+            val soon = host.soon
             clock += LIST_WAIT_MS - 1
             check()
             Thread.sleep(200)
             assertEquals("walked again before two minutes", before, asked)
+            assertEquals("the background work asked for it", it + 1, soon)
+            assertEquals("the background work asked for it during the wait", soon, host.soon)
             clock += 1
             check()
             until("walked again after two minutes") { asked > before }
