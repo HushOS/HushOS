@@ -29,6 +29,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 - Only a confirmed `NoSuchFileException` reads as absent (`GuardFile.read`, also used by the contact guard). Any other read error is `GuardUnreadable`.
 - The two-phase forget is `forgetInCore`.
 - The barrier is `familyGuardOwed`, checked by `refuseFamilyWrite` (every write's entry), `sendingIntoFamily` (before each send) and `requireGuardKept`.
+- Those three wait in `awaitingGuards` while a debt's check is running (its `left` is null), then refuse with `GuardUnsaved`, or `GuardLate` after `guardWaitMs`. Never waited for under `familyCopiesLock`.
 - A guard is owed per acceptance (`GuardDebt` in the session's `guardDebts`).
     - Shared by every vault of the session, whose syncs and turns are separate.
     - An acceptance discharges only its own debt.

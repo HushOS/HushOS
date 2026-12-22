@@ -25,7 +25,6 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.movedMeanwhile
-import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.app.data.vault.ownPhoto
 import com.hushos.app.data.vault.photoValue
 import com.hushos.core.Integrity
@@ -294,14 +293,14 @@ class FamilyWritesTest {
     fun noWriteGoesIntoTheFamilyWhileItsGuardIsOwed() {
         val phone = opened()
         val sent = server.requests.size
-        val debt = phone.vault.oweFamilyGuard(family.groupId)
+        val debt = family.leaveGuardOwed(phone.vault)
         assertThrows(GuardUnsaved::class.java) { phone.vault.createFolder(family.rootId, "Trips") }
         assertThrows(GuardUnsaved::class.java) { phone.vault.trash(family.fileId) }
         assertEquals("a write went out under an owed guard", emptyList<String>(), sentSince(sent))
         phone.vault.familyGuardKept(debt)
         val version = server.node(family.fileId).metadataVersion
         // Owed while the rename was on its way: refused at its final gate.
-        phone.vault.beforeWriteGate = { phone.vault.oweFamilyGuard(family.groupId) }
+        phone.vault.beforeWriteGate = { family.leaveGuardOwed(phone.vault) }
         assertThrows(GuardUnsaved::class.java) { phone.vault.rename(family.fileId, "Renamed.txt") }
         assertEquals(version, server.node(family.fileId).metadataVersion)
         assertEquals(emptyList<String>(), sentSince(sent))
@@ -435,7 +434,7 @@ class FamilyWritesTest {
     @Test
     fun anUploadWhoseCompletionTheGateRefusesIsAborted() {
         val phone = opened()
-        phone.vault.beforeWriteGate = { if ("POST /api/drive/uploads" in server.requests) phone.vault.oweFamilyGuard(family.groupId) }
+        phone.vault.beforeWriteGate = { if ("POST /api/drive/uploads" in server.requests) family.leaveGuardOwed(phone.vault) }
         assertThrows(GuardUnsaved::class.java) { phone.vault.upload(local("Notes.txt", "packing list"), "Notes.txt", "text/plain", family.rootId, null) }
         assertTrue("the refused upload was never aborted", server.requests.any { it.startsWith("POST ") && it.endsWith("/abort") })
         assertTrue(server.requests.none { it.endsWith("/complete") })
@@ -452,7 +451,7 @@ class FamilyWritesTest {
         val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
         assertTrue(kotlinx.coroutines.runBlocking { phone.vault.trashMany(listOf(file.id)) }.single().isSuccess)
         synchronized(server.unknown) { server.unknown.removeAll { it.endsWith("/trash-batch") } }
-        phone.vault.oweFamilyGuard(family.groupId)
+        family.leaveGuardOwed(phone.vault)
         val sent = server.requests.size
         val undo = kotlinx.coroutines.runBlocking { phone.vault.restoreMany(listOf(file)) }.single()
         assertTrue("an Undo the gate refused didn't fail as an item: $undo", undo.exceptionOrNull() is GuardUnsaved)

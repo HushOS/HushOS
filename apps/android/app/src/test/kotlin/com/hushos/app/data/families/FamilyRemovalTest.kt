@@ -73,6 +73,11 @@ class FamilyRemovalTest {
     private fun graceEntry(phone: FamilyFixture.Phone) = view(phone).members.single { it.userId.equals(graceId, ignoreCase = true) }
     private fun remove(phone: FamilyFixture.Phone, endsLapsed: List<String> = emptyList(), steps: MutableList<RemovalStep> = ArrayList()) =
         phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), endsLapsed = endsLapsed) { steps.add(it) }
+    /* What the kept calls left to say, each closed as it is read. */
+    private fun said(phone: FamilyFixture.Phone) = phone.sync.keptEnds(family.groupId).mapNotNull { end ->
+        phone.sync.dropKeptEnd(family.groupId, end.outboxId)
+        end.notice(summary.name) { null }
+    }
     private fun bodies(kind: String) = family.rotatingCalls.filter { it.first == kind }.map { JSONObject(it.second) }
     private fun roster(body: JSONObject) = rosterParse(base64urlDecode(body.getJSONObject("roster").getString("statement")))
     private fun rotation(body: JSONObject) = (body.optJSONArray("rotations")?.getJSONObject(0) ?: body.getJSONObject("rotation"))
@@ -166,11 +171,15 @@ class FamilyRemovalTest {
         assertTrue(remove(phone) is RemovalEnd.Pending)
         assertEquals(1, kept(phone).size)
         assertEquals(RemovalEnd.Removed, remove(phone))
+        assertEquals("the dialog says it", emptyList<String>(), said(phone))
         assertEquals(4, family.rotatingCalls.size)
         assertEquals(1, family.rotatingCalls.map { it.second }.toSet().size)
     }
 
-    /* Kept unanswered, the app killed; on relaunch the kept removal is sent as it was. Fails if a kept removal is lost or re-signed. */
+    /*
+     * Kept unanswered, the app killed; on relaunch the kept removal is sent as it was, and said once. Fails if a kept removal
+     * is lost or re-signed, or the manager never hears that she's out.
+     */
     @Test
     fun aKeptRemovalSurvivesAKillAndARelaunch() {
         val first = phone()
@@ -180,6 +189,8 @@ class FamilyRemovalTest {
         assertEquals(listOf(CallEnd.Landed), next.sync.resumeOutbox(summary).values.toList())
         assertEquals(1, family.rotatingCalls.map { it.second }.toSet().size)
         assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
+        assertEquals(emptyList<String>(), said(next))
     }
 
     /*
@@ -582,6 +593,7 @@ class FamilyRemovalTest {
         val continued = ArrayList<RemovalEnd>()
         next.sync.resumeOutbox(summary, continued = { _, end -> continued.add(end) })
         assertEquals("nothing continued", emptyList<RemovalEnd>(), continued)
+        assertEquals("she is back in", emptyList<String>(), said(next))
         assertEquals("no second removal", removes, bodies("remove").size)
         assertTrue(next.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
         assertTrue(kept(next).isEmpty())
@@ -914,6 +926,109 @@ class FamilyRemovalTest {
         val ended = ArrayList<RemovalEnd>()
         next.sync.resumeOutbox(summary, continued = { _, end -> ended.add(end) })
         return next to ended
+    }
+
+    /* Kept with nothing signed: the first question gets no answer. */
+    private fun keptUnsigned(phone: FamilyFixture.Phone) {
+        unanswered { assertTrue(remove(phone) is RemovalEnd.Pending) }
+    }
+    private fun <T> unanswered(run: () -> T): T {
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.lastOrNull() == "remove-preview") 503 to JSONObject().put("message", "Unavailable.") else served?.invoke(method, segments, query, body)
+        }
+        return run().also { server.extraRoutes = served }
+    }
+    /* Its record as it is `days` later. */
+    private fun age(phone: FamilyFixture.Phone, days: Double) {
+        val kept = intents(phone).single()
+        phone.sync.outbox.keepRemoval(family.member.id, family.groupId, kept.copy(at = kept.at!! - (days * 24 * 60 * 60_000).toLong()))
+    }
+
+    /*
+     * Kept with nothing signed, and nobody opened the family for three days: let go of at the next open, and said. Until then
+     * it goes on. Fails if Grace is removed weeks after the press.
+     */
+    @Test
+    fun aKeptRemovalGoesOnForThreeDays() {
+        val first = phone()
+        keptUnsigned(first)
+        age(first, 3.01)
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Failed("Grace wasn’t removed from ${summary.name}. Remove them again if you still want to.")), ended)
+        assertTrue(intents(next).isEmpty() && family.rotatingCalls.isEmpty())
+        assertTrue(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        // Asked for again, it counts from that press.
+        keptUnsigned(next)
+        age(next, 2.9)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), reopened(next).second)
+    }
+
+    /* A signed removal without an answer is asked about however old it is. Fails if it is given up on while it may have landed. */
+    @Test
+    fun aSignedRemovalIsAskedAboutHoweverOld() {
+        val first = phone()
+        repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(remove(first) is RemovalEnd.Pending)
+        age(first, 30.0)
+        val (next, _) = reopened(first)
+        assertEquals(listOf("Grace is no longer in ${summary.name}."), said(next))
+        assertFalse(view(next).members.any { it.userId.equals(graceId, ignoreCase = true) })
+    }
+
+    /*
+     * One kept without a time, by a build from before: its three days count from the first look, and stopping again doesn't
+     * start them anew. Fails if it is let go of unseen, or goes on for ever.
+     */
+    @Test
+    fun aRemovalKeptWithoutATimeCountsFromTheFirstLook() {
+        val first = phone()
+        keptUnsigned(first)
+        first.sync.outbox.keepRemoval(family.member.id, family.groupId, intents(first).single().copy(at = null))
+        val looked = unanswered { reopened(first) }
+        assertTrue(looked.second.single() is RemovalEnd.Pending)
+        age(looked.first, 2.0)
+        val again = unanswered { reopened(looked.first) }
+        assertTrue(again.second.single() is RemovalEnd.Pending)
+        age(again.first, 1.1)
+        assertTrue(reopened(again.first).second.single() is RemovalEnd.Failed)
+        assertTrue(family.rotatingCalls.isEmpty())
+    }
+
+    /*
+     * Whoever confirmed it stops managing the family: let go of on the family's page and said once. Fails if it
+     * waits unseen, to remove Grace when they manage it again.
+     */
+    @Test
+    fun aRemovalOfSomeoneWhoManagesNoMoreIsLetGoOf() {
+        val phone = phone()
+        keptUnsigned(phone)
+        // Still managing it: the page's look changes nothing.
+        phone.sync.letGoOfRemovals(summary)
+        assertEquals(1, intents(phone).size)
+        family.samTakesManaging()
+        phone.sync.letGoOfRemovals(summary)
+        assertEquals(listOf("Grace wasn’t removed from ${summary.name}."), said(phone))
+        assertTrue(intents(phone).isEmpty() && family.rotatingCalls.isEmpty())
+        assertTrue(view(phone).members.any { it.userId.equals(graceId, ignoreCase = true) })
+        // Said once: the next look finds nothing kept.
+        phone.sync.letGoOfRemovals(summary)
+        assertEquals(emptyList<String>(), said(phone))
+    }
+
+    /*
+     * The same, with the removal signed and no answer to it: it may have landed, so it stays to be asked about. Fails if it
+     * is said not to have happened.
+     */
+    @Test
+    fun aSignedRemovalOutlastsManaging() {
+        val phone = phone()
+        repeat(3) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        assertTrue(remove(phone) is RemovalEnd.Pending)
+        family.samTakesManaging()
+        phone.sync.letGoOfRemovals(summary)
+        assertEquals(emptyList<String>(), said(phone))
+        assertTrue(kept(phone).size == 1 && intents(phone).size == 1)
     }
 
     /*

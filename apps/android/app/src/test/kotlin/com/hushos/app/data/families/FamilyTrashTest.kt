@@ -9,7 +9,6 @@ import com.hushos.app.data.vault.TrashItem
 import com.hushos.app.data.vault.TrashList
 import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.forgetWorkspaces
-import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.app.ui.drive.TrashWords
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.base64urlDecode
@@ -186,7 +185,7 @@ class FamilyTrashTest {
     fun nothingIsDeletedOrRestoredWhileTheGuardIsOwed() {
         val phone = opened()
         val list = phone.trash()
-        phone.vault.oweFamilyGuard(family.groupId)
+        family.leaveGuardOwed(phone.vault)
         val sent = server.requests.size
         assertThrows(GuardUnsaved::class.java) { phone.vault.purge(list.row(family.fileId).item, gate) }
         assertThrows(GuardUnsaved::class.java) { phone.vault.restore(list.row(family.fileId)) }

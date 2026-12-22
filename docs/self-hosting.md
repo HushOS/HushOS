@@ -2608,6 +2608,19 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### What a link brought, undone (`20261222221158_others_seq`)
+
+- Adds the columns `created_link` and `others_seq` to `drive_nodes`, empty for every item there is, two functions, and triggers on `drive_nodes`, `drive_shares` and `drive_links`. Nothing writes to the columns unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- No row is read or rewritten. It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave the columns and the triggers: they do nothing to an item no link brought.
+
+#### Which link a file came through (`20261222203957_taken_in`)
+
+- Adds the column `writer_link` to `file_versions`, empty for every version there is, with an index of those that have one, and an index on `drive_add_links`. Nothing writes to the column unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app takes in what is sent yet.
+- **Nothing can list, open or save a file until the run commits**, the whole build of the index included. Drizzle applies all pending migrations in one transaction, where an index can't be built while the table is in use. That reads `file_versions` once and rewrites nothing. A million versions (a table of 313 MB, in memory) took 0.17 seconds at most, in five runs on an Apple laptop. A table that isn't in memory takes as long as your disk needs to read it: `SELECT pg_size_pretty(pg_table_size('file_versions'));` says how much that is.
+- It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Rolling back can leave the column: the previous release doesn't read it.
+
 #### Files sent through links that aren't offered yet (`20261222194603_sent_files`)
 
 - Adds the table `drive_sent_files`, a count of them on `drive_add_links`, and two triggers' functions. Nothing writes to the table unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: what is sent can't be taken in yet.

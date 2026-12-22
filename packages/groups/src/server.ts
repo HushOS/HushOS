@@ -11,11 +11,9 @@ import {
     type StoredChainCache,
 } from '@hushos/crypto/group-trust/server';
 import {
-    AREA_GRANT_BYTES,
-    GROUP_KEY_SEAL_BYTES,
     activeWith,
-    areaGrantStatement,
-    groupKeySealStatement,
+    areaGrantHolds,
+    groupKeySealHolds,
     parseGroupSuccession,
     parseRoster,
     rosterEntry,
@@ -23,8 +21,9 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from '@hushos/crypto/groups';
+import { encodeLink } from '@hushos/crypto/identity-v3';
 import { checkInvitationForServer, parseInvitation } from '@hushos/crypto/invitation';
-import { verifyHybrid } from '@hushos/crypto/signatures';
+import type { HybridPublicKey } from '@hushos/crypto/signatures';
 import { SIZES } from '@hushos/crypto/sizes';
 import { UNPAID_GROUP_SEATS } from '@hushos/billing/protocol';
 import {
@@ -168,11 +167,14 @@ function sha(bytes: Uint8Array) {
 function hashBucket(value: string) {
     return createHash('sha256').update(value).digest();
 }
-/* Canonical base64url of exactly `length` bytes, or refused. */
-function bytes(value: string, length: number | null, reason: string) {
+/* Canonical base64url of exactly `length` bytes, or of one of the lengths given, or refused. */
+function bytes(value: string, length: number | readonly number[] | null, reason: string) {
     if (typeof value !== 'string') throw invalid(reason);
     const decoded = Buffer.from(value, 'base64url');
-    if (decoded.toString('base64url') !== value || (length !== null && decoded.length !== length))
+    if (
+        decoded.toString('base64url') !== value ||
+        (length !== null && ![length].flat().includes(decoded.length))
+    )
         throw invalid(reason);
     return decoded;
 }
@@ -186,18 +188,22 @@ async function limit(bucket: string, count: number, windowMs: number) {
 /* Statements on the wire                                                     */
 /* ------------------------------------------------------------------------- */
 
+/* A group key's ML-DSA half and what it signs, and a person's signature: of either set (docs/identity-v3-design.md 3). */
+const GROUP_ML_DSA_BYTES = [SIZES.mlDsa[65].publicKey, SIZES.mlDsa[87].publicKey];
+const GROUP_ML_DSA_SIGNATURE_BYTES = [SIZES.mlDsa[65].signature, SIZES.mlDsa[87].signature];
+const PERSON_SIGNATURE_BYTES = [
+    SIZES.identity[2].hybridSignature,
+    SIZES.identity[3].hybridSignature,
+];
+
 function signedOf(wire: SignedStatementWire): SignedGroupStatement {
     return {
         statement: bytes(wire.statement, null, 'statement'),
         signature: {
             ed25519: bytes(wire.signature.ed25519, SIZES.ed25519.signature, 'signature'),
-            mlDsa: bytes(wire.signature.mlDsa, SIZES.mlDsa[65].signature, 'signature'),
+            mlDsa: bytes(wire.signature.mlDsa, GROUP_ML_DSA_SIGNATURE_BYTES, 'signature'),
         },
-        signerSignature: bytes(
-            wire.signerSignature,
-            SIZES.identity[2].hybridSignature,
-            'signature',
-        ),
+        signerSignature: bytes(wire.signerSignature, PERSON_SIGNATURE_BYTES, 'signature'),
     };
 }
 function statementRow(signed: SignedGroupStatement) {
@@ -439,6 +445,37 @@ function names(entry: RosterMember, identity: IdentityRow) {
         entry.kemPublicKeyDigest === sha(identity.kemPublicKey)
     );
 }
+/*
+ * The keys an account has now, or the ones its upgrade to version 3 replaced: a change made just before
+ * the upgrade is sent again as the very same bytes, and still names those (docs/identity-v3-design.md 3).
+ * Keys replaced by hand are not among them. `identities` is current first, then the newest replaced ones.
+ */
+function namesPresent(entry: RosterMember, identities: readonly IdentityRow[]) {
+    const [current, before] = identities;
+    if (!current?.current) return false;
+    return (
+        names(entry, current) ||
+        (before !== undefined && larger(current) && !larger(before) && names(entry, before))
+    );
+}
+function larger(identity: IdentityRow) {
+    return identity.mlDsaPublicKey.length === SIZES.mlDsa[87].publicKey;
+}
+/*
+ * A first group key with ML-DSA-87, or one that takes over from a smaller, is made only by a person whose
+ * own key is of that size: an app that signs with one knows how to read the other, and no family gets a key
+ * its maker's own app can't use. One that takes over from another ML-DSA-87 key is anybody's to make: it is
+ * signed with the old one, so their app knows the size, and no app goes back to the smaller
+ * (groupSuccessionStatement).
+ */
+function mayMakeGroupKey(
+    mlDsaPublicKeyBytes: number,
+    signer: IdentityRow,
+    replacedMlDsaPublicKeyBytes: number | null = null,
+) {
+    const large = SIZES.mlDsa[87].publicKey;
+    return mlDsaPublicKeyBytes !== large || replacedMlDsaPublicKeyBytes === large || larger(signer);
+}
 function sameKeys(a: RosterMember, b: RosterMember) {
     return (
         a.keyVersion === b.keyVersion &&
@@ -603,6 +640,10 @@ async function checkSuccession(
         (identity) => sha(identity.mlDsaPublicKey) === signerEntry?.mlDsaPublicKeyDigest,
     );
     if (!signerMlDsa) throw invalid('signer-key');
+    const newMlDsaPublicKey = Buffer.from(succession.newMlDsaPublicKey, 'base64url');
+    const replaced = Buffer.from(succession.oldMlDsaPublicKey, 'base64url').length;
+    if (!mayMakeGroupKey(newMlDsaPublicKey.length, signerMlDsa, replaced))
+        throw invalid('group-key');
     const parsed = {
         ...statementRow(signed),
         oldVersion: succession.oldVersion,
@@ -610,7 +651,7 @@ async function checkSuccession(
         lastRosterVersion: succession.lastRosterVersion,
         lastRosterDigest: Buffer.from(succession.lastRosterDigest, 'base64url'),
         newEd25519PublicKey: Buffer.from(succession.newEd25519PublicKey, 'base64url'),
-        newMlDsaPublicKey: Buffer.from(succession.newMlDsaPublicKey, 'base64url'),
+        newMlDsaPublicKey,
         signerUserId: succession.signerUserId,
         signerMlDsaPublicKey: signerMlDsa.mlDsaPublicKey,
     } as groupsRepository.ParsedSuccession;
@@ -638,30 +679,46 @@ function rosterLookup(groupId: string, own: { roster: Roster; digest: string } |
 }
 
 /*
- * Whether `envelope` carries the uploader's hybrid signature over `statement`
- * (built from the envelope's signed part) under the keys their entry names on
- * the roster the seal or grant itself names: the Ed25519 key from the entry,
- * the ML-DSA key one of their identities whose digest the entry names.
+ * The keys the uploader must have signed a seal or grant with, by their entry
+ * on the roster it names: the Ed25519 key from the entry, the ML-DSA key one
+ * of their identities whose digest the entry names. Null when they aren't an
+ * active member there.
  */
-async function signedUnderEntry(
-    envelope: Buffer,
-    statement: (sealed: Uint8Array) => Promise<Uint8Array>,
+function sealerOn(
     named: { roster: Roster },
     uploader: string,
     uploaderIdentities: readonly IdentityRow[],
-) {
+): HybridPublicKey | null {
     const entry = rosterEntry(named.roster, uploader);
-    if (!activeWith(entry)) return false;
+    if (!activeWith(entry)) return null;
     const mlDsa = uploaderIdentities.find(
         (identity) => sha(identity.mlDsaPublicKey) === entry!.mlDsaPublicKeyDigest,
     );
-    if (!mlDsa) return false;
-    const signed = envelope.length - SIZES.identity[2].hybridSignature;
-    return verifyHybrid(await statement(envelope.subarray(0, signed)), envelope.subarray(signed), {
+    if (!mlDsa) return null;
+    return {
         signingPublicKey: Buffer.from(entry!.signingPublicKey, 'base64url'),
         mlDsaPublicKey: mlDsa.mlDsaPublicKey,
-    });
+    };
 }
+
+/*
+ * The size of the ML-KEM key each member's entry names, which with the
+ * sealer's own keys says what form a seal to them has. Keys nobody had never
+ * get here: checkNextRoster refuses the list that names them. An account
+ * deleted since has no identity left: its seals are taken for version 2 ones,
+ * and the repository refuses them (refuseFutureKeys).
+ */
+async function kemSizes(entries: readonly RosterMember[]) {
+    const identities = await groupsRepository.identitiesOf([
+        ...new Set(entries.map((entry) => entry.userId)),
+    ]);
+    return (entry: RosterMember) =>
+        identities.get(entry.userId)?.find((identity) => names(entry, identity))?.kemPublicKey
+            .length ?? SIZES.mlKem[768].publicKey;
+}
+
+const KEY_SEAL_BYTES = [SIZES.group[1].keySeal, ...Object.values(SIZES.groupV2.keySeal)];
+const GRANT_BYTES = [SIZES.group[1].areaGrant, ...Object.values(SIZES.groupV2.areaGrant)];
 
 /*
  * Seals of the group seed: to an active `members` holder on the head, at
@@ -680,8 +737,11 @@ async function checkSeals(
 ): Promise<groupsRepository.SealInput[]> {
     if (seals.length > MAX_SEALS_PER_CALL) throw invalid('too-many-seals');
     const out: groupsRepository.SealInput[] = [];
+    const kemSize = await kemSizes(
+        seals.flatMap((seal) => rosterEntry(head, seal.holderUserId) ?? []),
+    );
     for (const seal of seals) {
-        const envelope = bytes(seal.envelope, GROUP_KEY_SEAL_BYTES, 'seal');
+        const envelope = bytes(seal.envelope, KEY_SEAL_BYTES, 'seal');
         const holder = rosterEntry(head, seal.holderUserId);
         if (!activeWith(holder, 'members') || holder!.keyVersion !== seal.holderKeyVersion)
             throw new GroupError('members-changed', REFUSED, 409, { reason: 'seal-holder' });
@@ -697,15 +757,8 @@ async function checkSeals(
             rosterVersion: seal.rosterVersion,
             rosterDigest: seal.rosterDigest,
         };
-        if (
-            !(await signedUnderEntry(
-                envelope,
-                (sealed) => groupKeySealStatement(ctx, sealed),
-                named,
-                uploader,
-                uploaderIdentities,
-            ))
-        )
+        const sealer = sealerOn(named, uploader, uploaderIdentities);
+        if (!sealer || !(await groupKeySealHolds(envelope, ctx, sealer, kemSize(holder!))))
             throw invalid('seal-signature');
         out.push({
             ...ctx,
@@ -732,8 +785,11 @@ async function checkGrants(
 ): Promise<groupsRepository.GrantInput[]> {
     if (grants.length > MAX_GRANTS_PER_CALL) throw invalid('too-many-grants');
     const out: groupsRepository.GrantInput[] = [];
+    const kemSize = await kemSizes(
+        grants.flatMap((grant) => rosterEntry(head, grant.granteeUserId) ?? []),
+    );
     for (const grant of grants) {
-        const envelope = bytes(grant.envelope, AREA_GRANT_BYTES, 'grant');
+        const envelope = bytes(grant.envelope, GRANT_BYTES, 'grant');
         const grantee = rosterEntry(head, grant.granteeUserId);
         if (!activeWith(grantee) || grantee!.keyVersion !== grant.granteeKeyVersion)
             throw new GroupError('members-changed', REFUSED, 409, { reason: 'grantee' });
@@ -753,15 +809,8 @@ async function checkGrants(
             rosterVersion: grant.rosterVersion,
             rosterDigest: grant.rosterDigest,
         };
-        if (
-            !(await signedUnderEntry(
-                envelope,
-                (sealed) => areaGrantStatement(ctx, sealed),
-                named,
-                uploader,
-                uploaderIdentities,
-            ))
-        )
+        const sealer = sealerOn(named, uploader, uploaderIdentities);
+        if (!sealer || !(await areaGrantHolds(envelope, ctx, sealer, kemSize(grantee!))))
             throw invalid('grant-signature');
         out.push({ ...ctx, rosterDigest: bytes(grant.rosterDigest, 32, 'grant'), envelope });
     }
@@ -1029,14 +1078,14 @@ async function writeChain(
         );
     const checked = await checkRoster(group, chain, call.roster, uploader);
     if (options.admitIdentity) {
-        // A newcomer's entry names their current identity, the one the words check compared.
+        // A newcomer's entry names the identity the words check compared: their current one, or the
+        // one they upgraded from since.
         const entry = rosterEntry(checked.roster, options.admitIdentity);
-        const current = (
+        const theirs =
             (await groupsRepository.identitiesOf([options.admitIdentity])).get(
                 options.admitIdentity,
-            ) ?? []
-        ).find((identity) => identity.current);
-        if (!entry || !current || !names(entry, current)) throw invalid('admit-identity');
+            ) ?? [];
+        if (!entry || !namesPresent(entry, theirs)) throw invalid('admit-identity');
     }
     const rotations = rotationInputs(call.rotations ?? []);
     checkAreaRows(checked.roster, [
@@ -1365,9 +1414,7 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
     const name = groupName(body.name);
     const firstKeys = {
         ed25519PublicKey: b64(bytes(body.groupKey.ed25519PublicKey, 32, 'group-key')),
-        mlDsaPublicKey: b64(
-            bytes(body.groupKey.mlDsaPublicKey, SIZES.mlDsa[65].publicKey, 'group-key'),
-        ),
+        mlDsaPublicKey: b64(bytes(body.groupKey.mlDsaPublicKey, GROUP_ML_DSA_BYTES, 'group-key')),
     };
     const signed = signedOf(body.roster);
     let roster: Roster;
@@ -1379,7 +1426,6 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
     if (roster.groupId !== body.id || roster.kind !== 'family' || roster.signerUserId !== userId)
         throw invalid('roster-group');
     const identities = (await groupsRepository.identitiesOf([userId])).get(userId) ?? [];
-    const current = identities.find((identity) => identity.current);
     let chain: StoredChain;
     try {
         chain = await acceptStoredChain({
@@ -1398,9 +1444,9 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
     } catch {
         throw invalid('roster-chain');
     }
-    // The creator's entry is their current identity.
+    // The creator's entry is their current identity, or the one they upgraded from since.
     const entry = rosterEntry(roster, userId);
-    if (!entry || !current || !names(entry, current)) throw invalid('creator-identity');
+    if (!entry || !namesPresent(entry, identities)) throw invalid('creator-identity');
     const area = body.area;
     checkAreaRows(roster, [{ workspaceId: area.workspaceId, version: 1 }]);
     if (!madeFor('node', area.workspaceId, area.root.id, area.root.idSeed))
@@ -1447,6 +1493,8 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
     const signerMlDsa = identities.find(
         (identity) => sha(identity.mlDsaPublicKey) === entry.mlDsaPublicKeyDigest,
     )!;
+    const firstMlDsaPublicKey = Buffer.from(firstKeys.mlDsaPublicKey, 'base64url');
+    if (!mayMakeGroupKey(firstMlDsaPublicKey.length, signerMlDsa)) throw invalid('group-key');
     const result = await groupsRepository.createGroup({
         id: body.id,
         idSeed: body.idSeed,
@@ -1454,11 +1502,7 @@ export async function createGroup(userId: string, body: CreateGroupBody) {
         name,
         creatorUserId: userId,
         firstEd25519PublicKey: bytes(firstKeys.ed25519PublicKey, 32, 'group-key'),
-        firstMlDsaPublicKey: bytes(
-            firstKeys.mlDsaPublicKey,
-            SIZES.mlDsa[65].publicKey,
-            'group-key',
-        ),
+        firstMlDsaPublicKey,
         roster: {
             ...statementRow(signed),
             version: 1,
@@ -1709,21 +1753,8 @@ export async function getIdentities(userId: string, groupId: string, after: stri
             userId: memberId,
             identity: current ? served(current) : null,
             links: links
-                .filter((link) => link.oldMlDsaPublicKey && link.newMlDsaPublicKey)
                 .filter((link) => until === null || link.replacedAt <= until)
-                .map((link) => ({
-                    oldKeyVersion: link.oldKeyVersion,
-                    newKeyVersion: link.newKeyVersion,
-                    oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
-                    oldSigningPublicKey: b64(link.oldSigningPublicKey),
-                    oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey!),
-                    newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
-                    newSigningPublicKey: b64(link.newSigningPublicKey),
-                    newMlDsaPublicKey: b64(link.newMlDsaPublicKey!),
-                    newKemPublicKey: b64(link.newKemPublicKey),
-                    signature: b64(link.signature),
-                    consent: link.consent ? b64(link.consent) : null,
-                })),
+                .flatMap(encodeLink),
         });
     }
     return { identities: out, next: ids.length > page.length ? page.at(-1)! : null };

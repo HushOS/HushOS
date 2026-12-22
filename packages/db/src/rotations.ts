@@ -8,6 +8,7 @@ import {
     inRepair,
     REPAIR_MS,
     changeable,
+    broughtByLink,
     currentSigningKey,
     lockWorkspace,
     nextChangeSeq,
@@ -744,6 +745,8 @@ export type SignedRecord = {
  * - a legacy signature alone, on a row that carries an origin, only with
  *   `dropOrigin` and only re-sealed (decision D9); in a group's area only
  *   re-sealed, and only for a record there is no writer's signature to keep.
+ * In every scope a stranger's file, sent through a link (`fromLink`), is refused
+ * the ordinary legacy form, which would make it the rotating account's own writing.
  * Outside the re-keyed scope (`inScope` false: rekeyedFor, personal
  * workspaces until native clients read origins) a re-key is refused and the
  * legacy form is taken exactly as before, writing no origin.
@@ -753,6 +756,8 @@ export function checkRotatedRecord(input: {
     sent: RotatedRecordSignatures;
     key: Uint8Array;
     rotator: string;
+    /* A stranger sent it through a link: this version, or the file whose name it is. */
+    fromLink?: boolean;
     inScope: boolean;
     group: boolean;
     /* The writer statements over an envelope, in the three forms (metadataSigned, versionSigned). */
@@ -766,6 +771,7 @@ export function checkRotatedRecord(input: {
         ? signedForm(key, input.legacy(input.envelope, sent.signature))
         : null;
     if (sent.signature && legacyForm === null) return 'bad-signature';
+    if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
     // Personal workspaces, for now: what shipped clients write, and nothing that leaves an origin.
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
@@ -864,8 +870,14 @@ export async function rotateNodes(input: {
     byRoster?: boolean;
 }) {
     const results: { id: string; status: RotateOutcome }[] = [];
+    const fromLink = await broughtByLink(
+        db,
+        input.nodes.map(({ id }) => id),
+    );
     for (const item of input.nodes) {
-        const status = await db.transaction((tx) => rotateNodeIn(tx, input, item));
+        const status = await db.transaction((tx) =>
+            rotateNodeIn(tx, input, item, fromLink.has(item.id)),
+        );
         results.push({ id: item.id, status });
     }
     return results;
@@ -887,6 +899,8 @@ export async function rotateNodeIn(
         byRoster?: boolean;
     },
     item: RotatedNodeInput,
+    /* Whether a link brought it (broughtByLink): settled as the item was made. */
+    fromLink: boolean,
 ): Promise<RotateOutcome> {
     await lockWorkspace(tx, input.workspaceId, input.userId, {
         roster: input.byRoster,
@@ -1010,6 +1024,7 @@ export async function rotateNodeIn(
             unopened: fileVersions.unopened,
             droppedSignerId: fileVersions.droppedSignerId,
             originDroppedBy: fileVersions.originDroppedBy,
+            writerLink: fileVersions.writerLink,
         })
         .from(fileVersions)
         .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
@@ -1083,8 +1098,9 @@ export async function rotateNodeIn(
         if (!from) return 'stale';
         const { metadataSignature: signature } = rotated;
         const fields = { ...metadataFields, metadataVersion: node.metadataVersion + 1 };
-        if (!signature || signedForm(key, metadataSigned(fields, signature)) === null)
-            return 'bad-signature';
+        const form = signature && signedForm(key, metadataSigned(fields, signature));
+        if (!form) return 'bad-signature';
+        if (form === 'ordinary' && fromLink) return 'unsupported';
         metadata = { signature, origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
@@ -1097,6 +1113,7 @@ export async function rotateNodeIn(
                 },
                 key,
                 rotator: input.userId,
+                fromLink,
                 inScope,
                 group,
                 legacy: (envelope, signature) =>
@@ -1169,6 +1186,7 @@ export async function rotateNodeIn(
             sent: version,
             key,
             rotator: input.userId,
+            fromLink: row.writerLink !== null,
             inScope,
             group,
             legacy: (envelope, signature) =>

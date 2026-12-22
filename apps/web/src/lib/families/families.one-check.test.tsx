@@ -141,3 +141,39 @@ test('a check asked for after a change never takes the answer of a pass already 
         }),
     );
 });
+
+/* A page of the family opened from Home, after the pass has answered. */
+async function openedAfter(answer: Result) {
+    world.pass.resolve(answer);
+    await client.prefetchQuery(familiesSyncQueryOptions('u1'));
+    return () => renderHook(() => useFamilySync('u1', 'g1', summary), { wrapper });
+}
+
+test('a page opened after the pass draws from its answer alone until its own check lands', async () => {
+    const open = await openedAfter(accepted(3, 'the pass'));
+    const page = open();
+    // On the first render: nothing is waited for.
+    expect(page.result.current.data).toMatchObject({
+        result: { areas: [{ name: 'the pass' }] },
+        notices: [],
+    });
+    // Said, so the pages offer nothing on it: not the family as this page checked it.
+    expect(page.result.current.data!.fromPass).toBe(true);
+    expect(page.result.current.isPlaceholderData).toBe(true);
+    await waitFor(() => expect(page.result.current.data!.result).toEqual(world.own));
+    expect(page.result.current.data!.fromPass).toBeUndefined();
+    expect(page.result.current.isPlaceholderData).toBe(false);
+    expect(world.asked).toBe(1);
+});
+
+test.each([
+    ['another check has found this person removed since', accepted(3, 'the pass'), true],
+    ['it saw an older member list than the page knows of', accepted(2, 'the pass'), false],
+    ['it found this person removed', { status: 'wiped' }, false],
+])('a page opened after the pass starts from nothing when %s', async (_why, answer, since) => {
+    const open = await openedAfter(answer);
+    if (since) familySynced('g1', { status: 'wiped' });
+    const page = open();
+    expect(page.result.current.data).toBeUndefined();
+    await waitFor(() => expect(page.result.current.data?.result).toBe(world.own));
+});

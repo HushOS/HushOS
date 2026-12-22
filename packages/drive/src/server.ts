@@ -21,7 +21,7 @@ import {
     partLength,
     validObjectSize,
 } from '@hushos/crypto/drive';
-import { SIZES } from '@hushos/crypto/sizes';
+import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
     KeptConfirmation,
     KeptPage,
@@ -35,6 +35,7 @@ import type {
 } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
+import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
 import {
     ANCESTOR_WALK_CAP,
@@ -116,6 +117,9 @@ export function capabilities(): Capabilities {
         trashRetentionDays: TRASH_RETENTION_DAYS,
         // Whether this server serves groups (GROUPS_ENABLED): a client offers families only then.
         groups: groupsEnv.GROUPS_ENABLED,
+        // The larger keys and the signed form of files (docs/identity-v3-design.md 8): said only when on.
+        ...(identityV3.identity ? { identityV3: true as const } : {}),
+        ...(identityV3.files ? { filesV4: true as const } : {}),
     };
 }
 
@@ -346,7 +350,7 @@ export function decodeEnvelope(value: string, exact?: number, max?: number) {
 }
 const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
 /* An Ed25519 signature: 64 bytes, checked against the writer's key in the repository. */
-const signature = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
+export const signature = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
 /*
  * Someone's public identity as a share, a rotation or a report shows it: all
  * four public keys and a version 2 identity's keys statement
@@ -364,7 +368,12 @@ function publicIdentity(i: {
 }) {
     return {
         keyVersion: i.keyVersion,
-        identityVersion: i.identityVersion === 2 ? (2 as const) : (1 as const),
+        identityVersion:
+            i.identityVersion === 3
+                ? (3 as const)
+                : i.identityVersion === 2
+                  ? (2 as const)
+                  : (1 as const),
         encryptionPublicKey: b64(i.encryptionPublicKey),
         signingPublicKey: b64(i.signingPublicKey),
         mlDsaPublicKey: i.mlDsaPublicKey ? b64(i.mlDsaPublicKey) : null,
@@ -385,7 +394,7 @@ function shareEnvelope(value: string) {
     return bytes;
 }
 /* A version envelope for an upload of the current suite: the key sealed with the sizes. */
-const versionEnvelope = (value: string) => decodeEnvelope(value, VERSION_ENVELOPE_BYTES);
+export const versionEnvelope = (value: string) => decodeEnvelope(value, VERSION_ENVELOPE_BYTES);
 /* A version envelope for an object of either suite; the repository holds it to the object's. */
 function anyVersionEnvelope(value: string) {
     const bytes = decodeEnvelope(value, undefined, VERSION_ENVELOPE_BYTES);
@@ -533,7 +542,7 @@ export const frozen = () =>
     );
 // Clients compare this whole sentence (iPhone's Files): keep it.
 export const notFound = () => new DriveError('not-found', 'This item no longer exists.', 404);
-const rotating = () =>
+export const rotating = () =>
     new DriveError('rotating', 'This folder is being updated. Try again in a moment.', 409);
 /* Sharing is not offered in family folders (docs/groups-design.md 3.4); the repository refuses it. */
 export const familySharing = () =>
@@ -552,10 +561,16 @@ const badRecord = () => new DriveError('invalid', 'This item changed. Refresh an
 /* A family share's or link's record as a client sends it (Base64url), or none. */
 function recordInput(record: ShareRecordView | null | undefined) {
     if (!record) return null;
+    // The maker's key says which signature it goes with; a pair that doesn't fit is refused by its length.
+    const larger =
+        record.granterMlDsaPublicKey.length === base64urlLength(SIZES.mlDsa[87].publicKey);
     return {
         statement: decodeEnvelope(record.statement, undefined, 1024),
-        signature: decodeEnvelope(record.signature, SIZES.identity[2].hybridSignature),
-        mlDsaKey: decodeEnvelope(record.granterMlDsaPublicKey, SIZES.mlDsa[65].publicKey),
+        signature: decodeEnvelope(record.signature, SIZES.identity[larger ? 3 : 2].hybridSignature),
+        mlDsaKey: decodeEnvelope(
+            record.granterMlDsaPublicKey,
+            SIZES.mlDsa[larger ? 87 : 65].publicKey,
+        ),
     };
 }
 function recordView(
@@ -594,10 +609,10 @@ const removedByOperator = () =>
         'Whoever runs this HushOS removed this item. It can’t be restored.',
         403,
     );
-const parentTrashed = () =>
+export const parentTrashed = () =>
     new DriveError('parent-trashed', 'The destination folder is in the trash.', 409);
 /* More or other people can open the folder than its uploader said yes to (audienceDigest). */
-const audienceChanged = (audience: string[]) =>
+export const audienceChanged = (audience: string[]) =>
     new DriveError(
         'audience-changed',
         'Who can open this folder has changed. Check before adding to it.',
@@ -613,7 +628,7 @@ const paused = () =>
 export const tooDeep = () =>
     new DriveError('too-deep', `Folders cannot be nested more than ${MAX_DEPTH} levels deep.`, 409);
 /* The repository verified the writer's signature against their current signing key and it failed. */
-const badSignature = (data?: unknown) =>
+export const badSignature = (data?: unknown) =>
     new DriveError('bad-signature', 'This change was not signed by your keys.', 400, data);
 /* Company → You (docs/families-shared-pool.md 6.4): HushOS won't move it; never "it can't leave". */
 const movePolicy = () =>
@@ -693,7 +708,7 @@ export type NodeEnvelopesInput = {
     /* The writer's signature over the metadata statement (docs/integrity-design.md). */
     metadataSignature: string;
 };
-function envelopes(input: NodeEnvelopesInput) {
+export function envelopes(input: NodeEnvelopesInput) {
     return {
         keyEpoch: input.keyEpoch,
         parentKeyEpoch: input.parentKeyEpoch,
@@ -1190,7 +1205,7 @@ async function overQuota(userId: string, workspaceId: string, free: bigint, mess
     return new DriveError('over-quota', message, 402, data);
 }
 
-const unavailable = () =>
+export const unavailable = () =>
     new DriveError('conflict', 'This file’s data couldn’t be found on the server.', 409);
 
 export type CopyInput = {
@@ -2378,7 +2393,7 @@ async function attachOne(
  * told who else can open the folder.
  */
 type Tried<T> = { value: T } | { error: unknown };
-async function tried<T>(work: () => Promise<T>): Promise<Tried<T>> {
+export async function tried<T>(work: () => Promise<T>): Promise<Tried<T>> {
     try {
         return { value: await work() };
     } catch (error) {
@@ -2401,13 +2416,13 @@ async function eachAtStore<T, U>(items: readonly T[], work: (item: T, at: number
     return results;
 }
 /* One after another: they would only queue on the workspace's lock, a database connection each. */
-async function inTurn<T, U>(items: readonly T[], work: (item: T, at: number) => Promise<U>) {
+export async function inTurn<T, U>(items: readonly T[], work: (item: T, at: number) => Promise<U>) {
     const results: U[] = [];
     for (const [at, item] of items.entries()) results.push(await work(item, at));
     return results;
 }
 
-function uploadRefused(id: string, error: unknown): UploadRefusedView {
+export function uploadRefused(id: string, error: unknown): UploadRefusedView {
     const refused = (code: UploadRefusedView['code'], message: string, data?: unknown) => ({
         id,
         status: 'refused' as const,
@@ -2427,8 +2442,8 @@ function uploadRefused(id: string, error: unknown): UploadRefusedView {
     return refused('unavailable', 'This didn’t go through. Try again in a moment.');
 }
 
-async function requireUploadBatch(
-    kind: 'begin' | 'complete' | 'attach',
+export async function requireUploadBatch(
+    kind: 'begin' | 'complete' | 'attach' | 'take-in',
     userId: string,
     workspaceId: string,
     ids: string[],

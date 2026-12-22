@@ -46,7 +46,7 @@ use crate::groups::group_trust::{
     ForkOf, GroupAnchor, GroupChainCache, GroupPin, JoinMark, KeySet, MarkSide, OwnIdentities, PairMark,
     RosterChain,
 };
-use crate::groups::groups::{parse_roster, GroupPublicKey, SignedGroupStatement};
+use crate::groups::groups::{group_key_digest_of, parse_roster, GroupPublicKey, SignedGroupStatement};
 use crate::primitives::bytes::{decode, encode, random, KEY_BYTES, NONCE_BYTES, TAG_BYTES};
 use crate::primitives::canonical::{bytes_of, encode_statement, uuid};
 use crate::primitives::envelope::{open_with_nonce, seal_with_nonce};
@@ -650,9 +650,10 @@ pub(crate) fn guard_after(
     group_id: &str,
     guard: Option<&GroupPin>,
     pin: &GroupPin,
+    history: Arc<PinHistory>,
     opened: Vec<Arc<OpenedArea>>,
 ) -> CoreResult<GuardAfter> {
-    Ok(match merge_pin(group_id.into(), guard.cloned(), pin.clone(), opened)? {
+    Ok(match merge_pin(group_id.into(), guard.cloned(), pin.clone(), history, opened)? {
         PinMerge::Merged { pin: merged } if pin_ahead(guard.cloned(), merged.clone()) => {
             GuardAfter::Store(merged)
         }
@@ -860,7 +861,13 @@ impl AreaLedger {
                 // The family guard moves on with every acceptance, never down (2.8): the held one
                 // merged with this pin and the folders opened here, when that records anything new.
                 // The guard was a mark, so a chain that disagrees with it was the fork above.
-                let guard = match guard_after(group_id, reader.guard, &pin, self.opened_areas(group_id))? {
+                let guard = match guard_after(
+                    group_id,
+                    reader.guard,
+                    &pin,
+                    PinHistory::of(&chain)?,
+                    self.opened_areas(group_id),
+                )? {
                     GuardAfter::Store(next) => Some(next),
                     GuardAfter::Covered | GuardAfter::Ahead | GuardAfter::Conflict => None,
                 };
@@ -1152,6 +1159,64 @@ pub fn opened_area(group_id: String, workspace_id: String, version: u64) -> Arc<
     OpenedArea::new(group_id, workspace_id, version)
 }
 
+/// The accepted chain a pin is of: the digest of every roster and of every
+/// group key it verified, version 1 first ([`AcceptedRosters::pin_history`]).
+/// A pin holds digests at its own versions only, so whether an earlier one is
+/// of the same family's history is the chain's to say. Swift and Kotlin cannot
+/// make one. The twin of the web's `PinHistory`.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+pub struct PinHistory {
+    group_id: String,
+    roster_digests: Vec<String>,
+    group_key_digests: Vec<String>,
+}
+
+impl PinHistory {
+    pub(crate) fn of(chain: &AcceptedRosters) -> CoreResult<Arc<PinHistory>> {
+        Ok(Arc::new(PinHistory {
+            group_id: chain.group_id.clone(),
+            roster_digests: chain.roster_digests.clone(),
+            group_key_digests: chain.group_keys.iter().map(group_key_digest_of).collect::<CoreResult<_>>()?,
+        }))
+    }
+
+    fn ends_at(&self, group_id: &str, pin: &GroupPin) -> bool {
+        self.group_id == group_id
+            && self.roster_digests.len() as u64 == pin.roster_version
+            && self.roster_digests.last() == Some(&pin.roster_digest)
+            && self.group_key_digests.len() as u64 == pin.key_version
+            && self.group_key_digests.last() == Some(&pin.group_key_digest)
+    }
+
+    /* Whether the chain passes through the roster and the group key `pin` names. */
+    fn holds(&self, pin: &GroupPin) -> bool {
+        let at = |digests: &[String], version: u64, digest: &str| {
+            usize::try_from(version)
+                .ok()
+                .and_then(|version| version.checked_sub(1))
+                .and_then(|index| digests.get(index))
+                .is_some_and(|held| held == digest)
+        };
+        at(&self.roster_digests, pin.roster_version, &pin.roster_digest)
+            && at(&self.group_key_digests, pin.key_version, &pin.group_key_digest)
+    }
+}
+
+/// A history by hand. For the shared fixtures, tests and the fuzz targets
+/// only; apps take theirs from [`AcceptedRosters::pin_history`].
+#[doc(hidden)]
+pub fn pin_history(
+    group_id: String,
+    roster_digests: Vec<String>,
+    group_key_digests: Vec<String>,
+) -> Arc<PinHistory> {
+    Arc::new(PinHistory { group_id, roster_digests, group_key_digests })
+}
+
+/// What a merge says of a history its pin is not the head of.
+pub(crate) const NOT_THIS_CHAIN: &str = "This pin is not of the accepted member list.";
+
 /// What [`merge_pin`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -1163,8 +1228,11 @@ pub enum PinMerge {
     Behind,
     /// The two name other first keys, or other rosters or group keys at one
     /// version, or cross (one ahead on its roster version and behind on its
-    /// group key version, which no one history holds): never saved over;
-    /// acceptance with the settings pin as a mark says what it is.
+    /// group key version, which no one history holds), or the current pin is
+    /// earlier and the accepted chain holds another roster or group key at its
+    /// versions (stored since the acceptance read its marks, so never checked
+    /// against this chain): never saved over; acceptance with that pin as a
+    /// mark says what it is.
     Conflict,
 }
 
@@ -1176,31 +1244,42 @@ fn earlier(a: &str, b: &str) -> bool {
 /// `next` (an accepted pin), with the opened areas folded in, as it may be
 /// saved over `current` (the settings pin): never lower, never over a
 /// conflict, the earliest words check kept, every area at its highest mark.
-/// The twin of the web's `mergePin`. `group_id` is the family both pins are
-/// of: an opened area of another family is refused ([`NOT_THIS_FAMILYS`]).
+/// The twin of the web's `mergePin`. `history` is the chain `next` is the head
+/// of ([`AcceptedRosters::pin_history`]); another family's, or one that ends
+/// elsewhere, is refused. `group_id` is the family both pins are of: an opened
+/// area of another family is refused ([`NOT_THIS_FAMILYS`]).
 ///
 /// ```
-/// use hushos_core::{merge_pin, GroupPin, PinMerge};
+/// use hushos_core::{merge_pin, pin_history, GroupPin, PinMerge};
 /// let group = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".to_string();
 /// let pin = |roster_version: u64, checked_at: &str| GroupPin {
 ///     first_ed25519_public_key: "k".into(), first_ml_dsa_public_key_digest: "d".into(),
 ///     checked_at: checked_at.into(), key_version: 1, group_key_digest: "g".into(),
 ///     roster_version, roster_digest: format!("r{roster_version}"), areas: Default::default(),
 /// };
+/// let until = |version: u64| pin_history(group.clone(), (1..=version).map(|at| format!("r{at}")).collect(), vec!["g".into()]);
 /// let later = pin(5, "2026-10-01T00:00:00.000Z");
-/// assert_eq!(merge_pin(group.clone(), Some(later.clone()), pin(4, "2026-10-02T00:00:00.000Z"), vec![]), Ok(PinMerge::Behind));
-/// let Ok(PinMerge::Merged { pin: merged }) = merge_pin(group, Some(pin(4, "2026-09-01T00:00:00.000Z")), later, vec![]) else { panic!() };
+/// assert_eq!(merge_pin(group.clone(), Some(later.clone()), pin(4, "2026-10-02T00:00:00.000Z"), until(4), vec![]), Ok(PinMerge::Behind));
+/// let earlier = pin(4, "2026-09-01T00:00:00.000Z");
+/// let Ok(PinMerge::Merged { pin: merged }) = merge_pin(group.clone(), Some(earlier.clone()), later.clone(), until(5), vec![]) else { panic!() };
 /// assert_eq!((merged.roster_version, merged.checked_at.as_str()), (5, "2026-09-01T00:00:00.000Z"));
+/// // An earlier pin the chain doesn't pass through is another history's.
+/// let another = GroupPin { roster_digest: "x".into(), ..earlier };
+/// assert_eq!(merge_pin(group.clone(), Some(another), later, until(5), vec![]), Ok(PinMerge::Conflict));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn merge_pin(
     group_id: String,
     current: Option<GroupPin>,
     next: GroupPin,
+    history: Arc<PinHistory>,
     opened: Vec<Arc<OpenedArea>>,
 ) -> CoreResult<PinMerge> {
     if opened.iter().any(|area| area.group_id != group_id) {
         return Err(input(NOT_THIS_FAMILYS));
+    }
+    if !history.ends_at(&group_id, &next) {
+        return Err(input(NOT_THIS_CHAIN));
     }
     if let Some(current) = &current {
         if current.first_ed25519_public_key != next.first_ed25519_public_key
@@ -1223,6 +1302,10 @@ pub fn merge_pin(
         }
         if roster_ahead || key_ahead {
             return Ok(PinMerge::Behind);
+        }
+        // Not ahead on either, so `next`'s chain holds a roster and a group key at both versions.
+        if !history.holds(current) {
+            return Ok(PinMerge::Conflict);
         }
     }
     let mut areas = current.as_ref().map(|pin| pin.areas.clone()).unwrap_or_default();
@@ -2083,7 +2166,10 @@ mod tests {
             ledger.once_verified(move || {
                 let wiped =
                     meanwhile.forget_group(GROUP.into(), FamilyGuard::Held { pin: held }, CHECKED.into());
-                assert_eq!(wiped, Ok(GroupForget { forgotten: true, guard: None, unreadable: false }));
+                assert_eq!(
+                    wiped,
+                    Ok(GroupForget { forgotten: true, guard: None, history: None, unreadable: false })
+                );
             });
             // From version 1, or continuing the record (whose refusal would otherwise ask for
             // version 1 again, and that run take the family back).
@@ -2237,8 +2323,21 @@ mod tests {
         }
     }
 
+    /* The digests of the chain `next` is the head of, each named as `pin` names them. */
+    fn until(next: &GroupPin) -> Arc<PinHistory> {
+        let names = |kind: &str, head: u64, last: &str| {
+            (1..head).map(|at| format!("{kind}{at}")).chain([last.to_string()]).collect()
+        };
+        pin_history(
+            GROUP.into(),
+            names("roster", next.roster_version, &next.roster_digest),
+            names("key", next.key_version, &next.group_key_digest),
+        )
+    }
+
     fn merge(current: Option<GroupPin>, next: GroupPin, opened: Vec<Arc<OpenedArea>>) -> PinMerge {
-        merge_pin(GROUP.into(), current, next, opened).unwrap()
+        let history = until(&next);
+        merge_pin(GROUP.into(), current, next, history, opened).unwrap()
     }
 
     fn here(workspace_id: &str, version: u64) -> Arc<OpenedArea> {
@@ -2249,7 +2348,7 @@ mod tests {
     fn the_guard_moves_on_with_each_acceptance_and_the_folders_opened_and_never_goes_back() {
         const AT: &str = "2026-10-15T00:00:00.000Z";
         let after = |guard: Option<GroupPin>, next: GroupPin, opened: Vec<Arc<OpenedArea>>| {
-            guard_after(GROUP, guard.as_ref(), &next, opened).unwrap()
+            guard_after(GROUP, guard.as_ref(), &next, until(&next), opened).unwrap()
         };
         use GuardAfter::{Ahead, Conflict, Covered, Store};
         // None held: the accepted pin, with what this device opened.
@@ -2331,11 +2430,18 @@ mod tests {
     fn an_area_opened_under_another_family_never_enters_this_one_s_pin() {
         let other = opened_area(OTHER_GROUP.into(), "a".into(), 9);
         assert_eq!(
-            merge_pin(GROUP.into(), None, pin(1, 1, CHECKED, &[]), vec![other]),
+            merge_pin(
+                GROUP.into(),
+                None,
+                pin(1, 1, CHECKED, &[]),
+                until(&pin(1, 1, CHECKED, &[])),
+                vec![other]
+            ),
             Err(input(NOT_THIS_FAMILYS))
         );
         let theirs = opened_area(OTHER_GROUP.into(), "a".into(), 9);
-        let refused = merge_pin(GROUP.into(), None, pin(1, 1, CHECKED, &[]), vec![here("b", 1), theirs]);
+        let only = pin(1, 1, CHECKED, &[]);
+        let refused = merge_pin(GROUP.into(), None, only.clone(), until(&only), vec![here("b", 1), theirs]);
         assert!(refused.is_err(), "one stray area refuses the merge");
     }
 

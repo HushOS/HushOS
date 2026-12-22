@@ -1,4 +1,11 @@
-import type { CryptoResults, GroupPin, GroupView, RosterFork, ServedChain } from '@hushos/crypto';
+import type {
+    CryptoResults,
+    GroupPin,
+    GroupView,
+    PinHistory,
+    RosterFork,
+    ServedChain,
+} from '@hushos/crypto';
 import { SPLIT_CHAIN } from '@hushos/crypto/protocol';
 import {
     acceptFromRecord,
@@ -22,6 +29,7 @@ import {
 } from '@/lib/trust/contact-guard';
 import { guardTurn } from '@/lib/trust/guard-turn';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
+import { sayRemoved, type KeptRemoval } from './kept-removals';
 import { flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
 import {
@@ -31,7 +39,8 @@ import {
     saysRefused,
     type FailedSync,
 } from './refused';
-import type { FamilyState, StateRow } from './store';
+import { changeState, closeState, familyState, openState, sealState } from './kept-state';
+import type { FamilyState } from './store';
 
 /*
  * Syncing one family (the 1c plan, section 2 "Sync", and 1.4): the member
@@ -267,14 +276,16 @@ export async function keepGuard(
     ctx: GroupContext,
     groupId: string,
     guard: GroupPin | null,
+    history: PinHistory | null,
     began = ctx.session?.(),
     /* A wipe's guard: stored, with no writes to release (the family is being let go of). */
     { release = true }: { release?: boolean } = {},
 ) {
     if (!guard) return;
+    if (!history) throw new GuardUnsavedError();
     let stored: GroupPin;
     try {
-        stored = await ctx.guard.keep(groupId, guard);
+        stored = await ctx.guard.keep(groupId, guard, history);
     } catch (error) {
         if (error instanceof GuardConflictError || error instanceof GuardRacedError) throw error;
         throw new GuardUnsavedError(error);
@@ -389,7 +400,8 @@ async function acceptOnce(
         }
         // The guard first (2.8): a crash after it leaves the guard at or above the record, never below,
         // and nothing is written under this acceptance until it is stored.
-        if (result.status === 'accepted') await keepGuard(ctx, groupId, result.guard, began);
+        if (result.status === 'accepted')
+            await keepGuard(ctx, groupId, result.guard, result.history, began);
     } finally {
         kept?.();
     }
@@ -546,12 +558,14 @@ async function keepState(
             if (!(id in view.areas)) folders[id] = 'retired';
             else if (state) folders[id] = 'open';
         for (const { workspaceId, opened } of areas) if (opened) folders[workspaceId] = 'open';
-        return sealState(ctx, groupId, {
-            membership: active ? 'member' : 'removed',
-            trust: 'ok',
-            leaving: false,
-            folders,
-        });
+        // Only the keys this check opened again: another is not one the family's keys stand at now.
+        const keys = row?.keys?.filter(({ workspaceId, keyVersion }) =>
+            areas.some(
+                (area) => area.workspaceId === workspaceId && area.opened?.version === keyVersion,
+            ),
+        );
+        const membership = active ? 'member' : 'removed';
+        return sealState(ctx, groupId, { membership, trust: 'ok', leaving: false, folders }, keys);
     });
     // Tried again at the next check while any of it is left.
     await forgetRetired(ctx, groupId).catch(() => {});
@@ -566,59 +580,6 @@ async function forgetRetired(ctx: GroupContext, groupId: string) {
             Object.entries(state.folders).filter(([id]) => !retired.includes(id)),
         ),
     }));
-}
-type Sealing = Pick<GroupContext, 'userId' | 'rpc'>;
-/* What the kept state says; null when there is none, or none this account sealed for this family: nothing shows then. */
-async function openState(ctx: Sealing, groupId: string, row: StateRow | null) {
-    if (!row?.envelope) return null;
-    const opened = await ctx.rpc('groupStoreOpen', {
-        userId: ctx.userId,
-        groupId,
-        store: 'states',
-        envelope: row.envelope,
-    });
-    return 'unreadable' in opened ? null : (opened.value as FamilyState);
-}
-async function sealState(ctx: Sealing, groupId: string, state: FamilyState) {
-    const { envelope } = await ctx.rpc('groupStoreSeal', {
-        userId: ctx.userId,
-        groupId,
-        store: 'states',
-        value: state,
-    });
-    return { folders: Object.keys(state.folders), envelope };
-}
-export const familyState = async (
-    ctx: Sealing & Pick<GroupContext, 'store'>,
-    groupId: string,
-): Promise<FamilyState | null> =>
-    openState(ctx, groupId, await ctx.store.state(ctx.userId, groupId));
-/* A part of the family's state changed, where one is kept: a family never checked here has none. */
-function changeState(
-    ctx: GroupContext,
-    groupId: string,
-    part: (state: FamilyState) => Partial<FamilyState>,
-) {
-    return ctx.store.putState(ctx.userId, groupId, async (row) => {
-        const state = await openState(ctx, groupId, row);
-        return state && sealState(ctx, groupId, { ...state, ...part(state) });
-    });
-}
-/*
- * A change after which nothing of the family may show. Where it can't be sealed (the account was
- * locked meanwhile), what was sealed goes instead: that shows nothing either, and the next
- * accepted check writes the state anew.
- */
-function closeState(ctx: GroupContext, groupId: string, part: Partial<FamilyState>) {
-    return ctx.store.putState(ctx.userId, groupId, async (row) => {
-        if (!row?.envelope) return null;
-        try {
-            const state = await openState(ctx, groupId, row);
-            return state && (await sealState(ctx, groupId, { ...state, ...part }));
-        } catch {
-            return { folders: row.folders, envelope: null };
-        }
-    });
 }
 /* Another history than this device checked: nothing of the family shows until one is accepted, after a restart too. */
 const suspend = (ctx: GroupContext, groupId: string) =>
@@ -700,7 +661,7 @@ export async function forgetInWorker(ctx: GroupContext, groupId: string): Promis
         });
         if (answer.guard === null) return true;
         if (answer.unreadable) throw new GuardUnreadableError();
-        await keepGuard(ctx, groupId, answer.guard, undefined, { release: false });
+        await keepGuard(ctx, groupId, answer.guard, answer.history, undefined, { release: false });
     }
     // An acceptance committed in between, every time: the wipe waits for the next answer.
     return false;
@@ -791,7 +752,8 @@ export function leaveFamily(
  * signed (`flush`), so a call that landed is known to have before its staged
  * roster turns up among the served ones; the outbox itself passes `flush:
  * false`. `creating` is the creator's staged envelope, passed by the outbox
- * only while nothing marks the family on this device.
+ * only while nothing marks the family on this device. `own`: a removal's own
+ * turn (outbox.ts, SendMode).
  */
 export async function syncLocked(
     ctx: GroupContext,
@@ -801,9 +763,11 @@ export async function syncLocked(
         owner?: string | null;
         state?: string;
         flush?: boolean;
+        own?: string;
     } = {},
 ): Promise<SyncResult> {
     const notices: GroupNotice[] = [];
+    let removed: KeptRemoval[] = [];
     try {
         // Accepted but not admitted: the join flow's (join.ts), never a sync's. Only where this
         // device has no record of the family: with one the join finished here, so it is synced as
@@ -814,8 +778,9 @@ export async function syncLocked(
             return { status: 'waiting' };
         }
         if (options.flush !== false) {
-            const flushed = await flushOutbox(ctx, groupId);
+            const flushed = await flushOutbox(ctx, groupId, options.own);
             if (flushed.wiped) return { status: 'wiped' };
+            removed = flushed.removed;
             notices.push(...flushed.notices);
         }
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -858,6 +823,7 @@ export async function syncLocked(
                 await wiped(ctx, groupId);
                 return { status: 'waiting' };
             }
+            if (synced.status === 'accepted') sayRemoved(ctx, removed, synced.view);
             return synced;
         }
         throw new Error('This device’s saved check of the family could not be opened.');
@@ -869,7 +835,11 @@ export async function syncLocked(
 }
 
 /* Syncs one family, holding its write lock so no tab's roster call runs meanwhile. */
-export function syncGroup(ctx: GroupContext, groupId: string, options: { state?: string } = {}) {
+export function syncGroup(
+    ctx: GroupContext,
+    groupId: string,
+    options: { state?: string; own?: string } = {},
+) {
     return ctx.lock(groupId, () => syncLocked(ctx, groupId, options));
 }
 

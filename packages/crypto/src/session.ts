@@ -104,7 +104,7 @@ import {
     type ServedRekey,
     type Unopened,
 } from './groups/rotation-records';
-import { FAMILY_FOLDER, createAreaLedger } from './groups/area-ledger';
+import { FAMILY_FOLDER, createAreaLedger, type AreaLedger } from './groups/area-ledger';
 import {
     checkMark,
     checkRecordAsGrantee,
@@ -2188,6 +2188,60 @@ export function createCryptoSession() {
         if (error.versionId) return { unopened: 'version', versionId: error.versionId };
         return { unopened: keyOpened ? 'name' : 'key' };
     }
+    /* Items opened as a listing serves them, parents first, under `from`'s keys: the session's, or a device ledger's. */
+    async function openListed(
+        from: AreaLedger,
+        workspaceId: string,
+        listed: DriveNodeEnvelopes[],
+    ): Promise<DriveOpenedNode[]> {
+        const nodes: DriveOpenedNode[] = [];
+        for (const node of listed) {
+            let keyOpened = false;
+            try {
+                // The key, held rooted as its path is, and the area made writable
+                // only by a root its member list committed to (area-ledger.ts).
+                const key = await from.openListedNode(workspaceId, node);
+                keyOpened = true;
+                if (node.metadataUnopened)
+                    throw new UnopenedError('This item could not be opened. It may be damaged.');
+                const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
+                    workspaceId,
+                    nodeId: node.id,
+                    metadataVersion: node.metadataVersion,
+                });
+                // The sizes are sealed with the content key; a version that will
+                // not open leaves the row nameable and its download to say why.
+                let content: DriveContentInfo | null = null;
+                if (node.version)
+                    try {
+                        const opened = await openVersionUnder(
+                            key,
+                            workspaceId,
+                            node.id,
+                            node.version,
+                        );
+                        opened.contentKey.fill(0);
+                        content = {
+                            plaintextSize: opened.plaintextSize,
+                            thumbnailBytes: opened.thumbnailBytes,
+                        };
+                    } catch {
+                        content = null;
+                    }
+                nodes.push({ id: node.id, metadata, content });
+            } catch (error) {
+                nodes.push({
+                    id: node.id,
+                    error:
+                        error instanceof CryptoError
+                            ? error.message
+                            : 'This item could not be opened.',
+                    ...unopenedOf(error, keyOpened),
+                });
+            }
+        }
+        return nodes;
+    }
     /* Items whose first kept key (`holdKept`) is the one judgeKept named to put back or seal a name with. */
     const keptRights = new Set<string>();
     /*
@@ -2442,6 +2496,7 @@ export function createCryptoSession() {
         },
         personalSigners: trustSet,
         ledger,
+        openNodes: openListed,
         workspaceKey: ledger.workspaceKey,
         dropWorkspace,
         currentKeyOf,
@@ -3665,56 +3720,8 @@ export function createCryptoSession() {
                 return { nodes: out };
             }
             case 'driveOpenNodes': {
-                const { workspaceId } = message.input;
-                const nodes: DriveOpenedNode[] = [];
-                for (const node of message.input.nodes) {
-                    let keyOpened = false;
-                    try {
-                        // The key, held rooted as its path is, and the area made writable
-                        // only by a root its member list committed to (area-ledger.ts).
-                        const key = await ledger.openListedNode(workspaceId, node);
-                        keyOpened = true;
-                        if (node.metadataUnopened)
-                            throw new UnopenedError(
-                                'This item could not be opened. It may be damaged.',
-                            );
-                        const metadata = await openMetadata(decode(node.metadataEnvelope), key, {
-                            workspaceId,
-                            nodeId: node.id,
-                            metadataVersion: node.metadataVersion,
-                        });
-                        // The sizes are sealed with the content key; a version that will
-                        // not open leaves the row nameable and its download to say why.
-                        let content: DriveContentInfo | null = null;
-                        if (node.version)
-                            try {
-                                const opened = await openVersionUnder(
-                                    key,
-                                    workspaceId,
-                                    node.id,
-                                    node.version,
-                                );
-                                opened.contentKey.fill(0);
-                                content = {
-                                    plaintextSize: opened.plaintextSize,
-                                    thumbnailBytes: opened.thumbnailBytes,
-                                };
-                            } catch {
-                                content = null;
-                            }
-                        nodes.push({ id: node.id, metadata, content });
-                    } catch (error) {
-                        nodes.push({
-                            id: node.id,
-                            error:
-                                error instanceof CryptoError
-                                    ? error.message
-                                    : 'This item could not be opened.',
-                            ...unopenedOf(error, keyOpened),
-                        });
-                    }
-                }
-                return { nodes };
+                const { workspaceId, nodes } = message.input;
+                return { nodes: await openListed(ledger, workspaceId, nodes) };
             }
             case 'driveSealMetadata': {
                 const { workspaceId, nodeId, kind, metadataVersion } = message.input;

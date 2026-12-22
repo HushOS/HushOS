@@ -803,7 +803,7 @@ public actor FamilySync: FamilyJudge {
      */
     func afterAcceptance(_ groupId: String, chain: AcceptedRosters, pin: GroupPin, reset: Bool) async throws -> FamilyState {
         let areas = try await openAreas(groupId, chain: chain)
-        switch try await settle(groupId, pin: pin, checked: chain.checked(), opened: areas.compactMap(\.pinArea)) {
+        switch try await settle(groupId, pin: pin, chain: chain, opened: areas.compactMap(\.pinArea)) {
         case .fork(let fork):
             await refuse(groupId, fork: true)
             return .fork(fork)
@@ -1029,8 +1029,8 @@ public actor FamilySync: FamilyJudge {
             let checkedAt = Self.checkTime(now())
             var served = try await fetchServed(groupId, after: row?.rosterVersion ?? 0)
             // The write barrier (the web worker's guard owed): raised before the core commits, so no write into the
-            // family seals under this acceptance until its guard is stored; put back as it was if nothing commits.
-            let owedBefore = await vault.oweFamilyGuard(groupId)
+            // family seals under this acceptance until its guard is stored; let go of if nothing commits.
+            let debt = await vault.oweFamilyGuard(groupId)
             let answer: ServedAcceptance
             do {
                 var first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
@@ -1042,10 +1042,10 @@ public actor FamilySync: FamilyJudge {
                 }
                 answer = first
             } catch {
-                if !owedBefore { await vault.familyGuardKept(groupId) }
+                await vault.familyGuardKept(debt)
                 throw error
             }
-            if case .accepted = answer {} else if !owedBefore { await vault.familyGuardKept(groupId) }
+            if case .accepted = answer {} else { await vault.familyGuardKept(debt) }
             switch answer {
             case .accepted(let chain, let record, let pin, let guardPin):
                 // Its folders are held as family folders whatever follows: a guard that can't be stored refuses the family (the
@@ -1053,9 +1053,16 @@ public actor FamilySync: FamilyJudge {
                 // barrier: a roster's word never makes a folder this family's to show or clear (route 25 and checkId do).
                 await vault.holdAsFamilyWorkspaces(Array(chain.areaKeys().keys), of: groupId)
                 // A guard that can't be stored stops everything of this acceptance, and the barrier stays raised until a
-                // later acceptance stores it; one with nothing new to store (the held guard covers it) releases it.
-                if let guardPin { try await vault.keepFamilyGuard(groupId, guardPin) }
-                await vault.familyGuardKept(groupId)
+                // stored guard covers it; one with nothing new to store (the held guard covers it) releases it.
+                if let guardPin {
+                    do {
+                        try await vault.keepFamilyGuard(groupId, guardPin, of: chain.pinHistory())
+                    } catch {
+                        try await vault.familyGuardLeft(debt, guardPin, of: chain.pinHistory())
+                        throw error
+                    }
+                }
+                await vault.familyGuardKept(debt)
                 // What it held and the folders proven this family's (opened under it before): a roster's word never names
                 // another's for cleanup, and nothing it held is let go of here.
                 let areas = keptAreas(groupId, of: Array(chain.areaKeys().keys))
@@ -1291,14 +1298,18 @@ public actor FamilySync: FamilyJudge {
      * and set, and areas only from grants opened here. When the stored pin is ahead or names
      * another history, or another device saved meanwhile, the family is accepted again with the
      * settings read anew, and only that acceptance's pin is saved; four tries, as the web. The
-     * only `next` is an acceptance's pin; the only opened areas are the ledger's.
+     * only `next` is an acceptance's pin, with its own chain's history, so a pin another device
+     * saved meanwhile is never lost unless that chain holds it; the only opened areas are the
+     * ledger's.
      */
-    func settle(_ groupId: String, pin accepted: GroupPin, checked: FamilyChecked?, opened: [OpenedArea]) async throws -> Settled {
+    func settle(_ groupId: String, pin accepted: GroupPin, chain: AcceptedRosters, opened: [OpenedArea]) async throws -> Settled {
+        let checked = chain.checked()
         var pin = accepted
+        var history = try chain.pinHistory()
         var latest: AcceptedRosters?
         for _ in 0 ..< 4 {
             let current = try await vault.familyPin(groupId, look: true)
-            if case .merged(let merged) = try mergePin(groupId: groupId, current: current, next: pin, opened: opened) {
+            if case .merged(let merged) = try mergePin(groupId: groupId, current: current, next: pin, history: history, opened: opened) {
                 if !pinAhead(current: current, next: merged) { return .settled(latest) }
                 if try await vault.saveGroupPin(groupId, over: current, merged, checked: checked, now: Self.checkTime(now())) { return .settled(latest) }
             }
@@ -1307,6 +1318,7 @@ public actor FamilySync: FamilyJudge {
             case .fork(let fork): return .fork(fork)
             case .accepted(let chain, let next):
                 pin = next
+                history = try chain.pinHistory()
                 latest = chain
             case .recordReset, .unchecked:
                 throw FamilyFailure(message: "This device’s saved check of the family could not be opened.")
@@ -1669,12 +1681,13 @@ public actor FamilySync: FamilyJudge {
         for _ in 0 ..< 4 {
             let answer = try ledger.forgetGroup(groupId: groupId, guard: await vault.heldFamilyGuard(groupId), checkedAt: at)
             guard let pin = answer.guard else {
-                // Let go of in the core: nothing is written under its chains any more, so no guard is owed.
-                await vault.familyGuardKept(groupId)
+                // Let go of in the core: nothing is written under its chains any more, so no guard it left is owed.
+                await vault.familyGuardsForgotten(groupId)
                 return true
             }
             if answer.unreadable { throw GuardError.unreadable }
-            try await vault.keepFamilyGuard(groupId, pin)
+            guard let history = answer.history else { throw GuardError.unsaved }
+            try await vault.keepFamilyGuard(groupId, pin, of: history)
         }
         familyLog.notice("A family wipe waits: an acceptance landed while it ran.")
         return false

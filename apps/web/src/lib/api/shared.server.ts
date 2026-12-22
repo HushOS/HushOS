@@ -418,14 +418,23 @@ export const reportEnvelopeSchema = t.Union([
     bytesSchema(SIZES.report[1]),
     bytesSchema(SIZES.report[2]),
 ]);
+/* What a person of either identity version signs in a family, and an ML-DSA key of either set. */
+export const personSignatureSchema = t.Union([
+    bytesSchema(SIZES.identity[2].hybridSignature),
+    bytesSchema(SIZES.identity[3].hybridSignature),
+]);
+export const mlDsaPublicKeySchema = t.Union([
+    bytesSchema(SIZES.mlDsa[65].publicKey),
+    bytesSchema(SIZES.mlDsa[87].publicKey),
+]);
 /*
  * A family share's or link's record (docs/family-sharing-design.md 2): its statement (at most
  * 1024 bytes), the maker's hybrid signature and ML-DSA key, Base64url.
  */
 export const shareRecordSchema = t.Object({
     statement: t.String({ minLength: 1, maxLength: 1366, pattern: '^[A-Za-z0-9_-]+$' }),
-    signature: bytesSchema(SIZES.identity[2].hybridSignature),
-    granterMlDsaPublicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
+    signature: personSignatureSchema,
+    granterMlDsaPublicKey: mlDsaPublicKeySchema,
 });
 /*
  * A share envelope of any suite by length, so a client still sealing an older
@@ -624,7 +633,6 @@ export const identityCommon = {
     encryptedSigningSeed: t.String({ minLength: 64, maxLength: 64 }),
 };
 const wrappedKemSeed = base64urlLength(SIZES.mlKem[768].wrappedSeed);
-const wrappedMlDsaSeed = base64urlLength(SIZES.mlDsa[65].wrappedSeed);
 const ed25519Signature = base64urlLength(SIZES.ed25519.signature);
 /* An ML-KEM-768 public key and its wrapped seed. */
 export const kemHalf = {
@@ -632,9 +640,25 @@ export const kemHalf = {
     seedNonce: t.String({ minLength: 32, maxLength: 32 }),
     encryptedSeed: t.String({ minLength: wrappedKemSeed, maxLength: wrappedKemSeed }),
 };
+/* A half kept as its seed: the public key, and the seed wrapped with its nonce apart. */
+const seedHalf = (sizes: { publicKey: number; wrappedSeed: number }) =>
+    t.Object({
+        publicKey: bytesSchema(sizes.publicKey),
+        seedNonce: t.String({ minLength: 32, maxLength: 32 }),
+        encryptedSeed: bytesSchema(sizes.wrappedSeed),
+    });
+/* Version 3 (docs/identity-v3-design.md): version 2's fields with the larger keys. */
+export const identityV3Schema = t.Object({
+    version: t.Literal(3),
+    ...identityCommon,
+    kem: seedHalf(SIZES.mlKem[1024]),
+    mlDsa: seedHalf(SIZES.mlDsa[87]),
+    keysSignature: bytesSchema(SIZES.identity[3].hybridSignature),
+});
 /*
  * Version 2 (docs/identity-pq-design.md): all four halves and the keys
- * statement, a hybrid signature. Version 1 is accepted only where an
+ * statement, a hybrid signature. The domain takes version 3 for a new identity
+ * only with the server's switch on. Version 1 is accepted only where an
  * existing one is rewrapped (master-key rotation, its history); the domain
  * refuses it anywhere a new identity is stored.
  */
@@ -643,13 +667,10 @@ export const identitySchema = t.Union([
         version: t.Literal(2),
         ...identityCommon,
         kem: t.Object(kemHalf),
-        mlDsa: t.Object({
-            publicKey: bytesSchema(SIZES.mlDsa[65].publicKey),
-            seedNonce: t.String({ minLength: 32, maxLength: 32 }),
-            encryptedSeed: t.String({ minLength: wrappedMlDsaSeed, maxLength: wrappedMlDsaSeed }),
-        }),
+        mlDsa: seedHalf(SIZES.mlDsa[65]),
         keysSignature: hybridSignatureSchema,
     }),
+    identityV3Schema,
     t.Object({
         version: t.Literal(1),
         ...identityCommon,
@@ -768,14 +789,30 @@ export const signedStatementSchema = t.Object({
     statement: t.String({ minLength: 1, maxLength: 5592406, pattern: '^[A-Za-z0-9_-]+$' }),
     signature: t.Object({
         ed25519: bytesSchema(SIZES.ed25519.signature),
-        mlDsa: bytesSchema(SIZES.mlDsa[65].signature),
+        mlDsa: t.Union([
+            bytesSchema(SIZES.mlDsa[65].signature),
+            bytesSchema(SIZES.mlDsa[87].signature),
+        ]),
     }),
-    signerSignature: hybridSignatureSchema,
+    signerSignature: personSignatureSchema,
 });
 export const groupRoleSchema = t.Union([
     t.Literal('billing'),
     t.Literal('guardian'),
     t.Literal('members'),
+]);
+/* A family's seals, in each form two people's keys may ask for; the domain holds each to its two people. */
+export const keySealSchema = t.Union([
+    bytesSchema(SIZES.group[1].keySeal),
+    bytesSchema(SIZES.groupV2.keySeal['87-1024']),
+    bytesSchema(SIZES.groupV2.keySeal['87-768']),
+    bytesSchema(SIZES.groupV2.keySeal['65-1024']),
+]);
+export const areaGrantSchema = t.Union([
+    bytesSchema(SIZES.group[1].areaGrant),
+    bytesSchema(SIZES.groupV2.areaGrant['87-1024']),
+    bytesSchema(SIZES.groupV2.areaGrant['87-768']),
+    bytesSchema(SIZES.groupV2.areaGrant['65-1024']),
 ]);
 export const sealSchema = t.Object({
     groupKeyVersion: versionSchema,
@@ -783,7 +820,7 @@ export const sealSchema = t.Object({
     holderKeyVersion: versionSchema,
     rosterVersion: versionSchema,
     rosterDigest: digestSchema,
-    envelope: bytesSchema(SIZES.group[1].keySeal),
+    envelope: keySealSchema,
 });
 export const grantSchema = t.Object({
     workspaceId: uuidSchema,
@@ -792,7 +829,7 @@ export const grantSchema = t.Object({
     granteeKeyVersion: versionSchema,
     rosterVersion: versionSchema,
     rosterDigest: digestSchema,
-    envelope: bytesSchema(SIZES.group[1].areaGrant),
+    envelope: areaGrantSchema,
 });
 export const areaRootSchema = t.Object({
     id: uuidSchema,

@@ -1,5 +1,11 @@
 import type { GuardEntry } from '@hushos/crypto/first-seen';
-import { checkGroupPin, mergePin, pinAhead, type GroupPin } from '@hushos/crypto/pins';
+import {
+    checkGroupPin,
+    mergePin,
+    pinAhead,
+    type GroupPin,
+    type PinHistory,
+} from '@hushos/crypto/pins';
 import { deleteDB, type DBSchema } from 'idb';
 import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
 
@@ -88,7 +94,12 @@ export interface FamilyGuardStore {
     /* The guard this device holds for a family: null for none; throws when it could not be read. */
     family(userId: string, groupId: string): Promise<GroupPin | null>;
     /* `pin` merged into what is stored (never lower), and what is stored after; throws when not written. */
-    keepFamily(userId: string, groupId: string, pin: GroupPin): Promise<GroupPin>;
+    keepFamily(
+        userId: string,
+        groupId: string,
+        pin: GroupPin,
+        history: PinHistory,
+    ): Promise<GroupPin>;
 }
 
 /* A family guard of another history than the one stored: never written over it. */
@@ -104,8 +115,13 @@ export class GuardConflictError extends Error {
  * covers `pin` (or is ahead of it), so nothing is written. Another history is
  * refused.
  */
-export function familyGuardAfter(groupId: string, held: GroupPin | null, pin: GroupPin) {
-    const merged = mergePin(groupId, held, pin);
+export function familyGuardAfter(
+    groupId: string,
+    held: GroupPin | null,
+    pin: GroupPin,
+    history: PinHistory,
+) {
+    const merged = mergePin(groupId, held, pin, history);
     if (merged === 'conflict') throw new GuardConflictError();
     if (merged === null || !pinAhead(held, merged)) return null;
     return merged;
@@ -621,13 +637,13 @@ export function createIndexedDbFamilyGuard(
         async family(userId, groupId) {
             return (await familyRow(userId, groupId)).pin;
         },
-        keepFamily(userId, groupId, pin) {
+        keepFamily(userId, groupId, pin, history) {
             // Every family guard write is a merge, one at a time across this browser's tabs: an
             // older pin written late finds a newer one stored and changes nothing.
             return withGuardLock(userId, async () => {
                 const write = open.writing();
                 const { pin: held, row: before } = await familyRow(userId, groupId);
-                const next = familyGuardAfter(groupId, held, pin);
+                const next = familyGuardAfter(groupId, held, pin, history);
                 if (next === null) return held!;
                 const stored = await keyHolds(userId);
                 const [{ id, envelope }] = (await sealer.seal(userId, [
@@ -670,9 +686,9 @@ export function createMemoryFamilyGuard(): FamilyGuardStore & {
             if (store.failReads) throw new Error('This store could not be read.');
             return structuredClone(rows.get(`${userId}:${groupId}`) ?? null);
         },
-        async keepFamily(userId: string, groupId: string, pin: GroupPin) {
+        async keepFamily(userId: string, groupId: string, pin: GroupPin, history: PinHistory) {
             const held = rows.get(`${userId}:${groupId}`) ?? null;
-            const next = familyGuardAfter(groupId, held, pin);
+            const next = familyGuardAfter(groupId, held, pin, history);
             if (next === null) return structuredClone(held!);
             if (store.failWrites > 0) {
                 store.failWrites--;

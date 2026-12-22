@@ -33,6 +33,8 @@ class FamilySessionState internal constructor(val userId: String) {
      * it, or its own vault's core lets the family go. Shared by every vault of the session, whose acceptances run apart.
      */
     val guardDebts = ConcurrentHashMap<String, MutableSet<GuardDebt>>()
+    /* How long a write waits for one of them that is still running (Vault.awaitingGuards), in every vault of the session. */
+    @Volatile internal var guardWaitMs = 10_000L
     /*
      * Each family's latest check that ended, whichever vault ran it: its number while it ended accepted. One that got no
      * answer, was refused, or let the family go takes it away. What the kept copies' rule asks (FamilyKeeps, mayJudge).
@@ -66,10 +68,10 @@ class FamilySessionState internal constructor(val userId: String) {
 
 /*
  * One acceptance's guard debt: raised before its core commits, by `owner` (the vault whose core it is). `left` is the pin
- * its core handed back and couldn't be stored: set, the debt outlives the acceptance until a stored guard covers it.
+ * its core handed back and couldn't be stored, with its chain's history: set, the debt outlives the acceptance until a stored guard covers it.
  */
 class GuardDebt internal constructor(val groupId: String, val owner: Any) {
-    @Volatile var left: com.hushos.core.GroupPin? = null
+    @Volatile var left: Pair<com.hushos.core.GroupPin, com.hushos.core.PinHistory>? = null
         internal set
 }
 

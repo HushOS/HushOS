@@ -1,6 +1,6 @@
 # Family folders, opening fast
 
-Step 7 of `docs/fast-open-design.md`: a family folder opens as fast as the person's own drive does. Rules 1 to 9 of that note apply unchanged; this note adds what a family needs on top. Traced on main at #630 (2026-12-16), and again at #787 (2026-12-22). No client draws a family folder from the device yet; what has landed since the first trace is said where it belongs, and line numbers that moved are given as function names.
+Step 7 of `docs/fast-open-design.md`: a family folder opens as fast as the person's own drive does. Rules 1 to 9 of that note apply unchanged; this note adds what a family needs on top. Traced on main at #630 (2026-12-16), and again at #787 (2026-12-22). That was before any client drew a family folder from the device; the web does now (section 5, PR 7). What has landed since the first trace is said where it belongs, and line numbers that moved are given as function names.
 
 ## 1. Today
 
@@ -340,6 +340,23 @@ The web goes first: it already has a copy of each family folder and the write ga
     - Left for 7: the `confirmed` mark, and the checks before a draw that read this state.
 6. **The kept keys:** the area key, and the members' keys and names for the marks (3.1), sealed and wiped with the family. One PR with 7 if 5 and this turn out small, since keys nothing uses are hard to review alone.
 7. **The draw from the device** (3.2, 3.3): the device ledger in the worker, the provisional gates, the sidebar from the inventory. This is the change that should be felt. Then the numbers again, written here; the pool for family records (3.5) is decided from them.
+    - Built, 6 and 7 together, web only. The worker seals a folder's key after an accepted and settled check (`groupKeepArea`), with the folder, the key's version and the family's name in the seal. It lies in the family's state row, so every write that ends the drawing takes the keys with it.
+    - The device ledger is an area ledger of its own (`packages/crypto/src/groups/device-ledgers.ts`). `groupOpenDevice` holds the member list to the family guard and to the pin kept with it (`acceptKept`), and takes a key only at the version the list has now, never below the guard's, and only where the list names the top folder. `groupReadDevice` alone reads it. No write finds one.
+    - The `confirmed` mark is in the mirror (`TreeMirror.confirmed`): a pull clears it with its first page and sets it again with the head, if the check stood accepted when the pull began and still does.
+    - The page reads each folder's rows once, before the check has answered (`apps/web/src/lib/families/device-family.ts`, `packages/drive/src/device-reader.ts`). A folder's rows go when its own client has its catalogue ready, or at once when the check refuses the family, no longer names the folder, or the account is locked. A check that got no answer leaves them. Nothing is drawn for a family a check has already judged since the unlock (`familyJudged`): what that check closed may not be on the disk yet.
+    - Until then a row can't be opened, chosen or changed, and it carries no mark. Tags, shares and access are not asked for it.
+    - Not in it: the members' keys and names. On the web a mark waits for the check and never says "Couldn't check" meanwhile, so nothing would read them yet; they come with the phones' store (8 and 10), where every row says so offline today. Links and files opened from a family row wait for the check too.
+    - After a reload, the family's own page (the list of its folders) still asks for the account's families first, one request. A folder's page and the sidebar don't.
+    - The numbers, 2026-12-23, against main at #854. Chromium, production builds behind an HTTP/2 proxy, 150 ms latency, medians of 5, the Mac busy: sizes, not ranges to hold a change to. They don't compare with section 1's, which were taken over HTTP/1.1. The own drive's Home didn't move.
+
+        | First rows of a family folder               | Before                        | With the draw from the device | Of that, after the unlock |
+        | ------------------------------------------- | ----------------------------- | ----------------------------- | ------------------------- |
+        | The top folder, after a reload              | 1,135 ms, 5 requests in a row | **493 ms**, the session check | 729 → 105 ms              |
+        | 1,000 items, after a reload                 | 1,206 ms, 5 in a row          | **650 ms**, 2 in a row        | 820 → 243 ms              |
+        | The top folder, from Home with the app open | 392 ms, 2 in a row            | **35 ms**, none waited for    |                           |
+
+    - Rows can be opened and changed as late as before, about 1.1 s in the top folder and 1.6 s in the one of 1,000: the check decides that, and its requests are the same. 243 ms for 1,000 items is just over the target of 200; opening rows in batches (3.4) is what is left there.
+    - The top folder from Home is fast by the check just made, up to five minutes old, not by the device's copy (`answerFor` in `apps/web/src/lib/families/families.ts`). It is drawn from and no more: the rows act, and managing and sharing are offered, once the page's own check has answered.
 
 **The core,** after 7 has shown the shape holds, and after identity v3's seals and lists, which change the same signature checks:
 

@@ -157,6 +157,9 @@ export type Capabilities = {
     trashRetentionDays: number;
     /* Whether the server serves groups (families) at all; absent from servers before 1c. */
     groups?: boolean;
+    /* Accounts may take the larger keys, and files the signed form (docs/identity-v3-design.md 8). Absent while off. */
+    identityV3?: true;
+    filesV4?: true;
 };
 
 /* An error a client can act on; the message is shown to the person as is. */

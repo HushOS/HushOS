@@ -15,10 +15,12 @@ import com.hushos.app.data.transfers.FailedTransfer
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.SaveRecord
+import com.hushos.app.data.trust.GuardLate
 import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.oweFamilyGuard
 import com.hushos.app.data.vault.requireGuardKept
 import org.junit.After
@@ -107,6 +109,115 @@ class FamilyUploadsTest {
     }
 
     /*
+     * Many files at once into one family, as the queue runs them: each job has a vault of its own and checks the family for
+     * itself, while the others are writing. All of them land. Fails if a job that meets another's check on its way to its
+     * guard is refused, with words about a full phone.
+     */
+    @Test
+    fun filesSentTogetherAllLandThoughEachJobChecksTheFamily() {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val runs = (1..40).map { pool.submit { upload(job()) } }
+        pool.shutdown()
+        val refused = runs.mapNotNull { run -> runCatching { run.get(120, java.util.concurrent.TimeUnit.SECONDS) }.exceptionOrNull()?.cause?.toString() }
+        assertEquals(emptyList<String>(), refused)
+        assertEquals(40, completed().size)
+    }
+
+    /*
+     * A folder asked for while another job's check has committed the family's member list and not stored its guard yet: held
+     * back, then made once it is stored, and refused, as soon as that check ends, when it couldn't be. Fails if the write
+     * goes out before the guard is stored, or waits on for one that never will be.
+     */
+    @Test
+    fun aWriteIsHeldUntilAnothersCheckHasStoredItsGuard() = heldUntilTheCheckEnds(stored = true)
+
+    @Test
+    fun aWriteHeldByACheckThatCantStoreItsGuardIsRefusedAsItEnds() = heldUntilTheCheckEnds(stored = false)
+
+    private fun heldUntilTheCheckEnds(stored: Boolean) {
+        val (writer, checker) = job() to job()
+        assertTrue(writer.jobFamilies.sync(family.summary) is FamilyState.Accepted)
+        writer.listChildren(family.rootId, family.workspaceId)
+        // A newer member list, so this check has a guard to store.
+        family.chain = listOf(family.r1, family.r2, family.r3)
+        val inStore = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        checker.familyGuardWrites = { inStore.countDown(); release.await(20, java.util.concurrent.TimeUnit.SECONDS); stored }
+        val check = Thread { runCatching { checker.jobFamilies.sync(family.summary) } }.apply { start() }
+        assertTrue("the check never reached its guard's store", inStore.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val write = pool.submit<Opened> { writer.createFolder(family.rootId, "Trips") }
+        pool.shutdown()
+        Thread.sleep(200)
+        assertFalse("the write didn't wait: ${runCatching { write.get(0, java.util.concurrent.TimeUnit.SECONDS) }}", write.isDone)
+        assertEquals("a write went out before the family's guard was stored", 0, server.requests.count { it == "POST /api/drive/folders" })
+        release.countDown()
+        val answer = runCatching { write.get(5_000, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        check.join(10_000)
+        if (stored) assertEquals("Trips", answer.getOrThrow().name)
+        else assertTrue("refused in other words: $answer", answer.exceptionOrNull()?.cause.let { it is GuardUnsaved && it !is GuardLate })
+        assertEquals(if (stored) 1 else 0, server.requests.count { it == "POST /api/drive/folders" })
+    }
+
+    /*
+     * The other check never ends: the write is refused in the end, nothing sent, and not in the words for a full phone,
+     * since nothing says this one is. Fails if it goes out, or tells the person to free up space.
+     */
+    @Test
+    fun aWriteThatWaitedTooLongIsRefusedAsLateNotAsAFullPhone() {
+        val writer = job()
+        assertTrue(writer.jobFamilies.sync(family.summary) is FamilyState.Accepted)
+        writer.listChildren(family.rootId, family.workspaceId)
+        writer.guardWaitMs = 50
+        val running = job().oweFamilyGuard(family.groupId)
+        try {
+            assertThrows(GuardLate::class.java) { writer.createFolder(family.rootId, "Trips") }
+            assertEquals(0, server.requests.count { it == "POST /api/drive/folders" })
+        } finally {
+            writer.familyGuardKept(running)
+        }
+    }
+
+    /*
+     * A file whose parts are up as another job's check begins, which takes longer than the write's wait: its completion is
+     * asked for again and lands, sent once, with nothing uploaded anew. Fails if a slow check ends the upload.
+     */
+    @Test
+    fun anUploadWhoseCompletionMeetsASlowCheckLandsOnceItEnds() {
+        val (writer, checker) = job() to job()
+        writer.guardWaitMs = 50
+        var checks = 0
+        var running: GuardDebt? = null
+        writer.beforeWriteGate = {
+            if ("POST /api/drive/uploads" in server.requests) when (++checks) {
+                1 -> running = checker.oweFamilyGuard(family.groupId)
+                3 -> checker.familyGuardKept(running!!)
+            }
+        }
+        assertEquals("Notes.txt", upload(writer).name)
+        assertEquals(1, begins())
+        assertEquals(1, completed().size)
+        assertEquals(emptyList<String>(), aborted())
+    }
+
+    /*
+     * A folder a member list named, proven no family's here, while another family's guard is left owed: refused at once, in the
+     * words for a guard that couldn't be stored. No check is running, so there is nothing to wait for. Fails if every write
+     * into it takes the whole wait first.
+     */
+    @Test
+    fun aFolderHeldByAGuardLeftOwedElsewhereIsRefusedWithoutWaiting() {
+        val vault = job()
+        val folder = UUID.randomUUID().toString()
+        vault.familyHeld[folder] = mutableSetOf(UUID.randomUUID().toString())
+        family.leaveGuardOwed(vault)
+        val began = System.nanoTime()
+        val refused = assertThrows(GuardUnsaved::class.java) { vault.requireGuardKept(folder) }
+        assertFalse("refused as late", refused is GuardLate)
+        assertTrue("waited for a check that isn't running", System.nanoTime() - began < 5_000_000_000)
+    }
+
+    /*
      * The family's guard becomes owed while the job's upload is on its way (a sync elsewhere that couldn't store it): the
      * completion isn't sent and the reserved upload is aborted; its record goes once an abort is answered. Fails if a refused
      * completion leaves its room reserved.
@@ -114,7 +225,7 @@ class FamilyUploadsTest {
     @Test
     fun aGuardOwedMidJobAbortsTheUploadAndSendsNoCompletion() {
         val vault = job()
-        vault.beforeWriteGate = { if ("POST /api/drive/uploads" in server.requests) vault.oweFamilyGuard(family.groupId) }
+        vault.beforeWriteGate = { if ("POST /api/drive/uploads" in server.requests) family.leaveGuardOwed(vault) }
         assertThrows(GuardUnsaved::class.java) { upload(vault) }
         assertEquals(1, aborted().size)
         assertEquals(emptyList<String>(), completed())

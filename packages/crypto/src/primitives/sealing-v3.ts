@@ -167,6 +167,44 @@ export async function sealV3(
     }
 }
 
+/* What the sealer signs of an envelope of that pair: its fields, and the digest of everything before the signature. */
+async function signedMessage(
+    envelope: Uint8Array,
+    pair: (typeof PAIRS)[number],
+    kind: Pick<SealKindV3, 'fields'>,
+) {
+    const signed = envelope.length - SIGNERS[pair.signer].length;
+    return statement([
+        ...kind.fields(pair.signer, pair.kem),
+        await digest(envelope.subarray(0, signed)),
+    ]);
+}
+
+/*
+ * The server's half of openV3: whether an envelope has the form these two people's keys ask for, and is
+ * signed by the sealer. False for two people on identity version 2, whose seals are suite 4's.
+ */
+export async function sealedByV3(
+    envelope: Uint8Array,
+    payloadBytes: number,
+    sealer: HybridPublicKey,
+    recipientKemBytes: number,
+    kind: Pick<SealKindV3, 'fields'>,
+) {
+    const pair = PAIRS.find(
+        (at) =>
+            KEMS[at.kem].sizes.publicKey === recipientKemBytes &&
+            SIGNERS[at.signer].keys.publicKey === sealer.mlDsaPublicKey.length,
+    );
+    if (!pair || envelope.length !== sealLength(pair, payloadBytes)) return false;
+    const { length, verify } = SIGNERS[pair.signer];
+    return verify(
+        await signedMessage(envelope, pair, kind),
+        envelope.subarray(envelope.length - length),
+        sealer,
+    );
+}
+
 /*
  * The payload, of exactly `payloadBytes`, and only once both halves of the
  * signature hold under one of `sealers`, keys the reader already trusts for the
@@ -185,9 +223,8 @@ export async function openV3(
     const pair = PAIRS.find((at) => sealLength(at, payloadBytes) === envelope.length);
     if (!pair) throw new CryptoError(kind.invalid);
     const signer = SIGNERS[pair.signer];
-    const fields = kind.fields(pair.signer, pair.kem);
     const signed = envelope.length - signer.length;
-    const message = statement([...fields, await digest(envelope.subarray(0, signed))]);
+    const message = await signedMessage(envelope, pair, kind);
     let holds = false;
     for (const sealer of sealers)
         // Keys of the other set are another identity's, or an earlier one's: they can't have signed this.

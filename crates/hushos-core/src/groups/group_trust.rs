@@ -17,6 +17,7 @@
 //!   move keys between personal pins and roster entries only after the checks
 //!   that let them; [`roster_entry_own`] makes a creator's own entry.
 
+use crate::account::device_record::PinHistory;
 use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
 use crate::account::identity_v3::IdentityLink;
 use crate::groups::groups::{
@@ -252,6 +253,10 @@ impl AcceptedRosters {
     /// Every roster's digest, version 1 first: what a pin's mark is checked against.
     pub fn roster_digests(&self) -> Vec<String> {
         self.roster_digests.clone()
+    }
+    /// The digests a pin of this chain is merged by ([`crate::merge_pin`]).
+    pub fn pin_history(&self) -> CoreResult<Arc<PinHistory>> {
+        PinHistory::of(self)
     }
     /// The latest roster took a `Members` holder away: it is the last under its key.
     pub fn dropped_holder(&self) -> bool {

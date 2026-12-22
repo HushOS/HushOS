@@ -353,6 +353,26 @@ mod tests {
         assert!(open(as_3, 0).is_err());
     }
 
+    /* Whoever has the file's key can seal and sign what no app writes. */
+    #[test]
+    fn a_part_of_another_length_is_refused_though_the_list_has_it() {
+        let content = content(CHUNK_BYTES + 1, 0);
+        for length in [0, 2] {
+            assert!(signed_chunk_encrypt(content.clone(), 1, vec![1; length]).is_err());
+        }
+        let (parts, _) = store(&content);
+        let longer = [&parts[0][..], &[7]].concat();
+        let hashes = [hash(&longer), hash(&longer)].concat();
+        let object = StoredObject {
+            object_id: OBJECT.into(),
+            content_nonce: content.nonce.clone(),
+            object_bytes: 2 * CHUNK_BYTES,
+        };
+        let root = content_root(object.clone(), hashes.clone()).unwrap();
+        let list = CheckedHashes::new(object, hashes, root).unwrap();
+        assert!(signed_chunk_decrypt(content, &list, 0, longer).is_err());
+    }
+
     #[test]
     fn a_thumbnail_is_the_one_in_the_version_not_another_under_the_files_key() {
         let content = content(10, 500);
@@ -360,7 +380,10 @@ mod tests {
         let other = signed_thumbnail_encrypt(content.clone(), vec![8; 500]).unwrap();
         assert!(signed_thumbnail_decrypt(content.clone(), hash.unwrap(), other.sealed.clone()).is_err());
         assert!(signed_thumbnail_decrypt(content.clone(), other.hash.clone(), other.sealed).is_ok());
-        assert!(signed_thumbnail_decrypt(content, other.hash, vec![0; 100]).is_err());
+        assert!(signed_thumbnail_decrypt(content.clone(), other.hash, vec![0; 100]).is_err());
+        for length in [0, 499, 501] {
+            assert!(signed_thumbnail_encrypt(content.clone(), vec![9; length]).is_err());
+        }
     }
 
     #[test]
@@ -425,5 +448,9 @@ mod tests {
         assert!(open_with(32, &(MAX_SAFE_INTEGER + 1).to_be_bytes()).is_err(), "too large a file");
         assert!(open_with(40, &65_537u32.to_be_bytes()).is_err(), "too long a thumbnail");
         assert!(open_with(40, &[0; 4]).is_err(), "a hash of no thumbnail");
+        for other in [&body[..44], &body[..79], &[&body[..], &[0]].concat()] {
+            let envelope = seal(&[1; 32], other, &signed_version_context(&place()).unwrap()).unwrap();
+            assert!(signed_version_open(place(), vec![1; 32], envelope).is_err(), "{} bytes", other.len());
+        }
     }
 }

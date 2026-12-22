@@ -114,7 +114,7 @@ extension Vault {
     /* One key epoch drawn from a family folder, as a write there (its final gate): the target a Replace keys goes to. */
     func familyEpoch(_ workspaceId: String) async throws -> UInt64 {
         try await writing {
-            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             return try await api.allocateEpochs(workspaceId: workspaceId, count: 1).from
         }
     }

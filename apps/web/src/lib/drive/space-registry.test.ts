@@ -1,5 +1,10 @@
 import { describe, expect, test, vi } from 'vitest';
-import { createSpaceRegistry, FAMILY_NOT_ACCEPTED, FOLDER_GONE } from './space-registry';
+import {
+    createSpaceRegistry,
+    FAMILY_BEING_CHECKED,
+    FAMILY_NOT_ACCEPTED,
+    FOLDER_GONE,
+} from './space-registry';
 
 /*
  * Routing a family folder's work to its own client. The personal client
@@ -194,5 +199,62 @@ describe('space registry', () => {
         spaces.prune(GROUP, []);
         expect(heard).toBe(2);
         expect(spaces.entries()).toEqual([]);
+    });
+});
+
+/* A folder drawn from the device before its family's check answers: read by its own client, changed by nobody. */
+describe('a family folder drawn from the device', () => {
+    const folder = { id: 'f', keyEpoch: 1, workspaceId: 'ws-a' };
+    function drawn() {
+        const spaces = createSpaceRegistry<Fake>(() => fake('personal'));
+        const device = fake('device', ['photo']);
+        spaces.keepDevice('ws-a', { groupId: GROUP, client: device });
+        return { spaces, device };
+    }
+
+    test('takes no write, and its work never falls to one’s own drive', async () => {
+        const { spaces, device } = drawn();
+        expect(spaces.clientFor('ws-a')).toBe(device);
+        expect(spaces.groupOf('ws-a')).toBe(GROUP);
+        expect(spaces.refuseWrite(folder)).toBe(FAMILY_BEING_CHECKED);
+        expect(spaces.refuseChange('ws-a')).toBe(FAMILY_BEING_CHECKED);
+        expect(spaces.refuseTrash('ws-a')).toBe(FAMILY_BEING_CHECKED);
+        expect(spaces.familyAccess({ workspaceId: 'ws-a' }, folder)).toEqual({
+            writable: false,
+            waiting: false,
+        });
+        expect(await spaces.mayShareNow('ws-a')).toBe(false);
+        // Search, Recent and an upload look for a node only where its family was checked.
+        expect(spaces.clientOfNode('photo').name).toBe('personal');
+        expect(spaces.entries()).toEqual([]);
+    });
+
+    test('is taken over by its own client, and goes on listing beside it until dropped', () => {
+        const { spaces, device } = drawn();
+        const own = fake('own');
+        spaces.register('ws-a', { groupId: GROUP, client: own, refuseWrite: () => null });
+        expect(spaces.clientFor('ws-a')).toBe(own);
+        expect(spaces.refuseWrite(folder)).toBeNull();
+        expect(spaces.deviceFor('ws-a')).toBe(device);
+        spaces.dropDevice('ws-a');
+        expect(spaces.deviceFor('ws-a')).toBeNull();
+        expect(device.closed).toBe(1);
+        expect(own.closed).toBe(0);
+    });
+
+    test('is closed by a lock, and gone for good once its family’s check leaves it out', () => {
+        const locked = drawn();
+        locked.spaces.closeAll();
+        expect(locked.device.closed).toBe(1);
+        expect(locked.spaces.has('ws-a')).toBe(false);
+
+        const { spaces, device } = drawn();
+        spaces.prune(GROUP, []);
+        expect(device.closed).toBe(1);
+        expect(() => spaces.clientFor('ws-a')).toThrow(FOLDER_GONE);
+        const late = fake('late');
+        spaces.keepDevice('ws-a', { groupId: GROUP, client: late });
+        expect(late.closed).toBe(1);
+        expect(spaces.deviceFor('ws-a')).toBeNull();
     });
 });

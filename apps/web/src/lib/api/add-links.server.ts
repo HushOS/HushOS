@@ -4,6 +4,7 @@ import { ADD_TICKET_LENGTH } from '@hushos/db';
 import * as addLinks from '@hushos/drive/add-links';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
 import * as sentFiles from '@hushos/drive/sent-files';
+import * as takingIn from '@hushos/drive/take-in';
 import { storageEnv } from '@hushos/env/storage';
 import { Elysia, t } from 'elysia';
 import {
@@ -12,22 +13,32 @@ import {
     addVisitResponse,
     beginSentFileResponse,
     cancelledResponse,
+    deletedWaitingResponse,
     openAddLinkResponse,
     partUrlsResponse,
     receivedResponse,
     revokedResponse,
+    takenInResponse,
+    undoneResponse,
+    waitingFilesResponse,
 } from '@/lib/api/drive-responses.server';
 import {
+    audienceSchema,
     bytesSchema,
+    cursorSchema,
     epochSchema,
     guards,
     idSeedSchema,
     linkHeadersSchema,
     linkTokenSchema,
+    nodeEnvelopesSchema,
     partSchema,
     requestAddress,
     requireClient,
+    signatureSchema,
+    uploadBatchSize,
     uuidSchema,
+    versionEnvelopeSchema,
 } from '@/lib/api/shared.server';
 
 const sealFields = {
@@ -217,6 +228,66 @@ const routes = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     addLinks.stopAddLink(user.id, body.workspaceId, params.id),
+            )
+            .post(
+                '/drive/add-links/:id/undo',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema }),
+                    response: { 200: undoneResponse },
+                },
+                async ({ user, params, body }) =>
+                    addLinks.undoAddLink(user.id, body.workspaceId, params.id),
+            )
+            // What was sent, for the link's maker: to take in, or to delete.
+            .get(
+                '/drive/add-links/waiting',
+                {
+                    query: t.Object({ after: cursorSchema }),
+                    response: { 200: waitingFilesResponse },
+                },
+                async ({ user, query }) => takingIn.waitingFiles(user.id, query.after),
+            )
+            .post(
+                '/drive/add-links/waiting/take-in',
+                {
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        files: t.Array(
+                            t.Object({
+                                linkId: uuidSchema,
+                                id: uuidSchema,
+                                audience: audienceSchema,
+                                node: t.Object({
+                                    id: uuidSchema,
+                                    idSeed: idSeedSchema,
+                                    parentId: uuidSchema,
+                                    ...nodeEnvelopesSchema,
+                                }),
+                                versionId: uuidSchema,
+                                versionIdSeed: idSeedSchema,
+                                contentKeyEnvelope: versionEnvelopeSchema,
+                                versionSignature: signatureSchema,
+                            }),
+                            uploadBatchSize,
+                        ),
+                    }),
+                    response: { 200: takenInResponse },
+                },
+                async ({ user, body }) => takingIn.takeIn(user.id, body.workspaceId, body.files),
+            )
+            .delete(
+                '/drive/add-links/:id/waiting/:fileId',
+                {
+                    params: t.Object({ id: uuidSchema, fileId: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema }),
+                    response: { 200: deletedWaitingResponse },
+                },
+                async ({ user, params, body }) =>
+                    takingIn.deleteWaiting(user.id, body.workspaceId, {
+                        linkId: params.id,
+                        id: params.fileId,
+                    }),
             ),
     );
 

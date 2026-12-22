@@ -51,6 +51,7 @@ import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
 import {
     metadataSigned as metadataSignedStatement,
+    signedForm,
     verifySigned,
     versionSigned as versionSignedStatement,
     type SignedStatement,
@@ -877,7 +878,12 @@ export const PURGED_VERSION_ORIGIN = {
 export type Signer = { id: string };
 type RawNodeRow = Omit<
     typeof driveNodes.$inferSelect,
-    'createdBy' | 'purgedAt' | 'purgedAncestorIds' | keyof typeof NO_NAME_BEFORE
+    | 'createdBy'
+    | 'createdLink'
+    | 'othersSeq'
+    | 'purgedAt'
+    | 'purgedAncestorIds'
+    | keyof typeof NO_NAME_BEFORE
 > & {
     /* A key change went by and nothing opened its key (kept.ts, isFrozen). */
     frozen: boolean;
@@ -986,7 +992,7 @@ export async function selectNodes(tx: Tx, ids: string[]) {
 
 /*
  * Whether every statement carries a valid signature by `userId`'s current
- * version 2 identity's Ed25519 key, in either form (ordinary, or re-sealed for a record
+ * hybrid identity's Ed25519 key, in either form (ordinary, or re-sealed for a record
  * the writer re-locked without vouching for it). Checked inside the writing
  * transaction, before any row changes, so a write either lands signed or not
  * at all.
@@ -1023,9 +1029,44 @@ export async function currentSigningKey(tx: Tx, userId: string) {
         .from(accountIdentities)
         .where(eq(accountIdentities.userId, userId));
     if (!identity) return null;
-    if (identity.version !== 2) throw new OutdatedIdentityError();
+    if (identity.version < 2) throw new OutdatedIdentityError();
     return identity.signingPublicKey;
 }
+/*
+ * Whether `userId` signed `sent`, made from what `from` names, as their own writing although a
+ * stranger sent that through a link (docs/integrity-design.md, "What the server enforces"): their
+ * signature would have everyone in the folder read it as written by whoever copied, moved or renamed
+ * it. The name is the link's in a file that a link brought, whatever was saved into it since.
+ */
+async function claimsSent(
+    tx: Tx,
+    userId: string,
+    sent: { name?: SignedStatement; version?: SignedStatement },
+    from: { nodeId: string; versionId?: string },
+) {
+    const key = await currentSigningKey(tx, userId);
+    const claimed = (signed?: SignedStatement) =>
+        !!key && !!signed && signedForm(key, signed) === 'ordinary';
+    if (claimed(sent.name) && (await broughtByLink(tx, [from.nodeId])).size) return true;
+    if (!from.versionId || !claimed(sent.version)) return false;
+    const [version] = await tx
+        .select({ link: fileVersions.writerLink })
+        .from(fileVersions)
+        .where(eq(fileVersions.id, from.versionId));
+    return !!version?.link;
+}
+/*
+ * Which of these a link brought. Any version of theirs says so, since only taking in sets it and
+ * always on a new item; those rows are an index of their own, empty where nobody makes such links.
+ */
+export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
+    const rows = await tx
+        .select({ nodeId: fileVersions.nodeId })
+        .from(fileVersions)
+        .where(and(isNotNull(fileVersions.writerLink), inArray(fileVersions.nodeId, nodeIds)));
+    return new Set(rows.map(({ nodeId }) => nodeId));
+}
+
 /* The metadata statement for a node's envelope as it is about to be stored. */
 function metadataSigned(
     workspaceId: string,
@@ -1347,23 +1388,22 @@ export async function renameNode(input: {
         // what is inside, never the folder itself.
         if (chain.depth === 0 && !(await mayNameTop(tx, input.workspaceId, input.userId)))
             return { status: 'not-manager' as const };
-        if (
-            !(await signedBy(tx, input.userId, [
-                metadataSigned(
-                    input.workspaceId,
-                    input.nodeId,
-                    chain.node.kind,
-                    input.metadataVersion + 1,
-                    input,
-                ),
-            ]))
-        )
+        const name = metadataSigned(
+            input.workspaceId,
+            input.nodeId,
+            chain.node.kind,
+            input.metadataVersion + 1,
+            input,
+        );
+        if (!(await signedBy(tx, input.userId, [name])))
             return { status: 'bad-signature' as const };
         if (!asSeen(chain, input.changeSeq)) {
             const [current] = await selectNodes(tx, [input.nodeId]);
             return { status: 'stale' as const, node: current! };
         }
         if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
+        if (await claimsSent(tx, input.userId, { name }, input))
+            return { status: 'bad-signature' as const };
         const { workspaceId, nodeId, userId: writer } = input;
         if (
             !(await keepName(tx, {
@@ -1591,7 +1631,7 @@ function trashRefusal(chain: Walk | null, workspaceId: string) {
  * caller holds the workspace's lock and has taken those numbers. Neither is a
  * change to an item: its date stays what it was, and trashedAt says when.
  */
-async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | null) {
+export async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | null) {
     const order = sql`array_position(string_to_array(${ids.join(',')}, ',')::uuid[], ${driveNodes.id})`;
     const rows = await tx
         .update(driveNodes)
@@ -1606,7 +1646,7 @@ async function markTrashed(tx: Tx, ids: string[], firstSeq: number, at: Date | n
  * `count` change numbers at once, under the lock already held: one write for a batch, never one per
  * node. Returns the last.
  */
-async function moreChangeSeqs(tx: Tx, workspaceId: string, count: number) {
+export async function moreChangeSeqs(tx: Tx, workspaceId: string, count: number) {
     const [row] = await tx
         .update(workspaces)
         .set({ changeSeq: sql`${workspaces.changeSeq} + ${count}` })
@@ -2513,6 +2553,9 @@ async function beginUploadOnce(input: UploadBegin) {
         if (input.moveOf) {
             const source = await moveSourceAtBegin(tx, { ...input, moveOf: input.moveOf });
             if ('status' in source) return { status: source.status };
+            const [version, name] = statements;
+            if (await claimsSent(tx, input.userId, { name, version }, source))
+                return { status: 'bad-signature' as const };
             move = source;
         }
         const storage = await freeBytes(tx, input.workspaceId);
@@ -2800,7 +2843,12 @@ export async function startCompleting(
                     name.metadataVersion + 1,
                     name,
                 );
-                if (!by || by !== writer || !(await signedBy(tx, by, [statement])))
+                if (
+                    !by ||
+                    by !== writer ||
+                    !(await signedBy(tx, by, [statement])) ||
+                    (await claimsSent(tx, by, { name: statement }, upload))
+                )
                     return { status: 'bad-signature' as const };
             }
             await tx
@@ -3580,7 +3628,11 @@ async function attachUploadOnce(
         ];
         if (input.mode === 'sibling')
             statements.push(metadataSigned(workspaceId, nodeId, 'file', 1, input.node));
-        if (!(await signedBy(tx, input.userId, statements)))
+        const [version, name] = statements;
+        if (
+            !(await signedBy(tx, input.userId, statements)) ||
+            (move && (await claimsSent(tx, input.userId, { name, version }, move)))
+        )
             return { status: 'bad-signature' as const };
         const signed = {
             signerId: input.userId,
@@ -4039,7 +4091,7 @@ async function frozenAmong(tx: Tx, nodeIds: string[]) {
     return new Set(found.map(({ id }) => id));
 }
 /* An item and every folder above it. */
-function pathOf(chain: Walk) {
+export function pathOf(chain: Walk) {
     return [chain.node.id, ...chain.ancestors.map(({ id }) => id)];
 }
 /*
@@ -4073,7 +4125,7 @@ async function openedTo(tx: Tx, nodeIds: string[]) {
  * `person:<account id>`, `link:<link id>`, and in a family's folder `family:<group id>`, one entry
  * however many are in it. Sorted, each once. The owner of a personal drive is not named.
  */
-async function audienceAt(tx: Tx, workspaceId: string, path: string[]) {
+export async function audienceAt(tx: Tx, workspaceId: string, path: string[]) {
     const [space] = await tx
         .select({ groupId: workspaces.groupId })
         .from(workspaces)
@@ -4121,14 +4173,123 @@ export async function touchObjectRead(objectId: string) {
 /* Copy and versions                                                          */
 /* ------------------------------------------------------------------------- */
 
-export type CopyFile = {
+/* A new file over an object that is at the store already, sealed and signed on `userId`'s device. */
+export type NewFile = {
     workspaceId: string;
     userId: string;
+    node: { id: string; parentId: string; envelopes: NodeEnvelopes };
+    version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
+};
+
+/* The folder it goes into, or why that can't take it as it was sealed. Under the workspace's lock. */
+export async function placeForFile(tx: Tx, { workspaceId, node }: NewFile) {
+    const parent = await walk(tx, node.parentId);
+    if (
+        !parent ||
+        parent.node.workspace_id !== workspaceId ||
+        parent.purged ||
+        parent.node.kind !== 'folder'
+    )
+        return { status: 'not-found' as const };
+    if (parent.trashed) return { status: 'parent-trashed' as const };
+    if (await underUnrotatedParent(tx, workspaceId, parent)) return { status: 'rotating' as const };
+    if (await inFrozen(tx, node.parentId)) return { status: 'frozen' as const };
+    if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
+    if (node.envelopes.parentKeyEpoch !== parent.node.key_epoch)
+        return { status: 'stale' as const };
+    if (!(await epochWasAllocated(tx, workspaceId, node.envelopes.keyEpoch)))
+        return { status: 'stale' as const };
+    return { status: 'ok' as const, parent };
+}
+
+/* What its two records are signed over, for this object. */
+function fileStatements(
+    { workspaceId, node, version }: NewFile,
+    objectId: string,
+    contentSuite: number,
+) {
+    return {
+        name: metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
+        version: versionSigned({
+            workspaceId,
+            nodeId: node.id,
+            versionId: version.id,
+            objectId,
+            contentSuite,
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            signature: version.signature,
+        }),
+    };
+}
+/* Whether `userId` signed both as taken from a link, and neither as their own writing. */
+export async function signedAsSaved(
+    tx: Tx,
+    input: NewFile,
+    objectId: string,
+    contentSuite: number,
+) {
+    const key = await currentSigningKey(tx, input.userId);
+    const { name, version } = fileStatements(input, objectId, contentSuite);
+    return !!key && [name, version].every((signed) => signedForm(key, signed) === 'saved');
+}
+
+/* Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count. */
+export async function publishNewFile(
+    tx: Tx,
+    { workspaceId, userId, node, version }: NewFile,
+    at: { objectId: string; parent: Walk; changeSeq: number; writerLink?: string },
+) {
+    const now = new Date();
+    const [made] = await tx
+        .insert(driveNodes)
+        .values({
+            id: node.id,
+            workspaceId,
+            parentId: node.parentId,
+            kind: 'file',
+            ...node.envelopes,
+            metadataSignerId: userId,
+            createdBy: userId,
+            createdLink: at.writerLink,
+            changeSeq: at.changeSeq,
+        })
+        // The id only: any other clash is a bug to surface, never "already exists".
+        .onConflictDoNothing({ target: driveNodes.id })
+        .returning({ id: driveNodes.id });
+    if (!made) return null;
+    const [first] = await tx
+        .insert(fileVersions)
+        .values({
+            id: version.id,
+            nodeId: node.id,
+            workspaceId,
+            objectId: at.objectId,
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            signerId: userId,
+            signature: version.signature,
+            writtenBy: userId,
+            writerLink: at.writerLink,
+            status: 'ready',
+            readyAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: fileVersions.id });
+    if (!first) return null;
+    await tx
+        .update(driveNodes)
+        .set({ currentVersionId: version.id, updatedAt: now })
+        .where(eq(driveNodes.id, node.id));
+    const { parent } = at;
+    const { id, parent_id: parentId, key_epoch: keyEpoch } = parent.node;
+    await raiseHeightBounds(tx, [...parent.ancestors, { id, parentId, keyEpoch }], 0);
+    const [row] = await selectNodes(tx, [node.id]);
+    return row!;
+}
+
+export type CopyFile = NewFile & {
     sourceNodeId: string;
     /* The version the client rewrapped; anything else means the file moved on. */
     sourceVersionId: string;
-    node: { id: string; parentId: string; envelopes: NodeEnvelopes };
-    version: { id: string; contentKeyEnvelope: Buffer; signature: Buffer };
 };
 
 /*
@@ -4167,38 +4328,15 @@ async function copyFileOnce(input: CopyFile) {
             return { status: 'stale' as const };
         if (version.objectStatus !== 'ready')
             return { status: 'unavailable' as const, objectStatus: version.objectStatus };
-        const parent = await walk(tx, input.node.parentId);
-        if (
-            !parent ||
-            parent.node.workspace_id !== input.workspaceId ||
-            parent.purged ||
-            parent.node.kind !== 'folder'
-        )
-            return { status: 'not-found' as const };
-        if (parent.trashed) return { status: 'parent-trashed' as const };
-        if (await underUnrotatedParent(tx, input.workspaceId, parent))
-            return { status: 'rotating' as const };
-        if (await inFrozen(tx, input.node.parentId)) return { status: 'frozen' as const };
-        if (parent.depth + 1 > MAX_DEPTH) return { status: 'too-deep' as const };
-        if (input.node.envelopes.parentKeyEpoch !== parent.node.key_epoch)
-            return { status: 'stale' as const };
-        if (!(await epochWasAllocated(tx, input.workspaceId, input.node.envelopes.keyEpoch)))
-            return { status: 'stale' as const };
+        const place = await placeForFile(tx, input);
+        if (place.status !== 'ok') return place;
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(version.contentSuite))
             return { status: 'invalid' as const };
+        const statements = fileStatements(input, version.objectId, version.contentSuite);
+        const from = { nodeId: input.sourceNodeId, versionId: version.id };
         if (
-            !(await signedBy(tx, input.userId, [
-                metadataSigned(input.workspaceId, input.node.id, 'file', 1, input.node.envelopes),
-                versionSigned({
-                    workspaceId: input.workspaceId,
-                    nodeId: input.node.id,
-                    versionId: input.version.id,
-                    objectId: version.objectId,
-                    contentSuite: version.contentSuite,
-                    contentKeyEnvelope: input.version.contentKeyEnvelope,
-                    signature: input.version.signature,
-                }),
-            ]))
+            !(await signedBy(tx, input.userId, [statements.name, statements.version])) ||
+            (await claimsSent(tx, input.userId, statements, from))
         )
             return { status: 'bad-signature' as const };
         const cost = version.ciphertextSize;
@@ -4206,59 +4344,14 @@ async function copyFileOnce(input: CopyFile) {
         if (!storage) return { status: 'not-found' as const };
         if (spendable(storage) < cost)
             return { status: 'over-quota' as const, free: named(spendable(storage)) };
-        const now = new Date();
-        const [node] = await tx
-            .insert(driveNodes)
-            .values({
-                id: input.node.id,
-                workspaceId: input.workspaceId,
-                parentId: input.node.parentId,
-                kind: 'file',
-                ...input.node.envelopes,
-                metadataSignerId: input.userId,
-                createdBy: input.userId,
-                changeSeq,
-            })
-            // The id only: any other clash is a bug to surface, never "already exists".
-            .onConflictDoNothing({ target: driveNodes.id })
-            .returning({ id: driveNodes.id });
+        const node = await publishNewFile(tx, input, {
+            objectId: version.objectId,
+            parent: place.parent,
+            changeSeq,
+        });
         if (!node) return { status: 'conflict' as const };
-        const [inserted] = await tx
-            .insert(fileVersions)
-            .values({
-                id: input.version.id,
-                nodeId: input.node.id,
-                workspaceId: input.workspaceId,
-                objectId: version.objectId,
-                contentKeyEnvelope: input.version.contentKeyEnvelope,
-                signerId: input.userId,
-                signature: input.version.signature,
-                writtenBy: input.userId,
-                status: 'ready',
-                readyAt: now,
-            })
-            .onConflictDoNothing()
-            .returning({ id: fileVersions.id });
-        if (!inserted) return { status: 'conflict' as const };
         await adjustStorage(tx, input.workspaceId, cost, 0n);
-        await tx
-            .update(driveNodes)
-            .set({ currentVersionId: input.version.id, updatedAt: now })
-            .where(eq(driveNodes.id, input.node.id));
-        await raiseHeightBounds(
-            tx,
-            [
-                ...parent.ancestors,
-                {
-                    id: parent.node.id,
-                    parentId: parent.node.parent_id,
-                    keyEpoch: parent.node.key_epoch,
-                },
-            ],
-            0,
-        );
-        const [row] = await selectNodes(tx, [input.node.id]);
-        return { status: 'ok' as const, node: row!, changeSeq };
+        return { status: 'ok' as const, node, changeSeq };
     });
 }
 
@@ -4674,7 +4767,8 @@ async function stillAsMade(tx: Tx, workspaceId: string, made: ReadonlyMap<string
                    or b.id in (select l.node_id from drive_links l
                                where l.workspace_id = ${workspaceId} and l.revoked_at is null)
                    or b.id in (select a.node_id from drive_add_links a
-                               where a.workspace_id = ${workspaceId} and a.revoked_at is null)
+                               where a.workspace_id = ${workspaceId}
+                                 and (a.revoked_at is null or a.waiting > 0))
                        as touched
             from below b
             left join lateral (

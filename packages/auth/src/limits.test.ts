@@ -1,4 +1,4 @@
-import { createIdentity } from '@hushos/crypto/identity';
+import { createIdentityV3 } from '@hushos/crypto/identity-v3';
 import { describe, expect, test } from 'vitest';
 import { SECURITY_CHANGE_IDENTITY_BYTES } from './limits';
 
@@ -8,8 +8,8 @@ import { SECURITY_CHANGE_IDENTITY_BYTES } from './limits';
  * would make the rotation fail with "Request is too large" for every account.
  */
 describe('the security change allowance', () => {
-    test('holds a version 2 identity as it is sent', async () => {
-        const identity = await createIdentity(
+    test('holds an identity as it is sent, in the version that takes the most', async () => {
+        const identity = await createIdentityV3(
             crypto.getRandomValues(new Uint8Array(32)),
             '0b7f1c2e-3d4a-4b5c-8d6e-7f8091a2b3c4',
         );

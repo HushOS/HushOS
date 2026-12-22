@@ -1065,6 +1065,7 @@ describe('a pull of the feed on its way when the client closes', () => {
         let cursor = 0;
         const mirror: TreeMirror = {
             database: async () => 'one',
+            confirmed: async () => null,
             cursor: async () => cursor,
             apply: async (_ws, _from, _changes, next) => {
                 applied.push(next);

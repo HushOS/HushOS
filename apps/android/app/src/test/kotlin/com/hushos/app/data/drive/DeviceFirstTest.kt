@@ -1128,6 +1128,30 @@ class DeviceFirstTest {
     }
 
     /*
+     * Recent is listing its folders when another vault hears the refusal: it ends with that refusal. Fails if it answers, which
+     * Home then shows as a drive with nothing recent in it.
+     */
+    @Test
+    fun aRecentOutWhenTheDriveIsRefusedAnswersNothing() {
+        oneFolder()
+        drawn()
+        val vault = vault()
+        assertTrue(vault.recents().rows.isNotEmpty())
+        val other = vault()
+        other.loadWorkspace()
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("/children")) {
+                server.beforeAnswer = null
+                answering("workspace", said(404, "not-found"))
+                runCatching { other.refreshWorkspace() }
+            }
+        }
+        val error = runCatching { vault.recents() }.exceptionOrNull()
+        assertTrue("$error", error != null && refusesDrive(error))
+        answeringAgain()
+    }
+
+    /*
      * An editor is open when the drive is refused: what is typed after it is still kept as a draft, and read back by the next
      * start, which has no key of the drive. Fails if a draft needs anything the refusal took.
      */

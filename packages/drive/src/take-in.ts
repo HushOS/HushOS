@@ -1,0 +1,154 @@
+import { takeInRepository } from '@hushos/db';
+import type { TakeInInput, WaitingFilesView } from './api';
+import { DOWNLOAD_URL_TTL_SECONDS } from './protocol';
+import {
+    audienceChanged,
+    b64,
+    badSignature,
+    decodeEnvelope,
+    DriveError,
+    envelopes,
+    frozen,
+    inTurn,
+    nodeView,
+    notFound,
+    parentTrashed,
+    requireMadeFor,
+    requireMember,
+    requireUploadBatch,
+    rotating,
+    signature,
+    stale,
+    tooDeep,
+    tried,
+    unavailable,
+    uploadRefused,
+    versionEnvelope,
+} from './server';
+import { primaryStore } from './storage';
+
+/*
+ * The maker's side of what was sent through a link (docs/editable-links-design.md 3): what waits for
+ * them, taking it into the drive, and deleting it instead. The server can open none of it. It moves
+ * no bytes and takes the device's word for nothing but what is inside: who asks, where it goes and
+ * under which keys are asked again as each file goes in (@hushos/db, take-in.ts).
+ */
+
+/* What waits for this account, in every drive, a page at a time. */
+export async function waitingFiles(userId: string, after?: string): Promise<WaitingFilesView> {
+    const { rows, more } = await takeInRepository.listWaitingFiles(userId, after);
+    const store = primaryStore();
+    const urlExpiresAt = new Date(Date.now() + DOWNLOAD_URL_TTL_SECONDS * 1000).toISOString();
+    const links = new Map(
+        rows.map((row) => [
+            row.linkId,
+            {
+                id: row.linkId,
+                workspaceId: row.workspaceId,
+                nodeId: row.nodeId,
+                generation: row.generation,
+                record: b64(row.makerRecord),
+                ended: row.endedAt !== null,
+            },
+        ]),
+    );
+    const files = await Promise.all(
+        rows.map(async (row) => ({
+            id: row.id,
+            linkId: row.linkId,
+            objectId: row.objectId,
+            keyEnvelope: b64(row.keyEnvelope),
+            body: b64(row.body),
+            contentSuite: row.contentSuite,
+            chunkSize: row.chunkSize,
+            chunkCount: row.chunkCount,
+            contentNonce: b64(row.contentNonce),
+            ciphertextSize: row.ciphertextSize.toString(),
+            receivedAt: row.receivedAt.toISOString(),
+            url: await store.presignGet(row.objectKey, DOWNLOAD_URL_TTL_SECONDS),
+            urlExpiresAt,
+        })),
+    );
+    return { links: [...links.values()], files, after: more ? rows.at(-1)!.objectId : null };
+}
+
+/*
+ * Up to MAX_UPLOAD_BATCH at once, each in a transaction of its own: one refused stops none beside it.
+ * Answers as TakenInView (api.ts) says.
+ */
+export async function takeIn(userId: string, workspaceId: string, files: TakeInInput[]) {
+    // A drop's id is its sender's choice, and one's own only within its link.
+    const ids = files.map((file) => `${file.linkId}:${file.id}`);
+    await requireUploadBatch('take-in', userId, workspaceId, ids);
+    const results = await inTurn(files, (file) =>
+        tried(() => takeInOne(userId, workspaceId, file)),
+    );
+    return {
+        results: results.map((result, at) =>
+            'error' in result ? uploadRefused(files[at]!.id, result.error) : result.value,
+        ),
+    };
+}
+
+async function takeInOne(
+    userId: string,
+    workspaceId: string,
+    { id, linkId, node, ...file }: TakeInInput,
+) {
+    requireMadeFor(workspaceId, [
+        { kind: 'node', id: node.id, seed: node.idSeed },
+        { kind: 'version', id: file.versionId, seed: file.versionIdSeed },
+    ]);
+    const result = await takeInRepository.takeInSentFile({
+        workspaceId,
+        userId,
+        linkId,
+        sentId: id,
+        audience: decodeEnvelope(file.audience, 32),
+        node: { id: node.id, parentId: node.parentId, envelopes: envelopes(node) },
+        version: {
+            id: file.versionId,
+            contentKeyEnvelope: versionEnvelope(file.contentKeyEnvelope),
+            signature: signature(file.versionSignature),
+        },
+    });
+    switch (result.status) {
+        case 'ok':
+        case 'taken':
+            return { id, status: 'taken' as const, node: nodeView(result.node) };
+        case 'gone':
+            return { id, status: 'gone' as const };
+        case 'not-found':
+            throw notFound();
+        case 'parent-trashed':
+            throw parentTrashed();
+        case 'rotating':
+            throw rotating();
+        case 'frozen':
+            throw frozen();
+        case 'too-deep':
+            throw tooDeep();
+        case 'stale':
+            throw stale();
+        case 'audience-changed':
+            throw audienceChanged(result.audience);
+        case 'bad-signature':
+            throw badSignature();
+        case 'unavailable':
+            throw unavailable();
+        case 'invalid':
+            throw new DriveError('invalid', 'The envelope does not match how this file is stored.');
+        case 'conflict':
+            throw new DriveError('conflict', 'An item with this id already exists.', 409);
+    }
+}
+
+/* Deletes one that waits, for good. One that is gone already is deleted as asked. */
+export async function deleteWaiting(
+    userId: string,
+    workspaceId: string,
+    at: { linkId: string; id: string },
+) {
+    await requireMember(userId, workspaceId);
+    return { deleted: await takeInRepository.deleteWaitingFile(userId, { workspaceId, ...at }) };
+}

@@ -308,6 +308,23 @@ extension OnFakeDrive {
         }
 
         /*
+         * A guard of an earlier roster the accepted member list doesn't pass through (stored by another
+         * process since the acceptance read its marks): refused and kept, never lost under a later pin.
+         */
+        @Test func anEarlierGuardOfAnotherHistoryIsNeverWrittenOver() async throws {
+            let family = try FamilyFixture()
+            var store = familyGuards(family.member)
+            store.key = settingsKey(7)
+            let rival = [family.r1, family.r2Other]
+            let later = [family.r1, family.r2, family.r3]
+            try store.keep(family.groupId, try family.pin(through: rival), of: try family.chain(through: rival).pinHistory())
+            #expect(throws: FamilyGuardConflict.self) {
+                try store.keep(family.groupId, try family.pin(through: later), of: try family.chain(through: later).pinHistory())
+            }
+            #expect(try store.family(family.groupId)?.rosterDigest == family.pin(through: rival).rosterDigest)
+        }
+
+        /*
          * The guard only moves up: an older pin written after a newer one changes nothing, and a pin
          * of another history is refused and writes nothing. Fails if the store overwrites.
          */
@@ -316,19 +333,22 @@ extension OnFakeDrive {
             let store = familyGuards(family.member)
             var keyed = store
             keyed.key = settingsKey(7)
+            let ofThree = try family.chain(through: [family.r1, family.r2, family.r3]).pinHistory()
+            let ofTwo = try family.chain(through: [family.r1, family.r2]).pinHistory()
             let three = try family.pin(through: [family.r1, family.r2, family.r3])
             let two = try family.pin(through: [family.r1, family.r2])
-            try keyed.keep(family.groupId, three)
-            #expect(try keyed.keep(family.groupId, two).rosterVersion == 3)
+            try keyed.keep(family.groupId, three, of: ofThree)
+            #expect(try keyed.keep(family.groupId, two, of: ofTwo).rosterVersion == 3)
             #expect(try keyed.family(family.groupId)?.rosterVersion == 3)
             let other = try family.pin(through: [family.r1, family.r2, family.r3Fork])
-            #expect(throws: FamilyGuardConflict.self) { try keyed.keep(family.groupId, other) }
+            let ofOther = try family.chain(through: [family.r1, family.r2, family.r3Fork]).pinHistory()
+            #expect(throws: FamilyGuardConflict.self) { try keyed.keep(family.groupId, other, of: ofOther) }
             #expect(try keyed.family(family.groupId)?.rosterDigest == three.rosterDigest)
             // Under another settings key the record is unreadable, never none, and never written over.
             var swapped = store
             swapped.key = settingsKey(8)
             #expect(throws: GuardError.unreadable) { _ = try swapped.family(family.groupId) }
-            #expect(throws: GuardError.unreadable) { try swapped.keep(family.groupId, two) }
+            #expect(throws: GuardError.unreadable) { try swapped.keep(family.groupId, two, of: ofTwo) }
             // The file names nothing: no family id, no digest.
             let text = try String(contentsOf: keyed.file, encoding: .utf8)
             #expect(!text.contains(family.groupId) && !text.contains(three.rosterDigest))
@@ -363,7 +383,8 @@ extension OnFakeDrive {
             var store = familyGuards(family.member)
             store.key = settingsKey(7)
             #expect(try store.family(family.groupId) == nil, "no folder at all is nothing stored")
-            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]))
+            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]),
+                           of: try family.chain(through: [family.r1, family.r2]).pinHistory())
             #expect(chmod(store.folder.path, 0) == 0)
             defer { chmod(store.folder.path, 0o755) }
             #expect(throws: GuardError.unreadable) { _ = try store.family(family.groupId) }
@@ -384,7 +405,8 @@ extension OnFakeDrive {
             var store = FamilyGuardStore(folder: root.appendingPathComponent("local/guard", isDirectory: true),
                                          owner: AccountOwner(userId: family.member.userId, origin: "https://family.test"), activity: .expired)
             store.key = settingsKey(7)
-            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]))
+            try store.keep(family.groupId, try family.pin(through: [family.r1, family.r2]),
+                           of: try family.chain(through: [family.r1, family.r2]).pinHistory())
             #expect(try store.family(family.groupId) != nil)
             AccountStore(root: root, temporary: root.appendingPathComponent("tmp")).wipe()
             #expect(!FileManager.default.fileExists(atPath: store.file.path))

@@ -113,7 +113,7 @@ const visitorNode = t.Object({ ...visitorNodeFields, currentVersion: t.Nullable(
 /* Someone's public identity (publicIdentity): a version 1 identity has no ML-DSA key or statement. */
 export const servedIdentityFields = {
     keyVersion: t.Integer(),
-    identityVersion: t.Union([t.Literal(1), t.Literal(2)]),
+    identityVersion: t.Union([t.Literal(1), t.Literal(2), t.Literal(3)]),
     encryptionPublicKey: t.String(),
     signingPublicKey: t.String(),
     mlDsaPublicKey: t.Nullable(t.String()),
@@ -650,6 +650,9 @@ export const capabilitiesResponse = t.Object({
     tombstoneDays: t.Integer(),
     trashRetentionDays: t.Integer(),
     groups: t.Optional(t.Boolean()),
+    // Absent while off, so that an app from before them is told nothing new.
+    identityV3: t.Optional(t.Literal(true)),
+    filesV4: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -915,13 +918,30 @@ const addLink = t.Object({
             salt: t.String(),
             title: t.String(),
             record: t.String(),
+            waiting: t.Integer(),
+            files: t.Integer(),
+            bytes: t.String(),
         }),
     ),
 });
 /* POST /drive/nodes/:id/add-links and PATCH /drive/add-links/:id. */
 export const addLinkResponse = t.Object({ link: addLink });
 /* GET /drive/nodes/:id/add-links. */
-export const addLinksResponse = t.Object({ links: t.Array(addLink) });
+export const addLinksResponse = t.Object({
+    links: t.Array(addLink),
+    undo: t.Array(
+        t.Object({
+            linkId: t.String(),
+            madeById: t.String(),
+            endedAt: t.Nullable(t.String()),
+            files: t.Integer(),
+            changed: t.Integer(),
+            waiting: t.Integer(),
+        }),
+    ),
+});
+/* POST /drive/add-links/:id/undo. */
+export const undoneResponse = t.Object({ trashed: t.Integer(), deleted: t.Integer() });
 
 /* GET /drive/add-links/open: what a token names, to whoever has it. Nothing of the folder or its maker. */
 export const openAddLinkResponse = t.Object({
@@ -946,6 +966,49 @@ export const beginSentFileResponse = t.Object({
 export const receivedResponse = t.Object({ received: t.Boolean() });
 /* DELETE /drive/add-links/files/:id. */
 export const cancelledResponse = t.Object({ cancelled: t.Boolean() });
+/* GET /drive/add-links/waiting: what waits for this account, with what opens it. */
+export const waitingFilesResponse = t.Object({
+    links: t.Array(
+        t.Object({
+            id: t.String(),
+            workspaceId: t.String(),
+            nodeId: t.String(),
+            generation: t.Integer(),
+            record: t.String(),
+            ended: t.Boolean(),
+        }),
+    ),
+    files: t.Array(
+        t.Object({
+            id: t.String(),
+            linkId: t.String(),
+            objectId: t.String(),
+            keyEnvelope: t.String(),
+            body: t.String(),
+            contentSuite: t.Integer(),
+            chunkSize: t.Integer(),
+            chunkCount: t.Integer(),
+            contentNonce: t.String(),
+            ciphertextSize: t.String(),
+            receivedAt: t.String(),
+            url: t.String(),
+            urlExpiresAt: t.String(),
+        }),
+    ),
+    after: t.Nullable(t.String()),
+});
+/* POST /drive/add-links/waiting/take-in: what became of each, in order. */
+export const takenInResponse = t.Object({
+    results: t.Array(
+        t.Union([
+            t.Object({ id: t.String(), status: t.Literal('taken'), node }),
+            t.Object({ id: t.String(), status: t.Literal('gone') }),
+            uploadRefused,
+        ]),
+    ),
+});
+/* DELETE /drive/add-links/:id/waiting/:fileId. */
+export const deletedWaitingResponse = t.Object({ deleted: t.Boolean() });
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
 export const putDocumentResponse = t.Object({

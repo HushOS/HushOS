@@ -355,7 +355,7 @@ extension Vault {
             budget.alone += 1
             let page: KeptPage
             do { page = try await keptPage(in: ws, item: asked.id, own: tried == 0 ? own : nil) } catch {
-                try setAside(asked.id, at: stamp, after: error, in: ws)
+                try await setAside(asked.id, at: stamp, after: error, in: ws)
                 return moved
             }
             guard let verdict = page.judged.verdicts().first else { return moved }
@@ -409,12 +409,12 @@ extension Vault {
      * over, too many questions, a folder this device may not write now), and the item is then set aside for a while, so no pass
      * ends at the same one again and again.
      */
-    private func setAside(_ id: String, at stamp: UInt64, after error: Error, in ws: String) throws {
+    private func setAside(_ id: String, at stamp: UInt64, after error: Error, in ws: String) async throws {
         if endsPass(error) || FamilySync.transient(error) || error is KeptPassing { keptLooks.leave(id, at: stamp, in: ws, for: KeptLooks.aWhile) }
         else if refusesItem(error) { keptLooks.leave(id, at: stamp, in: ws, for: KeptLooks.setAside) }
         else { keptLooks.again(ws) }
         if endsPass(error) { throw error }
-        _ = try familyTarget(ws)
+        _ = try await familyTarget(ws)
     }
 
     private func refusesItem(_ error: Error) -> Bool {
@@ -442,7 +442,7 @@ extension Vault {
         let key: KeptWorkspaceKey?
         if family {
             // Not checked yet, or its keys on the move: for later, and no verdict of the judge's.
-            _ = try familyTarget(ws)
+            _ = try await familyTarget(ws)
             key = nil
         } else {
             let own = try await loadWorkspace()
@@ -472,7 +472,7 @@ extension Vault {
         if let ended = sessionEnded() { throw ended }
         // Decided as a family's write is, without its turn: nothing here is wrapped, and the server takes only what is as it was judged.
         return try await WriteIntent.$entry.withValue(WriteEntry()) {
-            _ = try familyTarget(ws)
+            _ = try await familyTarget(ws)
             do { return try await api.confirmKept(workspaceId: ws, items: verdicts.map { ($0.id, $0.changeSeq) }) } catch DriveAPIError.server(let status, let words) {
                 // No answer that says anything (a busy or failing server, too many questions, not this device's to ask): the
                 // pass ends there, and the drive isn't taken for dealt with.
@@ -524,7 +524,7 @@ extension Vault {
             do {
                 try await writing {
                     if newKeys, !family, !owedBefore { owed = rotationsOwed.add(id, in: ws, quietly: true, thawing: thawing) }
-                    _ = try familyTarget(ws)
+                    _ = try await familyTarget(ws)
                     var node = item.node
                     if let key, key.back {
                         node = try await putBack(node, key, on: page, in: ws)
@@ -538,7 +538,7 @@ extension Vault {
                 // Sent and unanswered, it may be back: its new keys stay owed. Refused, it isn't.
                 if let owed, !landed, !FamilySync.transient(error) { rotationsOwed.remove([owed]) }
                 if case DriveAPIError.stale = error { return .changed }
-                try setAside(verdict.id, at: stamp, after: error, in: ws)
+                try await setAside(verdict.id, at: stamp, after: error, in: ws)
                 return .left
             }
             if whole { await restored(RestoredItem(ref: ref, by: by)) }
@@ -559,7 +559,7 @@ extension Vault {
                 case .busy, .left: keptLooks.again(ws)
                 case .top: keptLooks.leave(verdict.id, at: stamp, in: ws, for: KeptLooks.setAside)
                 }
-            } catch { try setAside(verdict.id, at: stamp, after: error, in: ws) }
+            } catch { try await setAside(verdict.id, at: stamp, after: error, in: ws) }
             return landedAny(key, alone) ? .done : .left
         }
         guard owed != nil else { return notRekeyed(verdict.id, at: stamp, landed: landedAny(key, alone), in: ws) }
@@ -593,14 +593,14 @@ extension Vault {
         let envelope: Data
         if isFamilyWorkspace(ws) {
             envelope = try await FamilyLocks.keys.holding(ws) {
-                try requireGuardKept(ws)
+                try await requireGuardKept(ws)
                 return try areaLedger.putBackKept(workspaceId: ws, kept: page.judged, nodeId: node.id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch)
             }
         } else {
             guard let parentKey = nodeKey(of: parent), parent.node.opens(under: parentKey) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
             envelope = try page.judged.putBack(nodeId: node.id, parentId: parent.id, parentKey: parentKey, parentKeyEpoch: parent.node.keyEpoch)
         }
-        try sendingIntoFamily(ws)
+        try await sendingIntoFamily(ws)
         let wrapped = DriveAPI.Rewrapped(parentKeyEpoch: parent.node.keyEpoch, keyEnvelope: base64urlEncode(bytes: envelope), keyEpoch: node.keyEpoch,
                                          changeSeq: node.changeSeq)
         let moved = try await api.move(nodeId: node.id, workspaceId: ws, parentId: parent.id, wrapped: wrapped)
@@ -646,7 +646,7 @@ extension Vault {
         let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: ws, nodeId: node.id, metadataVersion: next), nodeKey: key, metadata: metadata)
         let signature = try await signMetadata(workspaceId: ws, nodeId: node.id, kind: node.isFolder ? .folder : .file, version: next, envelope: sealed,
                                                signing: .after(prior))
-        try sendingIntoFamily(ws)
+        try await sendingIntoFamily(ws)
         let renamed = try await api.rename(nodeId: node.id, workspaceId: ws, metadataVersion: node.metadataVersion, keyEpoch: node.keyEpoch,
                                            metadataEnvelope: base64urlEncode(bytes: sealed), metadataSignature: signature, changeSeq: node.changeSeq)
         takeAgain(renamed.keeping(item.node.currentVersion))

@@ -5,6 +5,10 @@ import type { NodeRow, VersionRow, rotationsRepository } from '@hushos/db';
 import type * as drive from '@hushos/drive/server';
 import type * as groups from '@hushos/groups/server';
 import {
+    deletedWaitingResponse,
+    takenInResponse,
+    undoneResponse,
+    waitingFilesResponse,
     abortedUploadResponse,
     beginUploadResponse,
     begunUploadsResponse,
@@ -1161,6 +1165,20 @@ const cases: Record<string, Case> = {
                 trashRetentionDays: 30,
                 groups: true,
             } satisfies Reply<typeof drive.capabilities>,
+            'with both switches of the larger keys on': {
+                protocolVersion: 3,
+                contentSuites: [3],
+                envelopeSuites: [1],
+                chunkSize: 4_194_304,
+                maxFileBytes: '10737418240',
+                maxDepth: 64,
+                nameMaxCodePoints: 255,
+                tombstoneDays: 90,
+                trashRetentionDays: 30,
+                groups: true,
+                identityV3: true,
+                filesV4: true,
+            } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
             'before families': {
                 protocolVersion: 3,
@@ -1741,6 +1759,10 @@ const expectedSchemas: Record<string, AnySchema> = {
     'GET /api/drive/nodes/:id/add-links': addLinksResponse,
     'PATCH /api/drive/add-links/:id': addLinkResponse,
     'DELETE /api/drive/add-links/:id': revokedResponse,
+    'POST /api/drive/add-links/:id/undo': undoneResponse,
+    'GET /api/drive/add-links/waiting': waitingFilesResponse,
+    'POST /api/drive/add-links/waiting/take-in': takenInResponse,
+    'DELETE /api/drive/add-links/:id/waiting/:fileId': deletedWaitingResponse,
     'GET /api/drive/capabilities': capabilitiesResponse,
     'GET /api/drive/links/versions/:versionId/url': linkDownloadUrlResponse,
     'POST /api/drive/links/versions/urls': objectUrlsResponse,

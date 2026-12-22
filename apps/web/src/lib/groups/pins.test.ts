@@ -2,7 +2,8 @@ import { describe, expect, test } from 'vitest';
 import { mergePin } from '@hushos/crypto/pins';
 import { settlePin } from './pins';
 import { afterAccept } from './sync';
-import { AREA, AREA_2, GROUP, harness, pinAt } from './test-harness';
+import type { GroupPin } from '@hushos/crypto';
+import { AREA, AREA_2, GROUP, harness, historyOf, pinAt } from './test-harness';
 
 /*
  * The settings pin is the mark every other device of the account checks a
@@ -11,6 +12,9 @@ import { AREA, AREA_2, GROUP, harness, pinAt } from './test-harness';
  * other side; and an area a server merely listed must never become a mark of
  * "this device opened that key".
  */
+
+/* An acceptance's pin with its chain's digests. */
+const through = (pin: GroupPin) => ({ pin, history: historyOf(pin) });
 
 describe('the settings pin', () => {
     test('is never lowered: a newer one from another device makes this device accept again instead', async () => {
@@ -21,17 +25,12 @@ describe('the settings pin', () => {
             },
         });
         let reaccepted = 0;
-        const saved = await settlePin(
-            h.ctx,
-            GROUP,
-            { pin: pinAt(5) },
-            {
-                reaccept: async () => {
-                    reaccepted++;
-                    return { pin: pinAt(7) };
-                },
+        const saved = await settlePin(h.ctx, GROUP, through(pinAt(5)), {
+            reaccept: async () => {
+                reaccepted++;
+                return through(pinAt(7));
             },
-        );
+        });
         expect(reaccepted).toBe(1);
         expect(saved).toEqual({ status: 'settled', pin: pinAt(7) });
         expect(h.settingsLog.writes).toEqual([]);
@@ -45,12 +44,7 @@ describe('the settings pin', () => {
             },
         });
         await expect(
-            settlePin(
-                h.ctx,
-                GROUP,
-                { pin: pinAt(5) },
-                { reaccept: async () => ({ pin: pinAt(5) }) },
-            ),
+            settlePin(h.ctx, GROUP, through(pinAt(5)), { reaccept: async () => through(pinAt(5)) }),
         ).rejects.toThrow();
         expect(h.settingsLog.writes).toEqual([]);
         expect(h.settings.doc.groups?.[GROUP]).toEqual(pinAt(7));
@@ -80,18 +74,13 @@ describe('the settings pin', () => {
             },
         };
         const readsBefore: number[] = [];
-        const saved = await settlePin(
-            h.ctx,
-            GROUP,
-            { pin: pinAt(6) },
-            {
-                reaccept: async () => {
-                    readsBefore.push(h.settingsLog.reads);
-                    // The worker, holding roster 7 as a mark now, accepts on to 8.
-                    return { pin: pinAt(8) };
-                },
+        const saved = await settlePin(h.ctx, GROUP, through(pinAt(6)), {
+            reaccept: async () => {
+                readsBefore.push(h.settingsLog.reads);
+                // The worker, holding roster 7 as a mark now, accepts on to 8.
+                return through(pinAt(8));
             },
-        );
+        });
         // Accepted again only after the newer settings were read (and so opened in the worker).
         expect(readsBefore).toEqual([1]);
         expect(saved).toMatchObject({ status: 'settled', pin: { rosterVersion: 8 } });
@@ -115,7 +104,7 @@ describe('the settings pin', () => {
         const settled = await settlePin(
             h.ctx,
             GROUP,
-            { pin: pinAt(6, { rosterDigest: 'another-6' }) },
+            through(pinAt(6, { rosterDigest: 'another-6' })),
             {
                 reaccept: async () => {
                     reaccepted++;
@@ -129,11 +118,37 @@ describe('the settings pin', () => {
         expect(h.settingsLog.writes).toEqual([]);
     });
 
+    test('an earlier roster of another history, saved by another device meanwhile, is never saved over', async () => {
+        // Accepted at roster 6 against settings that held no such pin; another device then saved
+        // roster 5 as a server showed it there: another roster 5 than this chain passes through.
+        const h = harness({
+            settings: {
+                doc: {
+                    version: 2,
+                    contacts: {},
+                    groups: { [GROUP]: pinAt(5, { rosterDigest: 'another-5' }) },
+                },
+                version: 3,
+            },
+        });
+        const fork = {
+            status: 'fork' as const,
+            fork: { status: 'fork' as const, of: 'roster' as const, version: 5, sides: [] },
+        };
+        const settled = await settlePin(h.ctx, GROUP, through(pinAt(6)), {
+            reaccept: async () => fork,
+        });
+        expect(settled).toEqual(fork);
+        expect(h.settingsLog.writes).toEqual([]);
+        expect(h.settings.doc.groups?.[GROUP]?.rosterDigest).toBe('another-5');
+    });
+
     test('keeps the earliest words check and never lowers an area', () => {
         const merged = mergePin(
             GROUP,
             pinAt(5, { checkedAt: '2026-09-01T08:00:00.000Z', areas: { [AREA]: 3 } }),
             pinAt(6, { checkedAt: '2026-10-01T08:00:00.000Z', areas: { [AREA]: 2 } }),
+            historyOf(pinAt(6)),
             [{ groupId: GROUP, workspaceId: AREA_2, version: 1 }],
         );
         expect(merged).toMatchObject({
@@ -188,6 +203,7 @@ describe('areas in the pin', () => {
             view: { rosterVersion: 6, areas: { [AREA]: 1, [AREA_2]: 1 }, members: [] } as never,
             record: 'record-6',
             pin: pinAt(6),
+            history: historyOf(pinAt(6)),
             guard: null,
             checked: null,
             dropped: [],

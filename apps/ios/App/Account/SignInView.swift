@@ -2,7 +2,7 @@ import HushOSKit
 import SwiftUI
 
 /*
- * Sign in (DESIGN.md): the mark and "Sign in to HushOS", the gear in the bar, the server named under it
+ * Sign in (DESIGN.md): the mark with the gear at the end of its row, "Sign in to HushOS", the server named under it
  * only when it isn't HushOS's own, one message above the fields when the server says
  * no, and a line under them when one is empty. The gear opens Self-hosting › Server address;
  * Forgot opens the reset in the app (RecoveryView); Create an account runs sign-up in the app
@@ -29,14 +29,8 @@ struct SignInView: View {
     var body: some View {
         NavigationStack {
             form
-                // The system bar carries the gear alone: the title is in the page, under the mark.
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showingServer = true } label: { HeaderIcon(symbol: "gearshape") }
-                            .accessibilityLabel("Self-hosting")
-                    }
-                }
+                // No bar here: the gear is all it would hold, and it stands beside the mark. The pages pushed from here have theirs.
+                .toolbarVisibility(.hidden, for: .navigationBar)
                 .navigationDestination(isPresented: $showingServer) { SelfHostingView() }
                 // The account's second step, after the password: on this stack, so Back is "start again".
                 .navigationDestination(isPresented: Binding(get: { model.pendingStep != nil }, set: { if !$0 { model.cancelStep(model.stepNotice) } })) {
@@ -57,15 +51,17 @@ struct SignInView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Alpine.Space.s6) {
                     VStack(alignment: .leading, spacing: 18) {
-                        Image("BrandMark").resizable().frame(width: 60, height: 60)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).accessibilityHidden(true)
+                        HStack {
+                            Image("BrandMark").resizable().frame(width: 60, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).accessibilityHidden(true)
+                            Spacer()
+                            gear
+                        }
                         Text("Sign in to HushOS").font(Theme.Text.titleLarge).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
                     }
-                    .padding(.horizontal, Alpine.Space.s1)
 
                     if let host = model.selfHostedName {
                         Text("Signing in to \(Text(host).foregroundStyle(Alpine.ink).fontWeight(.semibold))").font(.body).foregroundStyle(Alpine.inkMuted)
-                            .padding(.horizontal, Alpine.Space.s1)
                     }
 
                     // Opened from a family invitation while signed out: it opens once signed in (the web's join page says the same).
@@ -170,6 +166,18 @@ struct SignInView: View {
         .onChange(of: email) { clearErrors() }
         // Emptied by a step that sent the person back here: what it said stays until they type.
         .onChange(of: password) { _, typed in if !typed.isEmpty { clearErrors() } }
+    }
+
+    /* The glass and size of a button in the system's bar, which this page doesn't have. */
+    private var gear: some View {
+        Button { showingServer = true } label: {
+            Image(systemName: "gearshape").font(.system(size: 19, weight: .medium)).foregroundStyle(Alpine.primary)
+                .frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .highContrastEdge(Circle())
+        .accessibilityLabel("Self-hosting")
     }
 
     private func fieldRow(_ label: String, error: Bool, @ViewBuilder field: () -> some View) -> some View {

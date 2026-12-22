@@ -242,10 +242,10 @@ extension Vault {
         let keys = try await identityKeys()
         // All that can fail comes before the link is made: after it, only the list is left, and that is said as unlisted.
         let (link, record, url, grantee) = try await writing { () async throws -> (LinkView, SignedShareRecord, URL, String) in
-            guard try familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
+            guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let made = try mint(.link, in: workspaceId)
             let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: keys)
-            let nodeKey = try writableKey(of: item)
+            let nodeKey = try await writableKey(of: item)
             let ctx = LinkContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)
             var body = Self.linkBody(ctx, seed: made.seed, created: created, expiresAt: expiresAt)
@@ -254,7 +254,7 @@ extension Vault {
             guard let url = URL(string: try linkUrl(origin: session.origin, token: created.token, secret: created.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")
             }
-            try sendingIntoFamily(workspaceId)
+            try await sendingIntoFamily(workspaceId)
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
             let kept = DriveAPI.Dispatch()
@@ -500,7 +500,7 @@ extension Vault {
         // In a family folder a change is a write there (its maker's or a manager's), under the key the ledger holds.
         if isFamilyWorkspace(item.node.workspaceId) {
             return try await writing {
-                guard try familyTarget(item.node.workspaceId) else { throw FamilyWriteError.notOpen }
+                guard try await familyTarget(item.node.workspaceId) else { throw FamilyWriteError.notOpen }
                 return try await changeLink(link, for: item, password: password, expiresAt: expiresAt)
             }
         }

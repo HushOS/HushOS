@@ -18,6 +18,7 @@ import {
     envelopeSchema,
     hybridSignatureSchema,
     identitySchema,
+    identityV3Schema,
     keyRegistrationSchema,
     notifyDevices,
     opaqueMessage,
@@ -398,7 +399,7 @@ export const authApi = new Elysia()
                 identity: t.Optional(identitySchema),
                 // Every earlier identity, re-wrapped under the new root by a master-key rotation.
                 identityHistory: t.Optional(
-                    t.Array(identitySchema, { maxItems: authRepository.IDENTITY_HISTORY_LIMIT }),
+                    t.Array(identitySchema, { maxItems: authRepository.IDENTITY_HISTORY_MOST }),
                 ),
                 settingsKey: t.Optional(settingsKeySchema),
                 workspaces: t.Optional(t.Array(workspaceKeySchema, { maxItems: 200 })),
@@ -746,13 +747,32 @@ export const authApi = new Elysia()
             return auth.upgradeIdentity(sessionToken, body);
         },
     )
+    // The upgrade from version 2 to 3: larger keys at the next version, and the link that names them.
+    .post(
+        '/auth/identity/upgrade/v3',
+        {
+            body: t.Object({
+                identity: identityV3Schema,
+                signature: bytesSchema(SIZES.identity[3].upgrade),
+            }),
+            response: { 200: identityResponse },
+        },
+        ({ request, sessionToken, body }) => {
+            guardAuthMutation(request);
+            return auth.upgradeIdentityToV3(sessionToken, body);
+        },
+    )
     // Identity succession: new keys at the next version, signed by the current identity's hybrid signature.
     .post(
         '/auth/identity/succession',
         {
             body: t.Object({
                 identity: identitySchema,
-                signature: hybridSignatureSchema,
+                // Version 3's is signed by the old identity and the new one.
+                signature: t.Union([
+                    hybridSignatureSchema,
+                    bytesSchema(SIZES.identity[3].replacement),
+                ]),
                 // The successor's consent: two hybrid signatures.
                 consent: t.Optional(bytesSchema(SIZES.identity[2].successionConsent)),
             }),

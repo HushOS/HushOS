@@ -18,7 +18,7 @@ import {
     uniqueIndex,
     uuid,
 } from 'drizzle-orm/pg-core';
-import { bytes } from './bytes';
+import { bytes, personSignature } from './bytes';
 import { bytea, users } from './auth';
 import { workspaces } from './workspaces';
 
@@ -114,6 +114,15 @@ export const driveNodes = pgTable(
             { onDelete: 'set null' },
         ),
         createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+        /*
+         * The link whose visitor this came from (drive_add_links), and the change number of the last
+         * thing anyone else did to it: while that is null it is the link's alone, and goes with it
+         * when what the link did is undone (undo-link.ts). Triggers write it, so that no way of
+         * changing an item can be forgotten, on a server from before it either: a new name or colour,
+         * a move, the Trash and back, another version, a share, a link. A key change leaves it.
+         */
+        createdLink: uuid('created_link'),
+        othersSeq: bigint('others_seq', { mode: 'number' }),
         trashedAt: timestamp('trashed_at', { withTimezone: true }),
         // Trashed by an operator acting on a report: the owner cannot restore it.
         removedAt: timestamp('removed_at', { withTimezone: true }),
@@ -284,6 +293,13 @@ export const fileVersions = pgTable(
          * may delete the version (deletes.ts). Null: not known, so only who holds the drive may.
          */
         writtenBy: uuid('written_by'),
+        /*
+         * The "add files" link it was sent through (drive_add_links), set as the maker's device takes it
+         * in and by nothing else: a copy, or a version somebody saves on top, is theirs. What a link
+         * brought counts towards its limit while it is stored. No foreign key: the link goes with its
+         * folder, and the file may have been moved out of there.
+         */
+        writerLink: uuid('writer_link'),
         status: text().notNull().$type<'pending' | 'ready' | 'purged'>().default('pending'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         readyAt: timestamp('ready_at', { withTimezone: true }),
@@ -296,6 +312,9 @@ export const fileVersions = pgTable(
         index('file_versions_signer_idx')
             .on(table.signerId)
             .where(sql`signer is not null`),
+        index('file_versions_writer_link_idx')
+            .on(table.writerLink)
+            .where(sql`writer_link is not null`),
         index('file_versions_superseded_idx')
             .on(table.workspaceId, table.supersededAt)
             .where(sql`superseded_at is not null and purged_at is null`),
@@ -606,7 +625,7 @@ export const driveShares = pgTable(
         check('drive_shares_not_self', sql`${table.granterUserId} <> ${table.granteeUserId}`),
         check(
             'drive_shares_record_valid',
-            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)}))`,
         ),
         check(
             'drive_shares_envelopes_valid',
@@ -665,7 +684,7 @@ export const driveLinks = pgTable(
         check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
             'drive_links_record_valid',
-            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and octet_length(${table.recordSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.recordMlDsaKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}))`,
+            sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)}))`,
         ),
         check(
             'drive_links_valid',
@@ -727,6 +746,10 @@ export const driveAddLinks = pgTable(
         // By item first: deleting a node looks for its links by the node alone.
         index('drive_add_links_node_idx').on(table.nodeId),
         index('drive_add_links_workspace_idx').on(table.workspaceId),
+        // What waits for somebody, wherever it is.
+        index('drive_add_links_maker_waiting_idx')
+            .on(table.makerUserId)
+            .where(sql`waiting > 0`),
         index('drive_add_links_expiry_idx')
             .on(table.expiresAt)
             .where(sql`revoked_at is null`),

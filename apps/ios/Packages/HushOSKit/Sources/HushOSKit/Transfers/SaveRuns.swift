@@ -2014,7 +2014,7 @@ public actor SaveRun {
 extension Vault: SaveRunWriter {
     public func gate(_ target: Opened) async -> SaveGate {
         do {
-            _ = try familyTarget(target.node.workspaceId)
+            _ = try await familyTarget(target.node.workspaceId)
             return .writable
         } catch where KeyChangeWait.meets(error, waited: false) {
             // A key change still walking the folder: the run's uploads wait for it.
@@ -2166,7 +2166,7 @@ extension Vault: SaveRunWriter {
     public func trash(_ ids: [String], in workspaceId: String, while stillOn: @escaping @Sendable () -> Bool,
                       told: @escaping @Sendable (String, String) -> Void) async throws -> [String: SaveItemFate] {
         try await writing {
-            _ = try familyTarget(workspaceId)
+            _ = try await familyTarget(workspaceId)
             return try await trashNow(ids, in: workspaceId, stillOn, told)
         }
     }
@@ -2243,7 +2243,7 @@ extension Vault: SaveRunWriter {
     public func purge(_ ids: [String], as made: [String: MadeAndTrashed]?, in workspaceId: String,
                       while stillOn: @escaping @Sendable () -> Bool) async throws -> [String: SaveItemFate] {
         try await writing {
-            _ = try familyTarget(workspaceId)
+            _ = try await familyTarget(workspaceId)
             guard let made else { return try await purgeNow(ids, in: workspaceId, stillOn) }
             return try await purgeMade(ids, as: made, in: workspaceId, stillOn)
         }
