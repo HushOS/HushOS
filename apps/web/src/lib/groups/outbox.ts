@@ -14,6 +14,7 @@ import { keyCommitment, type PinKeys } from '@hushos/crypto/pins';
 import { MAX_GRANTS_PER_CALL } from '@hushos/groups/protocol';
 import { GroupApiError, isNotMember, isRefusal, type ChainHead } from './api';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
+import type { OutboxRow } from './store';
 import {
     fetchIdentities,
     openGroupKey,
@@ -165,27 +166,31 @@ function isEntry(value: unknown, id: string, groupId: string): value is OutboxEn
 }
 
 /*
- * Every entry of this account (of one group), opened. One the worker cannot
- * open (sealed under an earlier account root, after a master-key rotation)
- * can never be resent: it is deleted, and counted in `lost` so the person is
- * told. A worker that fails for another reason (locked) leaves the rows.
+ * One row's entry. One the worker cannot open (sealed under an earlier account
+ * root, after a master-key rotation) can never be resent: it is deleted, and
+ * null here, so the caller tells the person. A worker that fails for another
+ * reason (locked) leaves the row.
  */
+async function openRow(ctx: GroupContext, row: OutboxRow): Promise<OutboxEntry | null> {
+    const opened = await ctx.rpc('groupStoreOpen', {
+        userId: ctx.userId,
+        groupId: row.groupId,
+        store: 'outbox',
+        envelope: row.envelope,
+    });
+    if ('value' in opened && isEntry(opened.value, row.id, row.groupId)) return opened.value;
+    await ctx.store.deleteOutbox(row.id);
+    return null;
+}
+
+/* Every entry of this account (of one group), opened; those that didn't open are counted lost. */
 export async function loadOutbox(ctx: GroupContext, groupId?: string) {
     const entries: OutboxEntry[] = [];
     const lost = new Map<string, number>();
     for (const row of await ctx.store.outbox(ctx.userId, groupId)) {
-        const opened = await ctx.rpc('groupStoreOpen', {
-            userId: ctx.userId,
-            groupId: row.groupId,
-            store: 'outbox',
-            envelope: row.envelope,
-        });
-        if ('value' in opened && isEntry(opened.value, row.id, row.groupId)) {
-            entries.push(opened.value);
-            continue;
-        }
-        await ctx.store.deleteOutbox(row.id);
-        lost.set(row.groupId, (lost.get(row.groupId) ?? 0) + 1);
+        const entry = await openRow(ctx, row);
+        if (entry) entries.push(entry);
+        else lost.set(row.groupId, (lost.get(row.groupId) ?? 0) + 1);
     }
     const notices: GroupNotice[] = [...lost].map(([lostGroup, count]) => ({
         kind: 'changes-lost',
@@ -199,13 +204,17 @@ export async function loadOutbox(ctx: GroupContext, groupId?: string) {
  * An entry read before the family's lock was taken, as the outbox holds it now, for a caller holding
  * that lock: whoever held it meanwhile may have dropped the change (refused, or let go of knowingly)
  * or rebuilt it. Null when it's gone or its call is another: the copy read before is never saved or
- * sent again.
+ * sent again. `notices` says when it no longer opens.
  */
-async function stillKept(ctx: GroupContext, listed: OutboxEntry) {
-    const { entries, notices } = await loadOutbox(ctx, listed.groupId);
-    const entry = entries.find((at) => at.id === listed.id);
-    const same = entry !== undefined && canonical(entry.body) === canonical(listed.body);
-    return { entry: same ? entry : null, notices };
+async function stillKept(
+    ctx: GroupContext,
+    { id, groupId, body }: OutboxEntry,
+): Promise<{ entry: OutboxEntry | null; notices: GroupNotice[] }> {
+    const row = await ctx.store.outboxRow(ctx.userId, groupId, id);
+    if (!row) return { entry: null, notices: [] };
+    const entry = await openRow(ctx, row);
+    if (!entry) return { entry, notices: [{ kind: 'changes-lost', groupId, count: 1 }] };
+    return { entry: canonical(entry.body) === canonical(body) ? entry : null, notices: [] };
 }
 
 /* Canonical JSON (keys sorted at every level), so two bodies compare by content, not key order. */
@@ -723,7 +732,9 @@ export async function dropHeldBack(ctx: GroupContext, groupId: string): Promise<
         const { userId } = entry.route;
         await ctx.lock(groupId, async () => {
             // Dropped meanwhile by "Let them in", which signed a new one: nothing to say.
-            if (!(await stillKept(ctx, entry)).entry) return;
+            const kept = await stillKept(ctx, entry);
+            notices.push(...kept.notices);
+            if (!kept.entry) return;
             await discard(ctx, entry);
             notices.push({ kind: 'admission-dropped', groupId, userId });
         });
