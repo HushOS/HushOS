@@ -4,6 +4,7 @@ import { keyDigest } from '../primitives/fingerprint';
 import { decode, encode } from '../primitives/keys';
 import { mlDsaKeypair } from '../primitives/pq';
 import { kem1024Keypair, mlDsa87Keypair } from '../primitives/pq-v3';
+import { isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { keysStatement, signHybrid, statement } from '../primitives/signatures';
 import {
     keysStatementV3,
@@ -58,6 +59,8 @@ export type IdentityLink =
     | ({ kind: 'succession' } & SuccessionLink)
     | ({ kind: 'upgrade' } & UpgradeLink)
     | ({ kind: 'replacement' } & ReplacementLink);
+/* The same, taking a link without a kind for the succession it has always been. */
+export type MemberLink = IdentityLink | ({ kind?: undefined } & SuccessionLink);
 
 const HYBRID_BYTES = SIZES.identity[3].hybridSignature;
 const UPGRADE_SEEDS = 'hushos/identity/upgrade-seeds';
@@ -357,6 +360,20 @@ export async function verifyIdentityKeysV3(
     } catch {
         return false;
     }
+}
+
+/*
+ * Whether the keys statement of an identity as served holds, whichever version
+ * it is: the ML-DSA key's length says, and each version's statement and
+ * signature hold only for its own (docs/identity-v3-design.md 3).
+ */
+export async function verifyServedIdentity(
+    userId: string,
+    identity: ServedKeys & { keysSignature: string },
+) {
+    return isMlDsa87PublicKey(identity.mlDsaPublicKey)
+        ? verifyIdentityKeysV3(userId, identity)
+        : verifyIdentityKeys(userId, identity);
 }
 
 /* A new version 3 identity from fresh random seeds: a new account's, or what replaces an old one. */
@@ -661,7 +678,7 @@ export async function verifyReplacementLink(
 }
 
 /* Each kind of link read as the same thing: the keys before it, and the keys after. */
-function ends(link: IdentityLink) {
+export function linkEnds(link: MemberLink) {
     const upgrade = link.kind === 'upgrade';
     return {
         old: {
@@ -688,9 +705,10 @@ async function digestOf(publicKey: string) {
     }
 }
 
-function verifyLink(
+/* Whether a link of any kind holds under `signer`, the keys before it. */
+export function verifyLink(
     userId: string,
-    link: IdentityLink,
+    link: MemberLink,
     signer: { signingPublicKey: string; mlDsaPublicKey: string },
 ) {
     if (link.kind === 'upgrade') return verifyUpgradeLink(userId, link, signer);
@@ -726,7 +744,7 @@ export async function followIdentityLinks(
     try {
         let start = 0;
         for (; start < links.length; start++) {
-            const { old } = ends(links[start]!);
+            const { old } = linkEnds(links[start]!);
             if (
                 old.encryptionPublicKey === pinned.encryptionPublicKey &&
                 old.signingPublicKey === pinned.signingPublicKey &&
@@ -736,13 +754,13 @@ export async function followIdentityLinks(
         }
         const chain = links.slice(start);
         if (chain.length === 0) return null;
-        let at: ReturnType<typeof ends>['next'] = {
-            ...ends(chain[0]!).old,
+        let at: ReturnType<typeof linkEnds>['next'] = {
+            ...linkEnds(chain[0]!).old,
             keyVersion: pinned.keyVersion ?? chain[0]!.oldKeyVersion,
             kemPublicKey: '',
         };
         for (const link of chain) {
-            const { old, next } = ends(link);
+            const { old, next } = linkEnds(link);
             if (
                 link.oldKeyVersion < at.keyVersion ||
                 (link.kind === 'replacement' && link.oldKeyVersion !== at.keyVersion) ||

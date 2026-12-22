@@ -1,5 +1,4 @@
 import HushOSKit
-import QuickLook
 import SwiftUI
 
 /*
@@ -161,7 +160,7 @@ struct HomeView: View {
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: rows, store: store)
             .uploadFlow(into: store.rootId, importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner)
-            .sheet(isPresented: $managingTags) { TagManagerSheet().environment(store) }
+            .navigationDestination(isPresented: $managingTags) { TagsView() }
             // The filter's place gone (its family cleared, or the session over): the filter and what it found go too.
             .onChange(of: store.tagPlaces.map(\.workspace)) {
                 if let key = tagFilter, !tagPlaceOpen(key) { tagFilter = nil; tagged = [] }
@@ -622,178 +621,6 @@ struct TrashView: View {
 }
 
 /*
- * Manage tags: every tag in every list this phone can open, a section per place (My files, then each
- * family folder as "<family> › <folder>"; tags with the same name in two places are two tags). Tap a dot
- * for the eight swatches or a custom colour, tap a name or swipe to rename, swipe to remove. Removing says
- * how many items lose the tag and asks once; the items themselves are never touched. A family folder this
- * phone may only read shows its tags and changes none.
- */
-struct TagManagerSheet: View {
-    @Environment(DriveStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    /* The name being typed for a new tag, by place. */
-    @State private var newNames: [String: String] = [:]
-    @State private var picking: PlacedTag?
-    @State private var removing: PlacedTag?
-    @State private var custom: Color = Alpine.primary
-
-    /* A tag with the place whose list it is in. */
-    struct PlacedTag: Identifiable {
-        let place: DriveStore.TagPlace
-        let tag: Tag
-        var id: String { "\(place.id)/\(tag.id)" }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                let places = store.tagPlaces
-                ForEach(places) { place in section(place, titled: places.count > 1) }
-            }
-            .listStyle(.insetGrouped)
-            .alpineGrouped()
-            .navigationTitle("Tags")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(item: $picking) { placed in
-                NavigationStack {
-                    Form {
-                        ColorPicker("Custom colour", selection: $custom, supportsOpacity: false).alpineRow()
-                    }
-                    .alpineGrouped()
-                    .navigationTitle("Custom colour")
-                    .navigationSubtitle(Text(placed.tag.name))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { picking = nil } }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Apply") {
-                                let hex = TagColour.hex(custom)
-                                picking = nil
-                                Task { await store.editTags(in: placed.place.workspace) { registry in registry.recolour(placed.tag.id, to: hex) } }
-                            }
-                        }
-                    }
-                }
-                .presentationDetents([.medium])
-            }
-            .alert(removing.map { "Remove “\($0.tag.name)”?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
-                Button("Cancel", role: .cancel) { removing = nil }
-                Button("Remove tag", role: .destructive) {
-                    guard let placed = removing else { return }
-                    removing = nil
-                    Task {
-                        await store.editTags(in: placed.place.workspace) { registry in registry.remove(placed.tag.id) }
-                        store.notify("“\(placed.tag.name)” removed")
-                    }
-                }
-            } message: {
-                if let placed = removing {
-                    let count = store.registry(in: placed.place.workspace).nodes(with: placed.tag.id).count
-                    let list = placed.place.workspace == nil ? "your list" : "the family’s list"
-                    Text("The tag comes off \(count) \(count == 1 ? "item" : "items") and leaves \(list).")
-                }
-            }
-        }
-        .task {
-            for place in store.tagPlaces { await store.refreshTags(in: place.workspace) }
-        }
-    }
-
-    @ViewBuilder private func section(_ place: DriveStore.TagPlace, titled: Bool) -> some View {
-        let tags = store.registry(in: place.workspace).tags
-        Section {
-            if place.writable {
-                HStack {
-                    TextField("New tag", text: Binding(get: { newNames[place.id] ?? "" }, set: { newNames[place.id] = $0 }))
-                        .submitLabel(.done).onSubmit { create(in: place) }.foregroundStyle(Alpine.ink)
-                    Button("Add") { create(in: place) }.fontWeight(.semibold)
-                        .disabled((newNames[place.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                .alpineRow()
-            }
-            if tags.isEmpty, store.tagsRead(in: place.workspace) { Text("No tags yet").foregroundStyle(Alpine.inkMuted).alpineRow() }
-            ForEach(tags) { tag in row(PlacedTag(place: place, tag: tag)) }
-        } header: {
-            if titled { Text(place.title) }
-        } footer: {
-            if place.workspace == nil {
-                Text("Only you see your tags.").foregroundStyle(Alpine.inkMuted)
-            } else if !place.writable {
-                Text("These tags can’t be changed on this phone right now.").foregroundStyle(Alpine.inkMuted)
-            }
-        }
-    }
-
-    @ViewBuilder private func row(_ placed: PlacedTag) -> some View {
-        let tag = placed.tag
-        let workspace = placed.place.workspace
-        HStack(spacing: Alpine.Space.s3) {
-            if placed.place.writable {
-                Menu {
-                    Group {
-                        Section("Colour for \(tag.name)") {
-                            ForEach(TagRegistry.offered, id: \.self) { preset in
-                                Button { Task { await store.editTags(in: workspace) { registry in registry.recolour(tag.id, to: preset) } } } label: {
-                                    if tag.colour == preset { Label(TagColour.label(preset), systemImage: "checkmark") } else { Text(TagColour.label(preset)) }
-                                }
-                            }
-                        }
-                        Button("Custom colour", systemImage: "paintpalette") { custom = TagColour.swiftUI(tag.colour); picking = placed }
-                    }.menuItems()
-                } label: {
-                    TagDot(tag: tag, size: 18).frame(width: 32, height: 32).contentShape(Circle())
-                }
-                .accessibilityLabel("Colour for \(tag.name): \(TagColour.label(tag.colour))")
-            } else {
-                TagDot(tag: tag, size: 18).frame(width: 32, height: 32)
-            }
-            Button { rename(placed) } label: {
-                HStack {
-                    Text(tag.name).foregroundStyle(Alpine.ink)
-                    Spacer()
-                    let count = store.registry(in: workspace).nodes(with: tag.id).count
-                    Text(count == 1 ? "1 item" : "\(count) items").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!placed.place.writable)
-        }
-        // One action at each edge: Rename from the leading edge, Remove (asked first) from the trailing one.
-        .swipeActions(edge: .leading) {
-            if placed.place.writable { SwipeAction("Rename", symbol: "pencil") { rename(placed) } }
-        }
-        .swipeActions(edge: .trailing) {
-            if placed.place.writable { SwipeAction("Remove", symbol: "trash", fill: Alpine.dangerFill) { removing = placed } }
-        }
-        .alpineRow()
-    }
-
-    private func rename(_ placed: PlacedTag) {
-        guard placed.place.writable else { return }
-        let tag = placed.tag
-        let workspace = placed.place.workspace
-        let others = store.registry(in: workspace).tags.filter { $0.id != tag.id }.map(\.name)
-        TextPrompt.present(title: "Rename tag", message: nil, text: tag.name, placeholder: "Name", action: "Rename", selectStem: false,
-                           validate: { name in
-                               let clean = name.trimmingCharacters(in: .whitespaces)
-                               if clean.isEmpty { return "Enter a name." }
-                               return others.contains { $0.caseInsensitiveCompare(clean) == .orderedSame } ? "You already have a tag called “\(clean)”." : nil
-                           }) { name in
-            Task { await store.editTags(in: workspace) { registry in try registry.rename(tag.id, to: name) } }
-        }
-    }
-
-    private func create(in place: DriveStore.TagPlace) {
-        let name = newNames[place.id] ?? ""
-        guard place.writable, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        newNames[place.id] = ""
-        Task { await store.editTags(in: place.workspace) { registry in _ = try registry.add(name: name) } }
-    }
-}
-
-/*
  * What is on this phone: the files kept here so they open without a connection.
  * Touch and hold for Send a copy, Show in folder, or Remove from this phone,
  * which leaves the file in HushOS.
@@ -801,10 +628,6 @@ struct TagManagerSheet: View {
 struct OnThisPhoneView: View {
     @Environment(DriveStore.self) private var store
     @State private var action: NodeAction?
-    /* The kept file Quick Look shows. */
-    @State private var preview: Offline.Entry?
-    /* A kept zip with only its offline record: opened in the archive viewer from its copy. */
-    @State private var keptArchive: Offline.Entry?
     @State private var viewing: Opened?
     @State private var showing: Opened?
     /* The opened items behind the rows, for a full row and Send a copy. */
@@ -942,8 +765,6 @@ struct OnThisPhoneView: View {
             FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId)
         }
         .nodeActionSheets(action: $action, store: store)
-        .quickLookPreview(Binding(get: { preview.map(Offline.file(for:)) }, set: { if $0 == nil { preview = nil } }))
-        .fullScreenCover(item: $keptArchive) { entry in KeptArchiveViewer(entry: entry).environment(store) }
         .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }, store: store)
         .task(id: "\(store.offlineVersion)-\(store.catalogueVersion)") {
             var shut: Set<Offline.KeptID> = []
@@ -957,11 +778,14 @@ struct OnThisPhoneView: View {
 
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         Button {
-            if let item = items[entry.keptID] ?? store.everything.first(where: { store.keptID($0).isSame(entry.keptID) }) { Opener.open(item, store: store) { viewing = $0 } }
-            // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is. A zip opens as its list,
-            // read from that copy by range into memory; anything else in QuickLook.
-            else if ArchiveEntries.handles(name: entry.name, mime: entry.mime) { keptArchive = entry }
-            else { show(entry) }
+            Task {
+                // Looked up again: a share's file its owner replaced changes neither version the rows are read by, and would
+                // open here as if the copy kept were the newest.
+                if let fresh = await store.vault.row(of: entry.keptID) { items[entry.keptID] = fresh }
+                if let item = items[entry.keptID] ?? store.everything.first(where: { store.keptID($0).isSame(entry.keptID) }) { Opener.open(item, store: store) { viewing = $0 } }
+                // Kept from a share or a family folder this session hasn't opened: the copy on the phone is all there is.
+                else { KeptOpener.open(entry, store: store) }
+            }
         } label: {
             if let item = items[entry.keptID] {
                 NodeRow(item: item, note: entry.size.map { formatBytes(Int64($0)) })
@@ -981,18 +805,6 @@ struct OnThisPhoneView: View {
             }
         }
         .buttonStyle(.plain)
-    }
-
-    /* In Quick Look, until it is closed or its copy goes from this phone, whichever process took it. */
-    private func show(_ entry: Offline.Entry) {
-        preview = entry
-        // Not the list's own task: the preview covers the list.
-        Task {
-            while preview == entry {
-                try? await Task.sleep(for: .seconds(1))
-                if preview == entry, !Offline.isKept(entry.keptID) { preview = nil }
-            }
-        }
     }
 
     private func removeFolder(_ folder: Offline.KeptFolder) {
@@ -1101,48 +913,5 @@ private struct RestoreProblemBanner: View {
         }
         let top = Set(problem.moved.map(\.top)).count == 1 ? first.top : "their family folders"
         return "\(problem.moved.count) items went back to \(top): their folders are still in the Trash."
-    }
-}
-
-/* A kept zip with only its offline record, opened as its list from the copy on this phone: the viewer's header, the archive below. */
-private struct KeptArchiveViewer: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(DriveStore.self) private var store
-    let entry: Offline.Entry
-    /* The kept file on its way to another app (Send a copy). */
-    @State private var sending: URL?
-
-    var body: some View {
-        NavigationStack {
-            ArchiveScreen(kept: Offline.file(for: entry), name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button { dismiss() } label: { HeaderWord(text: "Done") }
-                    }
-                    ToolbarItem(placement: .principal) {
-                        Text(entry.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
-                    }
-                    // The way on for a zip HushOS can't open (or one the person wants elsewhere): the kept file itself,
-                    // as a drive row's Send a copy hands on its own.
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(action: send) { HeaderIcon(symbol: "square.and.arrow.up") }
-                            .accessibilityLabel("Send a copy")
-                    }
-                }
-                .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } })) {
-                    if let sending { ActivityView(url: sending) { self.sending = nil } }
-                }
-        }
-    }
-
-    /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
-    private func send() {
-        let file = Offline.file(for: entry)
-        guard ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
-            store.notify(FamilyWords.openAgain)
-            return
-        }
-        sending = file
     }
 }

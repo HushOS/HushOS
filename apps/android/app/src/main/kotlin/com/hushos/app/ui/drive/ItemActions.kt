@@ -20,7 +20,6 @@ import com.hushos.app.ui.PillField
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.TagDot
-import com.hushos.app.ui.TagManagerSheet
 import com.hushos.app.ui.openWith
 import com.hushos.app.ui.raised
 import com.hushos.app.ui.shareChooser
@@ -984,7 +983,7 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
             model.editTags(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
         }
     }
-    if (managing) { TagManagerSheet(model, state) { managing = false }; return }
+    if (managing) { Sheet(onDismissRequest = { managing = false }, full = true) { TagsScreen(model, state, browse = false) { managing = false } }; return }
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S4)) {
             if (items.size == 1) ItemHeader(model, state, items[0], subtitle = "Tags")
@@ -1002,12 +1001,13 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
             FlowRow(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2)) {
                 for (c in OFFERED_TAG_COLOURS) Swatch(c, selected = colour == c) { colour = c }
             }
-            if (read == null) {
-                if (failed != null) Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3)) {
-                    Text("Tags couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
-                    Text(failed.words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                } else com.hushos.app.ui.SkeletonRows(2)
-            }
+            // My files' own reason is in the message every page shows; a family folder's is said here.
+            val unread = failed != null || (family == null && state.tagsRead == false)
+            if (unread) Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3)) {
+                val place = model.families.tagPlaces().firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }
+                Text(if (place == null) "Your tags couldn’t be opened" else "The tags in ${place.name} couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
+                failed?.let { Text(it.words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
+            } else if (read == null) com.hushos.app.ui.SkeletonRows(2)
             if (read != null && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
             for (tag in shown) {
                 val on = stateOf(tag.id)

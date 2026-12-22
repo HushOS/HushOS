@@ -4,6 +4,7 @@ pub(crate) mod bytes;
 pub(crate) mod canonical;
 pub(crate) mod envelope;
 pub(crate) mod error;
+pub(crate) mod identity_signatures;
 pub(crate) mod ids;
 #[cfg(test)]
 mod kem_acvp;

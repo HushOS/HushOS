@@ -2511,7 +2511,7 @@ describe('what only acceptRosters makes', () => {
         }).toThrow(TypeError);
         const copy = {
             ...chain,
-            groupKeys: [(await groupKeyPair(pattern(64, 200))).publicKey],
+            groupKeys: [(await groupKeyPair(pattern(64, 200), 'ml-dsa-65')).publicKey],
         } as AcceptedRosters;
         const ctx = {
             groupId: GROUP,

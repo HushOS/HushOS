@@ -328,6 +328,7 @@ class DamagedItemTest {
             /* `answers`: by path, and by how many times it was asked; null is the server's own, `silence` a connection lost. */
             fun gone(why: String, expected: Boolean?, answers: (path: List<String>, time: Int) -> Pair<Int, JSONObject>?) {
                 val phone = vault().also { it.loadWorkspace() }
+                val other = vault().also { it.loadWorkspace() }
                 val asked = HashMap<List<String>, Int>()
                 var answer: Pair<Int, JSONObject>? = null
                 server.beforeAnswer = { _, path ->
@@ -338,6 +339,12 @@ class DamagedItemTest {
                 server.extraRoutes = { _, _, _, _ -> answer }
                 assertEquals("$why (shared $shared, folder $folder)", expected,
                     try { phone.keptGone(workspace, id, folder) } catch (_: Unreachable) { null } catch (_: NotFound) { false })
+                // A file kept on its own out of a share goes by the same answers, and no answer takes nothing.
+                if (shared && !folder) {
+                    asked.clear()
+                    assertEquals("$why, for a file kept on its own", expected == true,
+                        other.sharedFileGone(Offline.Entry(id, "kept.txt", "v", null, null, "2026-12-22T00:00:00Z", workspaceId = workspace)))
+                }
                 server.beforeAnswer = null
                 server.extraRoutes = null
             }

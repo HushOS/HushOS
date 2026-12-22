@@ -22,13 +22,17 @@ Design: docs/groups-design.md and docs/groups-mobile-plan.md.
 
 ## Group keys and statements (`groups.rs`)
 
-- The group key is a 64-byte seed: Ed25519, then the ML-DSA-65 ξ.
-- `group_public_key`, `group_sign`, `group_verify`. Context `hushos/group/v1`.
+- The group key is a 64-byte seed: Ed25519, then the ML-DSA ξ.
+- `group_public_key`, `group_sign`, `group_verify`. Context `hushos/group/v1`, ML-DSA-65.
+- A key of ML-DSA-87 signs under `hushos/group/v2` (`GroupKeySet`). The seed doesn't say which it is: take the set from the published key (`GroupKeySet::of`), never from the member's own identity.
+    - The exported signing functions make ML-DSA-65 only. The ledger's calls follow the family's key.
+    - A new key is ML-DSA-87 once its maker is on identity version 3, or the key it replaces is. It is never replaced by a smaller one.
 - `group_fingerprint`.
 - Roster statements: `roster_statement`/`roster_parse`/`roster_sign`.
-- Succession statements: `group_succession_*`.
+- Succession statements: `group_succession_*`. Version 2, for a new key of ML-DSA-87, names both sets.
 - Members sign through a roster.
     - `roster_member_signer` uses the served ML-DSA key only when its digest is the entry's.
+    - The key's length then says which identity version signed (`verify_identity`). The statement never does.
 - `MAX_ROSTER_MEMBERS` is 10,000.
 
 ## Group seals
@@ -48,6 +52,7 @@ Design: docs/groups-design.md and docs/groups-mobile-plan.md.
     - Grants only a listed key.
     - Refuses a retired area.
 - `group_key_open` checks the reader is the holder. It takes the creator's key 1 seal only while the creator is active.
+- With the sealer or the recipient on identity version 3 the seal is version 2 (`seal_v3`), told apart by the envelope's length. Two people on version 2 keep version 1.
 - The openers take an optional `SignerHistory { served, links }` for the sealer or granter.
     - They then also accept the keys on the signer's verified path, from their first `key_history` set up to and including their entry's keys, never past them (`groups::signers_through`).
     - A seal from before a fold-in opens.
@@ -236,6 +241,10 @@ The model: every device verifies the roster chain from version 1, or continues f
 
 ## Succession paths (`succession_path.rs`)
 
+- It walks links of all three kinds (`IdentityLink`): version 2's successions, the upgrade to version 3, and the replacements after it.
+    - An upgrade or a replacement is signed by both identities, so it is its own consent.
+    - A replacement starts at exactly the key version it names. Two upgrades to the same keys are no fork.
+    - The exported functions still take version 2's links only. `MemberHistory`, `fold_in_entry` and `writer_trust` take them all, for the apps' upgrade.
 - `succession_path` is crate-private, the twin of `packages/crypto/src/groups/succession-path.ts`.
 - It is the group core's own walk along a member's links.
     - Each link is verified once (memoized per call site) by its successor consent (`succession_consent_verify`).
@@ -262,6 +271,7 @@ The model: every device verifies the roster chain from version 1, or continues f
 - `VerifiedPin.trusted_via` has no binding default. It is set by `trust_as_group_does`.
     - `roster_entry_new` refuses it.
     - iOS `ContactPin.trustedVia` and Android `ContactPin.trustedVia` exist. A words check clears it; a followed pin keeps it.
+- An upgrade keeps the Ed25519 key, so the writer's present key is never among the retired ones.
 - Keys are retired only along the links `succession_path` verified, never a link served beside them.
     - Unpinned: from the entry's keys and the member's first `key_history` set (the words-checked one), never a later set.
     - Pinned: from the pin. Plus the keys before the pin on the path from the entry's or first keys, when the pin is at a later identity (`retired_before`).

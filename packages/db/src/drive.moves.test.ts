@@ -572,6 +572,14 @@ describe('a move whose source changed', () => {
                 ).toBe('ok'),
         ],
         [
+            'its folder removed by an operator',
+            async ({ file, folderId }) =>
+                expect(
+                    (await drive.removeNode({ workspaceId: file.workspaceId, nodeId: folderId }))
+                        .status,
+                ).toBe('ok'),
+        ],
+        [
             'deleted',
             async ({ file }) => {
                 await drive.trashNode({ workspaceId: file.workspaceId, nodeId: file.nodeId });
@@ -878,6 +886,37 @@ describe('a move whose source changed between the listing and the begin', () => 
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
         expect(await node(file.nodeId)).toEqual(after);
         expect(await own(ana.workspaceId)).toEqual({ used: 300n * MIB, reserved: 0n });
+    });
+
+    test('a file an operator removed, by itself or with its folder, begins no move', async () => {
+        const { ana, area } = await family(4n * GIB);
+        const made = await signed.createFolders({
+            workspaceId: ana.workspaceId,
+            userId: ana.userId,
+            folders: [
+                {
+                    id: randomUUID(),
+                    parentId: ana.root.id,
+                    envelopes: {
+                        keyEpoch: (await drive.allocateKeyEpochs(ana.workspaceId, 1))!.from,
+                        parentKeyEpoch: ana.root.epoch,
+                        keyEnvelope: randomBytes(72),
+                        metadataEnvelope: randomBytes(100),
+                    },
+                },
+            ],
+        });
+        if (made.status !== 'created') throw new Error(made.status);
+        const { id, keyEpoch: epoch } = made.nodes[0]!;
+        const inside = await stored(ana.userId, ana, 300n * MIB, { id, epoch });
+        const alone = await stored(ana.userId, ana, 300n * MIB);
+        for (const nodeId of [id, alone.nodeId])
+            await drive.removeNode({ workspaceId: ana.workspaceId, nodeId });
+        for (const file of [alone, inside]) {
+            const refused = await begin(ana.userId, area, 300n * MIB, moveOf(file));
+            expect(refused.result).toEqual({ status: 'move-stale' });
+        }
+        expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
     });
 
     test('nothing changed: the move begins and completes, whatever else changed beside it', async () => {

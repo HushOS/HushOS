@@ -118,6 +118,22 @@ export const SIZES = {
         '87-768': hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_87)),
         '65-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_65)),
     },
+    /*
+     * Version 2 of the group seals, by the same pairs, apart from `group` above for the same reason. The seed of a group
+     * key with ML-DSA-87 has the length it has with 65.
+     */
+    groupV2: {
+        keySeal: {
+            '87-1024': hybridSealLength(ML_KEM_1024, GROUP_SEED, hybridSignature(ML_DSA_87)),
+            '87-768': hybridSealLength(ML_KEM_768, GROUP_SEED, hybridSignature(ML_DSA_87)),
+            '65-1024': hybridSealLength(ML_KEM_1024, GROUP_SEED, hybridSignature(ML_DSA_65)),
+        },
+        areaGrant: {
+            '87-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_87)),
+            '87-768': hybridSealLength(ML_KEM_768, KEY, hybridSignature(ML_DSA_87)),
+            '65-1024': hybridSealLength(ML_KEM_1024, KEY, hybridSignature(ML_DSA_65)),
+        },
+    },
     reportV3: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
     /*
      * A link that lets people add files (drive/add-files.ts): its public keys, and what is sealed of it and for it. A sent

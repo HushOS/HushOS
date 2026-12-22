@@ -911,17 +911,14 @@ const NOT_OPEN_YET = 'This item’s keys changed. It opens once Drive catches up
 const shown = (node: DriveNode) => node.openError !== NOT_OPEN_YET;
 
 /*
- * What a refusal of the feed says: this account can't reach the workspace (any more), or is signed out. A 403, 404 or
- * 410 counts only as the server's own error, with its code: a proxy's page or a hotel's sign-in page says nothing of the
- * drive, and never takes the device's copy away.
+ * The server's own refusal of the drive, on the workspace or its feed: this account can't reach it (any more), said with a
+ * 404 `not-found`, or is signed out (401). A 403 there is about the session, a second step that is due, and an answer
+ * without the server's code is a proxy's page or a hotel's sign-in page: neither says anything of the drive, and neither
+ * takes the device's copy away.
  */
 function accessRefused(error: unknown) {
     if (!(error instanceof DriveApiError)) return false;
-    if (error.status === 401) return true;
-    return (
-        [403, 404, 410].includes(error.status) &&
-        (error.code === 'not-found' || error.code === 'forbidden')
-    );
+    return error.status === 401 || (error.status === 404 && error.code === 'not-found');
 }
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */

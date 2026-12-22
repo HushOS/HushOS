@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
@@ -106,6 +106,7 @@ beforeEach(async () => {
     rootId = created.root.id;
     rootEpoch = created.root.keyEpoch;
 });
+afterEach(() => void vi.restoreAllMocks());
 afterAll(closeDatabase);
 
 describe('change feeds', () => {
@@ -225,6 +226,28 @@ describe('change feeds', () => {
         expect(
             (await drive.listShareChanges({ shareId, granteeUserId: guest.userId })).status,
         ).toBe('revoked');
+    });
+
+    test('a share that ends while a poll is on its way hands over nothing that came after', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const shareId = await shareWithGuest(project);
+        const before = (await feedOf(shareId)).cursor;
+
+        // The share ends, and its folder gets something new, just before the page is read.
+        const read = db.transaction.bind(db);
+        vi.spyOn(db, 'transaction').mockImplementationOnce((async (
+            ...page: Parameters<typeof read>
+        ) => {
+            await drive.revokeShare(owner.workspaceId, shareId, owner.userId);
+            await folder(project.id, project.keyEpoch);
+            return read(...page);
+        }) as typeof db.transaction);
+        const page = await drive.listShareChanges({
+            shareId,
+            granteeUserId: guest.userId,
+            cursor: before,
+        });
+        expect(page).toEqual({ status: 'revoked' });
     });
 
     test('deletions show only inside the share, however they were purged; older tombstones never', async () => {

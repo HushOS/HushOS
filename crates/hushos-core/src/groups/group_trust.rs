@@ -18,24 +18,26 @@
 //!   that let them; [`roster_entry_own`] makes a creator's own entry.
 
 use crate::account::device_record::PinHistory;
-use crate::account::identity::{
-    identity_verify_keys, PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink, KEM_PUBLIC_KEY_BYTES,
-};
+use crate::account::identity::{PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink};
+use crate::account::identity_v3::IdentityLink;
 use crate::groups::groups::{
-    group_key_digest_of, parse_roster, parse_succession, roster_bytes, verify_group, GroupKeySuccession,
-    GroupKind, GroupPublicKey, GroupRole, MemberStatus, Roster, RosterMember, SignedGroupStatement,
+    group_key_digest_of, group_ml_dsa_key, parse_roster, parse_succession, roster_bytes, verify_group,
+    GroupKeySuccession, GroupKind, GroupPublicKey, GroupRole, MemberStatus, Roster, RosterMember,
+    SignedGroupStatement,
 };
 use crate::groups::policies::{
     check_policy_change, may_share_policy, next_policies, policies_of, GroupPolicies,
 };
-use crate::groups::succession_path::{succession_path, SuccessionPath, VerifiedLinks};
+use crate::groups::succession_path::{leads_to, succession_path, SuccessionPath, VerifiedLinks};
 use crate::primitives::bytes::{decode, encode};
 use crate::primitives::canonical::{ascending, bytes_of, digest_of, integer, uuid};
 use crate::primitives::error::{input, CoreError, CoreResult};
-use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
+use crate::primitives::identity_signatures::{
+    decode_kem_public_key, decode_ml_dsa_public_key, verify_identity, verify_served_identity,
+};
 use crate::primitives::signatures::{
-    digest, metadata_integrity, verify_hybrid, version_integrity, HybridPublicKey, Integrity,
-    MetadataStatement, Rekeyed, RekeyedMetadata, RekeyedVersion, TrustedKeys, VersionStatement,
+    digest, metadata_integrity, version_integrity, HybridPublicKey, Integrity, MetadataStatement, Rekeyed,
+    RekeyedMetadata, RekeyedVersion, TrustedKeys, VersionStatement,
 };
 use crate::trust::contacts::{
     digest_base64url, digest_hex, identity_fingerprint, key_digest, pin_trust, same_key_digest, PinKeys,
@@ -851,11 +853,11 @@ fn signed_by_member(
     };
     ml_dsa_keys
         .get(&entry.ml_dsa_public_key_digest)
-        .and_then(|served| decode("mlDsaPublicKey", served, Some(ML_DSA_PUBLIC_KEY_BYTES)).ok())
+        .and_then(|served| decode_ml_dsa_public_key(served).ok())
         .filter(|served| digest(served) == entry.ml_dsa_public_key_digest)
         .zip(decode("signingPublicKey", &entry.signing_public_key, Some(32)).ok())
         .is_some_and(|(ml_dsa_public_key, signing_public_key)| {
-            verify_hybrid(
+            verify_identity(
                 &HybridPublicKey { signing_public_key, ml_dsa_public_key },
                 &signed.statement,
                 &signed.signer_signature,
@@ -873,7 +875,7 @@ pub(crate) fn version_index(version: u64) -> usize {
 }
 
 fn ml_dsa_digest(public_key: &str) -> Option<String> {
-    decode("mlDsaPublicKey", public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)).ok().map(|key| digest(&key))
+    decode_ml_dsa_public_key(public_key).ok().map(|key| digest(&key))
 }
 
 /* Whether the served identity is exactly the one an entry names: X25519, Ed25519, both digests, key version. */
@@ -891,7 +893,7 @@ fn served_keys_are_entry(served: &ServedKeys, entry: &RosterMember) -> bool {
         && served.signing_public_key == entry.signing_public_key
         && ml_dsa_digest(&served.ml_dsa_public_key).as_deref()
             == Some(entry.ml_dsa_public_key_digest.as_str())
-        && decode("kemPublicKey", &served.kem_public_key, Some(KEM_PUBLIC_KEY_BYTES))
+        && decode_kem_public_key(&served.kem_public_key)
             .is_ok_and(|kem| digest(&kem) == entry.kem_public_key_digest)
 }
 
@@ -948,7 +950,7 @@ fn check_cache(group_id: &str, cache: GroupChainCache) -> CoreResult<Cached> {
         }
         for key in &cache.group_keys {
             bytes_of(&key.ed25519_public_key, 32, "group key")?;
-            bytes_of(&key.ml_dsa_public_key, ML_DSA_PUBLIC_KEY_BYTES, "group key")?;
+            group_ml_dsa_key(&key.ml_dsa_public_key)?;
         }
         if cache.successions.len() != cache.group_keys.len() - 1 {
             return Err(bad());
@@ -2043,8 +2045,7 @@ pub fn roster_check_next(
             continue;
         }
         let known = identities.get(&entry.user_id).into_iter().flatten().any(|identity| {
-            served_is_entry(&served_keys(identity), entry)
-                && identity_verify_keys(entry.user_id.clone(), identity.clone())
+            served_is_entry(&served_keys(identity), entry) && verify_served_identity(&entry.user_id, identity)
         });
         if !known {
             return Err(input("This entry names keys its member never had."));
@@ -2200,12 +2201,12 @@ pub fn roster_entry_new(
     });
     let checked = pin.trusted_via.is_none()
         && matches!(trust, PinTrust::Verified | PinTrust::Seen)
-        && identity_verify_keys(pin.user_id.clone(), served.clone())
+        && verify_served_identity(&pin.user_id, &served)
         && served.encryption_public_key == pin.encryption_public_key
         && served.signing_public_key == pin.signing_public_key
-        && decode("mlDsaPublicKey", &served.ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES))
+        && decode_ml_dsa_public_key(&served.ml_dsa_public_key)
             .is_ok_and(|key| key_digest(key) == pin.ml_dsa_public_key_hash)
-        && decode("kemPublicKey", &served.kem_public_key, Some(KEM_PUBLIC_KEY_BYTES))
+        && decode_kem_public_key(&served.kem_public_key)
             .is_ok_and(|key| key_digest(key) == pin.kem_public_key_hash);
     let digests = digest_base64url(pin.ml_dsa_public_key_hash.clone())
         .ok()
@@ -2234,7 +2235,7 @@ pub fn roster_entry_new(
 /// ([`roster_entry_fold_in`]). `identity` is the account's own current
 /// identity as its device opened it (the public parts of the envelope it
 /// opened with its own account key). Its keys statement must hold under
-/// `user_id`, so the entry names a version 2 identity whose four keys belong
+/// `user_id`, so the entry names an identity whose four keys belong
 /// together, the lattice keys by digest; anything else and no entry is made.
 /// It does not prove the identity is the caller's current one (an earlier
 /// identity's statement holds too). Roster version 1's signer signature,
@@ -2248,11 +2249,11 @@ pub fn roster_entry_own(
     identity: PublicIdentity,
     roles: Vec<GroupRole>,
 ) -> CoreResult<RosterMember> {
-    if !identity_verify_keys(user_id.clone(), identity.clone()) {
+    if !verify_served_identity(&user_id, &identity) {
         return Err(input("These are not this account’s keys."));
     }
     let ml_dsa = ml_dsa_digest(&identity.ml_dsa_public_key).ok_or_else(|| input("Invalid identity key."))?;
-    let kem = digest(&decode("kemPublicKey", &identity.kem_public_key, Some(KEM_PUBLIC_KEY_BYTES))?);
+    let kem = digest(&decode_kem_public_key(&identity.kem_public_key)?);
     let mut roles = roles;
     roles.sort();
     Ok(RosterMember {
@@ -2290,6 +2291,17 @@ pub fn roster_entry_fold_in(
     links: Vec<SuccessionLink>,
     roster_version: u64,
 ) -> CoreResult<FoldedEntry> {
+    let links: Vec<IdentityLink> = links.into_iter().map(IdentityLink::from).collect();
+    fold_in_entry(entry, served, &links, roster_version)
+}
+
+/* [`roster_entry_fold_in`] along every kind of link: an upgrade is signed by both identities, and needs no check. */
+pub(crate) fn fold_in_entry(
+    entry: RosterMember,
+    served: PublicIdentity,
+    links: &[IdentityLink],
+    roster_version: u64,
+) -> CoreResult<FoldedEntry> {
     let unchanged = |entry: RosterMember, needs_check| FoldedEntry { entry, changed: false, needs_check };
     let keys = served_keys(&served);
     if served_is_entry(&keys, &entry) {
@@ -2297,13 +2309,13 @@ pub fn roster_entry_fold_in(
     }
     // The group walk from the entry's keys, on each link's version 2 signature: the entry is a
     // holder's claim already, and a planter could consent to his own successor anyway.
-    if !identity_verify_keys(entry.user_id.clone(), served.clone())
+    if !verify_served_identity(&entry.user_id, &served)
         || !matches!(
             succession_path(
                 &entry.user_id,
                 &pinned_of(&key_set_of(&entry))?,
                 &keys,
-                &links,
+                links,
                 &VerifiedLinks::new(),
                 None,
                 &[]
@@ -2314,7 +2326,7 @@ pub fn roster_entry_fold_in(
         return Ok(unchanged(entry, true));
     }
     let ml_dsa = ml_dsa_digest(&served.ml_dsa_public_key).ok_or_else(|| input("Invalid identity key."))?;
-    let kem = digest(&decode("kemPublicKey", &served.kem_public_key, Some(KEM_PUBLIC_KEY_BYTES))?);
+    let kem = digest(&decode_kem_public_key(&served.kem_public_key)?);
     Ok(FoldedEntry {
         entry: RosterMember {
             key_version: served.key_version,
@@ -2509,7 +2521,7 @@ pub fn trust_as_group_does(
     let entry = chain.roster.entry(&user_id).ok_or_else(refused)?.clone();
     if !entry.active_with(None)
         || !served_is_entry(&served_keys(&served), &entry)
-        || !identity_verify_keys(entry.user_id.clone(), served)
+        || !verify_served_identity(&entry.user_id, &served)
     {
         return Err(refused());
     }
@@ -2575,26 +2587,19 @@ pub enum GroupWriterTrust {
  * Only the links the verifier returned count, never whatever else was served
  * beside them.
  */
-fn retired_along(from: &PinnedKeys, chain: &[SuccessionLink]) -> Vec<Vec<u8>> {
+fn retired_along(from: &PinnedKeys, chain: &[IdentityLink]) -> Vec<Vec<u8>> {
     let mut retired =
         vec![decode("signingPublicKey", &from.signing_public_key, Some(32)).unwrap_or_default()];
     for link in chain.iter().take(chain.len().saturating_sub(1)) {
-        retired.push(decode("signingPublicKey", &link.new_signing_public_key, Some(32)).unwrap_or_default());
+        let [_, next] = link.ends();
+        retired.push(decode("signingPublicKey", next.signing, Some(32)).unwrap_or_default());
     }
     retired
 }
 
 /* The links of `chain` up to and including the one leading to `keys`; none when none does. */
-fn up_to(chain: &[SuccessionLink], keys: &PinnedKeys) -> Option<Vec<SuccessionLink>> {
-    chain
-        .iter()
-        .position(|link| {
-            link.new_encryption_public_key == keys.encryption_public_key
-                && link.new_signing_public_key == keys.signing_public_key
-                && ml_dsa_digest(&link.new_ml_dsa_public_key)
-                    .is_some_and(|at| same_key_digest(Some(keys.ml_dsa_public_key_hash.clone()), at))
-        })
-        .map(|index| chain[..=index].to_vec())
+fn up_to(chain: &[IdentityLink], keys: &PinnedKeys) -> Option<Vec<IdentityLink>> {
+    chain.iter().position(|link| leads_to(link, keys)).map(|index| chain[..=index].to_vec())
 }
 
 /*
@@ -2603,17 +2608,9 @@ fn up_to(chain: &[SuccessionLink], keys: &PinnedKeys) -> Option<Vec<SuccessionLi
  * member had before it are their earlier keys too. Nothing when the chain
  * does not pass through the pinned keys.
  */
-fn retired_before(from: &PinnedKeys, chain: &[SuccessionLink], pinned: &PinnedKeys) -> Vec<Vec<u8>> {
-    for (index, link) in chain.iter().enumerate() {
-        if link.new_encryption_public_key == pinned.encryption_public_key
-            && link.new_signing_public_key == pinned.signing_public_key
-            && ml_dsa_digest(&link.new_ml_dsa_public_key)
-                .is_some_and(|at| same_key_digest(Some(pinned.ml_dsa_public_key_hash.clone()), at))
-        {
-            return retired_along(from, &chain[..=index]);
-        }
-    }
-    vec![]
+fn retired_before(from: &PinnedKeys, chain: &[IdentityLink], pinned: &PinnedKeys) -> Vec<Vec<u8>> {
+    let reaches = chain.iter().position(|link| leads_to(link, pinned));
+    reaches.map(|index| retired_along(from, &chain[..=index])).unwrap_or_default()
 }
 
 /// A verification cache for the group walk to share across calls (a
@@ -2691,6 +2688,32 @@ pub fn group_writer_trust(
     links: Option<Vec<SuccessionLink>>,
     cache: Option<Arc<SuccessionCache>>,
 ) -> GroupWriterTrust {
+    let writer = ServedWriter {
+        pinned,
+        served,
+        links: links.map(|links| links.into_iter().map(IdentityLink::from).collect()),
+    };
+    writer_trust(&group_id, &areas, reading, &workspace_id, &writer_user_id, writer, cache.as_deref())
+}
+
+/* A writer as [`writer_trust`] takes them: the reader's pin, and what the server served, `None` when it did not load. */
+pub(crate) struct ServedWriter {
+    pub(crate) pinned: Option<WriterPin>,
+    pub(crate) served: Option<ServedKeys>,
+    pub(crate) links: Option<Vec<IdentityLink>>,
+}
+
+/* [`group_writer_trust`] with every kind of link. */
+pub(crate) fn writer_trust(
+    group_id: &str,
+    areas: &HashMap<String, u64>,
+    reading: GroupReading,
+    workspace_id: &str,
+    writer_user_id: &str,
+    writer: ServedWriter,
+    cache: Option<&SuccessionCache>,
+) -> GroupWriterTrust {
+    let ServedWriter { pinned, served, links } = writer;
     if pinned.as_ref().is_some_and(|pin| pin.trusted_via.as_deref() == Some("")) {
         return GroupWriterTrust::Unchecked;
     }
@@ -2702,7 +2725,7 @@ pub fn group_writer_trust(
         ml_dsa_public_key_hash: pin.ml_dsa_public_key_hash,
     });
     let (mut served, mut links) = (served, links);
-    if !areas.contains_key(&workspace_id) {
+    if !areas.contains_key(workspace_id) {
         return GroupWriterTrust::Outside;
     }
     let chain = match reading {
@@ -2713,7 +2736,7 @@ pub fn group_writer_trust(
     if chain.group_id != group_id {
         return GroupWriterTrust::Unchecked;
     }
-    let Some(entry) = chain.roster.entry(&writer_user_id) else {
+    let Some(entry) = chain.roster.entry(writer_user_id) else {
         return GroupWriterTrust::Outside;
     };
     let own = key_set_of(entry);
@@ -2723,7 +2746,7 @@ pub fn group_writer_trust(
         return GroupWriterTrust::Unchecked;
     };
     let local = VerifiedLinks::new();
-    let verified: &VerifiedLinks = cache.as_ref().map_or(&local, |cache| &cache.verified);
+    let verified: &VerifiedLinks = cache.map_or(&local, |cache| &cache.verified);
     let history: Vec<PinnedKeys> = chain
         .key_history
         .get(&entry.user_id)
@@ -2738,7 +2761,7 @@ pub fn group_writer_trust(
             // Only links the successor consented to, up to the entry's keys: from the first keys,
             // and from a pin trusted through a group (`consent`).
             let until = consent.then_some(&own_pinned);
-            match succession_path(&writer_user_id, from, served, links, verified, until, &history) {
+            match succession_path(writer_user_id, from, served, links, verified, until, &history) {
                 SuccessionPath::Path(chain) => Some(chain),
                 // An identity fork, or a served identity a verified link has already left (rolled
                 // back): nothing tells which identity is the member's now. On the walk from the
@@ -2831,6 +2854,8 @@ pub fn group_writer_trust(
         }
         _ => entry_key,
     };
+    // An upgrade keeps the Ed25519 key (docs/identity-v3-design.md 1): the key in use is never a replaced one.
+    retired.retain(|key| *key != current);
     let signer = TrustedKeys { current, retired, seen: false };
     // A former member still holds their keys, and a signature has no trustworthy date. Marked
     // before any personal pin is consulted: inside the group's areas, leaving is what matters.
@@ -3096,14 +3121,14 @@ pub fn group_version_rekeyed_integrity(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Every device verifies the roster chain the server serves from version 1,
     //! warns only when the person's own marks disagree with each other or with
     //! that chain, ignores what else was served beside it, and lets the roster
     //! vouch for writers only inside the group's own areas: the web's
     //! group-trust.test.ts, case for case.
     use super::*;
-    use crate::account::identity::IdentityKeys;
+    use crate::account::identity::{identity_verify_keys, IdentityKeys};
     use crate::groups::groups::tests::{
         accepted_of, group_seed_at, ml_dsa_keys, reader, History, Person, AREA, AREA_KEY, AREA_SEED, GROUP,
         OTHER_AREA, OTHER_GROUP,
@@ -3868,7 +3893,7 @@ mod tests {
         );
     }
 
-    fn verified_pin(who: &Person) -> VerifiedPin {
+    pub(crate) fn verified_pin(who: &Person) -> VerifiedPin {
         let served = who.served();
         VerifiedPin {
             user_id: who.user_id.clone(),
@@ -6331,19 +6356,36 @@ mod tests {
         assert_eq!(read(&real, r2.served_keys(), vec![to_r2, to_q2]), is(GroupVerdict::Unchecked, None));
     }
 
+    /* Version 2 links as the walk takes them, among the other kinds. */
+    fn walked(links: &[SuccessionLink]) -> Vec<IdentityLink> {
+        links.iter().cloned().map(IdentityLink::from).collect()
+    }
+
+    fn path_of(links: &[SuccessionLink]) -> SuccessionPath {
+        SuccessionPath::Path(walked(links))
+    }
+
     #[test]
     fn r9_opus_5_a_served_identity_that_is_the_walk_s_start_with_a_link_leaving_it_is_stale() {
         let adult = Person::new(2);
         let (adult2, link) = adult.succeed();
         let one_sided = SuccessionLink { consent: None, ..link };
         let walk = |served: ServedKeys, links: &[SuccessionLink]| {
-            succession_path(&adult.user_id, &adult.pinned(), &served, links, &VerifiedLinks::new(), None, &[])
+            succession_path(
+                &adult.user_id,
+                &adult.pinned(),
+                &served,
+                &walked(links),
+                &VerifiedLinks::new(),
+                None,
+                &[],
+            )
         };
         assert_eq!(walk(adult.served_keys(), std::slice::from_ref(&one_sided)), SuccessionPath::Stale);
         assert_eq!(walk(adult.served_keys(), &[]), SuccessionPath::None);
         assert_eq!(
             walk(adult2.served_keys(), std::slice::from_ref(&one_sided)),
-            SuccessionPath::Path(vec![one_sided.clone()])
+            path_of(std::slice::from_ref(&one_sided))
         );
     }
 
@@ -6359,7 +6401,7 @@ mod tests {
                 &adult.user_id,
                 &adult.pinned(),
                 &adult3.served_keys(),
-                &links,
+                &walked(&links),
                 &VerifiedLinks::new(),
                 until,
                 &[],
@@ -6368,12 +6410,9 @@ mod tests {
         assert_eq!(walk(vec![strip(&link), strip(&second)], Some(&until)), SuccessionPath::None);
         assert_eq!(
             walk(vec![link.clone(), strip(&second)], Some(&until)),
-            SuccessionPath::Path(vec![link.clone(), strip(&second)])
+            path_of(&[link.clone(), strip(&second)])
         );
-        assert_eq!(
-            walk(vec![strip(&link), strip(&second)], None),
-            SuccessionPath::Path(vec![strip(&link), strip(&second)])
-        );
+        assert_eq!(walk(vec![strip(&link), strip(&second)], None), path_of(&[strip(&link), strip(&second)]));
         let junk = SuccessionLink { signature: encode(&[0u8; 3373]), ..link.clone() };
         assert_eq!(walk(vec![junk, strip(&second)], None), SuccessionPath::None);
     }
@@ -6386,12 +6425,17 @@ mod tests {
         let mut links = vec![link.clone()];
         links.extend(std::iter::repeat_n(junk.clone(), 63));
         let walk = |user_id: &str, links: &[SuccessionLink], verified: &VerifiedLinks| {
-            succession_path(user_id, &adult.pinned(), &adult2.served_keys(), links, verified, None, &[])
+            succession_path(
+                user_id,
+                &adult.pinned(),
+                &adult2.served_keys(),
+                &walked(links),
+                verified,
+                None,
+                &[],
+            )
         };
-        assert_eq!(
-            walk(&adult.user_id, &links, &VerifiedLinks::new()),
-            SuccessionPath::Path(vec![link.clone()])
-        );
+        assert_eq!(walk(&adult.user_id, &links, &VerifiedLinks::new()), path_of(std::slice::from_ref(&link)));
         links.push(junk);
         assert_eq!(walk(&adult.user_id, &links, &VerifiedLinks::new()), SuccessionPath::TooMany);
         // One map across two members: the adult's link verified for the adult is nothing for another account.
@@ -6418,18 +6462,18 @@ mod tests {
                 &adult.user_id,
                 &adult.pinned(),
                 &adult2.served_keys(),
-                links,
+                &walked(links),
                 &VerifiedLinks::new(),
                 None,
                 member_keys,
             )
         };
-        assert_eq!(walk(&links, &[]), SuccessionPath::Path(vec![link.clone()]));
+        assert_eq!(walk(&links, &[]), path_of(std::slice::from_ref(&link)));
         // Once those keys are a key set the chain lists for the member, they count.
         assert_eq!(walk(&links, &[outsider.pinned()]), SuccessionPath::TooMany);
         let mut fewer = links[..63].to_vec();
         fewer.push(link.clone());
-        assert_eq!(walk(&fewer, &[outsider.pinned()]), SuccessionPath::Path(vec![link]));
+        assert_eq!(walk(&fewer, &[outsider.pinned()]), path_of(&[link]));
     }
 
     #[test]
@@ -6446,14 +6490,14 @@ mod tests {
                 &adult.user_id,
                 &adult.pinned(),
                 &adult3.served_keys(),
-                &links,
+                &walked(&links),
                 &VerifiedLinks::new(),
                 None,
                 &[],
             )
         };
         // 1 from the start, then at adult2 the real link and 62 junk ones: 64 counted, walked.
-        assert_eq!(walk(62), SuccessionPath::Path(vec![link.clone(), second.clone()]));
+        assert_eq!(walk(62), path_of(&[link.clone(), second.clone()]));
         // 64 junk ones leaving adult2's keys: 66 counted once the walk is there.
         assert_eq!(walk(64), SuccessionPath::TooMany);
     }
@@ -6498,6 +6542,7 @@ mod tests {
     fn r11_opus_5_the_session_cache_keeps_at_most_4096_results_the_least_recently_used_dropped_first() {
         let adult = Person::new(2);
         let (adult2, link) = adult.succeed();
+        let link = IdentityLink::Succession(link);
         let verified = VerifiedLinks::new();
         let dummy = |i: usize| {
             let mut key = [0xffu8; 32];
@@ -6668,12 +6713,12 @@ mod tests {
             &adult.user_id,
             &adult.pinned(),
             &adult2.served_keys(),
-            &links,
+            &walked(&links),
             &VerifiedLinks::new(),
             Some(&adult2.pinned()),
             &[],
         );
-        assert_eq!(path, SuccessionPath::Path(vec![links[0].clone()]));
+        assert_eq!(path, path_of(&links[..1]));
     }
 
     /* Milestone 1c: creating a group */

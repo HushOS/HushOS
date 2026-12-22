@@ -1,0 +1,794 @@
+import { beforeAll, describe, expect, test } from 'vitest';
+import { decode, encode } from '../primitives/keys';
+import type { MemberLink } from '../account/identity-v3';
+import { signIdentity } from '../primitives/identity-signatures';
+import { openV3Known, sealV3 } from '../primitives/sealing-v3';
+import {
+    AREA,
+    AREA_SEED,
+    CHECKED,
+    GROUP,
+    NODE,
+    acceptedOf,
+    acceptedTo,
+    areaKeyAt,
+    atRoster,
+    history,
+    inputOf,
+    pattern,
+    person,
+    signedBy,
+    succeed,
+    type History,
+    type Person,
+} from './group-testkit';
+import { replaceKeys, upgrade } from './family-v3-testkit';
+import {
+    groupKeyPair,
+    groupSuccessionStatement,
+    openAreaGrant,
+    openEarlierAreaGrant,
+    openGroupKey,
+    parseGroupSuccession,
+    rosterDigest,
+    rosterStatement,
+    sealAreaGrant,
+    sealGroupKey,
+    signGroup,
+    signGroupSuccession,
+    verifyGroup,
+    type AreaGrantContext,
+    type GroupKeySealContext,
+    type GroupKeySuccession,
+} from './groups';
+import {
+    acceptRosters,
+    foldInEntry,
+    groupWriterTrust,
+    newRosterEntry,
+    ownRosterEntry,
+    pinAfter,
+    trustAsGroupDoes,
+    type AcceptedRosters,
+} from './group-trust';
+import { invitationEmailDigest, invitedRolesOn, signInvitation } from './invitation';
+import { signShareRecord, granteeKeysDigest } from './family-shares';
+import { commitmentBeforeUpgrade } from './outbox-upgrade';
+import { readOutboxEntry } from './outbox';
+import { entryCommitment, keyCommitment } from '../trust/pins';
+
+/*
+ * A family while its members move to identity version 3 (docs/identity-v3-design.md
+ * 3, "Member lists"): Maya and Sam manage it, Kim is a member. Maya upgrades, puts
+ * her new keys in the list with her old ones, then signs with the new ones. Then
+ * Kim's, then Sam's go in, and the family key moves to the larger set.
+ */
+
+const MANAGER = ['billing', 'members'] as const;
+let maya: Person, sam: Person, kim: Person, maya3: Person, sam3: Person, kim3: Person;
+let mayaLink: MemberLink, samLink: MemberLink, kimLink: MemberLink;
+let h: History;
+let people: Person[];
+
+beforeAll(async () => {
+    [maya, sam, kim] = [await person(1), await person(2), await person(3)];
+    ({ next: maya3, link: mayaLink } = await upgrade(maya));
+    ({ next: sam3, link: samLink } = await upgrade(sam));
+    ({ next: kim3, link: kimLink } = await upgrade(kim));
+    people = [maya, sam, kim, maya3, sam3, kim3];
+    h = await history();
+    const at = (m: Person, s: Person, k: Person) => [
+        m.entry([...MANAGER]),
+        s.entry(['members']),
+        k.entry([]),
+    ];
+    await h.roster(maya, at(maya, sam, kim)); // 1: everybody on version 2
+    await h.roster(maya, at(maya3, sam, kim)); // 2: her new keys, signed with her old ones
+    await h.roster(maya3, at(maya3, sam, kim3)); // 3: signed with the new ones, Kim's taken in
+    await h.roster(sam, at(maya3, sam3, kim3)); // 4: a manager on version 2 signs on
+});
+
+const upTo = (version: number) => acceptedTo(h, version, people);
+
+describe('a list', () => {
+    test('is checked from its beginning, and on from any list a device kept', async () => {
+        const whole = await acceptedOf(h, people);
+        expect(whole.roster.rosterVersion).toBe(4);
+        for (let kept = 1; kept < 4; kept++) {
+            const { cache } = await upTo(kept);
+            const chain = await acceptedOf(h, people, { cache, rosters: h.rosters.slice(kept) });
+            expect(chain.rosterDigest, `kept at ${kept}`).toBe(whole.rosterDigest);
+        }
+    });
+
+    test('is refused under a key its signer’s entry doesn’t have, the newer one or the older', async () => {
+        const early = await history();
+        await early.roster(maya, h.statements[0]!.members);
+        await early.roster(maya3, h.statements[1]!.members);
+        await expect(acceptRosters(inputOf(early, people))).rejects.toThrow(
+            'not signed by the member it names',
+        );
+        const late = await history();
+        await late.roster(maya, h.statements[0]!.members);
+        await late.roster(maya, h.statements[1]!.members);
+        await late.roster(maya, h.statements[1]!.members);
+        await expect(acceptRosters(inputOf(late, people))).rejects.toThrow(
+            'not signed by the member it names',
+        );
+    });
+
+    test('keeps the mark a device had, through the lists of an upgraded manager', async () => {
+        const pin = await pinAfter([], await upTo(1), CHECKED);
+        const chain = await acceptedOf(h, people, { pins: [pin] });
+        expect(chain.roster.rosterVersion).toBe(4);
+    });
+});
+
+describe('new keys in the list', () => {
+    const entry = () => maya.entry([...MANAGER]);
+
+    test('go in along the upgrade link alone', async () => {
+        const folded = await foldInEntry(entry(), maya3.served, [mayaLink], 2);
+        expect(folded).toMatchObject({ changed: true, needsCheck: false });
+        expect(folded.entry).toEqual({ ...maya3.entry([...MANAGER]), sinceVersion: 2 });
+        // Made on two of her devices at once: the same keys, so no fork.
+        const again = await upgrade(maya);
+        expect(again.link.signature).not.toBe(mayaLink.signature);
+        const both = await foldInEntry(entry(), maya3.served, [mayaLink, again.link], 2);
+        expect(both.changed).toBe(true);
+    });
+
+    test('never go in by another person’s link, a changed one, or none', async () => {
+        const flipped = decode(mayaLink.signature);
+        const lies: [string, MemberLink[]][] = [
+            ['none', []],
+            ['Sam’s', [samLink]],
+            ['Sam’s keys under her name', [{ ...mayaLink, ...samLink } as MemberLink]],
+        ];
+        // Each of the three signatures counts: Ed25519, the old ML-DSA key and the new one.
+        for (const at of [0, 64, 64 + 3309]) {
+            const signature = flipped.slice();
+            signature[at]! ^= 1;
+            lies.push([`byte ${at}`, [{ ...mayaLink, signature: encode(signature) }]]);
+        }
+        for (const [name, links] of lies)
+            expect(await foldInEntry(entry(), maya3.served, links, 2), name).toMatchObject({
+                changed: false,
+                needsCheck: true,
+            });
+        // The link holds, but the keys served beside it don't belong together.
+        const mixed = { ...maya3.served, kemPublicKey: sam3.served.kemPublicKey };
+        expect((await foldInEntry(entry(), mixed, [mayaLink], 2)).changed).toBe(false);
+    });
+
+    test('go in after an upgrade and a replacement, and not along a replacement of another version', async () => {
+        const later = await replaceKeys(maya3);
+        const both = await foldInEntry(entry(), later.next.served, [later.link, mayaLink], 2);
+        expect(both).toMatchObject({ changed: true });
+        // Straight from the upgraded entry too, and never back to the keys before.
+        const upgraded = maya3.entry([...MANAGER]);
+        expect((await foldInEntry(upgraded, later.next.served, [later.link], 3)).changed).toBe(
+            true,
+        );
+        expect((await foldInEntry(upgraded, maya.served, [mayaLink], 3)).changed).toBe(false);
+        const skipped = await replaceKeys(maya3, maya3.keyVersion + 1);
+        const lie = [mayaLink, skipped.link];
+        expect((await foldInEntry(entry(), skipped.next.served, lie, 2)).changed).toBe(false);
+    });
+
+    test('start a family, or join it by a pin, only if they belong together', async () => {
+        const own = await ownRosterEntry(maya.userId, maya3.served, { roles: [...MANAGER] });
+        expect(own).toEqual(maya3.entry([...MANAGER]));
+        const options = { roles: [], rosterVersion: 5 };
+        const joined = await newRosterEntry(await kim3.pin(), kim3.served, options);
+        expect(joined).toEqual({ ...kim3.entry([]), sinceVersion: 5 });
+        const mixed = { ...kim3.served, encryptionPublicKey: kim.served.encryptionPublicKey };
+        await expect(ownRosterEntry(kim.userId, mixed, options)).rejects.toThrow('this account');
+        await expect(
+            newRosterEntry(
+                { ...(await kim3.pin()), encryptionPublicKey: kim.served.encryptionPublicKey },
+                mixed,
+                options,
+            ),
+        ).rejects.toThrow('words were checked');
+        const contact = { email: 'a@example.com', name: 'Kim', pinnedAt: CHECKED };
+        const trusted = await trustAsGroupDoes(await upTo(3), kim.userId, kim3.served, contact);
+        const { email: _, name: __, pinnedAt: ___, ...keys } = await kim3.pin();
+        expect(trusted).toMatchObject(keys);
+    });
+});
+
+describe('a record in a family folder', () => {
+    const trustOf = async (chain: AcceptedRosters, served: Person, links: MemberLink[]) => {
+        const trust = await groupWriterTrust({
+            groupId: GROUP,
+            areas: { [AREA]: 1 },
+            reading: { status: 'accepted', chain },
+            workspaceId: AREA,
+            writerUserId: served.userId,
+            pinned: null,
+            served: served.served,
+            links,
+        });
+        if (trust.trust !== 'roster') throw new Error(trust.trust);
+        return {
+            current: encode(trust.signer.current),
+            retired: trust.signer.retired.map((key) => encode(key)),
+        };
+    };
+
+    test('is by the writer’s present key before and after an upgrade, never by a replaced one', async () => {
+        const present = { current: kim.served.signingPublicKey, retired: [] };
+        expect(await trustOf(await upTo(2), kim3, [kimLink])).toEqual(present);
+        expect(await trustOf(await upTo(3), kim3, [kimLink])).toEqual(present);
+        // Replaced on purpose later, that key is one she has replaced.
+        const { next, link } = await replaceKeys(kim3);
+        for (const version of [2, 3]) {
+            const trust = await trustOf(await upTo(version), next, [kimLink, link]);
+            expect(trust.current, `list ${version}`).toBe(next.served.signingPublicKey);
+            expect(new Set(trust.retired)).toEqual(new Set([kim.served.signingPublicKey]));
+        }
+    });
+});
+
+describe('a seal', () => {
+    const seed = pattern(64, 91);
+    const key = areaKeyAt(AREA, 1);
+    const keySeal = (chain: AcceptedRosters, from: Person, to: Person): GroupKeySealContext => ({
+        groupId: GROUP,
+        groupKeyVersion: 1,
+        holderUserId: to.userId,
+        holderKeyVersion: to.keyVersion,
+        sealerUserId: from.userId,
+        ...atRoster(chain),
+    });
+    const grant = (chain: AcceptedRosters, from: Person, to: Person): AreaGrantContext => ({
+        groupId: GROUP,
+        workspaceId: AREA,
+        workspaceKeyVersion: 1,
+        granteeUserId: to.userId,
+        granteeKeyVersion: to.keyVersion,
+        granterUserId: from.userId,
+        ...atRoster(chain),
+    });
+    type History_ = { served: Person['served']; links: MemberLink[] } | null;
+    const seals = {
+        key: {
+            payload: seed,
+            seal: (chain: AcceptedRosters, from: Person, to: Person) =>
+                sealGroupKey(seed, keySeal(chain, from, to), {
+                    chain,
+                    holderKemPublicKey: to.kemPublicKey,
+                    sealer: from.signer,
+                }),
+            open: (
+                envelope: Uint8Array,
+                at: { from: Person; to: Person; made: AcceptedRosters },
+                chain: AcceptedRosters,
+                served: Person,
+                sealerHistory: History_,
+            ) =>
+                openGroupKey(envelope, keySeal(at.made, at.from, at.to), {
+                    chain,
+                    sealerMlDsaPublicKey: served.mlDsaPublicKey,
+                    sealerHistory,
+                    reader: at.to,
+                    holder: at.to.secrets,
+                }),
+        },
+        grant: {
+            payload: key,
+            seal: (chain: AcceptedRosters, from: Person, to: Person) =>
+                sealAreaGrant(key, grant(chain, from, to), {
+                    chain,
+                    areaIdSeed: AREA_SEED,
+                    granteeKemPublicKey: to.kemPublicKey,
+                    granter: from.signer,
+                }),
+            open: (
+                envelope: Uint8Array,
+                at: { from: Person; to: Person; made: AcceptedRosters },
+                chain: AcceptedRosters,
+                served: Person,
+                granterHistory: History_,
+            ) =>
+                openAreaGrant(envelope, grant(at.made, at.from, at.to), {
+                    chain,
+                    areaIdSeed: AREA_SEED,
+                    granterMlDsaPublicKey: served.mlDsaPublicKey,
+                    granterHistory,
+                    reader: at.to,
+                    grantee: at.to.secrets,
+                }),
+        },
+    };
+    // Every pair, by the list it is made on, with the length each has.
+    const pairs = () =>
+        [
+            { list: 1, from: maya, to: sam, key: 4597, grant: 4565 },
+            { list: 2, from: maya3, to: sam, key: 5915, grant: 5883 },
+            { list: 4, from: maya3, to: sam3, key: 6395, grant: 6363 },
+            { list: 3, from: sam, to: maya3, key: 5077, grant: 5045 },
+        ] as const;
+
+    test.each(['key', 'grant'] as const)(
+        'of a %s opens for each pair of identities, on the list it was made on and the newest',
+        async (kind) => {
+            const newest = await upTo(4);
+            for (const { list, from, to, ...lengths } of pairs()) {
+                const name = `list ${list}`;
+                const made = await upTo(list);
+                const envelope = await seals[kind].seal(made, from, to);
+                expect(envelope, name).toHaveLength(lengths[kind]);
+                const at = { from, to, made };
+                expect(await seals[kind].open(envelope, at, made, from, null), name).toEqual(
+                    seals[kind].payload,
+                );
+                // The list has the signer's new keys by now: they are followed from the old ones.
+                const [now, link] = from.n === 1 ? [maya3, mayaLink] : [sam3, samLink];
+                const known = { served: now.served, links: [link] };
+                expect(await seals[kind].open(envelope, at, newest, now, known), name).toEqual(
+                    seals[kind].payload,
+                );
+                if (from !== now)
+                    await expect(
+                        seals[kind].open(envelope, at, newest, now, { ...known, links: [] }),
+                        name,
+                    ).rejects.toThrow(/signed by the member who made it|not sealed by a member/);
+            }
+        },
+    );
+
+    test.each(['key', 'grant'] as const)(
+        'of a %s stays shut with a byte changed, or for the identity after',
+        async (kind) => {
+            const made = await upTo(2);
+            const envelope = await seals[kind].seal(made, maya3, sam);
+            const at = { from: maya3, to: sam, made };
+            for (const byte of [0, 40, 1200, envelope.length - 1]) {
+                const changed = envelope.slice();
+                changed[byte]! ^= 1;
+                await expect(
+                    seals[kind].open(changed, at, made, maya3, null),
+                    `byte ${byte}`,
+                ).rejects.toThrow();
+            }
+            const wrong = { ...at, to: { ...sam, secrets: sam3.secrets } };
+            await expect(seals[kind].open(envelope, wrong, made, maya3, null)).rejects.toThrow();
+            // Cut to the length of today's form it is no such seal either.
+            await expect(
+                seals[kind].open(envelope.slice(0, pairs()[0][kind]), at, made, maya3, null),
+            ).rejects.toThrow();
+        },
+    );
+
+    test('of a folder’s earlier key opens by the list alone, once whoever gave it has left', async () => {
+        const before = h.statements[3]!.members;
+        const left = (gone: Person) =>
+            before.map((m) => (m.userId === gone.userId ? { ...m, status: 'left' as const } : m));
+        const opened = async (
+            envelope: Uint8Array,
+            ctx: AreaGrantContext,
+            to: Person,
+            chain: AcceptedRosters,
+            secrets = to.secrets,
+        ) =>
+            openEarlierAreaGrant(envelope, ctx, {
+                chain,
+                areaIdSeed: AREA_SEED,
+                reader: to,
+                grantee: secrets,
+            });
+        // Each giver leaves in a list of their own, which gives the folder its second key.
+        const without = async (gone: Person, signer: Person) => {
+            const family = await history();
+            for (const [index, by] of [maya, maya, maya3, sam].entries())
+                await family.roster(by, h.statements[index]!.members);
+            await family.roster(signer, left(gone));
+            return acceptedOf(family, people);
+        };
+        const chains = { maya: await without(maya3, sam3), sam: await without(sam3, maya3) };
+        for (const { list, from, to } of pairs().slice(1)) {
+            const name = `list ${list}`;
+            const made = await upTo(list);
+            const ctx = grant(made, from, to);
+            const envelope = await seals.grant.seal(made, from, to);
+            const chain = from.n === 1 ? chains.maya : chains.sam;
+            expect(await opened(envelope, ctx, to, chain), name).toEqual(key);
+            // While it is the folder's present key, its giver is asked for.
+            await expect(opened(envelope, ctx, to, made), name).rejects.toThrow('present key');
+            const other = to.n === 1 ? maya : to === sam ? sam3 : sam;
+            await expect(opened(envelope, ctx, to, chain, other.secrets), name).rejects.toThrow();
+            // Well made and signed, but with another key than the list has.
+            const context: unknown[] = [GROUP, AREA, 1, to.userId, to.keyVersion, from.userId];
+            const at = [ctx.rosterVersion, ctx.rosterDigest];
+            const fields = (signer: string, kem: string) =>
+                (['hushos/group/area-grant', 2, signer, kem] as unknown[]).concat(context, at);
+            const kind = {
+                info: 'hushos/group/area-grant/v2',
+                fields,
+                invalid: 'x',
+                unsigned: 'x',
+            };
+            const recipient = {
+                encryptionPublicKey: decode(to.served.encryptionPublicKey),
+                kemPublicKey: to.kemPublicKey,
+            };
+            for (const [payload, words] of [
+                [key, null],
+                [pattern(32, 5), 'not the one the group’s member list names'],
+            ] as const) {
+                const forged = await sealV3(payload, recipient, from.signer, kind);
+                const reading = opened(forged, ctx, to, chain);
+                if (words) await expect(reading, name).rejects.toThrow(words);
+                else expect(await reading, name).toEqual(payload);
+            }
+        }
+    });
+
+    test('leaves nothing of an earlier key that isn’t the one listed', async () => {
+        const kind = { info: 'test/v2', fields: () => ['test'], invalid: 'x', unsigned: 'x' };
+        const recipient = {
+            encryptionPublicKey: decode(sam3.served.encryptionPublicKey),
+            kemPublicKey: sam3.kemPublicKey,
+        };
+        const envelope = await sealV3(key, recipient, maya3.signer, kind);
+        const { privateKey, kemSecretKey } = sam3.secrets;
+        for (const broken of [false, true]) {
+            let seen: Uint8Array = new Uint8Array();
+            const isRight = async (payload: Uint8Array) => {
+                seen = payload;
+                expect(payload).toEqual(key);
+                if (broken) throw new Error('the check broke');
+                return false;
+            };
+            const known = { isRight, wrong: 'wrong' };
+            const opener = { privateKey, kemSecretKey: kemSecretKey! };
+            await expect(openV3Known(envelope, 32, opener, kind, known)).rejects.toThrow(
+                broken ? 'the check broke' : 'wrong',
+            );
+            expect(seen).toEqual(new Uint8Array(32));
+        }
+    });
+
+    test('is made only with the keys the list has for both', async () => {
+        const [first, second] = [await upTo(1), await upTo(2)];
+        await expect(seals.grant.seal(first, maya3, sam)).rejects.toThrow('not the sealer’s keys');
+        await expect(seals.grant.seal(second, maya, sam)).rejects.toThrow('not the sealer’s keys');
+        await expect(seals.grant.seal(first, maya, sam3)).rejects.toThrow('active members');
+        const renamed = { ...sam3, keyVersion: sam.keyVersion };
+        await expect(seals.grant.seal(first, maya, renamed)).rejects.toThrow('member list');
+    });
+});
+
+describe('the family key with ML-DSA-87', () => {
+    const message = new TextEncoder().encode('statement');
+
+    test('signs for itself alone', async () => {
+        const seed = pattern(64, 92);
+        const [small, large] = [
+            await groupKeyPair(seed, 'ml-dsa-65'),
+            await groupKeyPair(seed, 'ml-dsa-87'),
+        ];
+        const signature = await signGroup(message, large);
+        expect(signature.mlDsa).toHaveLength(4627);
+        expect(await verifyGroup(message, signature, large.publicKey)).toBe(true);
+        expect(await verifyGroup(message, signature, small.publicKey)).toBe(false);
+        const bySmall = await signGroup(message, small);
+        expect(await verifyGroup(message, bySmall, large.publicKey)).toBe(false);
+        // A person's signature with the very same key isn't the family's.
+        const asPerson = await signIdentity(message, large);
+        const passedOff = { ed25519: asPerson.slice(0, 64), mlDsa: asPerson.slice(64) };
+        expect(await verifyGroup(message, passedOff, large.publicKey)).toBe(false);
+        for (const half of ['ed25519', 'mlDsa'] as const) {
+            const broken = { ...signature, [half]: signature[half].slice() };
+            broken[half][3]! ^= 1;
+            expect(await verifyGroup(message, broken, large.publicKey), half).toBe(false);
+        }
+    });
+
+    async function replaced() {
+        const family = await history();
+        for (const [index, signer] of [maya, maya, maya3].entries())
+            await family.roster(signer, h.statements[index]!.members);
+        const [old, next] = [family.keys[0]!, await groupKeyPair(pattern(64, 92), 'ml-dsa-87')];
+        const succession: GroupKeySuccession = {
+            groupId: GROUP,
+            oldVersion: 1,
+            newVersion: 2,
+            oldEd25519PublicKey: old.publicKey.ed25519PublicKey,
+            oldMlDsaPublicKey: old.publicKey.mlDsaPublicKey,
+            newEd25519PublicKey: next.publicKey.ed25519PublicKey,
+            newMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
+            lastRosterVersion: 3,
+            lastRosterDigest: await rosterDigest(family.rosters[2]!.statement),
+            signerUserId: maya.userId,
+        };
+        family.successions.push(await signGroupSuccession(succession, old, maya3.signer));
+        family.keys.push(next);
+        await family.roster(sam, h.statements[3]!.members);
+        return { family, succession, next };
+    }
+
+    test('takes over by a statement that names both sets, and is opened by a member on version 2', async () => {
+        const { family, next } = await replaced();
+        const chain = await acceptedOf(family, people);
+        expect(chain.groupKey).toEqual(next.publicKey);
+        const kept = await acceptedTo(family, 4, people);
+        const again = await acceptedOf(family, people, {
+            cache: kept.cache,
+            rosters: [],
+            successions: [],
+        });
+        expect(again.groupKeys).toEqual(chain.groupKeys);
+        const at = { groupId: GROUP, groupKeyVersion: 2, ...atRoster(chain) };
+        const ctx = {
+            ...at,
+            holderUserId: sam.userId,
+            holderKeyVersion: sam3.keyVersion,
+            sealerUserId: maya.userId,
+        };
+        const envelope = await sealGroupKey(pattern(64, 92), ctx, {
+            chain,
+            holderKemPublicKey: sam3.kemPublicKey,
+            sealer: maya3.signer,
+        });
+        const options = {
+            chain,
+            sealerMlDsaPublicKey: maya3.mlDsaPublicKey,
+            reader: sam3,
+            holder: sam3.secrets,
+        };
+        expect(await openGroupKey(envelope, ctx, options)).toEqual(pattern(64, 92));
+    });
+
+    test('is never followed by a smaller one, and its statement is read one way only', async () => {
+        const { succession, next } = await replaced();
+        const statement = groupSuccessionStatement(succession);
+        const text = new TextDecoder().decode(statement);
+        expect(text).toMatch(
+            new RegExp(
+                `^\\["hushos/group/key-succession",2,"${GROUP}",1,2,"ml-dsa-65","ml-dsa-87","`,
+            ),
+        );
+        expect(parseGroupSuccession(statement)).toEqual(succession);
+        const small = (await groupKeyPair(pattern(64, 93), 'ml-dsa-65')).publicKey;
+        const down = {
+            ...succession,
+            oldEd25519PublicKey: next.publicKey.ed25519PublicKey,
+            oldMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
+            newEd25519PublicKey: small.ed25519PublicKey,
+            newMlDsaPublicKey: small.mlDsaPublicKey,
+        };
+        expect(() => groupSuccessionStatement(down)).toThrow('smaller');
+        const said = (from: string, to: string) => new TextEncoder().encode(text.replace(from, to));
+        for (const lie of [
+            said('"ml-dsa-65","ml-dsa-87",', '"ml-dsa-87","ml-dsa-87",'),
+            said('"ml-dsa-65","ml-dsa-87",', '"ml-dsa-65","ml-dsa-65",'),
+            said('succession",2,', 'succession",1,'),
+            said('"ml-dsa-65","ml-dsa-87",', ''),
+            said('succession",2,', 'succession",3,'),
+        ])
+            expect(() => parseGroupSuccession(lie)).toThrow();
+    });
+});
+
+describe('an invitation', () => {
+    const expected = { email: 'kim@example.com', invitationId: NODE, now: 1 };
+    const invited = async (by: Person) =>
+        signInvitation(
+            {
+                groupId: GROUP,
+                invitationId: NODE,
+                emailDigest: await invitationEmailDigest(expected.email),
+                roles: ['members'],
+                inviterUserId: by.userId,
+                inviterKeyVersion: by.keyVersion,
+                expiresAt: 10,
+            },
+            by.signer,
+        );
+    const roles = async (list: number, by: Person, served: Person, link: MemberLink | null) =>
+        invitedRolesOn(
+            h.statements[list - 1]!,
+            await invited(by),
+            served.mlDsaPublicKey,
+            expected,
+            link?.kind === 'upgrade' ? link : null,
+        );
+
+    test('counts by the inviter’s present key, and by the one their upgrade replaced', async () => {
+        expect(await roles(1, maya, maya, null)).toEqual(['members']);
+        expect(await roles(2, maya3, maya3, null)).toEqual(['members']);
+        expect(await roles(2, maya, maya3, null)).toBeNull();
+        expect(await roles(2, maya, maya3, mayaLink)).toEqual(['members']);
+        // Only the link that leads to the very keys the list has, and only a link that holds.
+        expect(await roles(2, maya, maya3, samLink)).toBeNull();
+        const signature = decode(mayaLink.signature);
+        signature[64 + 3309]! ^= 1;
+        const changed = { ...mayaLink, signature: encode(signature) };
+        expect(await roles(2, maya, maya3, changed)).toBeNull();
+        // Her Ed25519 key, and an ML-DSA key the list doesn't have, served as hers.
+        const half = { ...maya3.signer, mlDsaSecretKey: sam3.signer.mlDsaSecretKey };
+        const mixed = { ...maya3, signer: half } as Person;
+        expect(await roles(2, mixed, sam3, null)).toBeNull();
+        // Signed by somebody else at the same version.
+        const forged = { ...maya, signer: sam.signer } as Person;
+        expect(await roles(2, forged, maya3, mayaLink)).toBeNull();
+    });
+
+    test('counts by a replaced key only if its link has every key and version of the entry', async () => {
+        const roster = h.statements[1]!;
+        const from = async (changes: object, version = maya.keyVersion) => {
+            const members = roster.members.map((entry) =>
+                entry.userId === maya.userId ? { ...entry, ...changes } : entry,
+            );
+            const link = mayaLink as Extract<MemberLink, { kind: 'upgrade' }>;
+            const signed = await invited({ ...maya, keyVersion: version } as Person);
+            const list = { ...roster, members };
+            return invitedRolesOn(list, signed, maya3.mlDsaPublicKey, expected, link);
+        };
+        expect(await from({})).toEqual(['members']);
+        const other = sam3.entry([]);
+        for (const name of [
+            'encryptionPublicKey',
+            'signingPublicKey',
+            'mlDsaPublicKeyDigest',
+            'kemPublicKeyDigest',
+        ] as const)
+            expect(await from({ [name]: other[name] }), name).toBeNull();
+        expect(await from({ keyVersion: maya3.keyVersion + 1 })).toBeNull();
+        expect(await from({}, maya3.keyVersion + 3)).toBeNull();
+    });
+
+    test('gives nothing under keys the inviter replaced on purpose', async () => {
+        const { next } = await replaceKeys(maya3);
+        const { next: fresh } = await succeed(maya);
+        for (const now of [next, fresh]) {
+            const family = await history();
+            await family.roster(maya, h.statements[0]!.members);
+            await family.roster(maya, [
+                now.entry([...MANAGER]),
+                sam.entry(['members']),
+                kim.entry([]),
+            ]);
+            const signed = await invited(now === next ? maya3 : maya);
+            const link = mayaLink as Extract<MemberLink, { kind: 'upgrade' }>;
+            expect(
+                await invitedRolesOn(
+                    family.statements[1]!,
+                    signed,
+                    now.mlDsaPublicKey,
+                    expected,
+                    link,
+                ),
+            ).toBeNull();
+        }
+    });
+});
+
+test('a share out of a family folder is signed by a version 3 member and names version 3 keys', async () => {
+    const family = await history('family', { format: 3 });
+    family.policies = [{ name: 'sharing', value: 'everyone' }] as typeof family.policies;
+    await family.roster(maya3, [maya3.entry([...MANAGER])]);
+    const chain = await acceptedOf(family, people);
+    const keys = {
+        encryptionPublicKey: decode(kim3.served.encryptionPublicKey),
+        kemPublicKey: kim3.kemPublicKey,
+    };
+    const record = {
+        workspaceId: AREA,
+        nodeId: NODE,
+        grantee: kim.userId,
+        granteeKeyDigest: await granteeKeysDigest(keys),
+        role: 'viewer' as const,
+        granterUserId: maya.userId,
+    };
+    const signed = await signShareRecord(chain, record, maya3.signer, maya3.mlDsaPublicKey);
+    expect(decode(signed.signature)).toHaveLength(4691);
+    await expect(signShareRecord(chain, record, maya.signer, maya.mlDsaPublicKey)).rejects.toThrow(
+        'not your keys',
+    );
+    const wrong = { ...keys, kemPublicKey: keys.kemPublicKey.subarray(1) };
+    await expect(granteeKeysDigest(wrong)).rejects.toThrow('grantee keys');
+});
+
+test('a statement signed for the family by a stranger’s larger key is refused', async () => {
+    const family = await history();
+    await family.roster(maya, h.statements[0]!.members);
+    await family.roster(maya, h.statements[1]!.members);
+    const third = h.rosters[2]!;
+    family.rosters.push(await signedBy(third.statement, family.keys[0]!, sam3));
+    await expect(acceptRosters(inputOf(family, people))).rejects.toThrow('member it names');
+});
+
+describe('letting Kim in, sent again after she upgraded', () => {
+    const admission = async (list = 1) => {
+        const admits = { userId: kim.userId, keys: await entryCommitment(kim.entry([])) };
+        const entry = {
+            v: 1,
+            id: NODE,
+            groupId: GROUP,
+            route: { kind: 'admit', userId: kim.userId },
+            admits,
+            body: JSON.stringify({ roster: { statement: encode(h.rosters[list - 1]!.statement) } }),
+            stagedEnvelope: '',
+            state: 'ready',
+        };
+        return entry;
+    };
+    /* The same admission, of somebody with one key of another person. */
+    const admitting = async (changes: object) => {
+        const admitted = { ...kim.entry([]), ...changes };
+        const roster = h.statements[0]!;
+        const members = roster.members.map((entry) =>
+            entry.userId === kim.userId ? admitted : entry,
+        );
+        const body = { roster: { statement: encode(rosterStatement({ ...roster, members })) } };
+        const admits = { userId: kim.userId, keys: await entryCommitment(admitted) };
+        return { ...(await admission()), admits, body: JSON.stringify(body) };
+    };
+    const link = () => kimLink as Extract<MemberLink, { kind: 'upgrade' }>;
+    const sent = async (entry: Awaited<ReturnType<typeof admission>>, keys: string | null) =>
+        readOutboxEntry(entry, GROUP, { userId: kim.userId, keys })?.status;
+
+    test('goes out with the keys she had, and is held for any other change of keys', async () => {
+        const entry = await admission();
+        expect(await sent(entry, await keyCommitment(await kim3.pin()))).toBe('hold');
+        const before = await commitmentBeforeUpgrade(entry, await kim3.pin(), link());
+        expect(await sent(entry, before)).toBe('send');
+        // The web keeps the body as an object.
+        const object = { ...entry, body: JSON.parse(entry.body) as unknown };
+        expect(await commitmentBeforeUpgrade(object, await kim3.pin(), link())).toBe(before);
+        const later = await replaceKeys(kim3);
+        const { next: fresh } = await succeed(kim);
+        const flipped = decode(link().signature);
+        flipped[64 + 3309]! ^= 1;
+        const lies: [string, Parameters<typeof commitmentBeforeUpgrade>][] = [
+            ['the pin moved on', [entry, await later.next.pin(), link()]],
+            ['another change of keys', [entry, await fresh.pin(), link()]],
+            ['somebody else’s link', [entry, await kim3.pin(), { ...link(), ...samLink } as never]],
+            [
+                'a link that doesn’t hold',
+                [entry, await kim3.pin(), { ...link(), signature: encode(flipped) }],
+            ],
+            // The list in the body lets in other keys than the ones it says it was made with.
+            ['another list', [await admission(3), await kim3.pin(), link()]],
+            [
+                'other keys said',
+                [
+                    { ...entry, admits: { ...entry.admits, keys: 'other' } },
+                    await kim3.pin(),
+                    link(),
+                ],
+            ],
+            [
+                'another X25519 key let in',
+                [
+                    await admitting({ encryptionPublicKey: sam.served.encryptionPublicKey }),
+                    await kim3.pin(),
+                    link(),
+                ],
+            ],
+            [
+                'another Ed25519 key let in',
+                [
+                    await admitting({ signingPublicKey: sam.served.signingPublicKey }),
+                    await kim3.pin(),
+                    link(),
+                ],
+            ],
+            [
+                'another ML-DSA key let in',
+                [
+                    await admitting({ mlDsaPublicKeyDigest: sam.mlDsaDigest }),
+                    await kim3.pin(),
+                    link(),
+                ],
+            ],
+            ['no list', [{ ...entry, body: '{}' }, await kim3.pin(), link()]],
+        ];
+        for (const [name, args] of lies)
+            expect(await commitmentBeforeUpgrade(...args), name).toBeNull();
+    });
+});

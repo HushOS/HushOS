@@ -24,6 +24,7 @@ export const queues = {
     driveAuditReplica: 'drive.audit-replica',
     driveOrphanSweep: 'drive.orphan-sweep',
     driveTier: 'drive.tier',
+    driveEndAddLinks: 'drive.end-add-links',
     reportsEvidence: 'reports.evidence',
     reportsRequests: 'reports.requests',
     groupsPurgeDissolved: 'groups.purge-dissolved',
@@ -56,6 +57,7 @@ export type JobPayloads = {
     [queues.driveAuditReplica]: Record<string, never>;
     [queues.driveOrphanSweep]: Record<string, never>;
     [queues.driveTier]: Record<string, never>;
+    [queues.driveEndAddLinks]: Record<string, never>;
     [queues.reportsEvidence]: Record<string, never>;
     [queues.reportsRequests]: Record<string, never>;
     [queues.groupsPurgeDissolved]: { batchSize?: number };
@@ -213,6 +215,7 @@ export async function ensureQueues(boss: PgBoss) {
         queues.driveAuditReplica,
         queues.driveOrphanSweep,
         queues.driveTier,
+        queues.driveEndAddLinks,
         queues.reportsEvidence,
         queues.reportsRequests,
     ])

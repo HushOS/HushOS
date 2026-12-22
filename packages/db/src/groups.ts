@@ -16,6 +16,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import {
     activeRotation,
@@ -45,6 +46,7 @@ import {
     accountIdentityHistory,
     accountKeys,
     areaGrants,
+    driveAddLinks,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -926,6 +928,7 @@ async function retireArea(tx: Tx, groupId: string, workspaceId: string) {
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.workspaceId, workspaceId), isNull(driveLinks.revokedAt)));
+    await endAddLinks(tx, eq(driveAddLinks.workspaceId, workspaceId));
 }
 
 /*
@@ -1240,6 +1243,15 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string) {
                     isNull(driveLinks.record),
                 ),
             );
+        // One that lets people add files doesn't outlive them: they know its address, and only
+        // their devices could take in what it brings (docs/editable-links-design.md 11).
+        await endAddLinks(
+            tx,
+            and(
+                inArray(driveAddLinks.workspaceId, areaIds),
+                eq(driveAddLinks.makerUserId, userId),
+            )!,
+        );
     }
     if (reached.size > 0)
         await tx
@@ -3686,6 +3698,7 @@ async function retireAllAreas(tx: Tx, groupId: string, at: Date | SQL) {
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(inArray(driveLinks.workspaceId, retired), isNull(driveLinks.revokedAt)));
+    await endAddLinks(tx, inArray(driveAddLinks.workspaceId, retired));
     return retired.length;
 }
 

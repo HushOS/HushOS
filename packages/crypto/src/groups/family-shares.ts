@@ -9,14 +9,13 @@ import {
     uuid,
 } from '../primitives/canonical';
 import { decode, encode } from '../primitives/keys';
-import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
 import {
-    HYBRID_SIGNATURE_BYTES,
-    digest,
-    signHybrid,
-    verifyHybrid,
-    type HybridSigningKey,
-} from '../primitives/signatures';
+    decodeMlDsaPublicKey,
+    isKemPublicKey,
+    signIdentity,
+    verifyIdentitySignature,
+} from '../primitives/identity-signatures';
+import { digest, type HybridSigningKey } from '../primitives/signatures';
 import { requireAccepted } from '../trust/accepted';
 import type { AcceptedRosters } from './group-trust';
 import { parseRoster, rosterDigest, rosterEntry, type Roster } from './groups';
@@ -119,14 +118,14 @@ export function parseShareRecord(statement: Uint8Array): ShareRecord {
     return record;
 }
 
-/* SHA-256(X25519 key (32) || ML-KEM-768 key (1184)), base64url: the keys a share is sealed to. */
+/* SHA-256(X25519 key (32) || ML-KEM key), base64url: the keys a share is sealed to, of either identity version. */
 export async function granteeKeysDigest(keys: {
     encryptionPublicKey: Uint8Array;
     kemPublicKey: Uint8Array;
 }) {
-    if (keys.encryptionPublicKey.length !== 32 || keys.kemPublicKey.length !== KEM_PUBLIC_KEY_BYTES)
+    if (keys.encryptionPublicKey.length !== 32 || !isKemPublicKey(keys.kemPublicKey))
         throw new CryptoError('Invalid grantee keys.');
-    const bytes = new Uint8Array(32 + KEM_PUBLIC_KEY_BYTES);
+    const bytes = new Uint8Array(32 + keys.kemPublicKey.length);
     bytes.set(keys.encryptionPublicKey);
     bytes.set(keys.kemPublicKey, 32);
     return digest(bytes);
@@ -160,7 +159,7 @@ export async function signShareRecord(
         rosterVersion: chain.roster.rosterVersion,
     };
     const statement = shareRecordStatement(full);
-    const signature = await signHybrid(statement, signer);
+    const signature = await signIdentity(statement, signer);
     const signed = {
         statement: encode(statement),
         signature: encode(signature),
@@ -184,14 +183,13 @@ async function signedUnder(
     const entry = rosterEntry(roster, userId);
     if (!entry) return false;
     try {
-        const mlDsa = decode(
+        const mlDsa = decodeMlDsaPublicKey(
             signed.granterMlDsaPublicKey ?? signed.mlDsaPublicKey ?? '',
-            ML_DSA_PUBLIC_KEY_BYTES,
         );
-        const signature = decode(signed.signature, HYBRID_SIGNATURE_BYTES);
+        const signature = decode(signed.signature);
         return (
             (await digest(mlDsa)) === entry.mlDsaPublicKeyDigest &&
-            (await verifyHybrid(statement, signature, {
+            (await verifyIdentitySignature(statement, signature, {
                 signingPublicKey: decode(entry.signingPublicKey, 32),
                 mlDsaPublicKey: mlDsa,
             }))
@@ -319,7 +317,7 @@ export async function checkRecordAsGrantee(input: {
     try {
         statement = decode(input.signed.statement);
         record = parseShareRecord(statement);
-        signature = decode(input.signed.signature, HYBRID_SIGNATURE_BYTES);
+        signature = decode(input.signed.signature);
     } catch {
         return false;
     }
@@ -340,7 +338,7 @@ export async function checkRecordAsGrantee(input: {
     }
     if (!named) return false;
     try {
-        return await verifyHybrid(statement, signature, {
+        return await verifyIdentitySignature(statement, signature, {
             signingPublicKey: input.sharer.signingPublicKey,
             mlDsaPublicKey: input.sharer.mlDsaPublicKey,
         });
@@ -555,7 +553,7 @@ export async function writeFamilyShares(input: {
     const document: FamilySharesDocument = {
         format: 1,
         statement: encode(statement),
-        signature: encode(await signHybrid(statement, input.signer)),
+        signature: encode(await signIdentity(statement, input.signer)),
         mlDsaPublicKey: encode(input.signerMlDsaPublicKey),
     };
     if (!(await signedUnder(input.chain.roster, input.writerUserId, statement, document)))

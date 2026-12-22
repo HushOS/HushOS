@@ -143,6 +143,13 @@ mod tests {
                 "signature": dsa.signature,
             })
         };
+        let pairs = |payload: usize| {
+            json!({
+                "87-1024": hybrid_seal(&ML_KEM_1024, payload, IDENTITY_3_SIGNATURE),
+                "87-768": hybrid_seal(&ML_KEM_768, payload, IDENTITY_3_SIGNATURE),
+                "65-1024": hybrid_seal(&ML_KEM_1024, payload, IDENTITY_2_SIGNATURE),
+            })
+        };
         let signed_seal = hybrid_seal(&ML_KEM_768, KEY_BYTES, ED25519.signature);
         assert_eq!(
             json!({
@@ -176,6 +183,10 @@ mod tests {
                     "87-1024": SHARE_5_87_1024,
                     "87-768": SHARE_5_87_768,
                     "65-1024": SHARE_5_65_1024,
+                },
+                "groupV2": {
+                    "keySeal": pairs(GROUP_1_SEED),
+                    "areaGrant": pairs(KEY_BYTES),
                 },
                 "reportV3": REPORT_3,
                 "addFiles": {
