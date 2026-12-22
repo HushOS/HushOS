@@ -385,15 +385,19 @@ describe('space', () => {
                 ${randomBytes(1704)}, ${randomBytes(340)}, 'waiting', now()
             from made`);
         await waiting(on);
-        await recordLinkNotices();
+        const said: string[] = [];
+        const say = async (some: { kind: string }[]) => said.push(...some.map(({ kind }) => kind));
+        await recordLinkNotices(say);
         expect(await tries(on)).toBe('full');
-        expect((await recordLinkNotices()).map(({ kind }) => kind)).toEqual(['link-full']);
+        await recordLinkNotices(say);
+        expect(said).toEqual(['link-files', 'link-full']);
         expect(await tries(await link())).toBe('ok');
     });
 });
 
 describe('a link that ended while files wait', () => {
-    const kept = ['generation', 'makerRecord', 'waiting'];
+    // And what is still to be said, which nobody asked for here.
+    const kept = ['generation', 'makerRecord', 'noticesDue', 'waiting'];
     const ways: [string, (on: Link) => Promise<unknown>][] = [
         ['stopped', stop],
         [

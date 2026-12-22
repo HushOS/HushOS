@@ -10,6 +10,7 @@ import { upgrade } from '../../crypto/src/groups/family-v3-testkit';
 import { person, type Person } from '../../crypto/src/groups/group-testkit';
 import {
     addLinkInput,
+    behindRow,
     closeDatabase,
     createTestAccount,
     createTestIdentity,
@@ -1383,7 +1384,11 @@ describe('a link that lets people add files to a family folder', () => {
         // Still a member, who may put files in the folder: only the link is over, and at once.
         expect(await beginSentFile({ ...sent, id: randomUUID() })).toEqual({ status: 'gone' });
         expect((await waits()).sort()).toEqual([sent.id, kept.id].sort());
-        expect((await heldByAddLink(link.id)).sort()).toEqual(['makerRecord', 'waiting']);
+        expect((await heldByAddLink(link.id)).sort()).toEqual([
+            'makerRecord',
+            'noticesDue',
+            'waiting',
+        ]);
 
         expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
         expect(await waits()).toEqual([kept.id]);
@@ -1459,8 +1464,9 @@ describe('a link that lets people add files to a family folder', () => {
     test('its maker hears of files, and of the storage it takes whoever manages the family as well', async () => {
         const f = await familyOf('everyone');
         await send(f, await made(f, f.member, { spaceLimit: null }), 600n << 20n);
-        const told = (await recordLinkNotices()).map(({ kind }) => kind).sort();
-        expect(told).toEqual(['link-files', 'link-half', 'link-half']);
+        const told: string[] = [];
+        await recordLinkNotices(async (some) => told.push(...some.map(({ kind }) => kind)));
+        expect(told.sort()).toEqual(['link-files', 'link-half', 'link-half']);
         const events = await db
             .select({ userId: notificationEvents.userId, kind: notificationEvents.kind })
             .from(notificationEvents);
@@ -1472,6 +1478,28 @@ describe('a link that lets people add files to a family folder', () => {
                 { userId: f.creator.userId, kind: 'link-half' },
             ]),
         );
+    });
+
+    test('a manager who stops being one at that moment hears nothing of it any more', async () => {
+        const f = await familyOf('everyone');
+        await send(f, await made(f, f.member, { spaceLimit: null }), 600n << 20n);
+        const family = {
+            text: 'select 1 from groups where id = $1 for update',
+            values: [f.groupId],
+        };
+        await behindRow(
+            family,
+            () => recordLinkNotices(async () => {}),
+            (other) =>
+                other.query(
+                    `update group_memberships set roles = '{}' where group_id = $1 and user_id = $2`,
+                    [f.groupId, f.creator.userId],
+                ),
+        );
+        const events = await db
+            .select({ userId: notificationEvents.userId })
+            .from(notificationEvents);
+        expect(events).toEqual([{ userId: f.member.userId }, { userId: f.member.userId }]);
     });
 
     test('is undone by its maker or a manager, also once its maker left, and not by a paused one', async () => {

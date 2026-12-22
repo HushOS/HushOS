@@ -192,7 +192,7 @@
             "op": "alter",
             "key": "checks\u0000[\"public\",\"drive_add_links\",\"drive_add_links_ended_empty\"]",
             "set": {
-                "value": "\"revoked_at\" is null or (num_nonnulls(\"token_hash\", \"pass_hash\", \"salt\", \"box\", \"title\", \"expires_at\", \"space_limit\", \"last_used_at\", \"files_told_at\") = 0 and cardinality(\"notices_due\") + cardinality(\"notices_told\") = 0 and not \"has_password\" and \"use_count\" = 0 and ((\"waiting\" = 0 and \"maker_record\" is null and \"generation\" = 1) or (\"waiting\" > 0 and \"maker_record\" is not null)))"
+                "value": "\"revoked_at\" is null or (num_nonnulls(\"token_hash\", \"pass_hash\", \"salt\", \"box\", \"title\", \"expires_at\", \"space_limit\", \"last_used_at\", \"files_told_at\") = 0 and cardinality(\"notices_told\") = 0 and not \"has_password\" and \"use_count\" = 0 and ((\"waiting\" = 0 and \"maker_record\" is null and \"generation\" = 1 and cardinality(\"notices_due\") = 0) or (\"waiting\" > 0 and \"maker_record\" is not null)))"
             }
         }
     ]

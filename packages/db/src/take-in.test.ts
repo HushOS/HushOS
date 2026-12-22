@@ -168,7 +168,11 @@ describe('taking in', () => {
         expect(rows.map(({ id }) => id).sort()).toEqual(files.map(({ id }) => id).sort());
         expect(rows[0]).toMatchObject({ makerRecord: on.makerRecord, endedAt: expect.any(Date) });
         await takenIn(files[0]!);
-        expect((await heldByAddLink(on.id)).sort()).toEqual(['makerRecord', 'waiting']);
+        expect((await heldByAddLink(on.id)).sort()).toEqual([
+            'makerRecord',
+            'noticesDue',
+            'waiting',
+        ]);
         await takenIn(files[1]!);
         expect(await heldByAddLink(on.id)).toEqual([]);
     });
@@ -442,7 +446,7 @@ test('deleted instead: its bytes come back and the store is told, and the next o
     expect(await db.select().from(driveObjectDeletions)).toMatchObject([
         { objectId: file.object.id },
     ]);
-    expect((await heldByAddLink(on.id)).sort()).toEqual(['makerRecord', 'waiting']);
+    expect((await heldByAddLink(on.id)).sort()).toEqual(['makerRecord', 'noticesDue', 'waiting']);
     await taking.deleteWaitingFile(owner.userId, which(kept.id));
     expect(await heldByAddLink(on.id)).toEqual([]);
 });

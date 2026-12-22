@@ -184,6 +184,7 @@ export async function updateAddLink(input: {
             .select({
                 makerUserId: driveAddLinks.makerUserId,
                 generation: driveAddLinks.generation,
+                spaceLimit: driveAddLinks.spaceLimit,
             })
             .from(driveAddLinks)
             .where(
@@ -203,10 +204,10 @@ export async function updateAddLink(input: {
                 ...(input.title ? { title: input.title } : {}),
                 ...(input.seal ? { ...input.seal, generation: link.generation + 1 } : {}),
                 ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}),
+                ...(input.spaceLimit !== undefined ? { spaceLimit: input.spaceLimit } : {}),
                 // With other room than it had, that it has none is news again.
-                ...(input.spaceLimit !== undefined
+                ...(input.spaceLimit !== undefined && input.spaceLimit !== link.spaceLimit
                     ? {
-                          spaceLimit: input.spaceLimit,
                           noticesTold: sql`array_remove(${driveAddLinks.noticesTold}, 'link-full')`,
                       }
                     : {}),

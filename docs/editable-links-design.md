@@ -604,7 +604,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - An "add files" link makes no folders and changes no file, so the walk into folders, and putting a version back (section 8), come with step 6.
 
     **Notices**, as built, behind the same switch: `link-files`, `link-quarter`, `link-half` and `link-full`.
-    - What is to be said is noted on the link with the act itself: a file that came whole, or one refused for want of room. It is recorded and pushed after the reply, so a sender doesn't wait for it. If the process stops in between, or the worker is what finished the file, it goes out when somebody next sends through any link.
+    - What is to be said is noted on the link with the act itself: a file that came whole, or one refused for want of room. It is recorded and pushed after the reply, so a sender doesn't wait for it. If the process stops in between, or the worker is what finished the file, it goes out when somebody next sends through any link, also when the link has ended and the file still waits. With notifications off nothing is noted.
     - A quarter and a half count what came whole, waiting or taken in, not what is on its way. A file that takes a link past both says half alone.
     - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
     - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.

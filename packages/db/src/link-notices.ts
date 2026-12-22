@@ -1,15 +1,19 @@
+import { notificationsEnv } from '@hushos/env/notifications';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from './client';
 import type { Tx } from './drive';
 import { memberHoldersOf, recordEvent, type RecordedEvent } from './notifications';
 import { storageFigures } from './pool';
-import { driveAddLinks, users, workspaces, type LinkNotice } from './schema';
+import { driveAddLinks, groups, users, workspaces, type LinkNotice } from './schema';
 
 /*
  * What is said about links that let people add files (docs/editable-links-design.md 7 and 10): that
  * files came, at most once a day, and once each that one takes a quarter of the storage, half of it,
  * or had no room for a file. What becomes due is noted on the link with the act itself, under its
  * lock; it is said after that (recordLinkNotices), so nobody who sends waits for it.
+ *
+ * With notifications off nothing is noted, by the worker either, which finishes a file now and then:
+ * turning them on must not bring what is long past.
  */
 
 const FILES_AGAIN_MS = 24 * 60 * 60 * 1000;
@@ -20,6 +24,7 @@ export async function noteReceived(
     link: { id: string; workspaceId: string },
     bytes: bigint,
 ) {
+    if (!notificationsEnv.NOTIFICATIONS_ENABLED) return;
     const storage = await storageFigures(tx, link.workspaceId, { lock: false });
     const allowance = storage?.allowance ?? 0n;
     const passed: LinkNotice[] = [];
@@ -29,21 +34,22 @@ export async function noteReceived(
     const fresh = passed.filter((kind) => !told.includes(kind));
     // Past both at once, half says it all.
     const news = fresh.slice(-1);
-    const again = !filesToldAt || Date.now() - filesToldAt.getTime() >= FILES_AGAIN_MS;
-    if (again) news.push('link-files');
+    // The day starts as the maker is told (recordNotices), not here.
+    if (!filesToldAt || Date.now() - filesToldAt.getTime() >= FILES_AGAIN_MS)
+        news.push('link-files');
     if (!news.length) return;
     await tx
         .update(driveAddLinks)
         .set({
             noticesDue: [...new Set([...due, ...news])],
             noticesTold: [...told, ...fresh],
-            ...(again ? { filesToldAt: new Date() } : {}),
         })
         .where(eq(driveAddLinks.id, link.id));
 }
 
 /* A file was refused for want of room, the link's own or the drive's. */
 export async function noteFull(tx: Tx, linkId: string) {
+    if (!notificationsEnv.NOTIFICATIONS_ENABLED) return;
     const { due, told } = await noticesOf(tx, linkId);
     if (told.includes('link-full')) return;
     await tx
@@ -70,8 +76,15 @@ async function noticesOf(tx: Tx, linkId: string) {
 /*
  * Records what is due, of any link: so what a process that stopped left undone goes with the next.
  * Its maker is told; of the space also whoever manages the family, when the folder is a family's.
+ *
+ * `say` is given each link's as they are recorded, before the next link: what is recorded is no
+ * longer due, so it must not be lost with a later one that fails. One that fails keeps what it has
+ * due and holds up none after it.
  */
-export async function recordLinkNotices(limit = 50) {
+export async function recordLinkNotices(
+    say: (events: (RecordedEvent & { kind: LinkNotice })[]) => Promise<unknown>,
+    limit = 50,
+) {
     const links = await db
         .select({
             id: driveAddLinks.id,
@@ -85,9 +98,14 @@ export async function recordLinkNotices(limit = 50) {
         .where(sql`${driveAddLinks.noticesDue} <> '{}'`)
         .orderBy(driveAddLinks.id)
         .limit(limit);
-    const recorded: (RecordedEvent & { kind: LinkNotice })[] = [];
-    for (const link of links) recorded.push(...(await recordNotices(link)));
-    return recorded;
+    const failures: unknown[] = [];
+    for (const link of links)
+        try {
+            await say(await recordNotices(link));
+        } catch (error) {
+            failures.push(error);
+        }
+    if (failures.length) throw failures[0];
 }
 
 function recordNotices(link: {
@@ -98,9 +116,16 @@ function recordNotices(link: {
     groupId: string | null;
 }) {
     return db.transaction(async (tx) => {
+        // The family before its people, and people before the link, in the order everything else
+        // takes them. While the family's row is held nobody leaves it, or stops managing it.
+        if (link.groupId)
+            await tx
+                .select({ id: groups.id })
+                .from(groups)
+                .where(eq(groups.id, link.groupId))
+                .for('key share');
         const managers = link.groupId ? await memberHoldersOf(link.groupId, tx) : [];
         const everyone = [...new Set([link.makerUserId, ...managers])].sort();
-        // People before the link, the order in which deleting an account takes them.
         await tx
             .select({ id: users.id })
             .from(users)
@@ -120,7 +145,11 @@ function recordNotices(link: {
                 const event = await recordEvent({ userId, kind, data }, tx);
                 if (event) recorded.push({ ...event, kind });
             }
-        await tx.update(driveAddLinks).set({ noticesDue: [] }).where(eq(driveAddLinks.id, link.id));
+        const files = recorded.some(({ kind }) => kind === 'link-files');
+        await tx
+            .update(driveAddLinks)
+            .set({ noticesDue: [], ...(files ? { filesToldAt: new Date() } : {}) })
+            .where(eq(driveAddLinks.id, link.id));
         return recorded;
     });
 }

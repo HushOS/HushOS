@@ -146,8 +146,7 @@ export async function notifyFamilyWaiting(groupId: string, waitingUserId: string
  */
 export async function notifyAboutLinks() {
     if (!notificationsEnabled()) return;
-    const recorded = await recordLinkNotices();
-    await allEnded(recorded.map((event) => ping(event, event.kind)));
+    await recordLinkNotices((events) => allEnded(events.map((event) => ping(event, event.kind))));
 }
 
 /* ------------------------------------------------------------------------- */

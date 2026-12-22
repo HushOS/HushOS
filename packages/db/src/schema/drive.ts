@@ -721,7 +721,8 @@ export const driveLinks = pgTable(
  * said once, and `files_told_at` when new files last were (link-notices.ts).
  *
  * But for what was sent and is still to be taken in: only `maker_record` opens it, bound to its
- * `generation`. While `waiting` counts any, an ended row keeps those two. The trigger of
+ * `generation`. While `waiting` counts any, an ended row keeps those two, and what is still to be
+ * said: that the files came is news to whoever is to take them in. The trigger of
  * `drive_sent_files` keeps the count, and as the last one goes the row is cleared of them too.
  */
 export const driveAddLinks = pgTable(
@@ -778,7 +779,7 @@ export const driveAddLinks = pgTable(
         ),
         check(
             'drive_add_links_ended_empty',
-            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}) = 0 and cardinality(${table.noticesDue}) + cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
+            sql`${table.revokedAt} is null or (num_nonnulls(${table.tokenHash}, ${table.passHash}, ${table.salt}, ${table.box}, ${table.title}, ${table.expiresAt}, ${table.spaceLimit}, ${table.lastUsedAt}, ${table.filesToldAt}) = 0 and cardinality(${table.noticesTold}) = 0 and not ${table.hasPassword} and ${table.useCount} = 0 and ((${table.waiting} = 0 and ${table.makerRecord} is null and ${table.generation} = 1 and cardinality(${table.noticesDue}) = 0) or (${table.waiting} > 0 and ${table.makerRecord} is not null)))`,
         ),
         check('drive_add_links_waiting', sql`${table.waiting} >= 0`),
     ],
