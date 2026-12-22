@@ -180,6 +180,7 @@ import {
     sealDocument,
     openDocument,
 } from './drive/drive';
+import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
 import { deriveStashKey, openStash, sealStash } from './account/stash';
@@ -1312,8 +1313,9 @@ export type SessionHooks = {
     progress?: (value: UploadPartProgress | DownloadChunkProgress) => void;
     /*
      * The request's turn came: operations run one at a time, so one may wait behind another for
-     * as long as that one takes (an 8 MiB chunk encrypted). A part's PUT holds the line only to
-     * start: the queue moves on while the store answers. The transport starts its timer here.
+     * as long as that one takes (an 8 MiB chunk encrypted). A part's PUT, a chunk's or a
+     * thumbnail's GET hold the line only to start: the queue moves on while the store answers. The
+     * transport starts its timer here, and starts it again each time (a GET still out says so).
      */
     started?: () => void;
 };
@@ -1334,6 +1336,13 @@ const WORKSPACE_GRANT_CHANGED =
 export const PART_SILENCE_MS = 10 * 60_000;
 /* While a PUT is out, the worker tells the page it is still alive this often (under its 120 s watch). */
 export const PART_HEARTBEAT_MS = 30_000;
+/*
+ * Reads from the store at once. A reader's chunks: its ciphertext in memory stays at 24 MiB however
+ * many ranges a viewer asks for together. Thumbnails: enough to fill a screen in a few round trips,
+ * and few enough that on HTTP/1.1, where a browser opens six connections, a chunk's read is next.
+ */
+const CHUNKS_OUT = 3;
+const THUMBNAILS_OUT = 6;
 
 /* An item's key envelope as a row has it (DriveNodeEnvelopes). */
 export type SeenRow = { parentId: string; parentKeyEpoch: number; keyEnvelope: string };
@@ -1685,7 +1694,10 @@ export function createCryptoSession() {
         /* The trailer's length: the last chunk's range runs on through it (see chunkRange). */
         thumbnailBytes: number;
         chunkCount: number;
-        controllers: Map<number, AbortController>;
+        /* Aborted when the reader closes: its reads from the store, out or waiting for a slot. */
+        closed: AbortController;
+        /* Its reads from the store, so many at a time (CHUNKS_OUT). */
+        slot: ReturnType<typeof slots>;
     };
     /* By reader, never by object: two readers of one object hold a key each. */
     const downloads = new Map<string, Download>();
@@ -1693,10 +1705,18 @@ export function createCryptoSession() {
     function closeDownload(reader: string) {
         const download = downloads.get(reader);
         if (!download) return false;
-        for (const controller of download.controllers.values()) controller.abort();
+        download.closed.abort();
         download.contentKey.fill(0);
         downloads.delete(reader);
         return true;
+    }
+
+    /* Thumbnails' reads from the store, all of them stopped together (a lock, another account). */
+    let thumbnailReads = new AbortController();
+    const thumbnailSlot = slots(THUMBNAILS_OUT);
+    function stopThumbnails() {
+        thumbnailReads.abort();
+        thumbnailReads = new AbortController();
     }
 
     /*
@@ -1849,6 +1869,126 @@ export function createCryptoSession() {
         });
     }
 
+    /*
+     * A turn on the queue for work that left it: the second half of a read from the store, asked for
+     * by the page in `expected`. Refused once that has ended or a lock has begun. Unlike a message's
+     * turn it leaves no state to clear, so a late one never touches what a later sign-in opened.
+     */
+    function turn<T>(expected: number, work: () => Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            queue = queue.then(async () => {
+                try {
+                    checkGeneration(expected);
+                    if (locking)
+                        throw new CryptoError('Your account was locked. Please try again.');
+                    resolve(await work());
+                } catch (error) {
+                    reject(error);
+                }
+            });
+        });
+    }
+
+    /*
+     * A chunk and a thumbnail are read in two turns, with the store in between and the queue free.
+     * The first turn, in the order it was asked, finds the key and works out the range; the second
+     * opens what came. While a read is out the worker holds its ciphertext and nothing more than it
+     * held before: a chunk's content key is the open reader's, there from its open to its close, and
+     * a thumbnail's is zeroed after the first turn and opened again for the second.
+     */
+    async function beginChunk(
+        input: CryptoRequests['driveDownloadChunk'],
+        hooks: SessionHooks,
+        expected: number,
+    ): Promise<{ answer: Promise<DownloadChunkResult> }> {
+        const { reader, url, index } = input;
+        const download = downloads.get(reader);
+        if (!download) throw new CryptoError('This download is no longer open. Start it again.');
+        const { objectId } = download;
+        const range = chunkRange(
+            download.suite,
+            download.plaintextSize,
+            download.thumbnailBytes,
+            index,
+        );
+        const answer = async (): Promise<DownloadChunkResult> => {
+            const read = await download.slot(() =>
+                readRange(url, range, download.closed.signal, (loaded, total) =>
+                    hooks.progress?.({ kind: 'download', objectId, index, loaded, total }),
+                ),
+            );
+            if (!read.ok) return read;
+            return turn(expected, async () => {
+                // Closed while the bytes came: its key is gone, and nobody waits for them.
+                if (downloads.get(reader) !== download)
+                    return { ok: false, status: 0, retryable: false, message: 'Cancelled.' };
+                const plaintext = await decryptChunk(
+                    read.bytes,
+                    download.contentKey,
+                    download.contentNonce,
+                    {
+                        workspaceId: download.workspaceId,
+                        objectId,
+                        suite: download.suite,
+                        index,
+                        chunkCount: download.chunkCount,
+                        plaintextSize: download.plaintextSize,
+                        thumbnailBytes: download.thumbnailBytes,
+                    },
+                );
+                return {
+                    ok: true,
+                    plaintext: fileBytesOf(plaintext, download.plaintextSize, index),
+                    index,
+                };
+            });
+        };
+        return { answer: answer() };
+    }
+    async function beginThumbnail(
+        input: CryptoRequests['driveThumbnailFetch'],
+        expected: number,
+    ): Promise<{ answer: Promise<CryptoResults['driveThumbnailFetch']> }> {
+        const { workspaceId, nodeId, version, url } = input;
+        const open = async () => {
+            const node = nodeKey(workspaceId, nodeId);
+            if (!node) throw new CryptoError('Open the containing folder first.');
+            return openVersionUnder(node.key, workspaceId, nodeId, version);
+        };
+        const { contentKey, suite, plaintextSize, thumbnailBytes } = await open();
+        contentKey.fill(0);
+        checkGeneration(expected);
+        if (thumbnailBytes < 1) throw new CryptoError('This file has no thumbnail.');
+        const range = thumbnailRange(suite, plaintextSize, thumbnailBytes);
+        const { signal } = thumbnailReads;
+        const answer = async () => {
+            const read = await thumbnailSlot(() => readRange(url, range, signal));
+            if (!read.ok)
+                throw new CryptoError(`The thumbnail could not be fetched. ${read.message}`);
+            return turn(expected, async () => {
+                const opened = await open();
+                try {
+                    const plaintext = await decryptThumbnail(
+                        read.bytes,
+                        opened.contentKey,
+                        decode(input.contentNonce, 16),
+                        {
+                            workspaceId,
+                            objectId: version.objectId,
+                            suite,
+                            plaintextSize,
+                            thumbnailBytes,
+                        },
+                    );
+                    return { plaintext: plaintext as Uint8Array };
+                } finally {
+                    opened.contentKey.fill(0);
+                }
+            });
+        };
+        return { answer: answer() };
+    }
+
     /* A cancel for this part came after the send did (cancelUpload). */
     function cancelledSince(objectId: string, index: number, arrival: number) {
         const mark = cancels.get(objectId);
@@ -1950,6 +2090,7 @@ export function createCryptoSession() {
         hashes.clear();
         cancels.clear();
         for (const reader of downloads.keys()) closeDownload(reader);
+        stopThumbnails();
         for (const sourceId of sources.keys()) releaseSource(sourceId);
     }
     /*
@@ -3976,45 +4117,10 @@ export function createCryptoSession() {
                 }
                 return { photos };
             }
-            case 'driveThumbnailFetch': {
-                const { workspaceId, nodeId, version, url } = message.input;
-                const node = nodeKey(workspaceId, nodeId);
-                if (!node) throw new CryptoError('Open the containing folder first.');
-                const opened = await openVersionUnder(node.key, workspaceId, nodeId, version);
-                try {
-                    if (opened.thumbnailBytes < 1)
-                        throw new CryptoError('This file has no thumbnail.');
-                    const range = thumbnailRange(
-                        opened.suite,
-                        opened.plaintextSize,
-                        opened.thumbnailBytes,
-                    );
-                    const response = await fetch(url, {
-                        headers: { Range: `bytes=${range.start}-${range.end}` },
-                        cache: 'no-store',
-                    });
-                    if (response.status !== 206)
-                        throw new CryptoError(
-                            `The thumbnail could not be fetched (${response.status}).`,
-                        );
-                    const ciphertext = new Uint8Array(await response.arrayBuffer());
-                    const plaintext = await decryptThumbnail(
-                        ciphertext,
-                        opened.contentKey,
-                        decode(message.input.contentNonce, 16),
-                        {
-                            workspaceId,
-                            objectId: version.objectId,
-                            suite: opened.suite,
-                            plaintextSize: opened.plaintextSize,
-                            thumbnailBytes: opened.thumbnailBytes,
-                        },
-                    );
-                    return { plaintext: plaintext as Uint8Array };
-                } finally {
-                    opened.contentKey.fill(0);
-                }
-            }
+            case 'driveThumbnailFetch':
+            case 'driveDownloadChunk':
+                // Begun by handle (beginThumbnail, beginChunk), which takes two turns for each.
+                throw new CryptoError('This is read outside the queue.');
             case 'driveOpenVersions': {
                 const { workspaceId, nodeId } = message.input;
                 const node = nodeKey(workspaceId, nodeId);
@@ -4417,7 +4523,8 @@ export function createCryptoSession() {
                     plaintextSize: opened.plaintextSize,
                     thumbnailBytes: opened.thumbnailBytes,
                     chunkCount: chunkCount(length),
-                    controllers: new Map(),
+                    closed: new AbortController(),
+                    slot: slots(CHUNKS_OUT),
                 });
                 // Every chunk, padding included: a reader that stopped at the file's last chunk
                 // would show the store where the file ends. Chunks past it come back empty.
@@ -4426,104 +4533,6 @@ export function createCryptoSession() {
                     plaintextSize: opened.plaintextSize,
                     thumbnailBytes: opened.thumbnailBytes,
                 };
-            }
-            case 'driveDownloadChunk': {
-                const { reader, url, index } = message.input;
-                const download = downloads.get(reader);
-                if (!download)
-                    throw new CryptoError('This download is no longer open. Start it again.');
-                const { objectId } = download;
-                const range = chunkRange(
-                    download.suite,
-                    download.plaintextSize,
-                    download.thumbnailBytes,
-                    index,
-                );
-                const controller = new AbortController();
-                download.controllers.set(index, controller);
-                try {
-                    let response: Response;
-                    try {
-                        response = await fetch(url, {
-                            headers: { Range: `bytes=${range.start}-${range.end}` },
-                            signal: controller.signal,
-                            cache: 'no-store',
-                        });
-                    } catch (error) {
-                        return {
-                            ok: false,
-                            status: 0,
-                            retryable: !controller.signal.aborted,
-                            message: controller.signal.aborted
-                                ? 'Cancelled.'
-                                : `The connection dropped: ${error instanceof Error ? error.message : 'unknown error'}`,
-                        };
-                    }
-                    if (response.status !== 206 && response.status !== 200)
-                        return {
-                            ok: false,
-                            status: response.status,
-                            retryable:
-                                response.status === 408 ||
-                                response.status === 429 ||
-                                response.status >= 500,
-                            message: `The storage server answered ${response.status}.`,
-                        };
-                    const expected = range.end - range.start + 1;
-                    const ciphertext = new Uint8Array(expected);
-                    let received = 0;
-                    if (!response.body) throw new CryptoError('The storage server sent no data.');
-                    const reader = response.body.getReader();
-                    for (;;) {
-                        const { done, value } = await reader.read();
-                        if (done) break;
-                        if (received + value.byteLength > expected)
-                            return {
-                                ok: false,
-                                status: response.status,
-                                retryable: false,
-                                message:
-                                    'The storage server sent more data than the range asked for.',
-                            };
-                        ciphertext.set(value, received);
-                        received += value.byteLength;
-                        hooks.progress?.({
-                            kind: 'download',
-                            objectId,
-                            index,
-                            loaded: received,
-                            total: expected,
-                        });
-                    }
-                    if (received !== expected)
-                        return {
-                            ok: false,
-                            status: response.status,
-                            retryable: true,
-                            message: 'The storage server sent less data than the range asked for.',
-                        };
-                    const plaintext = await decryptChunk(
-                        ciphertext,
-                        download.contentKey,
-                        download.contentNonce,
-                        {
-                            workspaceId: download.workspaceId,
-                            objectId,
-                            suite: download.suite,
-                            index,
-                            chunkCount: download.chunkCount,
-                            plaintextSize: download.plaintextSize,
-                            thumbnailBytes: download.thumbnailBytes,
-                        },
-                    );
-                    return {
-                        ok: true,
-                        plaintext: fileBytesOf(plaintext, download.plaintextSize, index),
-                        index,
-                    };
-                } finally {
-                    download.controllers.delete(index);
-                }
             }
             case 'driveDownloadClose':
                 return { closed: closeDownload(message.input.reader) };
@@ -4711,6 +4720,8 @@ export function createCryptoSession() {
         locking = true;
         for (const upload of uploads.values())
             for (const request of upload.requests.values()) request.abort();
+        for (const download of downloads.values()) download.closed.abort();
+        stopThumbnails();
     }
 
     function handle(
@@ -4730,7 +4741,7 @@ export function createCryptoSession() {
             // Keep a cancelled operation on the queue until its local secrets are cleared.
             // Reset rejects callers immediately; later generations cannot share its state.
             queue = queue.then(async () => {
-                // A send answers after its turn: the queue moves on once the PUT is out.
+                // A transfer answers after its turn: the queue moves on once its request is out.
                 let answered = true;
                 try {
                     hooks.started?.();
@@ -4751,35 +4762,47 @@ export function createCryptoSession() {
                         });
                         return;
                     }
-                    if (message.operation === 'driveUploadSend') {
-                        /*
-                         * Started in the order it was asked for, after the prepare and the
-                         * encryption ahead of it and never past a cancel or a forget, but not
-                         * waited for: a PUT takes as long as the line does (seconds a part on a
-                         * home uplink), and everything else (a folder listed, a folder made,
-                         * the other parts' sends) would wait behind it.
-                         */
-                        await ready;
-                        checkGeneration(expected);
-                        const sending = sendPart(message.input, hooks);
+                    /*
+                     * The store is never waited for here: a PUT takes as long as the line does, a
+                     * GET as long as the store is far, and everything else (a folder listed, a
+                     * name opened, the next part) would wait behind it. Each is started in the
+                     * order it was asked for, after the prepare, the open and the encryption ahead
+                     * of it and never past a cancel, a forget or a close.
+                     */
+                    await ready;
+                    checkGeneration(expected);
+                    const out =
+                        message.operation === 'driveUploadSend'
+                            ? { answer: sendPart(message.input, hooks) }
+                            : message.operation === 'driveDownloadChunk'
+                              ? await beginChunk(message.input, hooks, expected)
+                              : message.operation === 'driveThumbnailFetch'
+                                ? await beginThumbnail(message.input, expected)
+                                : null;
+                    if (out) {
                         answered = false;
-                        void sending.then(
-                            (result) => {
-                                pending.delete(reject);
-                                // A lock or another account meanwhile: its answer is no one's.
-                                if (expected === generation) resolve(result);
-                                else
-                                    reject(
-                                        new CryptoError(
-                                            'Your account was locked. Please try again.',
-                                        ),
-                                    );
-                            },
-                            (error: unknown) => {
-                                pending.delete(reject);
-                                reject(error);
-                            },
-                        );
+                        // It may wait for a slot, for the store and for its second turn: the page
+                        // must not take that for a worker gone silent, and lock.
+                        const beat = setInterval(() => hooks.started?.(), READ_HEARTBEAT_MS);
+                        void out.answer
+                            .finally(() => clearInterval(beat))
+                            .then(
+                                (result) => {
+                                    pending.delete(reject);
+                                    // A lock or another account meanwhile: its answer is no one's.
+                                    if (expected === generation) resolve(result);
+                                    else
+                                        reject(
+                                            new CryptoError(
+                                                'Your account was locked. Please try again.',
+                                            ),
+                                        );
+                                },
+                                (error: unknown) => {
+                                    pending.delete(reject);
+                                    reject(error);
+                                },
+                            );
                         return;
                     }
                     const result = await execute(message, expected, hooks, arrival);

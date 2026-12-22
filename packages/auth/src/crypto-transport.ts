@@ -9,8 +9,9 @@ export type RequestOptions = {
     /*
      * Lock the device if the worker is silent for this long once it has begun the request. Progress
      * resets it. The worker runs requests one at a time, so the time one waits behind another (a
-     * chunk being encrypted) is that other's to answer for, never this one's. A part's PUT leaves
-     * the line once it is sent, and the worker speaks for it while it is out (PART_HEARTBEAT_MS).
+     * chunk being encrypted) is that other's to answer for, never this one's. What goes to the store
+     * or comes from it (a part's PUT, a chunk, a thumbnail) leaves the line once it is asked for,
+     * and the worker speaks for it while it is out (PART_HEARTBEAT_MS, READ_HEARTBEAT_MS).
      */
     idleTimeoutMs?: number;
     /* Buffers moved to the worker rather than copied: they are detached here once sent. */
