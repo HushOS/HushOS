@@ -15,6 +15,8 @@ const world = vi.hoisted(() => ({
     /* The answer to a check the page makes itself, and how many it made. */
     own: null as unknown as Result,
     asked: 0,
+    /* The answers a key change's walk and what is due were started for. */
+    started: [] as unknown[],
 }));
 vi.mock('@/lib/auth/auth-view', () => ({
     useAuthView: (select: (state: { unlockedUserId: string }) => unknown) =>
@@ -36,10 +38,13 @@ vi.mock('@/lib/groups/sync', () => ({
         return world.own;
     },
 }));
-vi.mock('@/lib/families/family-work', () => ({ startFamilyWork: () => {} }));
+vi.mock('@/lib/families/family-work', () => ({
+    startFamilyWork: (_user: string, _group: string, result: unknown) =>
+        void world.started.push(result),
+}));
 vi.mock('@/lib/families/spaces', () => ({ openForSearch: () => {} }));
 const { familiesSyncQueryOptions, useFamilySync } = await import('./families');
-const { familySynced } = await import('./families-keys');
+const { familySynced, onFamilySynced } = await import('./families-keys');
 
 const accepted = (rosterVersion: number, by: string): Result => ({
     status: 'accepted',
@@ -65,16 +70,24 @@ beforeEach(() => {
     world.pass = { promise, resolve };
     world.own = accepted(3, 'the page’s own');
     world.asked = 0;
+    world.started = [];
     client = new QueryClient();
 });
 afterEach(() => client.clear());
 
 test('a page opened during the pass shows the pass’s answer, without a check of its own', async () => {
+    const heard: unknown[] = [];
+    const stop = onFamilySynced((_groupId, checked) => void heard.push(checked));
     const page = opened();
-    world.pass.resolve(accepted(3, 'the pass'));
+    const answer = accepted(3, 'the pass');
+    world.pass.resolve(answer);
     await waitFor(() => expect(page.result.current.data).toBeDefined());
     expect(page.result.current.data!.result).toMatchObject({ areas: [{ name: 'the pass' }] });
     expect(world.asked).toBe(0);
+    // Said to the folders' clients, and what is due started, by the pass alone.
+    await vi.waitFor(() => expect(world.started).toEqual([answer]));
+    expect(heard).toEqual([answer]);
+    stop();
     // The family page shows the pass's notices beside the page's own: not the same one twice.
     expect(page.result.current.data!.notices).toEqual([]);
 });
@@ -89,6 +102,7 @@ test.each([
     await waitFor(() => expect(page.result.current.data).toBeDefined());
     expect(page.result.current.data!.result).toBe(world.own);
     expect(world.asked).toBe(1);
+    await vi.waitFor(() => expect(world.started).toContain(world.own));
 });
 
 test('a check that found this person removed is never undone by a pass that asked before it', async () => {
