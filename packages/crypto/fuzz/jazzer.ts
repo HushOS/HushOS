@@ -35,6 +35,7 @@ export const origin_open = plain('origin_open');
 export const area_ledger = plain('area_ledger');
 export const kept = plain('kept');
 export const recovery_phrase = plain('recovery_phrase');
+export const photo = plain('photo');
 
 const USERS = [
     '00000001-abcd-4abc-8abc-abcdefabcdef',

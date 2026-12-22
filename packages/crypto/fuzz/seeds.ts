@@ -15,6 +15,7 @@ import {
     joinSessionScenarios,
     keptCases,
     ledgerScenarios,
+    photoCases,
     repository,
     web,
     webGroups,
@@ -876,6 +877,30 @@ export function documents(target: Target): Uint8Array[] {
                 [words[1], words[0], ...words.slice(2)].join(' '),
                 '',
             ].map(utf8);
+        }
+        case 'photo': {
+            const cases = photoCases();
+            return [
+                ...[...cases.written, ...cases.read].map(
+                    ({ body }: Json) => new Uint8Array(Buffer.from(body, 'hex')),
+                ),
+                // As text: whole values and near ones, and which app one is for: this, a later one, none.
+                ...[
+                    ...cases.written.map(({ value }: Json) => value),
+                    ...cases.later.map(({ value }: Json) => value),
+                    `${cases.written[0].value}=`,
+                    cases.written[0].value.slice(0, -1),
+                    '',
+                    '1.',
+                    '1.AAAA',
+                    '2.',
+                    '2.AAAA',
+                    '02.',
+                    '10.x',
+                    'red',
+                    '\u{e9}.x',
+                ].map((text: string) => new TextEncoder().encode(text)),
+            ];
         }
         case 'origin_open': {
             const r = c.rekeyed.metadata;

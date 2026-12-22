@@ -4,6 +4,7 @@
 //! suite 3 pads every object to a Padmé bucket, and only this module knows
 //! where the file ends inside one.
 
+use crate::drive::photo::PHOTO_ATTRIBUTE;
 use crate::primitives::bytes::{
     decode, encode, expect_len, random, Redacted, SecretBytes, KEY_BYTES, NONCE_BYTES, TAG_BYTES,
 };
@@ -613,14 +614,20 @@ pub(crate) fn metadata_seal_with(
     if let Some(refusal) = attributes_refusal(&metadata.attributes) {
         return Err(input(refusal));
     }
-    let clean = NodeMetadata {
+    let mut clean = NodeMetadata {
         name: check_name(metadata.name)?,
         mime: metadata.mime.filter(|mime| mime.chars().count() <= MIME_MAX_CHARS),
         size: metadata.size.filter(|size| *size <= MAX_SAFE_INTEGER),
         modified: metadata.modified.filter(|modified| modified.chars().count() <= MODIFIED_MAX_CHARS),
         attributes: metadata.attributes,
     };
-    let mut plaintext = serde_json::to_vec(&clean).map_err(|_| input("metadata is not encodable"))?;
+    let written =
+        |clean: &NodeMetadata| serde_json::to_vec(clean).map_err(|_| input("metadata is not encodable"));
+    let mut plaintext = written(&clean)?;
+    // The one attribute that can be worked out again from the file: an upload or a new name never fails for it.
+    if plaintext.len() > METADATA_MAX_BYTES && clean.attributes.remove(PHOTO_ATTRIBUTE).is_some() {
+        plaintext = written(&clean)?;
+    }
     if plaintext.len() > METADATA_MAX_BYTES {
         return Err(input(if clean.attributes.is_empty() {
             "This name is too long."
@@ -1740,7 +1747,11 @@ pub fn hash_blake2b(data: Vec<u8>, out_len: u32) -> CoreResult<Vec<u8>> {
     Ok(out)
 }
 
-fn derive_subkey(master: &[u8], subkey_id: u64, ctx: &str) -> CoreResult<Zeroizing<[u8; KEY_BYTES]>> {
+pub(crate) fn derive_subkey(
+    master: &[u8],
+    subkey_id: u64,
+    ctx: &str,
+) -> CoreResult<Zeroizing<[u8; KEY_BYTES]>> {
     expect_len("key", master, KEY_BYTES)?;
     if ctx.len() != 8 {
         return Err(input("kdf context must be 8 bytes"));
@@ -1784,6 +1795,34 @@ mod tests {
             version_id: "44444444-4444-4444-8444-444444444444".into(),
             object_id: "66666666-6666-4666-8666-666666666666".into(),
         }
+    }
+
+    /* A name at the limit with a photo's value: the value goes, never the upload, the new name or another attribute. */
+    #[test]
+    fn a_record_too_long_with_its_photo_value_is_saved_without_it() {
+        let ctx = MetadataContext {
+            workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+            node_id: "22222222-2222-4222-8222-222222222222".into(),
+            metadata_version: 1,
+        };
+        let key = random(32);
+        let saved = |name: &str, notes: usize| {
+            let attributes = [("notes", "x".repeat(notes)), ("photo", format!("1.{}", "A".repeat(228)))];
+            let attributes = attributes.map(|(key, value)| (key.to_owned(), value)).into();
+            let metadata =
+                NodeMetadata { name: name.into(), mime: None, size: None, modified: None, attributes };
+            let sealed = metadata_seal_with(&ctx, &key, metadata)?;
+            metadata_open(ctx.clone(), key.clone(), sealed)
+        };
+        let kept =
+            |opened: NodeMetadata| opened.attributes.into_keys().collect::<std::collections::BTreeSet<_>>();
+        let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let both: std::collections::BTreeSet<_> = named(&["notes", "photo"]);
+        assert_eq!(kept(saved("a.jpg", 3700).unwrap()), both);
+        let renamed = saved(&"a".repeat(250), 3700).unwrap();
+        assert_eq!(renamed.name.len(), 250);
+        assert_eq!(kept(renamed), named(&["notes"]));
+        assert!(saved("a.jpg", 4096).is_err(), "never trimmed further");
     }
 
     #[test]

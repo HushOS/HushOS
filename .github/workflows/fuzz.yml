@@ -195,6 +195,7 @@ jobs:
                     - area_ledger
                     - kept
                     - recovery_phrase
+                    - photo
                     # Its "TypeScript" run is the web's zip reader against the core (differential.ts).
                     - archive
                     # The same for tar and tar.gz: the web's tar reader against the core.

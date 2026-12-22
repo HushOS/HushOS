@@ -111,6 +111,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     kept: 32768,
     // 24 words are about 200 bytes: room for one per line, numbered, and too many.
     recovery_phrase: 1024,
+    // Its body is 131 bytes and its text 230.
+    photo: 256,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.
