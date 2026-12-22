@@ -460,7 +460,7 @@ extension Vault {
             // Neither the item nor a link of it is broken before every key it and its folder have had was tried: the server ends a link
             // for good that is sent as one that can't be sealed again. Shares that couldn't be judged say nothing of what opens it.
             if rotated.map({ !$0.node.unopenedLinks.isEmpty }) ?? (bare || judge != nil) {
-                guard let pages = rotated == nil ? spares.around(entry.node) : spares.of(id) else {
+                guard let pages = rotated == nil ? spares.around(entry.node) : spares.of(entry.node) else {
                     if rotated != nil { drop() }
                     continue
                 }
@@ -476,7 +476,7 @@ extension Vault {
                 if let fewest, fewest > 0 {
                     if rotated != nil { drop() }
                     // Opened by one of the drive's pages, a link of it still shut: its own page before that is taken for the end of it.
-                    if spares.of(id) == nil { continue }
+                    if spares.of(entry.node) == nil { continue }
                     // None opened every link: the one that left the fewest, made again.
                     rotated = try rotate(best)
                 }

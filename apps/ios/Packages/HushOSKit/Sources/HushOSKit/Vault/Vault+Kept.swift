@@ -682,10 +682,20 @@ struct KeptSpares {
     private var drive: [KeptKeys]?
     /* Every page of the drive's was read, so no item's own has more. */
     private var whole = false
-    /* By item, once its own page was asked for: empty where nothing is kept of it, or nothing this device may read or judge. */
-    private var own: [String: [KeptKeys]] = [:]
+    /*
+     * An item as a row of it was, and nil for one whose row isn't at hand. What was read of it before someone changed it says
+     * nothing of what that change replaced.
+     */
+    private struct Asked: Hashable {
+        let id: String
+        let changeSeq: Int?
+        init(_ node: NodeView) { (id, changeSeq) = (node.id.lowercased(), node.changeSeq) }
+        init(id: String) { (self.id, changeSeq) = (id.lowercased(), nil) }
+    }
+    /* By item, once its own page was read: empty where nothing is kept of it, or nothing this device may read or judge. */
+    private var own: [Asked: [KeptKeys]] = [:]
     private var wantsDrive = false
-    private var wantsOwn: Set<String> = []
+    private var wantsOwn: Set<Asked> = []
 
     /* Asked for since the last `load`. */
     var wanted: Bool { wantsDrive || !wantsOwn.isEmpty }
@@ -698,19 +708,19 @@ struct KeptSpares {
             wantsDrive = true
             return nil
         }
-        return whole ? drive : pages(of: [node.id, node.parentId].compactMap { $0 })
+        return whole ? drive : pages(of: [Asked(node)] + (node.parentId.map { [Asked(id: $0)] } ?? []))
     }
 
     /* The item's own page first, and what else was read, or nil when that page has to be read first. */
-    mutating func of(_ id: String) -> [KeptKeys]? { pages(of: [id]) }
+    mutating func of(_ node: NodeView) -> [KeptKeys]? { pages(of: [Asked(node)]) }
 
-    private mutating func pages(of ids: [String]) -> [KeptKeys]? {
-        let unread = ids.map { $0.lowercased() }.filter { own[$0] == nil }
+    private mutating func pages(of items: [Asked]) -> [KeptKeys]? {
+        let unread = items.filter { own[$0] == nil }
         guard unread.isEmpty else {
             wantsOwn.formUnion(unread)
             return nil
         }
-        return ids.flatMap { own[$0.lowercased()] ?? [] } + (drive ?? [])
+        return items.flatMap { own[$0] ?? [] } + (drive ?? [])
     }
 
     mutating func load(_ vault: isolated Vault, in workspaceId: String, root: String) async throws {
@@ -718,7 +728,7 @@ struct KeptSpares {
         let ws = workspaceId.lowercased()
         if wantsDrive, drive == nil {
             // The change's own top first, alone, with the judge's larger allowance.
-            try await readOwn(root.lowercased(), vault, in: ws)
+            try await readOwn(Asked(id: root), vault, in: ws)
             var found: [KeptKeys] = []
             do {
                 var after: String?
@@ -737,16 +747,16 @@ struct KeptSpares {
             }
             drive = found
         }
-        for id in wantsOwn { try await readOwn(id, vault, in: ws) }
+        for item in wantsOwn { try await readOwn(item, vault, in: ws) }
         (wantsDrive, wantsOwn) = (false, [])
     }
 
-    private mutating func readOwn(_ id: String, _ vault: isolated Vault, in ws: String) async throws {
-        guard own[id] == nil else { return }
+    private mutating func readOwn(_ item: Asked, _ vault: isolated Vault, in ws: String) async throws {
+        guard own[item] == nil else { return }
         do {
-            let page = try await vault.keptPage(in: ws, item: id)
-            own[id] = page.rows.items.isEmpty ? [] : [page.judged]
-        } catch where Self.nothingThere(error) { own[id] = [] }
+            let page = try await vault.keptPage(in: ws, item: item.id)
+            own[item] = page.rows.items.isEmpty ? [] : [page.judged]
+        } catch where Self.nothingThere(error) { own[item] = [] }
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */

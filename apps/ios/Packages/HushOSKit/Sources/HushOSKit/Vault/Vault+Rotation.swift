@@ -791,7 +791,7 @@ extension Vault {
                     let envelope = (try? base64urlDecode(value: sealedSecret)) ?? Data()
                     var opened = opens.key.flatMap { try? linkSecretOpen(ctx: oldCtx, nodeKey: $0, envelope: envelope) }
                     if opened == nil {
-                        guard let kept = spares.of(node.id) else {
+                        guard let kept = spares.of(node) else {
                             waits = true
                             break
                         }

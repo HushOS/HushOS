@@ -607,10 +607,17 @@ internal class KeptSpares : AutoCloseable {
     private var drive: List<KeptKeys>? = null
     /* Every page of the drive's was read, so no item's own has more. */
     private var whole = false
-    /* By item, once its own page was asked for: null where nothing is kept of it, or nothing this device may read or judge. */
-    private val own = HashMap<String, KeptKeys?>()
+    /*
+     * An item as a row of it was, and null for one whose row isn't at hand. What was read of it before someone changed it says
+     * nothing of what that change replaced.
+     */
+    private data class Asked(val id: String, val changeSeq: Int?)
+    private fun asked(node: NodeView) = Asked(node.id.lowercase(), node.changeSeq)
+    private fun asked(id: String) = Asked(id.lowercase(), null)
+    /* By item, once its own page was read: null where nothing is kept of it, or nothing this device may read or judge. */
+    private val own = HashMap<Asked, KeptKeys?>()
     private var wantsDrive = false
-    private val wantsOwn = LinkedHashSet<String>()
+    private val wantsOwn = LinkedHashSet<Asked>()
 
     /* Asked for since the last `load`. */
     val wanted get() = wantsDrive || wantsOwn.isNotEmpty()
@@ -620,24 +627,24 @@ internal class KeptSpares : AutoCloseable {
     /* What may open `node`, which doesn't by itself; null when it has to be read first. */
     fun around(node: NodeView): List<KeptKeys>? {
         val pages = drive ?: run { wantsDrive = true; return null }
-        return if (whole) pages else pagesOf(node.id, node.parentId)
+        return if (whole) pages else pagesOf(asked(node), node.parentId?.let { asked(it) })
     }
 
     /* The item's own page first, and what else was read; null when that page has to be read first. */
-    fun of(id: String): List<KeptKeys>? = pagesOf(id)
+    fun of(node: NodeView): List<KeptKeys>? = pagesOf(asked(node))
 
-    private fun pagesOf(vararg ids: String?): List<KeptKeys>? {
-        val keys = ids.mapNotNull { it?.lowercase() }
-        val unread = keys.filter { it !in own }
+    private fun pagesOf(vararg asked: Asked?): List<KeptKeys>? {
+        val items = asked.filterNotNull()
+        val unread = items.filter { it !in own }
         if (unread.isNotEmpty()) { wantsOwn.addAll(unread); return null }
-        return keys.mapNotNull { own[it] } + drive.orEmpty()
+        return items.mapNotNull { own[it] } + drive.orEmpty()
     }
 
     fun load(vault: Vault, workspaceId: String, root: String) {
         val ws = workspaceId.lowercase()
         if (wantsDrive && drive == null) {
             // The change's own top first, alone, with the judge's larger allowance.
-            readOwn(vault, ws, root.lowercase())
+            readOwn(vault, ws, asked(root))
             val found = ArrayList<KeptKeys>()
             try {
                 var after: String? = null
@@ -654,14 +661,14 @@ internal class KeptSpares : AutoCloseable {
             }
             drive = found
         }
-        for (id in wantsOwn.toList()) readOwn(vault, ws, id)
+        for (item in wantsOwn.toList()) readOwn(vault, ws, item)
         wantsDrive = false
         wantsOwn.clear()
     }
 
-    private fun readOwn(vault: Vault, ws: String, id: String) {
-        if (id in own) return
-        own[id] = try { vault.keptPage(ws, item = id).judged } catch (error: Exception) { if (nothingThere(error)) null else throw error }
+    private fun readOwn(vault: Vault, ws: String, item: Asked) {
+        if (item in own) return
+        own[item] = try { vault.keptPage(ws, item = item.id).judged } catch (error: Exception) { if (nothingThere(error)) null else throw error }
     }
 
     /* Nothing more to try: not this account's to read (a family's member), a server without it, or an answer the judge refuses. */

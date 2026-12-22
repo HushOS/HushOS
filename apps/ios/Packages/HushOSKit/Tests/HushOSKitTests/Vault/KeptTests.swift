@@ -467,6 +467,47 @@ extension OnFakeDrive {
     }
 
     /*
+     * What was kept of a file is read for one link that nothing opens. Before the batch is in, someone swaps the file's key,
+     * makes a link under theirs, and the right key comes back: the batch is refused, and the file goes round again. The new link
+     * goes on. Fails if what was read of the file before is taken for what is kept of it now: that link ends for good.
+     */
+    @Test func aLinkMadeSinceItsItemWasReadStandsAfterAKeyChange() async throws {
+        let owed = OwedWritesTests()
+        defer { owed.done() }
+        let account = try await owed.account()
+        let (server, vault) = (account.feed.drive, account.vault)
+        _ = server.keeping()
+        let (dead, link) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        var document = try account.contacts.document(root: account.root)
+        document["sharing"] = ["shares": [String: Any](), "links": [dead: server.f, link: server.f]]
+        try account.contacts.replace(document, root: account.root)
+        func row(_ id: String, under key: Data) throws -> [String: Any] {
+            let made = try linkCreate(ctx: LinkContext(workspaceId: server.workspace, nodeId: server.f, keyEpoch: 1, linkId: id), nodeKey: key, password: nil)
+            return ["id": id, "hasPassword": false, "secretEnvelope": made.secretEnvelope, "kdfVersion": Int(linkKdfVersion())]
+        }
+        server.rotationLinks[server.f] = [try row(dead, under: try randomBytes(length: 32))]
+        let (sent, other) = (Sent(), try randomBytes(length: 32))
+        let theirs = try row(link, under: other)
+        var swapped = false
+        server.intercept = { method, path, body in
+            if method == "POST" { sent.add(path, body) }
+            let batch = path.last == "nodes" ? (body["nodes"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String } : []
+            if !swapped, batch.contains(server.f) {
+                swapped = true
+                try server.swappedAndBack(Self.carol, server.f, other)
+                server.rotationLinks[server.f]?.append(theirs)
+            }
+            return nil
+        }
+        _ = try await vault.rotate(try #require(await vault.item(server.a)))
+        #expect(swapped)
+        let ended = sent.bodies("nodes").flatMap { $0["nodes"] as? [[String: Any]] ?? [] }
+            .flatMap { ($0["rotated"] as? [String: Any])?["unsealableLinks"] as? [String] ?? [] }
+        #expect(Set(ended) == [dead])
+        #expect(server.linksSealed[link]?.epoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+    }
+
+    /*
      * A file only a former key of its folder opens, that folder some way down the change and past every page of kept items one
      * change reads. Its folder's own page has the key. Fails if what wasn't read is taken for what isn't there: the change would
      * run for good.

@@ -505,7 +505,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, spares
                         val ctx = LinkContext(ws, node.id, node.keyEpoch, id)
                         val sealedSecret = runCatching { base64urlDecode(link.getString("secretEnvelope")) }.getOrDefault(ByteArray(0))
                         val owned = old?.let { runCatching { linkSecretOpen(ctx, it, sealedSecret) }.getOrNull() }
-                            ?: (spares.of(node.id) ?: run { waits = true; null } ?: break).firstOpening { it.openLinkSecret(ctx, sealedSecret) }
+                            ?: (spares.of(node) ?: run { waits = true; null } ?: break).firstOpening { it.openLinkSecret(ctx, sealedSecret) }
                         if (owned == null) { unsealable.put(id); continue }
                         // A password link sealed before the password key was kept cannot be re-sealed without the password.
                         if (link.getBoolean("hasPassword") && owned.fromPassword == null) { unsealable.put(id); continue }

@@ -350,7 +350,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                 // server ends a link for good that is sent as one that can't be sealed again.
                 if (rotated == null || rotated.node.unopenedLinks.isNotEmpty()) {
                     fun drop() { if (rotated != null) areaLedger.rotateDrop(ws, listOf(id)) }
-                    val kept = if (rotated == null) spares.around(entry.node) else spares.of(id)
+                    val kept = if (rotated == null) spares.around(entry.node) else spares.of(entry.node)
                     if (kept == null) { drop(); wanted = true; continue }
                     var best: com.hushos.core.KeptKeys? = null
                     var fewest = rotated?.node?.unopenedLinks?.size ?: Int.MAX_VALUE
@@ -362,7 +362,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                         if (left == 0) break
                     }
                     // Opened by one of the drive's pages, a link of it still shut: its own page before that is taken for the end of it.
-                    if (fewest in 1..<Int.MAX_VALUE && spares.of(id) == null) { drop(); wanted = true; continue }
+                    if (fewest in 1..<Int.MAX_VALUE && spares.of(entry.node) == null) { drop(); wanted = true; continue }
                     // None opened every link: the one that left the fewest, made again.
                     if (fewest in 1..<Int.MAX_VALUE) { drop(); rotated = rotate(best) }
                 }

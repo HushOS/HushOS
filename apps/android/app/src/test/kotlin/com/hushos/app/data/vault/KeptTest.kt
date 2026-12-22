@@ -436,6 +436,35 @@ class KeptTest {
     }
 
     /*
+     * What was kept of a file is read for one link that nothing opens. Before the batch is in, someone swaps the file's key,
+     * makes a link under theirs, and the right key comes back: the batch is refused, and the file goes round again. The new link
+     * goes on. Fails if what was read of the file before is taken for what is kept of it now: that link ends for good.
+     */
+    @Test
+    fun aLinkMadeSinceItsItemWasReadStandsAfterAKeyChange() {
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        repeat(2) { vault.createLink(vault.item(f)!!, null, null) }
+        val (dead, link) = server.linksMade.map { it.getString("linkId") }
+        server.rotationLinks[f] = mutableListOf(server.linkUnder(randomBytes(32u), f, dead))
+        val other = randomBytes(32u)
+        var swapped = false
+        server.beforeRotationSend = { ids ->
+            if (!swapped && f in ids) {
+                swapped = true
+                val theirs = server.linkUnder(other, f, link)
+                swappedAndBack(f, other)
+                server.rotationLinks.getValue(f).add(theirs)
+            }
+        }
+        vault.rotate(vault.item(a)!!)
+        assertTrue(swapped)
+        val ended = bodies("nodes").flatMap { it.getJSONArray("nodes").let { nodes -> (0 until nodes.length()).map(nodes::getJSONObject) } }
+            .flatMap { it.getJSONObject("rotated").getJSONArray("unsealableLinks").let { ends -> (0 until ends.length()).map(ends::getString) } }
+        assertEquals(setOf(dead), ended.toSet())
+        assertEquals(server.node(f).keyEpoch, server.linksNow.getValue(link).second)
+    }
+
+    /*
      * A file only a former key of its folder opens, that folder some way down the change and past every page of kept items one
      * change reads. Its folder's own page has the key. Fails if what wasn't read is taken for what isn't there: the change would
      * run for good.
