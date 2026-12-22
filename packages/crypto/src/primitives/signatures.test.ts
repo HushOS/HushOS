@@ -20,6 +20,7 @@ import {
     copyForm,
     integrityOf,
     metadataRekeyedStatement,
+    rekeyedChecks,
     rekeyedIntegrityOf,
     versionRekeyedStatement,
     type RekeyedRecord,
@@ -729,6 +730,58 @@ describe('re-keyed records', () => {
             CryptoError,
         );
         await expect(carryOrigin(record, fresh, next, 0)).rejects.toThrow(CryptoError);
+    });
+
+    /*
+     * Maya's own name in one buffer, sealed and kept as if Sam had written it, and Sam's real record
+     * for the same place written over it later: his signature and hers hold over that one.
+     */
+    async function writtenOver() {
+        const made = await rotated();
+        const { record, old, fresh } = made;
+        const other = await sealMetadata(
+            { name: 'not-sam.md', mime: null, size: 4, modified: null },
+            old,
+            ctx,
+        );
+        const parts = [
+            await rekeyEnvelope(other, old, fresh, metadataContext(ctx)),
+            other,
+            await wrapOriginKey(originOpeningKey(other, old), fresh, keyCtx(other)),
+        ];
+        const [envelope, origin, keyEnvelope] = parts.map((part) => Buffer.from(part));
+        return {
+            ...made,
+            other,
+            served: {
+                ...record,
+                envelope: envelope!,
+                origin: { ...record.origin, envelope: origin!, keyEnvelope: keyEnvelope! },
+            },
+            writeOver: () => {
+                envelope!.set(record.envelope);
+                origin!.set(record.origin.envelope);
+                keyEnvelope!.set(record.origin.keyEnvelope);
+            },
+        };
+    }
+
+    test('the signatures are asked about the bytes that were opened, whatever the buffer holds by then', async () => {
+        const { served, writeOver, trust, fresh } = await writtenOver();
+        const checks = await rekeyedChecks(served, fresh);
+        expect(checks.bound(false)).toBe(true);
+        writeOver();
+        expect(await checks.origin(trust.origin)).toBe('bad-signature');
+        expect(await checks.rekeyer(trust.rekeyer)).toBe('bad-signature');
+    });
+
+    test('the next rotation carries the origin it opened, whatever the buffer holds by then', async () => {
+        const { served, writeOver, other, fresh } = await writtenOver();
+        const next = crypto.getRandomValues(new Uint8Array(32));
+        const carrying = carryOrigin(served, fresh, next, 4);
+        writeOver();
+        const key = await openOriginKey((await carrying)!, next, keyCtx(other, 4));
+        await expect(openWithOriginKey(other, key, metadataContext(ctx))).resolves.toBeDefined();
     });
 
     test('the next rotation drops an origin that is not bound, whoever signed it', async () => {

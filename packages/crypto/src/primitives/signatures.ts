@@ -13,7 +13,7 @@ import {
     type OriginKeyContext,
 } from '../drive/drive';
 import { CryptoError } from './errors';
-import { decode, encode } from './keys';
+import { copyOf, decode, encode } from './keys';
 import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES, mlDsaSign, mlDsaVerify } from './pq';
 import { SIZES } from './sizes';
 
@@ -679,6 +679,19 @@ export type RekeyedTrust = { origin: TrustedSigner | null; rekeyer: TrustedSigne
  */
 export type RekeyedVerdict = { origin: Integrity; rekeyer: Integrity; bound: boolean | null };
 
+/* It is opened first and signatures are checked after awaits, so both go by the same copy of it. */
+function copied<T extends RekeyedRecord>(served: T): T {
+    return {
+        ...served,
+        envelope: copyOf(served.envelope),
+        origin: {
+            ...served.origin,
+            envelope: copyOf(served.origin.envelope),
+            keyEnvelope: copyOf(served.origin.keyEnvelope),
+        },
+    };
+}
+
 /* Why an origin is not bound to the current envelope, from the reader's side. */
 type Unbound = 'current' | 'origin' | 'differ';
 
@@ -805,9 +818,10 @@ export type RekeyedChecks = {
     rekeyer: (trusted: TrustedSigner | null) => Promise<Integrity>;
 };
 export async function rekeyedChecks(
-    record: RekeyedRecord,
+    served: RekeyedRecord,
     nodeKey: Uint8Array,
 ): Promise<RekeyedChecks> {
+    const record = copied(served);
     const { origin } = record;
     const forms =
         record.record === 'metadata'
@@ -939,13 +953,14 @@ export async function rekeyedIntegrityOf(
  * wrong row, and must stop rather than re-seal blind.
  */
 export async function carryOrigin(
-    record: RekeyedRecord,
+    served: RekeyedRecord,
     oldKey: Uint8Array,
     newKey: Uint8Array,
     targetEpoch: number,
 ): Promise<Uint8Array | null> {
     if (!(newKey instanceof Uint8Array) || newKey.length !== 32)
         throw new CryptoError('Invalid node key.');
+    const record = copied(served);
     const { statement: s, origin } = record;
     const next: OriginKeyContext = {
         workspaceId: s.workspaceId,
