@@ -43,6 +43,7 @@ export function Seats({
     const titleId = useId();
     const most = Math.max(...families.map(({ plan }) => plan.maxMembers));
     const year = yearFor(chosen, people);
+    const each = year / 12 / people;
     const past = people - OTHERS_STOP;
     const step = Math.min(45, 300 / Math.max(1, Math.abs(people - from)));
     const delay = (seat: number) => {
@@ -102,7 +103,8 @@ export function Seats({
                         className="text-2xl leading-[1.2] font-bold tracking-[-0.02em] text-pretty tabular-nums sm:min-h-[2.4em] sm:text-[30px]"
                     >
                         {people} people, {formatQuota(chosen.plan.quotaBytes)}: {dollars(year)} a
-                        year. That’s {dollars(Math.round(year / 12 / people))} a month each.
+                        year. That’s {Number.isInteger(each) ? '' : 'about '}
+                        {dollars(Math.round(each))} a month each.
                     </p>
                     {families.length > 1 && (
                         <SiteSwitch
@@ -146,7 +148,7 @@ export function Seats({
                                 <span>{other.plan}</span>
                                 <b
                                     className={cn(
-                                        'text-right font-bold tabular-nums',
+                                        'shrink-0 text-right font-bold tabular-nums',
                                         past > 0 && 'text-muted-foreground',
                                     )}
                                 >

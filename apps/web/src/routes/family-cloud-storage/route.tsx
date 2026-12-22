@@ -139,7 +139,7 @@ function FamilyPage() {
             <main className="flex-1 text-[17px] leading-[1.6]">
                 <div className="id-band pt-9 pb-10 sm:pt-16 sm:pb-18">
                     <div className={container}>
-                        <H1 className="text-[43px] lg:text-[72px]">
+                        <H1 className="text-[43px] leading-[1.02] lg:text-[72px] lg:leading-[1.02]">
                             Share the storage, not the diary.
                         </H1>
                         <p className="mt-4.5 max-w-[34em] text-lg leading-normal text-pretty sm:text-[21px]">
