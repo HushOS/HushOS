@@ -6,7 +6,7 @@ import { Mdx } from '@/components/site/mdx';
 import { PageLink } from '@/components/site/page-link';
 import { container, H1, Lede, ReadProgress, SitePage } from '@/components/site/site';
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
-import { formatDate } from '@/lib/site/content';
+import { formatDate } from '@/lib/site/dates';
 
 /*
  * /security/exact: every step in full, with its protocols, sizes and records, for a reader who
