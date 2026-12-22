@@ -1,0 +1,31 @@
+packages/auth/src/server.deletion.test.ts
+  s_4677cab5ae2f49::t_bce30109c85060 316
+packages/auth/src/signup-code.test.ts
+  s_4677cab5ae2f49::t_49255701d02cfe 137
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_91b1c3603a5cee 4878,9510,9767-9770
+packages/drive/src/server.kept.test.ts
+  s_4677cab5ae2f49::t_cce50974882d88 159-161
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_09417ae387c424 3294,3306
+packages/groups/src/server.billing.test.ts
+  s_4677cab5ae2f49::t_cdedbc0a154798 1501
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_7790f4a4e541d8 1311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c3145c45f18e8e3dae84728c6a1c8e466e67aff0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
