@@ -23,9 +23,10 @@ import { Preview } from '@/components/drive/viewers/preview';
 import { useListActions } from '@/components/drive/list-actions';
 import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import {
+    opensStill,
     outgoingItems,
-    shortName,
-    whoCanOpen,
+    sharedWith,
+    shortNames,
     type Outgoing,
     type OutgoingLink,
     type OutgoingShare,
@@ -86,8 +87,8 @@ export const Route = createFileRoute('/_authenticated/app/_drive/shared')({
 
 /*
  * Sharing in both directions. "With me": what other people gave this person a
- * key to, each a root of its own. "By me": every item this person shares, who can
- * open it in a sentence, and in its menu the means to stop each person and link, asked once.
+ * key to, each a root of its own. "By me": every item this person shares, whom they share it
+ * with in a sentence, and in its menu the means to stop each person and link, asked once.
  */
 const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
 
@@ -586,7 +587,7 @@ function ByMe() {
                 )}
             >
                 <span className="col-span-2">Name</span>
-                <span className="max-md:hidden">Who can open</span>
+                <span className="max-md:hidden">Shared with</span>
                 <span className="max-sm:hidden">Since</span>
                 <span />
             </div>
@@ -660,7 +661,7 @@ function ByMe() {
     );
 }
 
-/* Mark, name, who can open it, since when, menu: under the name on a narrow screen. */
+/* Mark, name, whom it is shared with, since when, menu: under the name on a narrow screen. */
 const BY_ME =
     'grid grid-cols-[2.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-4 pr-3 pl-5 sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem_4rem] sm:pr-5 sm:pl-8 md:grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_4rem]';
 /* A menu names this many people and this many links; Who can open has the rest. */
@@ -683,7 +684,12 @@ function OutgoingRow({
     onStop: (stop: Stop) => void;
 }) {
     const { node, shares, links } = item;
-    const sentence = whoCanOpen(item);
+    const nameOf = shortNames(shares);
+    const live = links.filter((link) => opensStill(link));
+    // Nothing but links past their end: nobody has it from here, and the menu still turns them off.
+    const ended = links.length === 1 ? 'Its link has ended' : 'Its links have ended';
+    const words = sharedWith(item);
+    const all = sharedWith(item, { most: Infinity });
     const several = shares.length + links.length > 1;
     // Told apart by when they were made, as in the Share window.
     const about = (link: OutgoingLink) =>
@@ -712,7 +718,7 @@ function OutgoingRow({
             <span className="flex min-w-0 flex-col">
                 <ItemName node={node} onPreview={onPreview} />
                 <span className="line-clamp-2 text-[13px] text-muted-foreground md:hidden">
-                    {sentence}
+                    {words ? `Shared with ${words}` : ended}
                 </span>
             </span>
             <span className="flex min-w-0 items-center gap-2 text-[13px] max-md:hidden">
@@ -729,15 +735,18 @@ function OutgoingRow({
                         ))}
                     </span>
                 )}
-                {links.length > 0 && (
+                {live.length > 0 && (
                     <Link2Icon
                         className="size-3.5 shrink-0 text-primary"
                         strokeWidth={2.4}
                         aria-hidden="true"
                     />
                 )}
-                <span className="line-clamp-2" title={whoCanOpen(item, Infinity)}>
-                    {sentence}
+                <span className="line-clamp-2" title={all ? `Shared with ${all}` : ended}>
+                    {/* The column's header says it for the eye alone. */}
+                    {words && <span className="sr-only">Shared with </span>}
+                    {/* "Anyone with the link" on its own starts the cell. */}
+                    {words && shares.length === 0 ? words.replace(/^a/, 'A') : (words ?? ended)}
                 </span>
             </span>
             <span className="text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
@@ -757,7 +766,7 @@ function OutgoingRow({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-72">
                         <DropdownMenuGroup>
-                            {links.slice(0, NAMED).map((link) => (
+                            {live.slice(0, NAMED).map((link) => (
                                 <Entry
                                     key={link.id}
                                     icon={<CopyIcon aria-hidden="true" />}
@@ -780,7 +789,7 @@ function OutgoingRow({
                                     key={share.id}
                                     destructive
                                     icon={<UserXIcon aria-hidden="true" />}
-                                    label={`Stop sharing with ${shortName(share, shares)}`}
+                                    label={`Stop sharing with ${nameOf(share)}`}
                                     about={
                                         several
                                             ? `${share.role === 'editor' ? 'Can edit' : 'Can view'} · since ${formatWhen(share.createdAt, { lower: true })}`

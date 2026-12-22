@@ -3,13 +3,15 @@ import { describe, expect, test, vi } from 'vitest';
 import type { OutgoingLink, OutgoingShare } from './outgoing';
 
 /*
- * Shared's By me, one row per item: nobody who can open something may be left out of its row or
- * its sentence, since the row is where a person looks to see who has it and to stop them.
+ * Shared's By me, one row per item: nobody it is shared with may be left out of its row or its
+ * words, since the row is where a person looks to see whom they gave it to and to stop them; and
+ * the words never say more than that, since a folder above it, or someone else in the family, may
+ * open it to more people than this person's own shares do.
  */
 vi.mock('@/lib/drive/drive', () => ({
     formatDay: (iso: string) => iso.slice(0, 10),
 }));
-const { outgoingItems, whoCanOpen } = await import('./outgoing');
+const { outgoingItems, sharedWith, shortNames } = await import('./outgoing');
 
 const node = (id: string) => ({ id, name: id, kind: 'file' }) as unknown as DriveNode;
 const share = (
@@ -25,13 +27,18 @@ const share = (
         grantee: { id: name, name, email: `${name}@example.com` },
         node: node(of),
     }) as unknown as OutgoingShare;
-const link = (of: string, day: number, expiresAt: string | null = null): OutgoingLink =>
+const link = (
+    of: string,
+    day: number,
+    expiresAt: string | null = null,
+    hasPassword = false,
+): OutgoingLink =>
     ({
         id: `${of}-link-${day}`,
         createdAt: `2026-12-${String(day).padStart(2, '0')}T10:00:00Z`,
         expiresAt,
         useCount: 0,
-        hasPassword: false,
+        hasPassword,
         node: node(of),
     }) as unknown as OutgoingLink;
 
@@ -53,17 +60,25 @@ describe('outgoingItems', () => {
                 item.since.slice(0, 10),
             ]),
         ).toEqual([
+            // Shared first of all three, and shared again last: at the top, still since the first.
+            ['trip', ['Sam Ek', 'Lee Park'], ['trip-link-2', 'trip-link-7'], '2026-12-02'],
             ['home', [], ['home-link-8'], '2026-12-08'],
             ['plan', ['Sam Ek'], [], '2026-12-03'],
-            ['trip', ['Sam Ek', 'Lee Park'], ['trip-link-2', 'trip-link-7'], '2026-12-02'],
         ]);
     });
 });
 
-describe('whoCanOpen', () => {
+const NOW = Date.parse('2026-12-22T12:00:00Z');
+const said = (shares: OutgoingShare[], links: OutgoingLink[], most?: number) =>
+    sharedWith({ shares, links }, { now: NOW, ...(most ? { most } : {}) });
+const JAN = '2027-01-31T00:00:00Z';
+const MARCH = '2027-03-01T00:00:00Z';
+const ENDED = '2026-12-22T11:59:00Z';
+
+describe('sharedWith', () => {
     test.each([
-        [[share('a', 'Sam Ek', 1)], [], 'Sam can view'],
-        [[share('a', 'Sam Ek', 1)], [link('a', 1)], 'Sam can view, and anyone with the link'],
+        [[share('a', 'Sam Ek', 1)], [], 'Sam to view'],
+        [[share('a', 'Sam Ek', 1)], [link('a', 1)], 'Sam to view, and anyone with the link'],
         [
             [
                 share('a', 'Sam Ek', 1),
@@ -72,27 +87,56 @@ describe('whoCanOpen', () => {
                 share('a', 'Lee Park', 1, 'editor'),
             ],
             [],
-            'Sam, Ana and Mia can view, and Lee can edit',
+            'Sam, Ana and Mia to view, and Lee to edit',
         ],
         [
             [share('a', 'Sam Ek', 1), share('a', 'Lee Park', 1, 'editor')],
-            [link('a', 1, '2027-01-31T00:00:00Z')],
-            'Sam can view, Lee can edit, and anyone with the link until 2027-01-31',
+            [link('a', 1, JAN)],
+            'Sam to view, Lee to edit, and anyone with the link until 2027-01-31',
         ],
-        [[], [link('a', 1)], 'Anyone with the link'],
-        [[], [link('a', 1, '2027-01-31T00:00:00Z')], 'Anyone with the link, until 2027-01-31'],
-    ])('says everyone, by what they can do (%#)', (shares, links, said) => {
-        expect(whoCanOpen({ shares, links })).toBe(said);
+        [[], [link('a', 1)], 'anyone with the link'],
+        [[], [link('a', 1, JAN)], 'anyone with the link until 2027-01-31'],
+    ])('says everyone, by what they may do (%#)', (shares, links, words) => {
+        expect(said(shares, links)).toBe(words);
     });
 
-    test('several links: open until the last ends, and with no end while one has none', () => {
-        const early = link('a', 1, '2027-01-31T00:00:00Z');
-        const late = link('a', 2, '2027-03-01T00:00:00Z');
-        expect(whoCanOpen({ shares: [], links: [late, early] })).toBe(
-            'Anyone with the link, until 2027-03-01',
+    test('never says who can open it: a folder above, or another member, may let in more', () => {
+        const shares = ['Sam Ek', 'Ana Ruiz', 'Mia Berg', 'Lee Park', 'Bo Lind'].map((name) =>
+            share('a', name, 1),
         );
-        expect(whoCanOpen({ shares: [], links: [early, link('a', 3)] })).toBe(
-            'Anyone with the link',
+        for (const most of [4, Infinity])
+            expect(said(shares, [link('a', 1)], most)).not.toMatch(/\b(can|only)\b/i);
+    });
+
+    test('several links: until the last ends, and with no end while one has none', () => {
+        expect(said([], [link('a', 2, MARCH), link('a', 1, JAN)])).toBe(
+            'anyone with the link until 2027-03-01',
+        );
+        expect(said([], [link('a', 1, JAN), link('a', 3)])).toBe('anyone with the link');
+    });
+
+    test('a link past its end opens for nobody, and doesn’t stretch or shorten another’s', () => {
+        expect(said([], [link('a', 1, ENDED)])).toBeNull();
+        expect(said([share('a', 'Sam Ek', 1)], [link('a', 1, ENDED)])).toBe('Sam to view');
+        expect(said([], [link('a', 1, ENDED), link('a', 2, JAN)])).toBe(
+            'anyone with the link until 2027-01-31',
+        );
+        // At its end it is over; a moment before, it still opens.
+        expect(said([], [link('a', 1, new Date(NOW).toISOString())])).toBeNull();
+        expect(said([], [link('a', 1, new Date(NOW + 1).toISOString())])).not.toBeNull();
+    });
+
+    test('a link with a password isn’t open to anyone, nor does it hide one that is', () => {
+        expect(said([], [link('a', 1, null, true)])).toBe('anyone with the link and its password');
+        expect(said([], [link('a', 1, JAN, true)])).toBe(
+            'anyone with the link and its password until 2027-01-31',
+        );
+        // The open one ends in January, whatever the other does.
+        expect(said([], [link('a', 1, null, true), link('a', 2, JAN)])).toBe(
+            'anyone with the link until 2027-01-31, and anyone with the password for another link',
+        );
+        expect(said([], [link('a', 1, ENDED), link('a', 2, null, true)])).toBe(
+            'anyone with the link and its password',
         );
     });
 
@@ -101,28 +145,21 @@ describe('whoCanOpen', () => {
             share('a', name, 1),
         );
         const links = [link('a', 1)];
-        expect(whoCanOpen({ shares, links })).toBe(
-            'Sam, Ana and 3 others can open it, and anyone with the link',
-        );
-        expect(whoCanOpen({ shares: shares.slice(1), links })).toBe(
-            'Ana, Mia, Lee and Bo can view, and anyone with the link',
+        expect(said(shares, links)).toBe('Sam, Ana and 3 others, and anyone with the link');
+        expect(said(shares.slice(1), links)).toBe(
+            'Ana, Mia, Lee and Bo to view, and anyone with the link',
         );
         // The whole of it, for whoever asks.
-        expect(whoCanOpen({ shares, links: [] }, Infinity)).toBe(
-            'Sam, Ana, Mia, Lee and Bo can view',
-        );
+        expect(said(shares, [], Infinity)).toBe('Sam, Ana, Mia, Lee and Bo to view');
     });
 
-    test('two people with one first name are told apart', () => {
-        expect(
-            whoCanOpen({
-                shares: [
-                    share('a', 'Sam Ek', 1),
-                    share('a', 'Sam Berg', 1),
-                    share('a', 'Lee Park', 1),
-                ],
-                links: [],
-            }),
-        ).toBe('Sam Ek, Sam Berg and Lee can view');
+    test('two people with one first name are told apart, wherever they are named', () => {
+        const shares = [
+            share('a', 'Sam Ek', 1),
+            share('a', 'Sam Berg', 1),
+            share('a', 'Lee Park', 1),
+        ];
+        expect(said(shares, [])).toBe('Sam Ek, Sam Berg and Lee to view');
+        expect(shares.map(shortNames(shares))).toEqual(['Sam Ek', 'Sam Berg', 'Lee']);
     });
 });
