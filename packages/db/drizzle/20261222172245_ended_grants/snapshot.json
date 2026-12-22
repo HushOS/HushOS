@@ -1,0 +1,148 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "46936a71-b96f-405c-9919-aaf6073376f7",
+    "prevIds": ["29eaafb0-872f-47db-876d-d2c910d90c54"],
+    "footprints": [
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_links", "token_hash"],
+            "writes": ["s|colprop|public.drive_links.token_hash.notNull"],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.token_hash"
+            ],
+            "sqlHash": "00ca4b95a3b1c610"
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|ck|public.drive_links.drive_links_ended_empty",
+                "n|ck|public.drive_links.drive_links_ended_empty",
+                "e|ck|public.drive_links.drive_links_ended_empty",
+                "n|con|public.drive_links.drive_links_ended_empty"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.revoked_at",
+                "n|col|public.drive_links.token_hash",
+                "n|col|public.drive_links.link_envelope",
+                "n|col|public.drive_links.link_salt",
+                "n|col|public.drive_links.secret_envelope",
+                "n|col|public.drive_links.has_password",
+                "n|col|public.drive_links.expires_at",
+                "n|col|public.drive_links.use_count",
+                "n|col|public.drive_links.last_used_at",
+                "n|col|public.drive_links.record"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": [
+                "s|ck|public.drive_shares.drive_shares_ended_empty",
+                "n|ck|public.drive_shares.drive_shares_ended_empty",
+                "e|ck|public.drive_shares.drive_shares_ended_empty",
+                "n|con|public.drive_shares.drive_shares_ended_empty"
+            ],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.revoked_at",
+                "n|col|public.drive_shares.share_envelope",
+                "n|col|public.drive_shares.prev_share_envelope",
+                "n|col|public.drive_shares.prev_key_epoch",
+                "n|col|public.drive_shares.record"
+            ]
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": ["s|ck|public.drive_shares.drive_shares_envelopes_valid"],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.revoked_at",
+                "n|col|public.drive_shares.key_epoch",
+                "n|col|public.drive_shares.share_envelope",
+                "n|col|public.drive_shares.prev_share_envelope",
+                "n|col|public.drive_shares.prev_key_epoch",
+                "e|col|public.drive_shares.key_epoch",
+                "e|col|public.drive_shares.share_envelope",
+                "e|col|public.drive_shares.prev_share_envelope",
+                "e|col|public.drive_shares.prev_key_epoch"
+            ],
+            "sqlHash": "3f2747ff35895c67"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": ["s|ck|public.drive_links.drive_links_valid"],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.revoked_at",
+                "n|col|public.drive_links.key_epoch",
+                "n|col|public.drive_links.token_hash",
+                "n|col|public.drive_links.link_envelope",
+                "n|col|public.drive_links.link_salt",
+                "n|col|public.drive_links.secret_envelope",
+                "n|col|public.drive_links.use_count",
+                "e|col|public.drive_links.key_epoch",
+                "e|col|public.drive_links.token_hash",
+                "e|col|public.drive_links.link_envelope",
+                "e|col|public.drive_links.link_salt",
+                "e|col|public.drive_links.secret_envelope",
+                "e|col|public.drive_links.use_count"
+            ],
+            "sqlHash": "ea7a88ed73d302be"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_ended_empty",
+                "value": "\"revoked_at\" is null or (\"token_hash\" is null and \"link_envelope\" = ''::bytea and \"link_salt\" = ''::bytea and \"secret_envelope\" is null and not \"has_password\" and \"expires_at\" is null and \"use_count\" = 0 and \"last_used_at\" is null and \"record\" is null)",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "drive_shares_ended_empty",
+                "value": "\"revoked_at\" is null or (\"share_envelope\" = ''::bytea and \"prev_share_envelope\" is null and \"prev_key_epoch\" is null and \"record\" is null)",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_links\",\"token_hash\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_shares\",\"drive_shares_envelopes_valid\"]",
+            "set": {
+                "value": "\"revoked_at\" is not null or (\"key_epoch\" >= 1 and octet_length(\"share_envelope\") in (72, 1160, 1256, 4565) and (\"prev_share_envelope\" is null) = (\"prev_key_epoch\" is null) and (\"prev_share_envelope\" is null or octet_length(\"prev_share_envelope\") in (72, 1160, 1256, 4565)))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_links\",\"drive_links_valid\"]",
+            "set": {
+                "value": "\"revoked_at\" is not null or (\"key_epoch\" >= 1 and \"token_hash\" is not null and octet_length(\"token_hash\") = 32 and octet_length(\"link_envelope\") = 72 and octet_length(\"link_salt\") = 16 and (\"secret_envelope\" is null or octet_length(\"secret_envelope\") in (104, 136)) and \"use_count\" >= 0)"
+            }
+        }
+    ]
+}
