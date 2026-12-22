@@ -347,6 +347,16 @@ The web goes first: it already has a copy of each family folder and the write ga
     - Until then a row can't be opened, chosen or changed, and it carries no mark. Tags, shares and access are not asked for it.
     - Not in it: the members' keys and names. On the web a mark waits for the check and never says "Couldn't check" meanwhile, so nothing would read them yet; they come with the phones' store (8 and 10), where every row says so offline today. Links and files opened from a family row wait for the check too.
     - After a reload, the family's own page (the list of its folders) still asks for the account's families first, one request. A folder's page and the sidebar don't.
+    - The numbers, 2026-12-23, against main at #854. Chromium, production builds behind an HTTP/2 proxy, 150 ms latency, medians of 5, the Mac busy: sizes, not ranges to hold a change to. They don't compare with section 1's, which were taken over HTTP/1.1. The own drive's Home didn't move.
+
+        | First rows of a family folder               | Before                        | With the draw from the device | Of that, after the unlock |
+        | ------------------------------------------- | ----------------------------- | ----------------------------- | ------------------------- |
+        | The top folder, after a reload              | 1,135 ms, 5 requests in a row | **493 ms**, the session check | 729 → 105 ms              |
+        | 1,000 items, after a reload                 | 1,206 ms, 5 in a row          | **650 ms**, 2 in a row        | 820 → 243 ms              |
+        | The top folder, from Home with the app open | 392 ms, 2 in a row            | **35 ms**, none waited for    |                           |
+
+    - Rows can be opened and changed as late as before, about 1.1 s in the top folder and 1.6 s in the one of 1,000: the check decides that, and its requests are the same. 243 ms for 1,000 items is just over the target of 200; opening rows in batches (3.4) is what is left there.
+    - The top folder from Home is fast by the check just made, up to five minutes old, not by the device's copy (`answerFor` in `apps/web/src/lib/families/families.ts`).
 
 **The core,** after 7 has shown the shape holds, and after identity v3's seals and lists, which change the same signature checks:
 
