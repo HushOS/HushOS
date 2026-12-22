@@ -473,6 +473,7 @@ export function TrashView({
     if (confirm && (said.title !== asking.title || said.text !== asking.text)) setSaid(asking);
     const words = confirm ? asking : said;
 
+    const empty = trash.data !== undefined && rows.length === 0 && !trash.data.unopened;
     return (
         <div
             ref={listRef}
@@ -486,7 +487,11 @@ export function TrashView({
             data-family-trash={place.kind === 'family' || undefined}
         >
             <MarqueeBox marquee={marquee} />
-            <PageHeader title="Trash" description={place.words.description}>
+            <PageHeader
+                title="Trash"
+                // Empty, the message in the middle says the same.
+                description={empty ? undefined : place.words.description}
+            >
                 {plan.going.length > 0 && (
                     <Button
                         variant="outline"
@@ -536,7 +541,7 @@ export function TrashView({
                     </Button>
                 </EmptyState>
             )}
-            {trash.data && rows.length === 0 && !trash.data.unopened && (
+            {empty && (
                 <EmptyState icon={Trash2Icon} title="Trash is empty" body={place.words.empty} />
             )}
             {rows.length > 0 && (
