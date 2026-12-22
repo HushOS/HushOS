@@ -35,7 +35,7 @@ export const CLEAR_PART_MS = 6_000;
 export class DeviceNotCleared extends Error {
     override name = 'DeviceNotCleared';
     constructor(cause: unknown) {
-        super('Some of what HushOS kept on this browser could not be deleted.', { cause });
+        super('Some of HushOS’s data couldn’t be deleted from this browser.', { cause });
     }
 }
 

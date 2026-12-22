@@ -138,7 +138,7 @@ export function FrozenNote({ node }: { node: DriveNode }) {
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete this item forever?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            It and everything in it are deleted for good.
+                            It and everything in it are deleted. This can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

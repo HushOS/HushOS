@@ -388,7 +388,7 @@ test('a second link turned off while the first one’s keys change waits, says s
         if (request.method() === 'DELETE' && /\/links\//.test(request.url())) stopped++;
     });
     await turnOff();
-    const waiting = person.getByText('Finishing a key change');
+    const waiting = person.getByText('Updating this folder');
     await expect(waiting).toBeVisible();
     expect(stopped).toBe(0);
     await expect(links).toHaveCount(1);

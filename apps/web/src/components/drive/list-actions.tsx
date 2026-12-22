@@ -200,10 +200,6 @@ export function useListActions({
                     made === 1 && nodes[0]!.kind === 'file'
                         ? `Saving “${nodes[0]!.name}” to your files`
                         : `Saving ${made} items to your files`,
-                description:
-                    made === 1
-                        ? 'It shows up in My files as it copies.'
-                        : 'They show up in My files as they copy.',
             });
         } catch (error) {
             cue('error');

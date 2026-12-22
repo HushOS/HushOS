@@ -92,7 +92,7 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
     return (
         <EmptyState
             title="This family folder isn’t open here"
-            body="It may have been deleted, or you’re no longer in the family."
+            body="It may have been deleted, or you left the family."
         />
     );
 }
@@ -213,15 +213,11 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     tag
                         ? [
                               family && `In ${place.label}.`,
-                              !failed &&
-                                  `${items.length} ${items.length === 1 ? 'item has' : 'items have'} this tag.`,
-                              building && !failed && 'Still loading your files, so this may grow.',
+                              building && !failed && 'Still loading, so there may be more.',
                           ]
                               .filter(Boolean)
                               .join(' ')
-                        : family
-                          ? 'This tag isn’t in the family’s list any more.'
-                          : 'This tag isn’t in your list any more.'
+                        : 'This tag is gone.'
                 }
             >
                 {tag && place.writable && (

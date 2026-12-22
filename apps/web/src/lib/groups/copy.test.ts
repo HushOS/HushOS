@@ -5,7 +5,7 @@ import { errorCopy, refusalCopy } from './copy';
 describe('a place an admission could not have', () => {
     test('while the bank holds an upgrade, says the plan change comes first, not another place', () => {
         const line = refusalCopy('seats', { reason: 'upgrade-waiting' }, { family: 'Lindqvist' });
-        expect(line).toBe('Confirm the plan change with your bank first, then let them in.');
+        expect(line).toBe('Confirm the plan change with your bank first.');
         expect(line).not.toMatch(/another place/);
     });
 });
@@ -47,7 +47,7 @@ describe('a payer’s leave or removal while a change to the plan is under way',
     test('says to try again in a moment, not to reload', () => {
         const busy = new GroupApiError('Another change…', 409, 'busy', undefined);
         expect(errorCopy(busy, { family: 'The Lindqvists' })).toBe(
-            'Another change to this plan is in progress. Try again in a moment.',
+            'This plan is already changing. Try again in a moment.',
         );
     });
 });

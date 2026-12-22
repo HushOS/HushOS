@@ -26,9 +26,8 @@ function within<T>(work: Promise<T>, ms: number, message: string) {
     return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
-export const UNFINISHED =
-    'Signing out of this browser hasn’t finished. Reload the page, then sign in again.';
-export const SIGNED_OUT_MEANWHILE = 'You were signed out while this was waiting. Sign in again.';
+export const UNFINISHED = 'Signing out didn’t finish. Reload the page, then sign in again.';
+export const SIGNED_OUT_MEANWHILE = 'You were signed out. Sign in to carry on.';
 
 /*
  * Called by a sign-out for the work a sign-in must not overlap. Other tabs wait on the same

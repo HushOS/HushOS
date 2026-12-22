@@ -174,8 +174,7 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     return enqueue(() => quietly(queryClient, change));
 }
 
-export const CHANGED_SINCE_SHOWN =
-    'This item changed since you opened this. Close it, look at the item again, then share it.';
+export const CHANGED_SINCE_SHOWN = 'This item changed. Look at it again, then share it.';
 
 /* Settles when any rotation this tab started has finished; at once when none has. */
 export function rotationSettled(): Promise<unknown> {

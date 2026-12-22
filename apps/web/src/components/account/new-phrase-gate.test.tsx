@@ -65,7 +65,7 @@ describe('the new recovery phrase, shown wherever the person is', () => {
         expect(
             screen.getByRole('heading', { name: 'Save your new recovery phrase' }),
         ).toBeVisible();
-        expect(screen.getByText(/Your old recovery phrase no longer works/)).toBeVisible();
+        expect(screen.getByText(/Your old phrase no longer works/)).toBeVisible();
     });
 
     test('acknowledged, the words are forgotten: nothing shows them again, in this gate or a new one', async () => {
@@ -141,11 +141,13 @@ describe('the new recovery phrase, shown wherever the person is', () => {
         // A rotation can leave the person signed in, on the account as it was or as it is
         // now: "until you have signed in" would tell them they are already done.
         act(() => keepNewPhrase({ ...made, applied: 'unknown' }, authStore()));
-        await screen.findByText(/Keep both until you know which one your account uses\./);
+        await screen.findByText(
+            /Either these words or your old ones are your phrase now\. Keep both\./,
+        );
         expect(screen.queryByText(/until you have signed in/)).toBeNull();
         // A reset never leaves a session behind: the sign-in that follows settles it.
         act(() => keepNewPhrase({ ...made, applied: 'unknown', from: 'reset' }, authStore()));
-        await screen.findByText(/Keep both until you have signed in\./);
+        await screen.findByText(/Keep both until you’ve signed in\./);
         expect(screen.queryByText(/which one your account uses/)).toBeNull();
     });
 });

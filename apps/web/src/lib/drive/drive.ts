@@ -179,7 +179,7 @@ export const holdSpace = spaces.hold;
 export const onSpacesChanged = spaces.subscribe;
 
 /* Shown while a key change walks a family folder: adding to a folder it has not reached waits. */
-export const FINISHING_KEY_CHANGE = 'Finishing a key change…';
+export const FINISHING_KEY_CHANGE = 'Updating this folder…';
 
 export const driveKeys = {
     all: ['drive'] as const,

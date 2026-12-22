@@ -150,7 +150,7 @@ describe('a family folder that may not be changed', () => {
         );
         return { sent, sends };
     }
-    const changed = 'This folder’s keys changed. Use Check again on the folder, then try again.';
+    const changed = 'Use Check again on the folder, then try again.';
 
     test('read-only or re-keyed from the start: nothing is trashed or deleted forever', async () => {
         const { sent, sends } = family([changed]);

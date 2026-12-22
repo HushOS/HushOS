@@ -4,7 +4,7 @@ import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
  * The crypto worker refuses a write in a family folder a key change has not
  * reached yet with KEY_CHANGE_PENDING (docs/groups-design.md 2.10), a sentence
  * both twins match exactly and so can't be reworded where it is thrown. Uploads
- * wait it out ("Finishing a key change…"); anything else (a new folder, a
+ * wait it out ("Updating this folder…"); anything else (a new folder, a
  * rename, a move or copy) says it in the person's words, with what to do.
  * Kept free of the drive client so the families pages and the join page can
  * use it too.

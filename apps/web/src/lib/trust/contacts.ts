@@ -684,7 +684,7 @@ export async function saveSettings(
             settingsChanges++;
         }
     }
-    throw new Error('Your settings keep changing on another device. Try again.');
+    throw new Error('This is changing somewhere else. Try again.');
 }
 
 /*

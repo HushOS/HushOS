@@ -182,7 +182,6 @@ export function CreateFamilyScene() {
                                     compact={compact}
                                     show={s.paid}
                                     title="Payment received. Family Pro (monthly) is on"
-                                    description="You can invite people now."
                                 />
                             </>
                         }
@@ -205,7 +204,7 @@ export function CreateFamilyScene() {
                                     No family yet
                                 </span>
                                 <span className="text-[15px] text-muted-foreground">
-                                    Create one, or join from the link in an invitation email.
+                                    Create one, or open the link in an invitation.
                                 </span>
                                 <span className="mt-3">
                                     <FauxButton target="create">Create a family</FauxButton>

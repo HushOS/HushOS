@@ -145,7 +145,7 @@ function JoinFamily() {
                 body={
                     families.isError
                         ? errorCopy(families.error)
-                        : 'You haven’t accepted an invitation to it, or it has ended.'
+                        : 'This invitation isn’t yours, or it has ended.'
                 }
             >
                 <Link to="/app/family" className="text-sm font-semibold text-primary underline">

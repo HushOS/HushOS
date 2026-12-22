@@ -108,7 +108,7 @@ async function failure(
             return {
                 status: 'pending',
                 // The outbox's reason is a sentence of its own (often the transport's), never spliced in.
-                message: `HushOS couldn’t finish this yet. This device keeps the change and sends it the next time you open ${family}.`,
+                message: `This isn’t finished. HushOS carries on the next time you open ${family}.`,
             };
         case 'wiped':
             return { status: 'wiped' };
@@ -584,9 +584,7 @@ export class AnotherChangeWaitsError extends Error {
         readonly other: string,
         readonly who: string,
     ) {
-        super(
-            `${other}’s account changed too. HushOS can’t give ${who} the family folders again while ${other}’s change is waiting.`,
-        );
+        super(`${other}’s account changed too. Continue with ${other} first.`);
     }
 }
 

@@ -77,7 +77,7 @@ function FolderList() {
                     title="No family folders yet"
                     body={
                         canCreate
-                            ? 'Make one, and everyone in the family can open it.'
+                            ? 'Everyone in the family can open them.'
                             : plan.waiting && plan.summary
                               ? `Family folders wait for ${space.family} to have a plan.`
                               : 'Someone who manages the family can make one.'

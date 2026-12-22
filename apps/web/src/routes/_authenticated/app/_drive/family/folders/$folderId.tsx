@@ -114,9 +114,7 @@ function FamilyFolderPage() {
         return (
             <EmptyState
                 title="This folder couldn’t be opened"
-                body={
-                    error ? driveError(error) : 'It isn’t in the family folders, or it was deleted.'
-                }
+                body={error ? driveError(error) : 'It may have been deleted.'}
             >
                 {error ? (
                     <Button
