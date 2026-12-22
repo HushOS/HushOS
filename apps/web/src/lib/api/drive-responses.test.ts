@@ -1164,6 +1164,20 @@ const cases: Record<string, Case> = {
                 trashRetentionDays: 30,
                 groups: true,
             } satisfies Reply<typeof drive.capabilities>,
+            'with both switches of the larger keys on': {
+                protocolVersion: 3,
+                contentSuites: [3],
+                envelopeSuites: [1],
+                chunkSize: 4_194_304,
+                maxFileBytes: '10737418240',
+                maxDepth: 64,
+                nameMaxCodePoints: 255,
+                tombstoneDays: 90,
+                trashRetentionDays: 30,
+                groups: true,
+                identityV3: true,
+                filesV4: true,
+            } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
             'before families': {
                 protocolVersion: 3,

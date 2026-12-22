@@ -113,7 +113,7 @@ const visitorNode = t.Object({ ...visitorNodeFields, currentVersion: t.Nullable(
 /* Someone's public identity (publicIdentity): a version 1 identity has no ML-DSA key or statement. */
 export const servedIdentityFields = {
     keyVersion: t.Integer(),
-    identityVersion: t.Union([t.Literal(1), t.Literal(2)]),
+    identityVersion: t.Union([t.Literal(1), t.Literal(2), t.Literal(3)]),
     encryptionPublicKey: t.String(),
     signingPublicKey: t.String(),
     mlDsaPublicKey: t.Nullable(t.String()),
@@ -650,6 +650,9 @@ export const capabilitiesResponse = t.Object({
     tombstoneDays: t.Integer(),
     trashRetentionDays: t.Integer(),
     groups: t.Optional(t.Boolean()),
+    // Absent while off, so that an app from before them is told nothing new.
+    identityV3: t.Optional(t.Literal(true)),
+    filesV4: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */

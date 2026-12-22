@@ -17,29 +17,38 @@ const ed25519 = [SIZES.ed25519.signature];
 const hybrid = [SIZES.identity[2].hybridSignature];
 const kem = SIZES.mlKem[768];
 const mlDsa = SIZES.mlDsa[65];
+/* A person's keys, of version 2 and of version 3. */
+const kems = [kem.publicKey, SIZES.mlKem[1024].publicKey];
+const mlDsas = [mlDsa.publicKey, SIZES.mlDsa[87].publicKey];
+const hybrids = [...hybrid, SIZES.identity[3].hybridSignature];
 const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3]];
 const shares = Object.values(SIZES.share);
 const writer = [SIZES.writerSignature[1]];
 const key = [SIZES.keyEnvelope];
 
 const EXPECTED: Record<string, readonly number[]> = {
-    'account_identities.kem_public_key': [kem.publicKey],
+    'account_identities.kem_public_key': kems,
     'account_identities.encrypted_kem_seed': [kem.wrappedSeed],
     'account_identities.kem_signature': ed25519,
-    'account_identities.ml_dsa_public_key': [mlDsa.publicKey],
+    'account_identities.ml_dsa_public_key': mlDsas,
     'account_identities.encrypted_ml_dsa_seed': [mlDsa.wrappedSeed],
-    'account_identities.keys_signature': hybrid,
+    'account_identities.keys_signature': hybrids,
     // The server's own seal over the client's envelope, which no client sees.
     'account_keys.encrypted_key': [WRAPPED_ACCOUNT_KEY_BYTES, SEALED_ACCOUNT_KEY_BYTES],
-    'account_identity_history.kem_public_key': [kem.publicKey],
+    'account_identity_history.kem_public_key': kems,
     'account_identity_history.encrypted_kem_seed': [kem.wrappedSeed],
     'account_identity_history.kem_signature': ed25519,
-    'account_identity_history.ml_dsa_public_key': [mlDsa.publicKey],
+    'account_identity_history.ml_dsa_public_key': mlDsas,
     'account_identity_history.encrypted_ml_dsa_seed': [mlDsa.wrappedSeed],
-    'account_identity_history.keys_signature': hybrid,
-    'account_identity_history.new_kem_public_key': [kem.publicKey],
-    'account_identity_history.new_ml_dsa_public_key': [mlDsa.publicKey],
-    'account_identity_history.succession_signature': [...ed25519, ...hybrid],
+    'account_identity_history.keys_signature': hybrids,
+    'account_identity_history.new_kem_public_key': kems,
+    'account_identity_history.new_ml_dsa_public_key': mlDsas,
+    'account_identity_history.succession_signature': [
+        ...ed25519,
+        ...hybrid,
+        SIZES.identity[3].upgrade,
+        SIZES.identity[3].replacement,
+    ],
     'account_identity_history.succession_consent': [SIZES.identity[2].successionConsent],
     'area_grants.envelope': [SIZES.group[1].areaGrant],
     'group_key_seals.envelope': [SIZES.group[1].keySeal],

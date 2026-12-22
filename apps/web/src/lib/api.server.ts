@@ -108,9 +108,9 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     // Settings carry every pin and the sharing ledger: up to 64 KiB sealed, Base64url, in JSON.
     /*
      * Auth bodies are small, so they are read whole under a cap. A few carry
-     * identities, which are about 9 KB each since they hold ML-DSA and ML-KEM
-     * public keys and a 3373-byte keys signature: a succession adds a hybrid
-     * signature, and a master-key rotation carries every earlier identity.
+     * identities, which are up to 13 KB each since they hold ML-DSA and ML-KEM
+     * public keys and a keys signature: a succession and an upgrade add the
+     * signatures of their link, and a master-key rotation carries every earlier identity.
      */
     const SETTINGS_BODY_LIMIT = 96 * 1024;
     const bodyLimit = (path: string) =>
@@ -118,10 +118,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             ? SETTINGS_BODY_LIMIT
             : path === '/api/auth/security/finish'
               ? // Up to every earlier identity beside the current one; narrowed per account below.
-                (authRepository.IDENTITY_HISTORY_LIMIT + 1) * auth.SECURITY_CHANGE_IDENTITY_BYTES +
+                (authRepository.IDENTITY_HISTORY_MOST + 1) * auth.SECURITY_CHANGE_IDENTITY_BYTES +
                 auth.SECURITY_CHANGE_REST_BYTES
               : path === '/api/auth/identity/succession' ||
                   path === '/api/auth/identity/upgrade' ||
+                  path === '/api/auth/identity/upgrade/v3' ||
                   path === '/api/auth/register/finish' ||
                   path === '/api/auth/setup'
                 ? 64 * 1024

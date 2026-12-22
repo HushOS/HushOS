@@ -121,6 +121,26 @@ const identityV2: Reply<typeof auth.getIdentityEnvelope>['identity'] = {
     keysSignature: b64(3373),
 };
 
+const identityV3: Reply<typeof auth.getIdentityEnvelope>['identity'] = {
+    ...identityV2,
+    version: 3,
+    kem: { publicKey: b64(1568), seedNonce: b64(24), encryptedSeed: b64(80) },
+    mlDsa: { publicKey: b64(2592), seedNonce: b64(24), encryptedSeed: b64(48) },
+    keysSignature: b64(4691),
+};
+const upgradeLink = {
+    kind: 'upgrade' as const,
+    oldKeyVersion: 3,
+    newKeyVersion: 4,
+    signingPublicKey: b64(32, 9),
+    oldEncryptionPublicKey: b64(32, 9),
+    oldMlDsaPublicKey: b64(1952, 9),
+    newEncryptionPublicKey: b64(32, 10),
+    newMlDsaPublicKey: b64(2592, 10),
+    newKemPublicKey: b64(1568, 10),
+    signature: b64(8000),
+};
+
 const userId = '0b5e0d1c-6a4e-4c41-9a43-2b1f4d8f9e10';
 const deviceId = '7c2d4f0e-1a3b-4c5d-8e9f-0a1b2c3d4e5f';
 const groupId = '3e8b3a4f-9d7b-4f74-8d76-5e4c7abc2b43';
@@ -331,6 +351,7 @@ const cases: Record<string, Case> = {
         schema: identityResponse,
         samples: {
             'version 2': { identity: identityV2 } satisfies Reply<typeof auth.getIdentityEnvelope>,
+            'version 3': { identity: identityV3 } satisfies Reply<typeof auth.getIdentityEnvelope>,
             'version 1 with a KEM key': { identity: identityV1 } satisfies Reply<
                 typeof auth.getIdentityEnvelope
             >,
@@ -356,6 +377,24 @@ const cases: Record<string, Case> = {
         schema: contactSuccessionResponse,
         samples: {
             links: succession,
+            'to version 3, and on from there': {
+                links: [
+                    upgradeLink,
+                    {
+                        kind: 'replacement',
+                        oldKeyVersion: 4,
+                        newKeyVersion: 5,
+                        oldEncryptionPublicKey: b64(32, 10),
+                        oldSigningPublicKey: b64(32, 9),
+                        oldMlDsaPublicKey: b64(2592, 10),
+                        newEncryptionPublicKey: b64(32, 11),
+                        newSigningPublicKey: b64(32, 11),
+                        newMlDsaPublicKey: b64(2592, 11),
+                        newKemPublicKey: b64(1568, 11),
+                        signature: b64(9382),
+                    },
+                ],
+            } satisfies Reply<typeof auth.contactSuccession>,
             none: { links: [] } satisfies Reply<typeof auth.contactSuccession>,
         },
         stray: (v) => v.links[1] ?? v,
@@ -960,6 +999,14 @@ const cases: Record<string, Case> = {
         stray: (v) => v.identity.mlDsa,
         required: ['upgraded', (v) => delete v.identity.mlDsa.encryptedSeed],
     },
+    'POST /auth/identity/upgrade/v3': {
+        schema: identityResponse,
+        samples: {
+            upgraded: { identity: identityV3 } satisfies Reply<typeof auth.upgradeIdentityToV3>,
+        },
+        stray: (v) => v.identity.mlDsa,
+        required: ['upgraded', (v) => delete v.identity.mlDsa.encryptedSeed],
+    },
     'POST /auth/identity/succession': {
         schema: successionResponse,
         samples: { succeeded: { keyVersion: 4 } satisfies Reply<typeof auth.succeedIdentity> },
@@ -992,6 +1039,21 @@ const cases: Record<string, Case> = {
                     mlDsaPublicKey: b64(1952),
                     kemPublicKey: b64(1184),
                     keysSignature: b64(3373),
+                },
+            } satisfies Reply<typeof auth.lookupContact>,
+            'version 3, with the link that led to it': {
+                contact: {
+                    userId,
+                    name: 'Grace',
+                    email: 'grace@example.com',
+                    keyVersion: 4,
+                    identityVersion: 3,
+                    encryptionPublicKey: b64(32, 10),
+                    signingPublicKey: b64(32, 9),
+                    mlDsaPublicKey: b64(2592, 10),
+                    kemPublicKey: b64(1568, 10),
+                    keysSignature: b64(4691),
+                    upgrade: upgradeLink,
                 },
             } satisfies Reply<typeof auth.lookupContact>,
             'version 1, no KEM key': {
@@ -1105,7 +1167,7 @@ test('refuses a role, device kind, security action or identity version outside i
     challenge.action = 'delete';
     expect((await serve(securityChallengeResponse, challenge)).status).toBe(500);
     const contact = clone(cases['POST /auth/contacts/lookup']!.samples['version 2']) as any;
-    contact.contact.identityVersion = 3;
+    contact.contact.identityVersion = 4;
     expect((await serve(contactResponse, contact)).status).toBe(500);
 });
 
@@ -1232,6 +1294,7 @@ const expectedSchemas: Record<string, { 200: AnySchema }> = {
     'POST /api/auth/recovery-key/confirm': { 200: successResponse },
     'GET /api/auth/identity': { 200: identityResponse },
     'POST /api/auth/identity/upgrade': { 200: identityResponse },
+    'POST /api/auth/identity/upgrade/v3': { 200: identityResponse },
     'POST /api/auth/identity/succession': { 200: successionResponse },
     'POST /api/auth/identity/succession/consent': { 200: consentStoredResponse },
     'GET /api/auth/identity/history': { 200: identityHistoryResponse },
