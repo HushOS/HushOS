@@ -141,7 +141,11 @@ function LoginPage() {
         void authClient
             .session()
             .catch(() => {})
-            .finally(() => setRemoved(authClient.takeRemovedNotice()));
+            .finally(() => {
+                // The note is read once and gone: only finding it says anything. React runs this
+                // twice in development, and the second read would unsay the first.
+                if (authClient.takeRemovedNotice()) setRemoved(true);
+            });
     }, []);
     const form = useForm({
         defaultValues: { email: '', password: '' },
