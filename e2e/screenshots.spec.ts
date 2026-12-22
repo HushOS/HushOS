@@ -91,6 +91,12 @@ const HISTORY: Record<string, number> = {
     "Grandma's lasagne.md": 170,
     Recipes: 171,
     'Reading list.md': 200,
+    // The family's files, older than the week above: Home's pictures stay Maya's own.
+    'Meal plan.md': 210,
+    'Birthdays.md': 220,
+    'Summer 2027 ideas.md': 230,
+    'Utilities 2026.csv': 240,
+    'Home insurance.pdf': 250,
 };
 const ago = (name: string) => new Date(NOW - (HISTORY[name] ?? 0) * 3_600_000);
 

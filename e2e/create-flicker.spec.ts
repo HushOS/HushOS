@@ -224,8 +224,10 @@ test('on Home, neither a new folder nor an upload blinks out', async () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Home' })).toBeVisible({
         timeout: 60_000,
     });
-    // Home shows the latest few: the last thing the tests above made is among them.
-    await expect(row(page, 'local-upload.txt')).toBeVisible({ timeout: 60_000 });
+    // Home's tiles are drawn and settled, whatever they are: this test may run on its own.
+    await expect(page.locator('[data-node-id]:not([inert])').first()).toBeVisible({
+        timeout: 60_000,
+    });
     await createAndWatch(page, 'home-one', 'home-one');
     await latency(300);
     await createAndWatch(page, 'home-far', 'home-far');
