@@ -815,7 +815,7 @@ See `docs/identity-pq-design.md`.
     - Test: `RotationTests.aFolderAnotherDeviceReKeysFirstNeverLeavesWhatItHoldsUnderAKeyNobodyKept`.
 - A child that doesn't open under its folder's key at the label it names is tried with the folder's present key at that label: what an Android phone up to 1.15.1 wrote while its own key change had the folder's batch out. Counted only when its name and every version open, and wrapped again under its true label; nothing else gets that try.
     - Test: `RotationTests.aFileLeftUnderItsFoldersNewKeyWithTheOldLabelComesBack`, and `aFileWhoseVersionDoesntOpenIsNotRecovered`.
-    - When 1.15.1's batch for the folder was refused, the key such a file was sealed under was dropped: it is lost for good, and the change stays stuck at it until the broken-items work ships.
+    - When 1.15.1's batch for the folder was refused, the key such a file was sealed under was dropped: it is lost for good, and a key change sets it aside.
 - The ledger is read again when a node lists a share or link it doesn't hold (made between two batches): left out, the server would end it. Still not in it (another device saves its ledger after the grant; this one saves it inside the write turn), the node is left for a later page, and past the walk's rounds the change waits. Not for ever: nothing records a grant whose maker stopped before the ledger's save, so ten minutes after this device first met it (`unknownGrants`, in memory) the node goes without it and the server ends it, as before.
     - Tests: `ContactTrustTests.aShareMadeBetweenBatchesIsSealedAgainAndOpensForItsGrantee`, `aShareTheLedgerDoesntHoldYetKeepsItsNodeUnsent`.
 - Previous keys are kept for children wrapped under them.
@@ -842,10 +842,8 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - A confirm that gets no answer that says anything (no answer, a 408, a 429, a 5xx, not this device's to ask) ends the pass, and neither the drive nor an item read by itself is taken for dealt with. Any other refusal of a confirm looks again after the rest.
 - The judge's own refusal of a page (`keptPageRefusal`, a page no honest server sends) isn't asked for again until the drive changes. Anything else refused while judging, such as a family's keys changing, passes: asked for again after the rest (`KeptPassing`).
 - A repair is one write turn: the right key back by a move (its epoch, its row's number, never `sameKey`), then the name by a rename, signed by what its record was. Then new keys by the ordinary change, owed (`RotationsOwed`, `quiet`) from before the move goes: nobody is told of those.
-- **What needs a key change this app can't make waits** for the web or another client (docs/drive-design.md, "Items that don't open in a key change"). This app has no way yet to take a name along unopened, to set an item aside, or to begin the change that ends that:
-    - An item set aside, or in such a folder (`NodeView.frozen`, `KeptPage.isFrozen`), is left as it is, by nothing sent and no change begun. The server would end an ordinary change of it at once with nothing done, and the item be taken for put right.
-    - Where no name opens (`carries` on the core's `repair`), a lost key goes back, and no change is begun or owed: it couldn't finish, and would hold up every other in the drive.
-    - In any key change, an item due new keys whose name or a version is marked as unopened (`RotationWorkNode.marked`) is never sealed again, whatever opens it. The change stays open.
+- Where no name opens, the lost key goes back and the ordinary change takes the name along (below). An item in a folder that is set aside is left as it is: the folder's own change takes it along.
+- An item set aside that opens after all gets its change begun as one (`frozen: true`, `RotationsOwed` `thaws`). **An ordinary change of such an item is taken by the server and ends at once with nothing done**, so it is never begun without.
 - Cut off anywhere, the server's rows say the same to the next pass, here or on another device. A key change left running is finished first (`RekeyRoot.running`).
 - An item out of a folder that never opens goes to the top folder, never to one it was in before: that may be shared with other people by now.
 - `KeptLooks` (`state/kept-looks.json`) keeps a busy drive from being read at every sync, since an item nothing opens keeps `kept` true for good:
@@ -857,6 +855,18 @@ What someone else's move or rename replaced, which the server keeps for the owne
     - A new version's name goes only under the key its file's row has when the completion is answered (`resignLanded`): after a lost answer that can be another one than the upload began with. The upload has landed then, and the name is sealed again under the row's key (`repairLanded`).
 - The person sees one thing: "Restored after Carol’s change" on the item's row and in Info (`RestoredMarks`, `state/restored.json`: ids and times), until the row that says so is opened or the Info that does is closed, for 30 days. A folder reached another way keeps it (`rowsOnScreen`). Not for new keys alone, nor inside a folder that says it. With no key put back, it is said once the key change has made the item whole. A family folder this phone no longer has takes its marks with it.
 - Tests: `KeptTests`, `KeptFamilyTests`, against `KeptShelf`, which keeps by the server's rules.
+
+### What doesn't open in a key change
+
+A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`; docs/drive-design.md, "Items that don't open in a key change"). What to ask, and what follows, is the core's (`WalkLooks`), for both phones and both kinds of walk.
+
+- What a walk couldn't open is looked at (`takeLooks`) once every key kept in the drive was tried, in no write turn. Then the work is read again from its top.
+- A name or version nothing opens goes along as it is, marked. An earlier name that opens goes back in its place. An item whose key nothing opens is set aside, and the change closes around it.
+- In a family folder, a folder given a key that opens for nobody gets another, at an epoch past the change's (`WalkLook.extra`), before anything in it.
+- Where a folder above the change's own item is why nothing goes on, that item is set aside while it still has its old key (`setOwnItemAside`).
+- Only the owner, or a family's manager, is served a look. Anyone else's walk goes past such items, and the change waits for theirs.
+- The row says "Doesn't open", with Try again. **Delete forever is there only once a look on this phone found, for certain, that nothing opens the item as it is now** (`shutHere`, by change number, in memory). The server's word is never enough.
+- Tests: `LooksTests`, `KeptTests`, `KeptFamilyTests`, `FamilyWalkTests`.
 
 ## Transfers
 

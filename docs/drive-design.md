@@ -810,8 +810,7 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 - One pass reads at most twelve pages and puts 20 items right. The next look is half a minute later, or a quarter of an hour after one that changed nothing.
 - An error on one item leaves that item, by id and change number, for some hours; the rest goes on. Each item gets one try from the first page to the last, over as many looks as that takes, so 20 that are refused each time never keep the ones behind them waiting.
 - **Before a key change ends a link, it reads what is kept of that link's item**, whatever the feed's `kept` said last: the server ends for good a link that is sent as one that can't be sealed again. What doesn't open otherwise is tried with the first 25 pages of the drive's kept items, and past those with the item's own page and its folder's. What wasn't read isn't taken for gone.
-- **A change isn't begun over a file with a version that is marked as unopened, or that no key of the file opens.** The page of kept items doesn't say so, and the phone asks for the versions first.
-- They can't yet carry what doesn't open through a key change, nor set an item aside or give it its keys afterwards ("Items that don't open in a key change", below). Until they can, such an item waits for the web: a lost key goes back, no change is begun for it, and one that runs stays open.
+- What a change carries, sets aside or gives its keys again is as on the web ("Items that don't open in a key change", below), decided by the core for both.
 
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
 
@@ -1600,7 +1599,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 
 ### Items that don't open in a key change
 
-Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones follow: until then they keep to what is marked and set aside, and leave the rest to the web. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
+Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones do the same since 2026-12-22 (`crates/hushos-core/src/drive/look.rs` and `walk_looks.rs`, `Vault+Looks.swift`, `data/vault/Looks.kt`). It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
 One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 
