@@ -128,6 +128,12 @@ final class BackgroundTransfers {
     private var pumping = false
     private var pumpAgain = false
     private var retryScheduled = false
+    /*
+     * The server no longer serves this version of the app (AppUpdate): what to tell the person. Nothing runs or is asked for
+     * again while it is set, and every transfer keeps its files and how far it got. An update starts the app anew; the app
+     * coming on screen, or iOS giving it time, asks once more, in case the server serves it again.
+     */
+    private(set) var outdated: String?
     private var networkToken: UUID?
     /* Family uploads being sealed (or waiting out a key change) in a task of their own, a few at a time. */
     private var sealing: [UUID: Task<Void, Never>] = [:]
@@ -169,7 +175,7 @@ final class BackgroundTransfers {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { task in
             task.expirationHandler = { task.setTaskCompleted(success: false) }
             Task { @MainActor in
-                await BackgroundTransfers.shared.pump()
+                await BackgroundTransfers.shared.look()
                 await BackgroundTransfers.shared.familyKeepsSettled()
                 task.setTaskCompleted(success: true)
             }
@@ -368,6 +374,7 @@ final class BackgroundTransfers {
      * what has landed. Safe to call any time; one pass runs at a time.
      */
     func pump() async {
+        guard outdated == nil else { return }
         // One pass at a time; a call during a pass asks for another after it, so a finish reported mid-pass is not left waiting.
         guard !pumping else { pumpAgain = true; return }
         pumping = true
@@ -382,6 +389,7 @@ final class BackgroundTransfers {
         let running = Set(await allTasks().compactMap(\.taskDescription))
         for id in records.map(\.id) {
             takeLanded(id)
+            guard outdated == nil else { continue }
             guard let record = records.first(where: { $0.id == id }), runnable(record) else { continue }
             do {
                 switch (record.kind, record.state) {
@@ -435,6 +443,12 @@ final class BackgroundTransfers {
         }
         save()
         scheduleRetry()
+    }
+
+    /* On screen again, or given time by iOS: the server is asked again, whatever it said before. */
+    func look() async {
+        outdated = nil
+        await pump()
     }
 
     /* Something could not start for a reason that passes (the server or its storage down): look again shortly. */
@@ -594,7 +608,7 @@ final class BackgroundTransfers {
                 record.kind == .keep && record.family?.groupId == groupId && runnable(record)
                     && (record.state == .waiting || record.state == .finishing || (record.state == .sending && !record.expired.isEmpty))
             }
-            while !Task.isCancelled, let record = records.first(where: { due($0) && tried[$0.id] != $0.state }), let keep = record.familyKeep {
+            while !Task.isCancelled, outdated == nil, let record = records.first(where: { due($0) && tried[$0.id] != $0.state }), let keep = record.familyKeep {
                 let id = record.id
                 tried[id] = record.state
                 let held = Offline.isKept(keep.keptID)
@@ -913,9 +927,13 @@ final class BackgroundTransfers {
     }
 
     private func fail(_ id: UUID, _ error: Error) {
-        // This version is no longer served: it waits where it was for the updated app. A sealed upload has only its parts
-        // left, which a failure deletes, and they may be the only copy. Not counted, so nothing asks again every half minute.
-        if AppUpdate.needed(error) { return }
+        // This version is no longer served: it waits where it was for the updated app, as all of them do. A sealed upload has
+        // only its parts left, which a failure deletes, and they may be the only copy.
+        if AppUpdate.needed(error) {
+            outdated = ErrorWords.say(error)
+            TransferLive.shared.refresh()
+            return
+        }
         // No network yet: stays where it was, for the next pass. So does a late 401 of a session no longer in use (the
         // same account signed in again), and a 401 that only suspended the session: the transfer is this account's, and the
         // next pass that has a session in use runs it.

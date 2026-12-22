@@ -236,7 +236,7 @@ struct MainView: View {
                 }
                 .alert("Update HushOS", isPresented: Binding(get: { store.error == AppUpdate.words }, set: { if !$0 { store.error = nil } })) {
                     Button("Not now", role: .cancel) { store.error = nil }
-                    Button("Update") { store.error = nil; UIApplication.shared.open(AppUpdate.store) }
+                    Button("Update") { store.error = nil; UIApplication.shared.open(AppUpdate.page) }
                 } message: {
                     Text(AppUpdate.words)
                 }

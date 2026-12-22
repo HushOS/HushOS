@@ -69,6 +69,30 @@ struct ErrorWordsTests {
         #expect(!AppUpdate.needed(DriveAPIError.server(409, AppUpdate.words)))
     }
 
+    /*
+     * A family upload reads the person's families first, which is refused the same way. Fails if that reads as anything
+     * else: the queue would give the upload up. A family change's own 426 is about that change, not the app.
+     */
+    @Test func aFamilyReadRefusedForTheVersionSaysToUpdateToo() async {
+        do {
+            _ = try await GroupsAPI(drive: api(OutdatedProtocol.self, host: "outdated.test")).listGroups()
+            Issue.record("a 426 answered")
+        } catch {
+            #expect(AppUpdate.needed(error))
+            #expect(ErrorWords.say(error) == AppUpdate.words)
+            #expect(!FamilyKeeps.waits(error), "a kept file would ask again every few minutes")
+        }
+        let write = GroupsAPIError.refusal(status: 426, body: Data(#"{"message":"Update HushOS to do this.","code":"unsupported"}"#.utf8))
+        #expect(!AppUpdate.needed(write))
+        #expect(ErrorWords.say(write) == "Update HushOS to do this.")
+    }
+
+    /* The App Store can't update a sideloaded copy. */
+    @Test func aSideloadedCopyIsNotSentToTheAppStore() {
+        #expect(AppUpdate.page(sideloaded: false).host() == "apps.apple.com")
+        #expect(AppUpdate.page(sideloaded: true).host() == "github.com")
+    }
+
     @Test func noCancellationIsEverSaid() {
         for error: Error in [CancellationError(), CocoaError(.userCancelled)] {
             #expect(ErrorWords.say(error) == nil, "\(error) was put on screen")

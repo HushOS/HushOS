@@ -10,6 +10,7 @@ import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /* The alert says what happened in plain words; an exception's own text never reaches the screen. */
@@ -52,6 +53,33 @@ class ProblemsTest {
         assertEquals(Problem("This phone is too old", Problems.TOO_OLD, Problem.Way.BROWSER), Problems.outdated(sdk = 29))
         // Under a transfer that stopped for it.
         assertFalse(Problems.say(refused, "The transfer failed.") == "The transfer failed.")
+    }
+
+    /*
+     * The same refusal met on the way to something else: a write that first brings the drive up to date, and a family's
+     * list, which its uploads read first. Fails if either says to try again. A family change that only needs a newer
+     * version of that rule keeps its own words, and is no reason to say the whole app is too old.
+     */
+    @Test
+    fun aVersionNoLongerServedIsToldSoHoweverItWasMet() {
+        val body = """{"message":"Update HushOS to keep using it.","code":"unsupported"}"""
+        val read = com.hushos.app.data.families.GroupsApiError.refusal(426, body, read = true)
+        for (met in listOf(com.hushos.app.data.drive.NotCaughtUp(ApiError(426, "Update.")), read, com.hushos.app.data.drive.NotCaughtUp(read))) {
+            assertEquals("$met", Problems.outdated(), Problems.of(met))
+            assertEquals("$met", false, Problems.offline(met))
+        }
+        assertEquals(Problems.outdated().body, com.hushos.app.data.families.FamilyWords.error(read))
+        val write = com.hushos.app.data.families.GroupsApiError.refusal(426, body)
+        assertEquals("Update HushOS to do this.", com.hushos.app.data.families.FamilyWords.error(write))
+        assertFalse(Problems.of(write) == Problems.outdated())
+    }
+
+    /* Play can't update a copy signed with another key, and a phone may have been given one by anything else. */
+    @Test
+    fun onlyACopyFromPlayIsSentToPlay() {
+        assertTrue(Problems.updatePage("com.android.vending").startsWith("https://play.google.com/"))
+        for (other in listOf(null, "com.google.android.packageinstaller", "dev.imranr.obtainium"))
+            assertEquals("https://github.com/HushOS/HushOS/releases/latest", Problems.updatePage(other))
     }
 
     @Test

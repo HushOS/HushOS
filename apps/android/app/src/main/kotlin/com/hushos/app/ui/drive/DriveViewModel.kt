@@ -2393,9 +2393,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         runCatching { androidx.browser.customtabs.CustomTabsIntent.Builder().build().apply { intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }.launchUrl(context, uri) }
     }
 
-    /* HushOS's own page in Google Play, which shows Update; the browser where there is no Play. */
+    /*
+     * Where the update is: Google Play for the copy Play installed, else the releases on GitHub. Play's is signed with a
+     * key of its own, so it can't update any other copy.
+     */
     fun openStore() {
-        val page = android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.hushos.app")
+        val page = android.net.Uri.parse(com.hushos.app.data.platform.Problems.updatePage(com.hushos.app.data.platform.Problems.installer(context)))
         runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, page).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 

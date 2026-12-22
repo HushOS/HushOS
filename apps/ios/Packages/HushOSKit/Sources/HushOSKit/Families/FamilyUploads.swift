@@ -240,6 +240,8 @@ public struct FamilyUploads: Sendable {
             return .landed
         } catch {
             if Resumable.retryable(error) { return .retry(error) }
+            // The app is no longer served: its record is signed again once updated.
+            if AppUpdate.needed(error) { return .failed(error) }
             let since = upload.keyChangeSince ?? now()
             if KeyChangeWait.meets(error, waited: true), now().timeIntervalSince(since) < KeyChangeWait.giveUp { return .retry(error) }
             return .landed

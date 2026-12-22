@@ -32,6 +32,7 @@ object Problems {
     fun of(error: Throwable): Problem {
         val raw = error.message?.takeIf { it.isNotBlank() }
         return when {
+            refusedAsOld(error) -> outdated()
             offline(error) || error is java.io.IOException -> Problem("You’re offline", OFFLINE)
             error is NotAuthenticated -> Problem("You’ve been signed out", "Sign in again to carry on.")
             // Account calls fail with the app's own sentence (a sign-in refused, a reply missing a field).
@@ -42,7 +43,6 @@ object Problems {
             // A write refused because this drive couldn't be brought up to date: its own sentence, which says nothing changed.
             error is com.hushos.app.data.drive.NotCaughtUp -> raw?.let { Problem("That didn’t work", it) } ?: GENERIC
             error is ApiError -> when {
-                error.status == 426 -> outdated()
                 error.status == 404 || error.status == 410 -> GONE
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)
                 error.status == 403 -> Problem("You can’t do that here", "You don’t have permission for this. Ask whoever shared it.")
@@ -70,9 +70,25 @@ object Problems {
      */
     fun say(error: Throwable, fallback: String): String = of(error).let { if (it == GENERIC) fallback else it.body }
 
+    /* This version is no longer served: by the drive, by a family's reads, or by what a write asked for first (NotCaughtUp). */
+    private fun refusedAsOld(error: Throwable?): Boolean = when (error) {
+        is ApiError -> error.status == 426
+        is com.hushos.app.data.families.GroupsApiError -> error.outdated
+        is com.hushos.app.data.drive.NotCaughtUp -> refusedAsOld(error.cause)
+        else -> false
+    }
+
     /* Newer versions than this one need Android 11 (docs/phone-lock-design.md): on Android 10 the store has nothing to offer, and the web still works. */
     fun outdated(sdk: Int = android.os.Build.VERSION.SDK_INT): Problem =
         if (sdk < 30) Problem("This phone is too old", TOO_OLD, Problem.Way.BROWSER) else Problem("Update HushOS", UPDATE, Problem.Way.UPDATE)
+
+    fun updatePage(installer: String?): String =
+        if (installer == "com.android.vending") "https://play.google.com/store/apps/details?id=com.hushos.app" else "https://github.com/HushOS/HushOS/releases/latest"
+
+    /* The app that installed this one, as the system tells it: null when nothing did (adb), and before Android 11, which gets no update. */
+    fun installer(context: android.content.Context): String? =
+        if (android.os.Build.VERSION.SDK_INT < 30) null
+        else runCatching { context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName }.getOrNull()
 
     private val GONE = Problem("It’s no longer here", "It was moved, deleted, or isn’t shared with you any more.")
     private val GENERIC = Problem("That didn’t work", "Try again. If it keeps happening, sign out and back in.")
