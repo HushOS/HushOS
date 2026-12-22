@@ -153,6 +153,7 @@ class FamilyWorkScheduleTest {
             } else served?.invoke(method, segments, query, body)
         }
         val shown = { model.walks[family.workspaceId.lowercase()] }
+        val walking = { host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.children.any { it.isActive } }
         fun check() = runBlocking { model.refreshFamilies(force = true) }
         check()
         until("waits, and says so: ${shown()}") { shown()?.waiting == com.hushos.app.data.families.LIST_WAITS && shown()?.error == null }
@@ -168,8 +169,9 @@ class FamilyWorkScheduleTest {
             clock += 1
             check()
             until("walked again after two minutes") { asked > before }
-            until("waits again: ${shown()}") { shown()?.waiting != null }
-            Thread.sleep(200)
+            // The wait stays on screen while it is walked again, so the walk's own end is what the clock may move on after.
+            until("still walking") { !walking() }
+            assertEquals("waits again", com.hushos.app.data.families.LIST_WAITS, shown()?.waiting)
         }
         fails = true
         clock += LIST_WAIT_MS
