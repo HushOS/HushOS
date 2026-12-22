@@ -16,7 +16,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
-import { endAddLinks } from './add-links-end';
+import { endAddLinks, endAddLinksInside } from './add-links-end';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -1745,7 +1745,8 @@ export async function trashNodes(input: {
 /*
  * An operator's removal on a report: trashed like the owner would, marked so the
  * owner cannot restore it, and every live share and link on the node revoked.
- * Anything shared or linked beneath it is cut by the trashed ancestor.
+ * Anything shared or linked beneath it is cut by the trashed ancestor; links that let people add
+ * files end there too, and are emptied.
  */
 export async function removeNode(input: { workspaceId: string; nodeId: string }) {
     return db.transaction((tx) => removeNodeIn(tx, input));
@@ -1777,7 +1778,7 @@ export async function removeNodeIn(tx: Tx, input: { workspaceId: string; nodeId:
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.nodeId, input.nodeId), isNull(driveLinks.revokedAt)))
         .returning({ id: driveLinks.id });
-    const added = await endAddLinks(tx, eq(driveAddLinks.nodeId, input.nodeId));
+    const added = await endAddLinksInside(tx, input.workspaceId, input.nodeId);
     return { status: 'ok' as const, shares: shares.length, links: links.length + added };
 }
 

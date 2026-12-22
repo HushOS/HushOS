@@ -267,19 +267,36 @@ test('someone else signed in can do nothing with it by its id', async () => {
     expect((await visitor(token).open()).status).toBe(200);
 });
 
-test('it needs an end date within a year, and 100 MB of space or no limit', async () => {
+const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+
+test('it has an end date, a year away at most, when it is made and whenever that is changed', async () => {
     const who = await someone();
-    const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
-    for (const [over, status] of [
-        [{ expiresAt: null }, 400],
-        [{ expiresAt: inDays(-1) }, 400],
-        [{ expiresAt: inDays(367) }, 400],
-        [{ expiresAt: inDays(365) }, 200],
-        [{ spaceLimit: String(100 * 1024 * 1024 - 1) }, 400],
-        [{ spaceLimit: String(100 * 1024 * 1024) }, 200],
-        [{ spaceLimit: null }, 200],
+    const { link } = await madeBy(who);
+    for (const [expiresAt, status] of [
+        [null, 400],
+        [inDays(-1), 400],
+        [inDays(367), 400],
+        [inDays(3650), 400],
+        [inDays(365), 200],
+    ] as const) {
+        expect((await madeBy(who, { expiresAt })).reply.status, `made: ${expiresAt}`).toBe(status);
+        const changed = await who.call('PATCH', `/add-links/${link.id}`, {
+            workspaceId: who.workspaceId,
+            generation: 1,
+            expiresAt,
+        });
+        expect(changed.status, `changed: ${expiresAt}`).toBe(status);
+    }
+});
+
+test('it takes 100 MB of space or more, or no limit', async () => {
+    const who = await someone();
+    for (const [spaceLimit, status] of [
+        [String(100 * 1024 * 1024 - 1), 400],
+        [String(100 * 1024 * 1024), 200],
+        [null, 200],
     ] as const)
-        expect((await madeBy(who, over)).reply.status, JSON.stringify(over)).toBe(status);
+        expect((await madeBy(who, { spaceLimit })).reply.status, `${spaceLimit}`).toBe(status);
 });
 
 test('one address, and one link, can only be asked for so much a minute', async () => {

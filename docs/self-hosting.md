@@ -2612,7 +2612,7 @@ To roll back to the previous release:
 
 - Adds the table `drive_add_links`, with a trigger that empties a row as it ends. Nothing writes to it: the routes that would are not served unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset. What such a link brings in can't be received yet.
 - The new table's foreign keys hold off writes to `workspaces`, `drive_nodes` and `users` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
-- The worker looks for such links past their end date once a minute (`drive.end-add-links`).
+- The worker is what empties such a link once its end date has passed: it looks once a minute (`drive.end-add-links`). The web server only refuses it, so while the worker is down the row keeps what it held.
 - Rolling back can leave the table: the previous release never reads it.
 
 #### Stored account keys sealed (`20261222053518_account_key_seal`)

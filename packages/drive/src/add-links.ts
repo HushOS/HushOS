@@ -30,9 +30,11 @@ import {
  * api/add-links.server.ts), and it stays off until files sent through a link can be taken in.
  */
 
-/* As long as a view link's, but never without one (server.ts, linkExpiry). */
+/* Always one, and a year away at most, as a view link's that has one (server.ts, linkExpiry). */
 function endDate(value: string) {
-    return linkExpiry(value) as Date;
+    const at = linkExpiry(value);
+    if (!at) throw new DriveError('invalid', 'Choose an end date.');
+    return at;
 }
 
 /* The least a link may be given to use. There is no most: no link gets past the storage there is. */
