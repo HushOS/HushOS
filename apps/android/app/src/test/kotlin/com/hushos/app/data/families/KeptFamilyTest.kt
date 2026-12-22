@@ -207,14 +207,20 @@ class KeptFamilyTest {
      * server would drop the last name that opens.
      */
     @Test
-    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() {
+    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() = savedAcrossAKeyChange(listOf(deep))
+
+    /* The same, the file's folder given new keys with it, as a folder's key change does. */
+    @Test
+    fun aVersionWhoseAnswerWasLostIsNamedAfterItsFoldersKeyChangeToo() = savedAcrossAKeyChange(listOf(sub, deep))
+
+    private fun savedAcrossAKeyChange(rekeyed: List<String>) {
         for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
         val held = phone.vault.item(family.workspaceId, deep)!!
         val key = server.keyOf(deep)
         assertEquals(listOf(held.node.changeSeq, null), listOf(key, randomBytes(32u)).map { phone.vault.seen(held.node, it) })
         val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
         var lost = false
-        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.rekeyedBy(dave, deep) } } }
+        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; rekeyed.forEach { id -> server.rekeyedBy(dave, id) } } } }
         phone.vault.upload(file, "Packing.txt", "text/plain", sub, held)
         assertTrue(lost)
         assertEquals("Packing.txt" to 10uL, server.record(deep).let { it.name to it.size })

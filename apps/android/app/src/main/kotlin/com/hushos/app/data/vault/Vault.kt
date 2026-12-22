@@ -2879,6 +2879,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         nodeOpen(NodeKeyContext(ws, node.id, node.parentId ?: ws, node.parentKeyEpoch, node.keyEpoch), parentKeyFor(node), base64urlDecode(node.keyEnvelope))
     }.getOrNull()
 
+    /* Whether `key` is the one this row's name is sealed under. */
+    private fun opens(node: NodeView, key: ByteArray): Boolean = runCatching {
+        metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
+    }.isSuccess
+
     private fun sealRecord(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened {
         val id = item.id
         val family = familyTarget(item.node.workspaceId)
@@ -3548,7 +3553,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
                 throw error
             }
-            return uploadReserved(plain, mime, ws, nodeId, nodeKey, metadata, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
+            return uploadReserved(plain, mime, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
                 family, job, moveOf != null, progress, result, onCompleting)
         } finally {
             Reservations.idle(begun.uploadId)
@@ -3556,7 +3561,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The upload after its reservation is on record: parts, completion, the name of a new version. */
-    private fun uploadReserved(plain: Plain, mime: String?, ws: String, nodeId: String, nodeKey: ByteArray, metadata: NodeMetadata, replacing: Opened?,
+    private fun uploadReserved(plain: Plain, mime: String?, ws: String, nodeId: String, versionId: String, nodeKey: ByteArray, metadata: NodeMetadata, replacing: Opened?,
                                keptName: Integrity?, madeKey: String?, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
                                thumbnail: ByteArray?, thumbnailBytes: UInt, size: ULong, modified: String, family: Boolean, job: String,
                                moved: Boolean, progress: (Float) -> Unit, result: Boolean = false, onCompleting: (String) -> Unit = {}): Opened {
@@ -3634,15 +3639,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // can't file), so its run keeps it, counts it, and removes it with the rest when the run is stopping. Only a
             // completion naming another item than the one written is no answer to file (checkWritten): ResultLanded.
             return try {
-                finishLanded(node, ws, nodeId, nodeKey, metadata, replacing, null, mime, size, modified, keepName = true)
+                finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, null, mime, size, modified, keepName = true)
             } catch (error: Exception) {
                 if (node.workspaceId != ws || node.id != nodeId) throw ResultLanded(nodeId, error)
                 Opened(node, metadata)
             }
         }
-        if (job.isEmpty() && !moved) return finishLanded(node, ws, nodeId, nodeKey, metadata, replacing, keptName, mime, size, modified)
+        if (job.isEmpty() && !moved) return finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, mime, size, modified)
         try {
-            return finishLanded(node, ws, nodeId, nodeKey, metadata, replacing, keptName, mime, size, modified)
+            return finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, mime, size, modified)
         } catch (error: Exception) {
             throw Reservations.Landed(error)
         }
@@ -3665,7 +3670,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* What follows a landed completion: the node checked, a new version's name signed again, the row adopted. */
-    private fun finishLanded(landed: NodeView, ws: String, nodeId: String, nodeKey: ByteArray, metadata: NodeMetadata, replacing: Opened?,
+    private fun finishLanded(landed: NodeView, ws: String, nodeId: String, versionId: String, nodeKey: ByteArray, metadata: NodeMetadata, replacing: Opened?,
                              keptName: Integrity?, mime: String?, size: ULong, modified: String, keepName: Boolean = false): Opened {
         var node = landed
         checkWritten(node, ws, nodeId)
@@ -3684,11 +3689,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
             synchronized(familyCopiesLock) { requireWriteStands(ws) }
             // A new version has a new size and date; the sealed metadata says so too, as the lists read it.
             final = metadata.copy(mime = mime ?: metadata.mime, size = size, modified = modified)
-            // An answer that took its time (the first one lost) can name the file after a key change: a name under the key from
-            // before it would open for nobody, so it goes under the one the file has now.
+            // An answer that took its time (the first one lost) is the file as it is by then. Someone else named it, or put a newer
+            // version there: theirs stays, and nothing is signed again.
+            fun ours(row: NodeView) = row.currentVersion?.id == versionId && row.metadataVersion == replacing.node.metadataVersion
+            // Or it has new keys: a name under the key from before would open for nobody, so it goes under the one the file has now.
+            // The row's own key can't always be told: its folder has new keys too, not read yet, or it is in someone's share. Then
+            // the upload's is still the file's only at the epoch it was held at, and only if it opens the name there is.
             val now = rowKey(node)
-            if (if (now != null) !now.contentEquals(nodeKey) else node.keyEpoch != replacing.node.keyEpoch) {
-                val served = if (isFamilyWorkspace(ws)) openListed(node) else open(node, replace = true)
+            val same = if (now != null) now.contentEquals(nodeKey) else !isFamilyWorkspace(ws) && node.keyEpoch == replacing.node.keyEpoch && opens(node, nodeKey)
+            if (!ours(node) || !same) {
+                // From its folder, listed again: the file's key opens under that one's.
+                listChildren(node.parentId ?: ws, ws)
+                val served = nodes.row(ws, nodeId) ?: throw ApiError(500, "Node not opened")
+                if (!ours(served.node)) return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
+                node = served.node
                 key = if (isFamilyWorkspace(ws)) writableKey(served) else nodes.key(served) ?: throw ApiError(500, "Node not opened")
             }
             val next = node.metadataVersion + 1uL

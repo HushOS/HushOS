@@ -160,6 +160,7 @@ fun FakeDrive.linkUnder(key: ByteArray, node: String, id: String): JSONObject = 
 
 /* `id` given new keys by another device's key change, its name with them. */
 fun FakeDrive.rekeyedBy(who: String, id: String) = write {
+    keepPreviousKey(id)
     val (node, name, fresh) = Triple(node(id), record(id), randomBytes(32u))
     val parent = node(node.parentId!!)
     node.keyEpoch += 1

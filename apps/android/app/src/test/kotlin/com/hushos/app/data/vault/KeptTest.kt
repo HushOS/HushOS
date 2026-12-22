@@ -34,6 +34,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -621,11 +622,36 @@ class KeptTest {
      * file would have no name anyone can open.
      */
     @Test
-    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() {
+    fun aVersionWhoseAnswerWasLostIsNamedUnderTheKeyTheFileHasNow() = savedAcrossAKeyChange(listOf(f))
+
+    /* The same, the file's folder given new keys with it, as a folder's key change does. */
+    @Test
+    fun aVersionWhoseAnswerWasLostIsNamedAfterItsFoldersKeyChangeToo() = savedAcrossAKeyChange(listOf(a, f))
+
+    /*
+     * The same, renamed by that device as well: the newer name stands, and the version is in. Fails if the name the upload began
+     * with is signed over it: with the newer row's number, the server keeps nothing of the one it replaces.
+     */
+    @Test
+    fun aNameGivenBeforeTheLostAnswerWasAskedAgainStands() {
+        for (folder in listOf(server.root, a)) vault.listChildren(folder)
+        val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
+        val before = server.node(f).version?.id
+        var lost = false
+        server.dropReply = { _, path ->
+            (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.rekeyedBy(carol, f); server.renamedBy(carol, f, "carols.txt") } }
+        }
+        val saved = vault.upload(file, "f.txt", "text/plain", a, vault.item(f)!!)
+        assertTrue(lost)
+        assertEquals("carols.txt" to "carols.txt", server.record(f).name to saved.name)
+        assertNotEquals(before, server.node(f).version?.id)
+    }
+
+    private fun savedAcrossAKeyChange(rekeyed: List<String>) {
         for (folder in listOf(server.root, a)) vault.listChildren(folder)
         val file = java.io.File.createTempFile("saved", ".txt").apply { writeBytes(ByteArray(10)); deleteOnExit() }
         var lost = false
-        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; server.rekeyedBy(carol, f) } } }
+        server.dropReply = { _, path -> (!lost && path.endsWith("/complete")).also { if (it) { lost = true; rekeyed.forEach { id -> server.rekeyedBy(carol, id) } } } }
         vault.upload(file, "f.txt", "text/plain", a, vault.item(f)!!)
         assertTrue(lost)
         assertEquals("f.txt" to 10uL, server.record(f).let { it.name to it.size })
