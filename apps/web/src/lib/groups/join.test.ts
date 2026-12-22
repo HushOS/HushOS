@@ -9,6 +9,7 @@ import {
     GUARD_UNSAVED,
     type GuardSealer,
 } from '@/lib/trust/contact-guard';
+import { guardsKept, pastGuard } from '@/lib/trust/guard-turn';
 import { GroupApiError, type GroupsApi } from './api';
 import { familyGuardOf, type FamilyGuard, type GroupContext } from './context';
 import { joinStatus } from './join';
@@ -651,6 +652,55 @@ describe('joining a family on first use', () => {
         expect((await syncGroup(bob.ctx, f.groupId)).status).toBe('accepted');
         expect(await bob.held()).toMatchObject({ rosterVersion: 3 });
         await expect(seal()).resolves.toBeDefined();
+    });
+
+    test('something added while a check stores its guard waits for it and is sealed then, and is refused only when it could not be stored', async () => {
+        const f = await invitedFamily();
+        await f.admit();
+        await f.land();
+        let hold = false;
+        let guard!: ReturnType<typeof watched>;
+        const bob = await f.bobDevice(createMemoryGroupStore(), (inner) => {
+            guard = watched(inner, { hold: true });
+            return { ...guard.guard, keep: (...at) => (hold ? guard.guard : inner).keep(...at) };
+        });
+        await joinStatus(bob.ctx, f.groupId);
+        const sealed: number[] = [];
+        // What an upload, a rename or a new folder asks the worker, as the app asks it (auth-client.ts).
+        const seal = () =>
+            pastGuard(
+                async () => {
+                    await bob.device.call('driveSealDocument', {
+                        workspaceId: f.area.workspaceId,
+                        kind: 'tags',
+                        version: 1,
+                        document: { version: 2, tags: [], items: {} },
+                    });
+                    sealed.push((await bob.held())!.rosterVersion);
+                },
+                () => 1,
+            );
+
+        // Someone makes a folder; this device accepts the new list and is still storing its guard.
+        await f.later();
+        hold = true;
+        const sync = syncGroup(bob.ctx, f.groupId);
+        await guard.waiting;
+        const added = seal();
+        const upload = guardsKept().then(seal);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(sealed).toEqual([]);
+        guard.release();
+        expect((await sync).status).toBe('accepted');
+        await Promise.all([added, upload]);
+        // Only once roster 3 was in the guard on disk.
+        expect(sealed).toEqual([3, 3]);
+
+        // A guard that can't be stored: the write is refused, at once and in words.
+        await f.later();
+        guard.failMore(1);
+        await expect(syncGroup(bob.ctx, f.groupId)).rejects.toThrow(GUARD_UNSAVED);
+        await expect(seal()).rejects.toThrow(GUARD_NOT_KEPT);
     });
 
     test('a not-member answer after a failed guard write waits to wipe until the guard is stored, and a replay below the head after the wipe is refused', async () => {
