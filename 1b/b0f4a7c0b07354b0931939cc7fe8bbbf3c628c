@@ -1,0 +1,43 @@
+packages/crypto/src/drive/content-root.ts
+  s_4677cab5ae2f49::t_cf5bc21336a337 2,86
+packages/crypto/src/drive/content-v4.test.ts
+  s_4677cab5ae2f49::t_a00614bbbebfb1 2,4,129-131,274,291
+packages/crypto/src/drive/content-v4.ts
+  s_4677cab5ae2f49::t_1def7120b970f8 3,189,266
+packages/crypto/src/drive/files-v4-cases.test.ts
+  s_4677cab5ae2f49::t_905fceaaf5326a 132-140
+packages/crypto/src/drive/shares-v3.test.ts
+  s_4677cab5ae2f49::t_4abd981b19972e 1,4,76-80
+packages/crypto/src/drive/shares.test.ts
+  s_4677cab5ae2f49::t_381e1a8e33e01e 24-25,214-236
+packages/crypto/src/drive/signed-records.ts
+  s_4677cab5ae2f49::t_f03cf9a4b853ed 2,293,296-297
+packages/crypto/src/groups/groups.test.ts
+  s_4677cab5ae2f49::t_122e020f601c2a 16,86,1164-1221
+packages/crypto/src/groups/groups.ts
+  s_4677cab5ae2f49::t_29b3c231f473ac 16,567-568,572-573,576,614,620,622-624,626,738,740
+packages/crypto/src/primitives/keys.ts
+  s_4677cab5ae2f49::t_9d45fbd3fa60dc 27-32
+packages/crypto/src/primitives/reused-buffer-testkit.ts
+  s_4677cab5ae2f49::t_f505e4752d88ef 1-29
+packages/crypto/src/primitives/sealing-v3.ts
+  s_4677cab5ae2f49::t_b4665c7af5e9b4 4,183
+packages/crypto/src/primitives/sealing.ts
+  s_4677cab5ae2f49::t_e6e53373f2935f 3,154,160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1bb0f4a7c0b07354b0931939cc7fe8bbbf3c628c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
