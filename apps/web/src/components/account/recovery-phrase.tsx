@@ -217,7 +217,8 @@ export function RecoveryPhrase({
                 <div className="flex flex-col gap-5">
                     {fresh && (
                         <AuthNote tone="info">
-                            Your old phrase and kit no longer work. Save these 24 words now.
+                            Your old phrase no longer resets your password. Save these 24 words now,
+                            then destroy your old kit.
                         </AuthNote>
                     )}
                     {error && <AuthNote tone="danger">{error}</AuthNote>}

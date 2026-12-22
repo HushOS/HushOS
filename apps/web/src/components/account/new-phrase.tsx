@@ -17,12 +17,13 @@ import { cue } from '@/lib/platform/sounds';
 const words = {
     reset: {
         applied:
-            'Your password is changed, and your old phrase no longer works. Save these 24 words.',
+            'Your password is changed, and your old phrase no longer resets it. Save these 24 words now, then destroy your old kit.',
         unknown:
             'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
     },
     rotation: {
-        applied: 'Your old phrase no longer works. Save these 24 words.',
+        applied:
+            'Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit.',
         unknown:
             'We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both.',
     },
