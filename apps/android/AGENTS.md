@@ -164,6 +164,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 - The app switcher shows a blank page for HushOS (`RecentsPicture`, `ui/WindowPrivacy.kt`), whichever activity it is.
     - From Android 13, `setRecentsScreenshotEnabled(false)`: no picture is kept, and screenshots inside the app work as always.
     - Android 10 to 12 is best effort: only `FLAG_SECURE` does it there, and nothing says when the picture is taken. The flag is on from the loss of focus or the pause, whichever comes first, until the app is back, so a screenshot is refused only while something else is over the app. A swipe up can still be faster. Not tried on a device or an image that old.
+    - Opened straight from HushOS, the switcher shows the app itself, still running; the blank page is what's kept once it is behind another app or the home screen.
     - Claim no more than that anywhere: the app switcher is covered "on Android 13 and later".
 - `FLAG_SECURE` is held, never set: `SecureFlag.hold` and `release`, by name. It goes when nobody holds it, so a page of secrets and a pause don't take each other's away.
 
