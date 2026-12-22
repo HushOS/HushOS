@@ -450,13 +450,15 @@ final class AppModel {
     /* Everything of the account shown goes from this phone, then its session at the server: never one Files stored meanwhile. */
     func signOut() async {
         guard wiping == nil, let leaving else { return }
+        // Before the wipe puts sign-in on screen, which copies the address as it appears: asked for, a sign-out leaves none.
+        // A session that ended by itself keeps it (`sessionLost`).
+        lastEmail = ""
         // Held from here until the server was told: leaving the app now would suspend it with the token gone from the phone.
         let time = BackgroundTime("sign out")
         let outcome = await AccountWipe.signOut(leaving, wipe: { await wipe(OwedWipe(leaving)) }) { session in
             await Auth.endSession(origin: session.origin, token: session.token)
             await time.end()
         }
-        lastEmail = ""
         if outcome == .replaced { Task { await checkAccount() } }
     }
 
@@ -464,9 +466,9 @@ final class AppModel {
 
     /* After deletion there is nothing left on the server; forget the Files location too, and say so. */
     func deleted() async {
+        lastEmail = ""
         // Heard of as a removal meanwhile: that wipe is this one.
         if let wiping { await wiping.value } else if let leaving { _ = await wipe(OwedWipe(leaving)) }
-        lastEmail = ""
         state = .deleted
     }
 

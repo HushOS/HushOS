@@ -38,7 +38,7 @@ extension OnFakeDrive {
             defer { later.done() }
             var restored = try JSONDecoder().decode(FamilyUpload.self, from: stored)
             server.clearRequests()
-            guard case .landed = await queue(later).finish(&restored, in: directory) else { Issue.record("not finished after the relaunch"); return }
+            guard case .landed = await queue(later).finish(&restored, in: directory, asked: false) else { Issue.record("not finished after the relaunch"); return }
             #expect(server.count("/api/drive/uploads/\(try #require(upload.sealed).uploadId)/complete", method: "POST") == 1)
             #expect(server.writes.filter { $0.hasSuffix("/abort") }.isEmpty)
             let renamed = try #require(server.sent("/api/drive/nodes/\(family.fileId)/metadata").first)
@@ -79,9 +79,11 @@ extension OnFakeDrive {
             server.areaVersion = 2
             server.areaGrant = (3, rosterDigest(statement: rotation.r3.statement), rotation.grant)
             server.put(rotation.root, rotation.docsWalked)
-            guard case .reseal = await uploads.finish(&upload, in: directory) else { Issue.record("a refused completion wasn't sealed again"); return }
+            guard case .reseal = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("a refused completion wasn't sealed again"); return }
             #expect(server.requested("/api/drive/uploads/\(old)/abort", method: "POST"))
             #expect(upload.sealed == nil && upload.etags.isEmpty && upload.keyChangeSince != nil)
+            // As the queue does once its record is saved.
+            QueuedFile.dropAttempt(in: directory) { true }
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["content"])
             let sentBefore = server.putLog.filter { $0.uploadId == old }.count
 
@@ -94,7 +96,7 @@ extension OnFakeDrive {
                                                  keyEpoch: try #require((node["keyEpoch"] as? NSNumber)?.uint64Value)),
                              parentKey: rotation.docsWalkedKey, keyEnvelope: try base64urlDecode(value: try #require(node["keyEnvelope"] as? String)))
             try await send(&upload, from: directory, with: phone.vault)
-            guard case .landed = await uploads.finish(&upload, in: directory) else { Issue.record("not landed"); return }
+            guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("not landed"); return }
             #expect(server.putLog.filter { $0.uploadId == old }.count == sentBefore)
             #expect(server.node(fresh.nodeId)?.parentKeyEpoch == 9)
         }
@@ -123,7 +125,7 @@ extension OnFakeDrive {
             defer { later.done() }
             server.clearRequests()
             // Landed, and said to be one whose row didn't open, so its folder's placeholder goes (PendingUploads).
-            guard case .landedUnopened = await queue(later).finish(&upload, in: directory) else { Issue.record("a landed upload wasn't taken as landed unopened"); return }
+            guard case .landedUnopened = await queue(later).finish(&upload, in: directory, asked: false) else { Issue.record("a landed upload wasn't taken as landed unopened"); return }
             let id = try #require(upload.sealed).uploadId
             #expect(server.count("/api/drive/uploads/\(id)/complete", method: "POST") == 1)
             #expect(!server.requested("/api/drive/uploads/\(id)/abort", method: "POST"))
@@ -185,12 +187,12 @@ extension OnFakeDrive {
             let sealed = try #require(upload.sealed)
 
             server.metadataAnswers = [(409, ["code": "stale", "message": "This item changed since you last saw it. Refresh and try again."])]
-            guard case .retry = await uploads.finish(&upload, in: directory) else { Issue.record("a version that went live wasn't kept to repair its name"); return }
+            guard case .retry = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("a version that went live wasn't kept to repair its name"); return }
             #expect(upload.published != nil && upload.sealed == sealed)
             #expect(server.node(family.fileId)?.currentVersion?.id == server.allBegins.last?.body["versionId"] as? String)
             #expect(!FileManager.default.fileExists(atPath: directory.path))
 
-            guard case .landed = await uploads.finish(&upload, in: directory) else { Issue.record("the name wasn't repaired"); return }
+            guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("the name wasn't repaired"); return }
             #expect(server.count("/api/drive/uploads/\(sealed.uploadId)/complete", method: "POST") == 1)
             #expect(!server.requested("/api/drive/uploads/\(sealed.uploadId)/abort", method: "POST"))
             #expect(server.allBegins.count == 1)
@@ -218,7 +220,7 @@ extension OnFakeDrive {
             guard case .send = await queue(first).seal(&landed, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&landed, from: directory, with: first.vault)
             server.metadataAnswers = [(409, ["code": "stale", "message": "This item changed since you last saw it."])]
-            guard case .retry = await queue(first).finish(&landed, in: directory), landed.published != nil else { Issue.record("its name was signed"); return }
+            guard case .retry = await queue(first).finish(&landed, in: directory, asked: false), landed.published != nil else { Issue.record("its name was signed"); return }
             first.done()
 
             // The app opened anew: the families listed, none checked yet.
@@ -232,7 +234,7 @@ extension OnFakeDrive {
             guard case .failed(let sealing) = await queue(phone).seal(&upload, in: waiting, thumbnail: nil, goesOver: { _ in }) else { Issue.record("sealed all the same"); return }
             #expect(AppUpdate.needed(sealing))
             #expect(FileManager.default.fileExists(atPath: FamilyUpload.content(in: waiting).path))
-            guard case .failed(let repairing) = await queue(phone).finish(&landed, in: directory) else { Issue.record("taken for landed, its name never signed"); return }
+            guard case .failed(let repairing) = await queue(phone).finish(&landed, in: directory, asked: false) else { Issue.record("taken for landed, its name never signed"); return }
             #expect(AppUpdate.needed(repairing))
         }
 
@@ -315,7 +317,7 @@ extension OnFakeDrive {
             guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: phone.vault)
             server.completeAnswers = [held]
-            guard case .failed(let finished) = await uploads.finish(&upload, in: directory) else { Issue.record("a held completion wasn't a failure"); return }
+            guard case .failed(let finished) = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("a held completion wasn't a failure"); return }
             #expect(!Resumable.retryable(finished))
             #expect(server.allBegins.count == 1)
             #expect(FileManager.default.fileExists(atPath: FamilyUpload.content(in: directory).path))
@@ -343,7 +345,7 @@ extension OnFakeDrive {
                 try await send(&upload, from: directory, with: phone.vault)
                 let begun = server.allBegins.count
                 server.completeAnswers = [answer]
-                guard case .failed = await uploads.finish(&upload, in: directory) else { Issue.record("a \(answer.0) wasn't a failure"); return }
+                guard case .failed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("a \(answer.0) wasn't a failure"); return }
                 #expect(upload.sealed != nil && upload.keyChangeSince == nil)
                 #expect(server.allBegins.count == begun)
             }
@@ -369,8 +371,8 @@ extension OnFakeDrive {
             guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
             try await send(&upload, from: directory, with: phone.vault)
             var unsaved = upload
-            guard case .landed = await uploads.finish(&upload, in: directory) else { Issue.record("not landed"); return }
-            guard case .landed = await uploads.finish(&unsaved, in: directory) else { Issue.record("a second completion wasn't landed"); return }
+            guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("not landed"); return }
+            guard case .landed = await uploads.finish(&unsaved, in: directory, asked: false) else { Issue.record("a second completion wasn't landed"); return }
             let sealed = try #require(upload.sealed)
             #expect(server.count("/api/drive/uploads/\(sealed.uploadId)/complete", method: "POST") == 2)
             #expect(!server.requested("/api/drive/uploads/\(sealed.uploadId)/abort", method: "POST"))
@@ -428,7 +430,7 @@ extension OnFakeDrive {
                 let sealed = try #require(upload.sealed)
 
                 server.loseCompletions = 1
-                guard case .retry = await uploads.finish(&upload, in: directory) else { Issue.record("a lost answer wasn't looked at again"); return }
+                guard case .retry = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("a lost answer wasn't looked at again"); return }
                 let landed = try #require(server.node(family.fileId))
                 #expect(landed.currentVersion?.id == sealed.landing?.versionId)
                 let theirs: NodeView
@@ -446,7 +448,7 @@ extension OnFakeDrive {
                 server.put(theirs)
 
                 // Answered with the node as another member left it: landed, whether or not that row opens here.
-                guard await uploads.finish(&upload, in: directory).isLanded else { Issue.record("the repeat (\(change)) wasn't landed"); return }
+                guard await uploads.finish(&upload, in: directory, asked: false).isLanded else { Issue.record("the repeat (\(change)) wasn't landed"); return }
                 #expect(server.sent("/api/drive/nodes/\(family.fileId)/metadata").isEmpty, "\(change): the name record was re-signed")
                 #expect(server.node(family.fileId)?.metadataEnvelope == theirs.metadataEnvelope)
                 #expect(server.node(family.fileId)?.metadataVersion == theirs.metadataVersion)

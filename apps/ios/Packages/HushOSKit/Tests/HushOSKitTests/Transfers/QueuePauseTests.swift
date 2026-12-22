@@ -20,6 +20,8 @@ import Testing
         for status in [0, 403, 404, 500] {
             #expect(pause.part(status: status, failures: 1) == .waits)
             #expect(pause.part(status: status, failures: 31) == .waits)
+            // An upload's part too: it asks the server for no new address, whether or not another waits for one.
+            for looking in [false, true] { #expect(pause.part(status: status, failures: 1, looking: looking) == .waits) }
         }
         #expect(pause.failure(DriveAPIError.server(500, "Storage kept refusing."), of: Self.maya, signedIn: Self.maya) == .waits)
         #expect(pause.words == AppUpdate.words)

@@ -1147,10 +1147,13 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * Shared outside the family (a manager's list): every share and link made from the family's folders, each with its item's
-     * name as this phone opens it through the folder's keys (null: it couldn't be named). Read when a manager's page opens.
+     * name as this phone opens it through the folder's keys (null: it couldn't be named). Read when a manager's page opens,
+     * and again when its member list or a folder's key change moves on. The read asked for last is the one shown: an earlier
+     * one still naming its items would put back what a key change ended meanwhile.
      */
     val sharedOutside = mutableStateMapOf<String, List<Pair<com.hushos.app.data.families.OutsideShare, String?>>>()
     val outsideErrors = mutableStateMapOf<String, String>()
+    private val outsideReads = HashMap<String, Int>()
     var endAsk by mutableStateOf<EndAsk?>(null)
         private set
 
@@ -1174,14 +1177,24 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun loadOutside(groupId: String, session: FamilySession? = null) = model.familyScope.launch {
         val s = session ?: begin() ?: return@launch
         if (!manages(groupId)) return@launch
+        val read = (outsideReads[groupId] ?: 0) + 1
+        outsideReads[groupId] = read
         val result = gate.run(s) {
             val sync = s.owner.families
             sync.outsideShares(groupId).map { it to runCatching { s.owner.familyItemNamed(it.workspaceId, it.nodeId)?.name }.getOrNull() }
         }
         if (result == null || !gate.current(s)) return@launch
-        result.onSuccess { sharedOutside[groupId] = it; outsideErrors.remove(groupId) }.onFailure { error ->
+        // The session's end counts whichever read heard it; only an earlier read's list and words are dropped.
+        if (result.exceptionOrNull() is NotAuthenticated) { model.lostSession(); return@launch }
+        if (outsideReads[groupId] != read) return@launch
+        result.onSuccess { rows ->
+            sharedOutside[groupId] = rows
+            outsideErrors.remove(groupId)
+            // A question about a share that ended meanwhile goes with its row; one being ended here closes when that is answered.
+            endAsk?.let { ask -> if (!ask.busy && ask.groupId == groupId && rows.none { it.first.id == ask.share.id }) endAsk = null }
+        }.onFailure { error ->
             error.rethrowIfCancelled()
-            if (error is NotAuthenticated) model.lostSession() else outsideErrors[groupId] = FamilyWords.error(error)
+            outsideErrors[groupId] = FamilyWords.error(error)
         }
     }
 
