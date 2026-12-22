@@ -1,0 +1,53 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_6226837ae0ae7c 21-23,474-485,488,499-500,504,650
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  s_4677cab5ae2f49::t_9fbd6e00c6f2f0 296-300,448
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_995333c42e3ad6 6,162,168
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_4677cab5ae2f49::t_c5f8f25f279fe1 14-15,84-85,318-319,355-358,360-362
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/ReplacedFamilyTest.kt
+  s_4677cab5ae2f49::t_d4697a01cda42c 8-10,12,15-16,19,23,52,72,74,100-101,106-107,109,205,207,209-246,251-252,255,270,274,276-279,319-320,322,326,329-331,333-334,344
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_60b5804025547a 325-340
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_131358bfb79c51 916,918
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_a37abdd5c8455b 375-376
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Kept.swift
+  s_4677cab5ae2f49::t_051c0af276e677 124-142,320,478,507,835
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_ff5280dab86ccf 58,182,195
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Replaced.swift
+  s_4677cab5ae2f49::t_309b114e742140 89,116-117,153,184-186,345,385-388,390,392-393
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_712ee18a2ee158 1970
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/ReplacedFamilyTests.swift
+  s_4677cab5ae2f49::t_e9a0bd950a66c1 83,102,136,138,143,179-180,185-186,188,285-286,289,291-328,333-334,343-344,348,350,407-409,411,416,418-419,421-422,430,434
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/LooksTests.swift
+  s_4677cab5ae2f49::t_c5baa04a366f38 279,282,288-289,296-308,402
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_4f6546d1d1a7cb 1030-1033
+docs/drive-design.md
+  s_4677cab5ae2f49::t_5d717d791c97fe 1831
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_66c34adefe0ddc 1319-1326
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_ffc9ccaa867b60 925-929,932,937,5479,5627
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f4e055c39a18c401b54c66b35a6598ec317bd580",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
