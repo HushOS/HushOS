@@ -78,6 +78,7 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_shares.prev_share_envelope': shares,
     'drive_shares.record_ml_dsa_key': [mlDsa.publicKey],
     'drive_shares.record_signature': hybrid,
+    'drive_uploads.name_signature': writer,
     'file_versions.content_key_envelope': versions,
     'file_versions.signature': writer,
     'file_versions.origin_envelope': versions,

@@ -90,10 +90,27 @@ const rekeyed = async () => {
         project.id,
     ]);
 };
-const complete = (uploadId: string) =>
-    server.completeUpload(guest.userId, owner.workspaceId, uploadId, [
-        { partNumber: 1, etag: 'e' },
-    ]);
+const complete = (uploadId: string, name?: server.CompletedNameInput) =>
+    server.completeUpload(
+        guest.userId,
+        owner.workspaceId,
+        uploadId,
+        [{ partNumber: 1, etag: 'e' }],
+        name,
+    );
+/* The file's name record sealed again as its upload ends, by whoever began it. */
+async function nameOf(uploadId: string) {
+    const name = await signed.completedName(guest.userId, uploadId, {
+        metadataVersion: 1,
+        keyEpoch: (await driveRepository.getUpload(owner.workspaceId, uploadId))!.keyEpoch,
+        metadataEnvelope: randomBytes(24 + 512 + 16),
+    });
+    return {
+        ...name,
+        metadataEnvelope: name.metadataEnvelope.toString('base64url'),
+        metadataSignature: name.metadataSignature.toString('base64url'),
+    };
+}
 const files = async () =>
     (await server.listChildren(owner.userId, owner.workspaceId, project.id)).children.length;
 async function storage() {
@@ -176,6 +193,14 @@ describe('completing', () => {
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
     });
 
+    test('an editor in a share can’t name a change number with it: the refusal would tell them where it stands', async () => {
+        const uploadId = await begun();
+        await expect(
+            complete(uploadId, { ...(await nameOf(uploadId)), changeSeq: 1 }),
+        ).rejects.toMatchObject({ code: 'invalid' });
+        expect(await files()).toBe(0);
+    });
+
     test('completed again, the file changed by someone else since: the answer says this request didn’t publish it', async () => {
         const uploadId = await begun();
         const first = await complete(uploadId);
@@ -189,16 +214,18 @@ describe('completing', () => {
 
 /* The job finishes, an hour on, an upload whose object the store has and whose route went away. */
 describe('the expiry job', () => {
-    async function stranded() {
+    async function stranded(named = false) {
         const uploadId = await begun();
+        const name = named ? await nameOf(uploadId) : undefined;
         store.meanwhile = async () => {
             throw new Error('The server stopped.');
         };
-        await expect(complete(uploadId)).rejects.toThrow('The server stopped.');
+        await expect(complete(uploadId, name)).rejects.toThrow('The server stopped.');
         await db.$client.query(
             `update drive_uploads set completing_at = now() - interval '2 hours' where id = $1`,
             [uploadId],
         );
+        return name;
     }
     const run = () =>
         expireUploads({
@@ -226,6 +253,43 @@ describe('the expiry job', () => {
         expect(await run()).toMatchObject({ examined: 1, finalised: 1 });
         expect(await files()).toBe(1);
         expect(await storage()).toEqual({ used: MiB, reserved: 0n });
+    });
+
+    test('the name record the route was sent lands with the file', async () => {
+        const name = await stranded(true);
+        expect(await run()).toMatchObject({ finalised: 1 });
+        const listed = await server.listChildren(owner.userId, owner.workspaceId, project.id);
+        expect(listed.children[0]).toMatchObject({
+            metadataVersion: 2,
+            metadataEnvelope: name!.metadataEnvelope,
+        });
+    });
+
+    test('drops the name record an older server left on an upload that ended, and no other', async () => {
+        const COLUMNS =
+            'name_version, name_key_epoch, name_envelope, name_signature, name_change_seq';
+        const names = async () =>
+            (await db.$client.query(`select status, name_version from drive_uploads`)).rows;
+        await stranded(true);
+        // Finishing, and not yet the job's to settle: the name is still to be published.
+        await db.$client.query('update drive_uploads set completing_at = now()');
+        await run();
+        expect(await names()).toEqual([{ status: 'completing', name_version: 1 }]);
+        // What a server from before the columns does: it settles the upload and leaves them.
+        for (const status of ['completed', 'aborted']) {
+            const held = await db.$client.query(`select ${COLUMNS} from drive_uploads`);
+            await db.$client.query(
+                'update drive_uploads set status = $1, reserved_bytes = 0, completing_at = null',
+                [status],
+            );
+            await run();
+            expect(await names()).toEqual([{ status, name_version: null }]);
+            const values = Object.values(held.rows[0]);
+            await db.$client.query(
+                `update drive_uploads set (${COLUMNS}) = ($1, $2, $3, $4, $5)`,
+                values,
+            );
+        }
     });
 });
 

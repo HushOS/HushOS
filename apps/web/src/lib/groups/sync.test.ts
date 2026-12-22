@@ -2,7 +2,15 @@ import type { CryptoResults } from '@hushos/crypto';
 import { OLDER_CHAIN, SPLIT_CHAIN } from '@hushos/crypto/protocol';
 import { describe, expect, test } from 'vitest';
 import { GUARD_UNREADABLE, GUARD_UNSAVED } from '@/lib/trust/contact-guard';
-import { areaWrite, changeRefusal, syncAll, syncGroup, wipeGroup, writeRefusal } from './sync';
+import {
+    areaWrite,
+    changeRefusal,
+    openAreas,
+    syncAll,
+    syncGroup,
+    wipeGroup,
+    writeRefusal,
+} from './sync';
 import { AREA, AREA_2, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
 
 /*
@@ -212,6 +220,19 @@ describe('syncing a family', () => {
             },
         ]);
         expect(result.areas).toMatchObject([{ workspaceId: AREA, rootListed: true, error: null }]);
+        // By this account's own entry: what anyone else may do in the family says nothing of it.
+        const other = { userId: 'f0000000-0000-4000-8000-00000000000f', roles: ['members'] };
+        const as = async (roles: string[], status = 'active') => {
+            const members = [
+                { ...other, status: 'active' },
+                { userId: USER, roles, status },
+            ];
+            const view = { ...result.view, members } as typeof result.view;
+            return (await openAreas(h.ctx, GROUP, view))[0]!.manager;
+        };
+        expect(await as(['members'])).toBe(true);
+        expect(await as(['billing'])).toBe(false);
+        expect(await as(['members'], 'left')).toBe(false);
     });
 
     test('not-member on any route a sync reads wipes the device, never the settings pin; a bare 404 wipes nothing', async () => {

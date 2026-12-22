@@ -137,8 +137,8 @@ const serverApi: DriveApi = {
                 .uploads({ id: uploadId })
                 .parts.get({ query: count ? { workspaceId, from, count } : { workspaceId, from } }),
         ),
-    completeUpload: (workspaceId, uploadId, parts) =>
-        unwrapDrive(api().uploads({ id: uploadId }).complete.post({ workspaceId, parts })),
+    completeUpload: (workspaceId, uploadId, parts, name) =>
+        unwrapDrive(api().uploads({ id: uploadId }).complete.post({ workspaceId, parts, name })),
     attachUpload: (workspaceId, uploadId, attach) =>
         unwrapDrive(api().uploads({ id: uploadId }).attach.post({ workspaceId, attach })),
     abortUpload: (workspaceId, uploadId) =>

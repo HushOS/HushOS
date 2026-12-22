@@ -1,11 +1,12 @@
 import { expect, test, vi, beforeEach, afterEach, describe } from 'vitest';
-import type { PhotoDetails } from '@hushos/crypto';
+import type { NodeAttributes, NodeMetadata, PhotoDetails } from '@hushos/crypto';
 import { UNKNOWN_PHOTO } from '@hushos/crypto/photo-details';
 import { openPhoto, sealPhoto } from '@hushos/crypto/photo';
 import { DriveApiError, type DriveApi, type VersionView } from './api';
-import { createDriveClient, type Rpc } from './client';
+import { createDriveClient, type DriveNode, type Rpc } from './client';
 import { CHUNK, fakeFile, fakeStash, harness, node, settle } from './transfers.harness';
 import type { MemoryFile, ReadPhoto } from './transfers';
+import { UploadFeed } from './upload-feed';
 
 /*
  * The `photo` value every new file's record carries: made of the bytes that are sent and of nothing
@@ -46,6 +47,13 @@ const readPhoto: ReadPhoto = async (file, bytes) => {
     if (first === 1) return { ...unknown, kind, taken, place };
     return { ...unknown, kind, ...(first === 2 && { place: { state: 'none' } as const }) };
 };
+/* A file already there, whose record carries a value of its bytes and a colour. */
+const replaced = (attributes: NodeAttributes = { colour: 'red', photo: 'of the old bytes' }) => ({
+    ...node('doc'),
+    kind: 'file' as const,
+    metadataVersion: 6,
+    metadata: { name: 'a.jpg', mime: null, size: 1, modified: null, attributes },
+});
 function memory(first: number, size = CHUNK, type = 'image/jpeg'): MemoryFile {
     const bytes = new Uint8Array(size);
     bytes[0] = first;
@@ -205,24 +213,17 @@ describe('a file made from another', () => {
         }
     });
 
-    test('as a new version keeps the record as it is, and made a file of its own says only its kind', async () => {
-        const replaced = {
-            ...node('doc'),
-            kind: 'file' as const,
-            metadata: { name: 'a.jpg', mime: null, size: 1, modified: null, attributes },
-        };
+    test('as a new version that becomes a file of its own says what the bytes sent say', async () => {
+        const replaces = replaced();
         const h = harness({ readPhoto, conflict: true });
-        h.manager.enqueue([{ file: memory(1), parent: node('root', null), replaces: replaced }]);
+        h.manager.enqueue([{ file: memory(1), parent: node('root', null), replaces }]);
         await settle(3_000);
-        expect(h.calls).not.toContain('driveUploadHash');
-        expect(said(h)).toEqual([
-            {
-                objectId: h.server.begins[0]!.objectId,
-                key: 'held',
-                details: { ...unknown, kind: 'picture' },
-                hash: null,
-            },
-        ]);
+        const [copy] = said(h);
+        expect(copy).toMatchObject({
+            objectId: h.server.begins[0]!.objectId,
+            details: { kind: 'picture', taken, place },
+        });
+        expect(copy!.hash).toMatch(/^d-mem-0/);
     });
 
     test('moved from another drive fills in what its bytes weren’t read for, never the place, the pair or the hash', async () => {
@@ -292,5 +293,201 @@ describe('a file made from another', () => {
         ]);
         await settle(2_000);
         expect(said(h)[0]!.details.taken).toEqual(expected);
+    });
+});
+
+/*
+ * A file over 64 MiB is hashed as it is sent, and a new version's record is about the bytes before it:
+ * both are sealed again once the last part is in, and go with the completion.
+ */
+describe('the record sent with a completion', () => {
+    const LARGE = 9 * CHUNK;
+    const large = (name = 'movie.mp4') => fakeFile(LARGE, name);
+    const recordOf = (h: ReturnType<typeof harness>) => {
+        expect(h.server.records).toHaveLength(1);
+        const [record] = h.server.records;
+        return record && { ...record, ...(JSON.parse(record.metadataEnvelope) as Sealed) };
+    };
+    type Sealed = { metadata: NodeMetadata; metadataVersion: number; nodeId: string };
+    const saidBy = (sealed: Sealed | null | undefined): Said =>
+        JSON.parse(sealed!.metadata.attributes!.photo!) as Said;
+    /* The client's sealPhotoRecord, in the clear, and what it was asked for. */
+    function sealer() {
+        const asked: { id: string; photo: string }[] = [];
+        const sealPhotoRecord = async (of: DriveNode, photo: string) => {
+            asked.push({ id: of.id, photo });
+            return {
+                metadataVersion: of.metadataVersion,
+                keyEpoch: of.keyEpoch,
+                metadataEnvelope: photo,
+                metadataSignature: 's',
+            };
+        };
+        return { asked, sealPhotoRecord };
+    }
+
+    test('of a large new file names the hash of every chunk sent, as version 2 of the same record', async () => {
+        const h = harness({ readPhoto });
+        h.manager.enqueue([{ file: large(), parent: node('root', null), attributes: { a: 'b' } }]);
+        await settle(5_000);
+        const record = recordOf(h);
+        // Sealed as version 2: a second version 1 would leave the server to choose between them.
+        const { nodeId } = h.manager.getState().uploads[0]!;
+        expect(record).toMatchObject({ metadataVersion: 2, keyEpoch: h.givenEpochs[0], nodeId });
+        expect(h.server.records[0]!.metadataVersion).toBe(1);
+        const [first] = h.createdMetadata;
+        const { photo: _photo, ...attributes } = record!.metadata.attributes!;
+        expect({ ...record!.metadata, attributes }).toEqual({ ...first, attributes: { a: 'b' } });
+        const value = saidBy(record);
+        expect(value.objectId).toBe(h.server.begins[0]!.objectId);
+        expect(value.hash!.split(',')).toEqual(
+            Array.from({ length: 9 }, (_, i) => `d-movie.mp4-${i}`),
+        );
+    });
+
+    test('isn’t there where the first record says as much already', async () => {
+        const feed = new UploadFeed(CHUNK);
+        const fed: MemoryFile = { ...memory(1), parts: [], feed };
+        void feed.push(memory(1).parts[0]!, () => {}).then(() => feed.end());
+        const inputs = [
+            // Read before it was sent: its hash is in its first record.
+            { file: fakeFile(CHUNK), parent: node('root', null) },
+            // Small and made as it is sent: a record here would tell the server that a tool made it.
+            { file: fed, parent: node('root', null), origin: 'copy' as const },
+            // A run's own: at another metadata version than 1, its clean-up would leave it there.
+            { file: large(), parent: node('root', null), produced: {} },
+        ];
+        for (const input of inputs) {
+            const h = harness({ readPhoto });
+            h.manager.enqueue([input]);
+            await settle(3_000);
+            expect(recordOf(h)).toBeNull();
+        }
+    });
+
+    test('isn’t there once a part sent again held other bytes: the hash is not known', async () => {
+        let failed = false;
+        const h = harness({
+            readPhoto,
+            digest: (_file, index) => (failed && index === 4 ? 'other bytes' : `d-${index}`),
+            send: async (_object, index) => {
+                if (index !== 4 || failed) return { ok: true, etag: `e-${index}`, bytes: CHUNK };
+                failed = true;
+                return { ok: false, status: 500, retryable: true, message: 'Try again.' };
+            },
+        });
+        const [id] = h.manager.enqueue([{ file: large(), parent: node('root', null) }]);
+        await settle(60_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(h.server.begins).toHaveLength(2);
+        expect(recordOf(h)).toBeNull();
+        expect(said(h).at(-1)!.hash).toBeNull();
+    });
+
+    test('isn’t there after a reload: the parts sent before it aren’t read again', async () => {
+        const stash = fakeStash();
+        stash.files.set('s', large());
+        const input = {
+            file: large(),
+            parent: node('root', null),
+            origin: 'copy' as const,
+            stash: 's',
+        };
+        const first = harness({ stash });
+        const [id] = first.manager.enqueue([input]);
+        await settle(150);
+        await first.manager.pause(id!);
+        await settle(100);
+        expect(Object.keys(first.journal.entries.get(id!)!.parts).length).toBeGreaterThan(0);
+        const second = harness({ stash, journal: first.journal });
+        second.server.uploads = first.server.uploads;
+        await second.manager.restore('ws');
+        await settle(8_000);
+        expect(second.item(id!).status).toBe('done');
+        expect(recordOf(second)).toBeNull();
+    });
+
+    test('isn’t there after a lock in between, for the same reason', async () => {
+        let locks = true;
+        const h = harness({
+            readPhoto,
+            send: async (_object, index) => {
+                if (index === 5 && locks) {
+                    locks = false;
+                    throw new Error('Your account was locked. Please try again.');
+                }
+                return { ok: true, etag: `e-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        const [id] = h.manager.enqueue([{ file: large(), parent: node('root', null) }]);
+        await settle(1_000);
+        expect(h.item(id!).status).toBe('paused');
+        await h.manager.resume(id!);
+        await settle(5_000);
+        expect(h.item(id!).status).toBe('done');
+        expect(recordOf(h)).toBeNull();
+    });
+
+    test('of a new version replaces the value that no longer opens, whatever the file’s size', async () => {
+        for (const file of [memory(1), large()]) {
+            const { asked, sealPhotoRecord } = sealer();
+            const h = harness({ readPhoto, sealPhotoRecord });
+            const replaces = replaced();
+            h.manager.enqueue([{ file, parent: node('root', null), replaces }]);
+            await settle(5_000);
+            expect(h.server.records[0]).toMatchObject({ metadataVersion: 6, keyEpoch: 1 });
+            expect(asked).toEqual([{ id: 'doc', photo: h.server.records[0]!.metadataEnvelope }]);
+            const value = JSON.parse(asked[0]!.photo) as Said;
+            expect(value.objectId).toBe(h.server.begins[0]!.objectId);
+            expect(value.hash).not.toBeNull();
+        }
+    });
+
+    test('isn’t there for a session’s later save, which comes every few seconds', async () => {
+        const { asked, sealPhotoRecord } = sealer();
+        const h = harness({ readPhoto, sealPhotoRecord });
+        const produced = { startedFrom: 'v1', editSession: { id: 's', amends: 'v1' } };
+        h.manager.enqueue([
+            { file: memory(1), parent: node('root', null), replaces: replaced(), produced },
+        ]);
+        await settle(3_000);
+        expect(recordOf(h)).toBeNull();
+        expect(asked).toEqual([]);
+        expect(h.calls).not.toContain('driveUploadPhoto');
+    });
+
+    test('an upload that ended for its own reasons is not asked for again without it', async () => {
+        const h = harness({ readPhoto });
+        const asked = vi
+            .spyOn(h.api, 'completeUpload')
+            .mockRejectedValue(new DriveApiError('This didn’t upload whole.', 'invalid', 409));
+        h.manager.enqueue([{ file: large(), parent: node('root', null) }]);
+        await settle(5_000);
+        expect(h.manager.getState().uploads[0]!.error).toBe('This didn’t upload whole.');
+        expect(asked).toHaveBeenCalledTimes(1);
+        expect(asked.mock.calls[0]![3]).toBeDefined();
+    });
+
+    test('is never why a file doesn’t land: refused, or not to be sealed, it goes without', async () => {
+        const refused = harness({ readPhoto, refuseRecord: 'bad-signature' });
+        refused.manager.enqueue([{ file: large(), parent: node('root', null) }]);
+        const sealPhotoRecord = () => Promise.reject(new Error('This item changed.'));
+        const unsealed = harness({ readPhoto, sealPhotoRecord });
+        const replaces = replaced();
+        unsealed.manager.enqueue([{ file: memory(1), parent: node('root', null), replaces }]);
+        for (const h of [refused, unsealed]) {
+            await settle(5_000);
+            expect(h.manager.getState().uploads[0]!.status).toBe('done');
+            expect(recordOf(h)).toBeNull();
+        }
+    });
+
+    test('is made of the bytes that were sent for the copy a conflict makes, too', async () => {
+        const h = harness({ readPhoto, conflict: true });
+        h.manager.enqueue([{ file: large(), parent: node('root', null) }]);
+        await settle(8_000);
+        const [first, copy] = said(h);
+        expect(first!.hash).toBeNull();
+        expect(copy!.hash!.split(',')).toHaveLength(9);
     });
 });

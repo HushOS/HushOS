@@ -195,6 +195,30 @@ test('a folder’s mirror another tab deleted is not made again by this tab’s 
     expect(await there()).toBe(true);
 });
 
+test('a folder’s client names a file again with its new version only while the latest sync says this person manages the family', async () => {
+    const workspaceId = 'c5c5c5c5-0000-4000-8000-000000000005';
+    const state = (manager: boolean) =>
+        ({
+            workspaceId,
+            name: 'Photos',
+            manager,
+            view: { root: null, rotation: null, changeSeq: 1, workspaceKeyVersion: 1 },
+        }) as never;
+    const file = { ...photo(workspaceId, 'p'), metadata: { name: 'a.heic' } } as DriveNode;
+    const client = areaClient(USER, GROUP, state(false));
+    // A manager's gets as far as sealing, which this worker doesn't do.
+    const names = () =>
+        client.sealPhotoRecord(file, 'x').then(
+            (record) => record !== undefined,
+            () => true,
+        );
+    expect(await names()).toBe(false);
+    familySynced(GROUP, { status: 'accepted', areas: [state(true)] } as never);
+    expect(await names()).toBe(true);
+    familySynced(GROUP, { status: 'accepted', areas: [state(false)] } as never);
+    expect(await names()).toBe(false);
+});
+
 test('a family the list still names is no reason to read the list again, which would start the pass over', async () => {
     const h = harness();
     world.ctx = h.ctx;

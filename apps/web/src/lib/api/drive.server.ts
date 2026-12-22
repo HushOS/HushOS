@@ -578,11 +578,27 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
+                        // The file's name record, sealed again as its upload ends (completeUpload).
+                        name: t.Optional(
+                            t.Object({
+                                metadataVersion: epochSchema,
+                                keyEpoch: epochSchema,
+                                metadataEnvelope: metadataEnvelopeSchema,
+                                metadataSignature: signatureSchema,
+                                changeSeq: t.Optional(t.Integer({ minimum: 1 })),
+                            }),
+                        ),
                     }),
                     response: { 200: completedUploadResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.completeUpload(user.id, body.workspaceId, params.id, body.parts),
+                    drive.completeUpload(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        body.parts,
+                        body.name,
+                    ),
             )
             .post(
                 '/drive/uploads/:id/attach',

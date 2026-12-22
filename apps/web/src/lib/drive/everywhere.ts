@@ -137,9 +137,22 @@ const CAME_WITH_MS = 24 * 60 * 60_000;
 export type Added = { node: DriveNode; at: string; settled: boolean };
 
 /*
+ * Whether an item's name is the one it was made with: its first, or a large file's second, which its
+ * uploader sealed as the upload ended (packages/drive transfers.ts, recordAtEnd). A second name on the
+ * version the file was made with is that one, or a rename: only by the uploader does it count.
+ */
+function asMade(node: DriveNode) {
+    if (node.metadataVersion === 1) return true;
+    const version = node.currentVersion;
+    if (node.metadataVersion !== 2 || version?.createdAt !== node.createdAt) return false;
+    // Whoever changed the keys since signed both records again: the writers are the origins'.
+    const named = (node.metadataRekey?.origin.signer ?? node.metadataSigner)?.id;
+    return !!named && named === (version.rekey?.origin.signer ?? version.signer)?.id;
+}
+
+/*
  * What other people added to the family folders open here, newest first, as Home's From others
- * says it: items as they were made (at their first metadata version, so its writer is who made
- * them), where `madeBy` names someone. A folder and what came with it are one row, the folder,
+ * says it: items as they were made (`asMade`, so their name's writer is who made them), where `madeBy` names someone. A folder and what came with it are one row, the folder,
  * at the newest of them. What was added to it later, or by somebody else, is a row of its own:
  * the folder says neither who nor when.
  */
@@ -151,7 +164,7 @@ export function addedAcross(
     const made = reachable(spaces)
         .flatMap(({ client }) =>
             client
-                .recentNodes((node) => node.metadataVersion === 1 && madeBy(node) !== null)
+                .recentNodes((node) => asMade(node) && madeBy(node) !== null)
                 .map((node) => ({
                     node,
                     client,

@@ -482,3 +482,85 @@ describe('the value once the file is there', () => {
         });
     });
 });
+
+/* A file hashed as it is encrypted (driveUploadPrepare's `hash`), for a record sealed when it is all in. */
+describe('the value made once the bytes are sent', () => {
+    const content = bytesOf(2 * CHUNK_SIZE + 5);
+    async function sending() {
+        const up = await uploaded(bytesOf(40));
+        const prepared = await up.call('driveUploadPrepare', {
+            workspaceId: WS,
+            nodeId: FILE,
+            keyEpoch: 2,
+            versionId: VERSION_2,
+            objectId: OBJECT_2,
+            plaintextSize: content.byteLength,
+            hash: true,
+        });
+        expect(prepared.checks).toBeNull();
+        const { contentKeyEnvelope } = prepared;
+        const version = { ...up.version, id: VERSION_2, objectId: OBJECT_2, contentKeyEnvelope };
+        const send = (index: number, bytes = content) =>
+            up.call('driveUploadEncrypt', {
+                objectId: OBJECT_2,
+                file: new Blob([bytes.slice()]),
+                index,
+            });
+        const ended = async () => {
+            const held = await up.call('driveUploadPhoto', {
+                workspaceId: WS,
+                objectId: OBJECT_2,
+                key: 'held',
+                details,
+            });
+            const opened = await open(up, held.photo, version);
+            if (opened.state !== 'open') throw new Error('Not opened.');
+            expect(held.hashed).toBe(opened.details.fingerprint !== null);
+            return opened;
+        };
+        return { up, prepared, version, send, ended };
+    }
+
+    test('names the SHA-256 of the file, whatever order its chunks came in and however often', async () => {
+        const { prepared, send, ended } = await sending();
+        for (const index of [2, 0, 0, 2]) await send(index);
+        // Not before all of it was encrypted: until then it is the hash of something else.
+        expect((await ended()).details.fingerprint).toBeNull();
+        for (let index = 0; index < prepared.chunkCount; index++) await send(index);
+        const opened = await ended();
+        expect(opened.own).toBe(true);
+        expect(opened.details).toEqual({
+            ...details,
+            fingerprint: createHash('sha256').update(content).digest('base64url'),
+        });
+    }, 60_000);
+
+    test('names none once a chunk encrypted again held other bytes, though the first ones come back', async () => {
+        const changed = content.slice();
+        changed[CHUNK_SIZE + 9]! ^= 1;
+        const { send, ended } = await sending();
+        for (const index of [0, 1, 2]) await send(index);
+        await send(1, changed);
+        expect((await ended()).details.fingerprint).toBeNull();
+        for (const index of [0, 1, 2]) await send(index);
+        expect((await ended()).details.fingerprint).toBeNull();
+    }, 60_000);
+
+    test('names none for an upload opened again part-way, whatever is still encrypted', async () => {
+        const { up, prepared, version, send, ended } = await sending();
+        await send(0);
+        await up.call('driveUploadReopen', {
+            workspaceId: WS,
+            nodeId: FILE,
+            versionId: VERSION_2,
+            objectId: OBJECT_2,
+            contentSuite: CONTENT_SUITE,
+            contentKeyEnvelope: version.contentKeyEnvelope,
+            contentNonce: prepared.contentNonce,
+            plaintextSize: content.byteLength,
+            thumbnail: null,
+        });
+        for (const index of [1, 2]) await send(index);
+        expect((await ended()).details.fingerprint).toBeNull();
+    }, 60_000);
+});

@@ -432,6 +432,18 @@ export const driveUploads = pgTable(
         moveChangeSeq: bigint('move_change_seq', { mode: 'number' }),
         moveFreedBytes: bigint('move_freed_bytes', { mode: 'bigint' }),
         moveBy: uuid('move_by'),
+        /*
+         * The file's name record as it is once this upload lands, sealed and signed by whoever began
+         * it and sent with its completion: what its bytes came to is known only then
+         * (docs/photos-design.md section 11). `nameVersion` is the record's version it replaces, the
+         * envelope's own is one more; `nameChangeSeq` the item's change number, as a rename's.
+         * Published with the file or not at all, then cleared. All null for an upload without one.
+         */
+        nameVersion: integer('name_version'),
+        nameKeyEpoch: integer('name_key_epoch'),
+        nameEnvelope: bytea('name_envelope'),
+        nameSignature: bytea('name_signature'),
+        nameChangeSeq: bigint('name_change_seq', { mode: 'number' }),
     },
     (table) => [
         index('drive_uploads_expiry_idx')
@@ -442,6 +454,10 @@ export const driveUploads = pgTable(
         index('drive_uploads_edit_version_idx')
             .on(table.versionId)
             .where(sql`edit_session_id is not null`),
+        // Next to none: only an upload that is finishing has one (clearSettledNames).
+        index('drive_uploads_named_idx')
+            .on(table.id)
+            .where(sql`name_version is not null`),
         // One live move per file: the bytes it frees are counted once, never by two moves at once.
         uniqueIndex('drive_uploads_one_move_idx')
             .on(table.moveNodeId)
@@ -451,6 +467,11 @@ export const driveUploads = pgTable(
         check(
             'drive_uploads_move_whole',
             sql`(${table.moveNodeId} is null) = (${table.moveWorkspaceId} is null) and (${table.moveNodeId} is null) = (${table.moveVersionId} is null) and (${table.moveNodeId} is null) = (${table.moveChangeSeq} is null) and (${table.moveNodeId} is null) = (${table.moveFreedBytes} is null) and (${table.moveNodeId} is null) = (${table.moveBy} is null) and (${table.moveFreedBytes} is null or ${table.moveFreedBytes} >= 0)`,
+        ),
+        // Says nothing of the status: a server from before these columns settles an upload and leaves them (clearSettledNames).
+        check(
+            'drive_uploads_name_whole',
+            sql`(${table.nameVersion} is null and ${table.nameKeyEpoch} is null and ${table.nameEnvelope} is null and ${table.nameSignature} is null and ${table.nameChangeSeq} is null) or (${table.nameVersion} is not null and ${table.nameKeyEpoch} is not null and ${table.nameEnvelope} is not null and ${table.nameSignature} is not null and ${table.nameVersion} >= 1 and ${table.nameKeyEpoch} >= 1 and octet_length(${table.nameEnvelope}) between 42 and 4136 and octet_length(${table.nameSignature}) = ${bytes(SIZES.writerSignature[1])})`,
         ),
         check(
             'drive_uploads_edit_session_whole',

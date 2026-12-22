@@ -283,6 +283,7 @@ export const transfers = createTransferManager({
     keyChangePause,
     thumbnail: (file, mime) => renderThumbnail(file, mime),
     readPhoto,
+    sealPhotoRecord: (node, photo) => clientFor(node.workspaceId).sealPhotoRecord(node, photo),
     onPublished: (node, parentId) => {
         markUpload('upload:complete');
         if (!queryClient) return;

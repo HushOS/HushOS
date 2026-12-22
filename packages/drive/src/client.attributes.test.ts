@@ -202,6 +202,70 @@ describe('attributes when a record is sealed again', () => {
         ]);
     });
 
+    test('a new version’s photo value goes in beside everything else, and never where the name is unread', async () => {
+        const { client, sealed } = await opened();
+        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        const record = await client.sealPhotoRecord(file, 'of the new bytes');
+        expect(record).toMatchObject({ metadataVersion: 1, keyEpoch: file.keyEpoch });
+        expect(sealed.map((each) => each.metadata)).toEqual([
+            {
+                ...file.metadata,
+                attributes: { ...ATTRIBUTES[FILE], photo: 'of the new bytes' },
+            },
+        ]);
+        // Its name, colour and tags would be written over with nothing.
+        expect(await client.sealPhotoRecord({ ...file, metadata: null }, 'x')).toBeUndefined();
+        expect(sealed).toHaveLength(1);
+    });
+
+    test('in someone else’s drive, a new version names the file again only for whoever sealed its name', async () => {
+        const { client, sealed } = await opened();
+        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        const sealedBy = (id: string | null) => ({
+            ...file,
+            workspaceId: 'someone-elses',
+            metadataSigner: id === null ? null : ({ id } as NodeView['metadataSigner']),
+        });
+        // `opened` is the account “owner”; the server would keep each name of someone else's.
+        for (const someone of ['another', null])
+            expect(await client.sealPhotoRecord(sealedBy(someone), 'x')).toBeUndefined();
+        expect(sealed).toEqual([]);
+        expect(await client.sealPhotoRecord(sealedBy('owner'), 'x')).toMatchObject({
+            metadataVersion: 1,
+        });
+    });
+
+    test('in a family folder only someone who manages the family names the file again, as of now', async () => {
+        const h = harness();
+        let manages = false;
+        const view = async () => ({
+            workspaceId: WS,
+            changeSeq: 0,
+            grant: null,
+            root: node(ROOT, null),
+            rotation: null,
+        });
+        const family = async (options: { manages?: () => boolean }) => {
+            const client = createDriveClient(h.rpc, h.api, {
+                signers: async () => ({}),
+                view,
+                ...options,
+            });
+            await client.open('member');
+            const { children } = await client.listFolder(FOLDER);
+            return { client, file: children.find((c) => c.id === FILE)! };
+        };
+        const { client, file } = await family({ manages: () => manages });
+        expect(await client.sealPhotoRecord(file, 'x')).toBeUndefined();
+        manages = true;
+        expect(await client.sealPhotoRecord(file, 'x')).toMatchObject({ metadataVersion: 1 });
+        manages = false;
+        expect(await client.sealPhotoRecord(file, 'x')).toBeUndefined();
+        const unsaid = await family({});
+        expect(await unsaid.client.sealPhotoRecord(unsaid.file, 'x')).toBeUndefined();
+        expect(h.sealed).toHaveLength(1);
+    });
+
     test('a copy of a file keeps its attributes under the new name', async () => {
         const { client, dest, sealed } = await opened();
         const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;

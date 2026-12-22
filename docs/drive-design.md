@@ -307,9 +307,9 @@ New plain data goes into `attributes`; a top-level field no client knows is stil
 One attribute is sealed itself and belongs to the bytes, not to the node: `photo`, what the stored bytes say of when and where a picture was taken, with a fingerprint of the file (`packages/crypto/src/drive/photo.ts`, `docs/photos-design.md` 5.2).
 
 - It is under a key made from the version's content key, and bound to the workspace and the stored file. So it opens for whoever can open the file, a copy inside the space keeps a value that opens, and one left on a later version or another file doesn't open and counts as none.
-- The web seals one for every new file, a photo or not, always 230 characters long. A new version keeps the old value, which doesn't open, until the server can take new details together with a version. The phones don't write it yet; they carry it as any attribute.
+- The web seals one for every new file, a photo or not, always 230 characters long. A new version brings one too, saved by the owner, someone who manages the family, or whoever sealed the file's present name: that record is sealed again with the new value and goes in with it ("Complete"). Anyone else's save leaves the old value. After an editor's later save in the same session, or a resumed upload, the old value stays. It doesn't open and counts as none. The phones don't write it yet; they carry it as any attribute.
 - Where the web saves or moves a file to another space it is encrypted again, so the old value isn't carried: a new one is sealed. What was read from the bytes always wins. Where they weren't read, the kind, the time, a video's length and the edited mark come from the old value, but only if this account sealed that value itself, wherever it lies. From anyone else's nothing is taken: their word would become the person's own. The place, the pair and the fingerprint never come from the old value.
-- A file over 64 MiB is sent without being read first, so its value says only what kind of file it is.
+- A file over 64 MiB is sent without being read first, so its value says only what kind of file it is. It is hashed as it is encrypted, and the name record that goes with the end of the upload names the fingerprint. An upload that was resumed, or whose file changed on the way, brings none, and neither does a new file made by a tool.
 - When a record would be over its limit with the value, it is saved without it.
 
 An attribute named like a field (`name`, `size`) is only an attribute: the record's own fields and their rules are the top-level ones.
@@ -1119,6 +1119,7 @@ It is that encrypting different bytes under a key and nonce that already produce
 1. In a short transaction, the upload moves from `open` to `completing` and records the time.
     - An upload in any other state is refused.
     - The version precondition is checked here to fail early.
+    - The request may bring the file's name record, sealed again now that all its bytes were read (`docs/photos-design.md` section 11). Its signature has to be that of the account that began the upload, over the version after the one it replaces, or nothing starts. It is kept with the upload; a repeated request can't replace it.
 2. The server completes the multipart upload at the store and reads the object's size.
     - If it differs from `ciphertextSize`, the object is deleted and the upload aborted as below.
 3. Under the workspace lock, the server rechecks everything the upload assumed:
@@ -1127,6 +1128,14 @@ It is that encrypting different bytes under a key and nonce that already produce
     - for a new file, the node's `parent_key_epoch` is the parent's current epoch;
     - the file's `current_version_id` is still the one the upload named;
     - the account that began the upload may still write there, whoever or whatever completes it: an editor's share still live, or a family member who hasn't left and whom no manager has paused. Otherwise the upload is released and refused as any other write would be (404, 403, `held`), and the folder's owner is charged nothing.
+
+The name record goes in with the file's version, in the same transaction and under the same change number, whether the route or the expiry job finishes it. It is left out, and the file lands under the name it has, when a rename or a key change came between, when the item has moved past the change number the request named, or when the file is in the Trash. Over an existing file it also has to come from the owner, someone who manages the family, or whoever sealed the name there: a name anyone else replaces is kept, a hundred at most, and saves are too frequent for that. What it replaces is kept as before a rename. Attach never uses it: it has a name of its own to give.
+
+**Before and after this** (columns `name_*` on `drive_uploads`, all null for an upload without one):
+
+- **An app from before it** sends none, and nothing changes for it.
+- **An app that sends one to an older server:** the server ignores it and the file lands under the name it began with. The app can tell from the `metadataVersion` of the file it gets back.
+- **An older server beside the new columns** (during a deploy, or after going back a release) never writes them. It finishes an upload that has a name record without looking at it. The file lands under the name it began with, and the sealed record stays on the finished row, where nothing reads it, until the hourly expiry job of a server with the columns clears it.
 
 The answer is for whoever asks. Someone who completes another's upload and lost the folder while the store worked is refused, in the same transaction, whatever became of the upload.
 
