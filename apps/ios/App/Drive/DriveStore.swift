@@ -150,7 +150,11 @@ final class DriveStore {
     /* The server is too old for this app's catalogue (`Vault.catalogueBlocked`) and the person has been told, once. */
     private var toldBlocked = false
     /* The last request could not reach the server; what is on this phone is shown. */
-    var offline = false
+    var offline: Bool {
+        get { reach.offline }
+        set { reach.say(offline: newValue) }
+    }
+    private var reach = ServerReach()
     /* Folder ids being fetched right now. */
     var loading: Set<String> = []
     /*
@@ -896,7 +900,10 @@ final class DriveStore {
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
-        if touched != nil { Task { await finishOwed() } }
+        guard touched != nil else { return }
+        Task { await finishOwed() }
+        // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
+        Task { await session.vault.payOwedPhotos() }
     }
 
     /*
@@ -909,6 +916,8 @@ final class DriveStore {
         guard current(session) else { return nil }
         // Nil: the server was not asked (no network, or the tree opened from the phone), so the offline line stays.
         let touched: Set<String>?
+        // What the answer may take back: an offline line said after it stays.
+        let losses: Int
         do {
             guard let pulled = try await inSession(session, { try await $0.sync() }) else {
                 await dropWithdrawnCatalogue()
@@ -916,9 +925,8 @@ final class DriveStore {
                 return nil
             }
             touched = pulled
+            losses = reach.losses
             await dropWithdrawnCatalogue()
-            // A tool's new version that landed without its record gets it now.
-            await session.vault.payOwedPhotos()
         } catch {
             // A session that ended is the one failure the feed reports: the app checks why at once
             // (this phone may have been removed) and the polling stops.
@@ -930,8 +938,8 @@ final class DriveStore {
             return nil
         }
         guard let touched else { return nil }
-        // The feed answered: whatever the last request said, the server is reachable now.
-        offline = false
+        // The feed answered: whatever was said before it, the server is reachable now.
+        reach.answered(at: losses)
         // Reachable again after whom to trust failed to load: try once more, so "Couldn't check" clears by itself.
         if case .failed = trust { Task { await refreshSigners() } }
         // The family folders' feeds on every tick, whether or not the own drive changed: another member's upload is news

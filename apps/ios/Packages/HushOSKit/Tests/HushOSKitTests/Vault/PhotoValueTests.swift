@@ -210,10 +210,12 @@ extension OnFakeDrive {
         let before = try #require(server.nodes[server.g])
         let begins = server.begins.count
         await vault.forgetSigners()
-        await #expect(throws: DriveAPIError.self) {
+        let refused = await #expect(throws: SaveUnchecked.self) {
             _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
                                              startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
         }
+        // Said as nothing saved, never as a version that may have landed.
+        #expect(refused.map { SaveRuns.noAnswer($0) } == false)
         #expect(server.begins.count == begins, "sent, the place still in the file's record")
         #expect(server.nodes[server.g]?.currentVersion?.id == before.currentVersion?.id)
         #expect(await vault.owedPhotos().isEmpty)
@@ -230,7 +232,7 @@ extension OnFakeDrive {
         #expect(server.completedNames.isEmpty && saved.node.metadataVersion == photo.node.metadataVersion)
         #expect(try await said(server.g, server, vault) == nil)
         // Its details removed next: whether the value there says a place can't be told, so nothing is sent either.
-        await #expect(throws: DriveAPIError.self) {
+        await #expect(throws: SaveUnchecked.self) {
             _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: saved,
                                              startedFrom: saved.node.currentVersion?.id, signing: (.own, .own))
         }
@@ -253,6 +255,20 @@ extension OnFakeDrive {
         let version = server.nodes[server.g]?.metadataVersion
         await vault.payOwedPhotos()
         #expect(server.nodes[server.g]?.metadataVersion == version)
+    }
+
+    /* A picture that never said when or where, turned twice while the trust is out: nothing is taken out, so nothing is refused. */
+    @Test func aPictureWithoutDetailsIsSavedTwiceWithoutTheTrust() async throws {
+        let (server, vault, photo) = try await keeping()
+        var item = try await vault.upload(fileURL: try file("g.jpg", Data("a".utf8)), name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo)
+        await vault.forgetSigners()
+        for bytes in ["ab", "abc"] {
+            item = try await vault.uploadResult(Data(bytes.utf8), name: item.name, mime: "image/jpeg", in: server.b, replacing: item,
+                                                startedFrom: item.node.currentVersion?.id, signing: (.own, .own))
+        }
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(Data("abc".utf8)))
     }
 
     /* A text file's first save went without its record: the next of the session, which brings none otherwise, takes it along. */

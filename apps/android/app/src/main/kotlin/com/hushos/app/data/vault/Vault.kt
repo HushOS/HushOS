@@ -3786,8 +3786,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     // What the person took out of the photo would stay in the record: nothing is sent. Any other version goes
                     // without its record, which follows (`payOwedPhotos`).
                     error.rethrowIfCancelled()
-                    if (removed) throw if (error !is TrustUnavailable) error
-                        else Refused("Nothing was changed", "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+                    if (removed) throw if (error is TrustUnavailable || error is Unreachable) com.hushos.app.data.transfers.SaveUnchecked() else error
                     null
                 }
                 // A server that leaves the record out is made good for as well, where something was taken out.

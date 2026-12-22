@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.transfers.EntryStream
+import com.hushos.app.data.transfers.SaveRuns
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
@@ -193,7 +194,7 @@ class PhotoValueTest {
         val blind = withoutTrust()
         val begins = server.begins.size
         val refused = runCatching { blind.uploadResult("the place is gone".toByteArray(), item.name, "image/jpeg", server.root, blind.resolve(g), item.node.currentVersion?.id, copy = null) }
-        assertNotNull(refused.exceptionOrNull())
+        assertEquals("This couldn’t be saved. Check your connection and try again.", refused.exceptionOrNull()?.let(SaveRuns::reason))
         assertEquals("sent, the place still in the file's record", begins, server.begins.size)
         assertEquals(item.node.currentVersion?.id, server.node(g).version!!.id)
         assertEquals(emptyList<Any>(), blind.owedPhotos.all())
@@ -233,6 +234,18 @@ class PhotoValueTest {
         val version = server.node(g).metadataVersion
         vault.payOwedPhotos()
         assertEquals(version, server.node(g).metadataVersion)
+    }
+
+    /* A picture that never said when or where, turned twice while the trust is out: nothing is taken out, so nothing is refused. */
+    @Test
+    fun aPictureWithoutDetailsIsSavedTwiceWithoutTheTrust() {
+        vault.upload(file("g.jpg", "a".toByteArray()), "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        var item = vault.resolve(g)
+        for (bytes in listOf("ab", "abc")) item = vault.uploadResult(bytes.toByteArray(), item.name, "image/jpeg", server.root, item, item.node.currentVersion?.id, copy = null)
+        server.failSettingsReads = false
+        vault.payOwedPhotos()
+        assertEquals(hash("abc".toByteArray()), said(g)?.fingerprint)
     }
 
     /* A text file's first save went without its record: the next of the session, which brings none otherwise, takes it along. */

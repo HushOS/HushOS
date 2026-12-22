@@ -449,6 +449,12 @@ class SaveRefused(val reason: Reason, message: String, val needed: ULong? = null
 }
 
 /*
+ * A new version that takes something out of the file's record (a photo's place), while whom to trust with that record can't be
+ * asked. Refused before anything is sent: the record would go on saying it.
+ */
+class SaveUnchecked : com.hushos.app.data.drive.Refused("Nothing was saved", "This couldn’t be saved. Check your connection and try again.")
+
+/*
  * Why a run stopped after it started, what its clean-up did, how many new versions had landed and were kept, and how many
  * may have (no answer to their abort, or still finishing: they may land yet).
  */
@@ -481,7 +487,7 @@ object SaveRuns {
      */
     fun reason(error: Throwable): String? = when (error) {
         is ApiError, is NotFound, is Unreachable, is NotAuthenticated, is FamilyFailure, is SaveRefused, is SaveRunRefusal, is SaveRunStopped, is SaveStale,
-        is SaveRecordNotUpdated, is RunBusy -> error.message
+        is SaveRecordNotUpdated, is RunBusy, is SaveUnchecked -> error.message
         else -> null
     }
 

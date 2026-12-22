@@ -93,14 +93,19 @@ extension Vault {
 
     /*
      * Whether `item`'s record says when or where its photo was taken and `said`, of the bytes that are to replace it, doesn't:
-     * "Remove details". Its value may be one that doesn't open (OwedPhoto): then it is for any photo or video that has neither.
+     * "Remove details". The value of a version that went without its record doesn't open; the one owed to it says the same of the
+     * photo. Where neither opens (an older app's save), it is for any photo or video that has neither.
      */
     func takesOut(_ said: PhotoSaid, of item: Opened) -> Bool {
-        guard let value = item.metadata.attributes[photoAttribute()] else { return false }
-        if let content = try? openVersion(item).content,
-           case .open(let old, _) = try? photoOpen(value: value, contentKey: content.key,
-                                                   ctx: PhotoContext(workspaceId: item.node.workspaceId, objectId: content.objectId), owner: nil) {
-            return old.hasPlace && old.place != said.place || old.hasTime && old.taken != said.taken
+        guard let kept = item.metadata.attributes[photoAttribute()] else { return false }
+        let owed = owedPhotos().first { $0.nodeId == item.node.id && $0.versionId == item.node.currentVersion?.id }?.value
+        if let content = try? openVersion(item).content {
+            for value in [kept, owed].compactMap({ $0 }) {
+                guard case .open(let old, _) = try? photoOpen(value: value, contentKey: content.key,
+                                                              ctx: PhotoContext(workspaceId: item.node.workspaceId, objectId: content.objectId), owner: nil)
+                else { continue }
+                return old.hasPlace && old.place != said.place || old.hasTime && old.taken != said.taken
+            }
         }
         return (said.kind == .picture || said.kind == .video) && !said.hasPlace && !said.hasTime
     }

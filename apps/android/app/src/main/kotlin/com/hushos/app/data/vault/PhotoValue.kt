@@ -132,13 +132,17 @@ internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
 
 /*
  * Whether `item`'s record says when or where its photo was taken and `said`, of the bytes that are to replace it, doesn't:
- * "Remove details". Its value may be one that doesn't open (OwedPhotos): then it is for any photo or video that has neither.
+ * "Remove details". The value of a version that went without its record doesn't open; the one owed to it says the same of the
+ * photo. Where neither opens (an older app's save), it is for any photo or video that has neither.
  */
 internal fun Vault.takesOut(said: PhotoDetails, item: Opened): Boolean {
-    val value = item.metadata.attributes[photoAttribute()] ?: return false
+    val kept = item.metadata.attributes[photoAttribute()] ?: return false
+    val owed = owedPhotos.all().firstOrNull { it.nodeId == item.node.id && it.versionId == item.node.currentVersion?.id }?.value
     val old = try {
         val content = openVersion(item).content
-        (photoOpen(value, content.key, PhotoContext(item.node.workspaceId, content.objectId), null) as? OpenedPhoto.Open)?.details
+        listOfNotNull(kept, owed).firstNotNullOfOrNull {
+            (photoOpen(it, content.key, PhotoContext(item.node.workspaceId, content.objectId), null) as? OpenedPhoto.Open)?.details
+        }
     } catch (error: Exception) {
         error.rethrowIfCancelled()
         null

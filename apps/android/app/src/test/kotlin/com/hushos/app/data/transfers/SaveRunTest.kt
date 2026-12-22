@@ -2702,18 +2702,24 @@ class SaveResultTest {
     }
 
     /*
-     * A tool's new version leaves the file's name record as it is (docs/editing-design.md section 3, as the web does):
-     * nothing is signed again (so nothing waits on whom to trust). Fails if the record is sealed or signed again.
+     * A tool's new version brings the file's record with its bytes, of whatever kind the file is: were it only a picture's,
+     * the server could tell which files those are. It must not wait on whom to trust for it: without that the version goes all
+     * the same, and the record stays as it was. Fails if the record needs a request of its own, or if the save is refused.
      */
     @Test
-    fun aToolsNewVersionLeavesTheNameRecordAndNeedsNoTrustSet() {
+    fun aToolsNewVersionBringsItsRecordAndNeedsNoTrustSet() {
         val id = server.file(server.root, "doc.txt", "first".toByteArray())
         val doc = vault.listChildren(server.root).single { it.id == id }
-        val before = server.node(id)
-        val (version, envelope) = before.metadataVersion to before.metadataEnvelope
         val sent = server.requests.size
         vault.uploadResult("mine".toByteArray(), doc.name, null, server.root, doc, doc.node.currentVersion!!.id, copy = null)
-        assertTrue(server.node(id).version?.id != doc.node.currentVersion!!.id)
+        assertEquals(doc.node.metadataVersion.toLong() + 1, server.node(id).metadataVersion.toLong())
+
+        server.failSettingsReads = true
+        val blind = Vault(context, DriveApi(Shared.session(context)!!))
+        val now = blind.listChildren(server.root).single { it.id == id }
+        val (version, envelope) = server.node(id).let { it.metadataVersion to it.metadataEnvelope }
+        blind.uploadResult("mine again".toByteArray(), now.name, null, server.root, now, now.node.currentVersion!!.id, copy = null)
+        assertTrue(server.node(id).version?.id != now.node.currentVersion!!.id)
         assertEquals(version, server.node(id).metadataVersion)
         assertEquals(envelope, server.node(id).metadataEnvelope)
         assertFalse(server.requests.drop(sent).any { it.contains("/nodes/$id/metadata") })

@@ -590,6 +590,14 @@ public struct SaveRefused: Error, Equatable, WordedError {
 }
 
 /*
+ * A new version that takes something out of the file's record (a photo's place), while whom to trust with that record can't be
+ * asked. Refused before anything is sent: the record would go on saying it.
+ */
+public struct SaveUnchecked: Error, WordedError {
+    public var errorDescription: String? { "This couldn’t be saved. Check your connection and try again." }
+}
+
+/*
  * Why a run stopped after it started, what its clean-up did, how many new versions had landed and were
  * kept, and how many may have (no answer to their abort, or still finishing: they may land yet).
  */
@@ -1190,7 +1198,7 @@ public enum SaveRuns {
     static func noAnswer(_ error: Error) -> Bool {
         switch error {
         // Refused before anything was sent (Vault.catchUpBeforeWriting): it can't have landed.
-        case is CatchingUp: return false
+        case is CatchingUp, is SaveUnchecked: return false
         case DriveAPIError.server(let status, _): return status == 0 || status >= 500 || status == 409
         case DriveAPIError.notAuthenticated, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale,
              DriveAPIError.conflicted, DriveAPIError.forbidden, DriveAPIError.held: return false

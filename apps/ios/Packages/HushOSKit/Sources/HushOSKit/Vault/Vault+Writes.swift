@@ -1159,7 +1159,12 @@ extension Vault {
                         // What the person took out of the photo would stay in the record: nothing is sent. Any other version goes
                         // without its record, which follows (`payOwedPhotos`).
                         try Task.checkCancellation()
-                        if removed { throw error }
+                        if removed {
+                            switch error {
+                            case DriveAPIError.server(503, _), DriveAPIError.transport: throw SaveUnchecked()
+                            default: throw error
+                            }
+                        }
                     }
                     // A server that leaves the record out is made good for as well, where something was taken out.
                     if removed || landingName == nil {
