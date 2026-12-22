@@ -255,6 +255,16 @@ public enum ImageClean {
     public static func leftWords(_ copy: String) -> String { "“\(copy)” is still in the folder. Delete it if you don’t need it." }
     public static func unknownWords(_ copy: String) -> String { "HushOS couldn’t tell whether “\(copy)” was shared, so it was kept. Check who can open it." }
 
+    /*
+     * Whether this person may replace a file and delete the original: only when every version it has, the current one
+     * included, is theirs to delete. Otherwise the original would stay in the file's history after they were told it goes.
+     */
+    public static func mayReplaceOriginal(_ versions: [VersionListView]) -> Bool { !versions.isEmpty && versions.allSatisfy(\.deletable) }
+
+    public static func notYoursToReplaceWords(_ name: String) -> String {
+        "Only a family manager can delete the original of “\(name)”. Save a new file instead."
+    }
+
     public static func staleWords(_ name: String) -> String {
         "“\(name)” changed since you opened it, so nothing was replaced or shared. Try again."
     }
@@ -420,6 +430,8 @@ public enum ImageClean {
         if (file.size ?? 0) > ImageConvert.limits.maxBytes {
             throw ImageConvertRefused("“\(item.name)” is larger than 64 MB, too large to clean here.")
         }
+        // Before anything is saved: a replacement whose original can't be deleted is never made.
+        if mode == .replace, !mayReplaceOriginal(try await drive.versions(of: file)) { throw ImageConvertRefused(notYoursToReplaceWords(item.name)) }
         let sources = try await drive.sources(of: file)
         try Task.checkCancellation()
         let run = try await drive.start([mode == .copy ? folder : file], [.fromSources(sourcesSize: file.size ?? 0, thumbnail: true)])

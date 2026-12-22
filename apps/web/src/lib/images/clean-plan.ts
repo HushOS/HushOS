@@ -16,6 +16,17 @@ export type CleanPlan = {
     replaceable: boolean;
 };
 
+/*
+ * Whether this person may replace a file and delete the original: only when every version it has, the
+ * current one included, is theirs to delete for good. Otherwise the original would stay in the file's
+ * history, with what was to be taken out of it, after they had been told it goes.
+ */
+export const mayReplaceOriginal = (
+    versions: readonly { mayDelete?: boolean }[] | null | undefined,
+) => !!versions?.length && versions.every((version) => version.mayDelete === true);
+export const NOT_YOURS_TO_REPLACE = (name: string) =>
+    `Only a family manager can delete the original of “${name}”. Save a new file instead.`;
+
 const KIND_BY_MIME: Record<string, 'jpeg' | 'png' | 'webp' | 'heic'> = {
     'image/jpeg': 'jpeg',
     'image/jpg': 'jpeg',

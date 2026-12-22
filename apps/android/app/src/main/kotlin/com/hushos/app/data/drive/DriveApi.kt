@@ -188,7 +188,8 @@ data class GrantView(val json: JSONObject) {
 
 data class WorkspaceView(val workspaceId: String, val changeSeq: Int, val grant: GrantView?, val root: NodeView?)
 data class Listing(val folder: NodeView, val ancestors: List<NodeView>, val children: List<NodeView>, val nextCursor: String?)
-data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean)
+/* `mayDelete`: whether this person may delete it for good, all in it included; true from a server that lets every member. */
+data class TrashEntry(val node: NodeView, val ancestors: List<NodeView>, val parentTrashed: Boolean, val mayDelete: Boolean = true)
 data class EmptyTrashResult(val purged: Int, val remaining: Int)
 data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
 data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?)
@@ -207,6 +208,8 @@ data class VersionListView(
     val supersededAt: String? = null,
     /* A key change went by it: nothing opened it then. */
     val unopened: Boolean = false,
+    /* Whether this person may delete it (the current one: once it is replaced); true from a server that lets every member. */
+    val mayDelete: Boolean = true,
 )
 data class StorageBreakdown(val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int)
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
@@ -424,13 +427,13 @@ class DriveApi(val session: Shared.Session) : RootApi {
             VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
                 it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
                 it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
-                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() }, it.optBoolean("unopened"))
+                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() }, it.optBoolean("unopened"), it.optBoolean("mayDelete", true))
         }
 
     fun trashListing(workspaceId: String, after: String?): TrashListing =
         get("/workspaces/$workspaceId/trash" + q("after" to after)).let {
             TrashListing(it.getJSONArray("items").objects().map { e ->
-                TrashEntry(NodeView.from(e.getJSONObject("node")), e.getJSONArray("ancestors").objects().map(NodeView::from), e.getBoolean("parentTrashed"))
+                TrashEntry(NodeView.from(e.getJSONObject("node")), e.getJSONArray("ancestors").objects().map(NodeView::from), e.getBoolean("parentTrashed"), e.optBoolean("mayDelete", true))
             }, if (it.isNull("nextCursor")) null else it.getString("nextCursor"))
         }
 

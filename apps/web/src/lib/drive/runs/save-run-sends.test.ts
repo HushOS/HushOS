@@ -267,6 +267,32 @@ describe('a delete forever of what a run made', () => {
         });
     });
 
+    test('one that isn’t theirs to delete stays in the Trash for good and is asked once, told of or not', async () => {
+        const { sent, sends } = answering({ 'node-a': 'forbidden' });
+        expect((await sends.purge('ws', ['node-a'], made)).get('node-a')).toBe('changed');
+        expect(sent).toHaveLength(1);
+
+        const plain = cleanUpSends(
+            () => true,
+            () => ({
+                trashMany: neverAsked,
+                purgeMade: neverAsked,
+                purgeMany: async (_ws, ids) => ({
+                    results: ids.map((id): PurgeBatchItem => ({
+                        id,
+                        status: 'refused',
+                        reason: 'forbidden',
+                        message: 'Only a family manager can delete this for good.',
+                    })),
+                }),
+            }),
+            async () => {},
+            async () => null,
+            { pause: async () => {} },
+        );
+        expect((await plain.purge('ws', ['node-a'], null)).get('node-a')).toBe('changed');
+    });
+
     test('what one request had no share left for is sent again, though the rest of it stayed', async () => {
         const { sent, sends } = answering(
             { 'node-a': 'changed', 'node-b': 'busy', 'node-c': 'busy' },

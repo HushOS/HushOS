@@ -27,6 +27,7 @@ import {
     type Edit,
     type VersionsClient,
 } from './edit-save';
+import { mayReplaceOriginal } from './clean-plan';
 import { mergeAccess, type WhoCanOpen } from './who-can-open';
 
 /*
@@ -295,7 +296,7 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
                 behind: behind(now.known, history, over),
                 whoCanOpen: now.shared ? sam : own,
             });
-        let next = nextStep(plan(now.startedFrom), null);
+        let next = nextStep(plan(now.startedFrom), null, true);
         if (next.do !== 'save') asked();
         if (next.do !== 'save' && step === 'cancel') return now;
         // Refused as stale where it would be a version of this file, then Save on top.
@@ -307,7 +308,7 @@ describe('no save leaves behind what its edit removes with nobody asked', () => 
                           mode: 'replace',
                           mark: next.reason === 'location' ? 'no-location' : 'redacted',
                       } as const);
-            next = nextStep(plan(now.current), attempt);
+            next = nextStep(plan(now.current), attempt, true);
             if (next.do !== 'save') asked();
             if (next.do !== 'save' && step === 'cancel') return now;
         }
@@ -795,15 +796,27 @@ describe('after someone else saved first', () => {
     test('Save on top of a Replace and delete asks its confirmation again, never saves a plain version', () => {
         for (const who of [own, sam, null]) {
             const now = ask({ removeDetails: true }, who, UNREAD);
-            expect(nextStep(now, { mode: 'replace', mark: 'redacted' })).toEqual({
+            expect(nextStep(now, { mode: 'replace', mark: 'redacted' }, true)).toEqual({
                 do: 'confirm',
                 reason: 'redacted',
             });
-            expect(nextStep(now, { mode: 'replace', mark: 'no-location' })).toEqual({
+            expect(nextStep(now, { mode: 'replace', mark: 'no-location' }, true)).toEqual({
                 do: 'confirm',
                 reason: 'location',
             });
         }
+    });
+
+    test('on top of a version somebody else wrote, only a new file is offered: theirs can’t be deleted', () => {
+        const now = ask({ removeDetails: true }, sam, UNREAD);
+        expect(nextStep(now, { mode: 'replace', mark: 'redacted' }, false)).toEqual({
+            do: 'ask',
+            reason: 'redacted',
+        });
+        expect(mayReplaceOriginal([{ mayDelete: true }, { mayDelete: false }])).toBe(false);
+        expect(mayReplaceOriginal([{ mayDelete: true }, { mayDelete: true }])).toBe(true);
+        // Couldn't be read, or from a server that doesn't say: never taken for theirs.
+        for (const unread of [null, [], [{}]]) expect(mayReplaceOriginal(unread)).toBe(false);
     });
 
     test('Save as a copy of a redacted edit keeps its mark in the copy’s name', () => {

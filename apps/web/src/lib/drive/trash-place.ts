@@ -327,6 +327,8 @@ export type EmptyPlan = {
     going: TrashItem[];
     /* What stays: items in folders this device can't change. */
     stays: number;
+    /* What stays too: items that aren't this person's to delete, in folders this device can change. */
+    others: number;
     /* Some of what stays is in a folder whose keys changed: Check again may let it go. */
     keysChanged: boolean;
     /* A folder is among what goes, so what is inside it goes too. */
@@ -336,18 +338,20 @@ export type EmptyPlan = {
 };
 
 /*
- * Only items in folders this device may write are asked for. That rule is the page's alone: the
- * server checks only that the person is in the family.
+ * Only items in folders this device may write are asked for, a rule that is the page's alone, and
+ * only those this person may delete for good, which the server holds them to.
  */
 export function emptyPlan(
     items: readonly TrashItem[],
     refused: (item: TrashItem) => TrashRefused,
     unopened = false,
 ): EmptyPlan {
-    const going = items.filter((item) => refused(item) === null);
+    const changeable = items.filter((item) => refused(item) === null);
+    const going = changeable.filter((item) => item.mayDelete);
     return {
         going,
-        stays: items.length - going.length,
+        stays: items.length - changeable.length,
+        others: changeable.length - going.length,
         keysChanged: items.some((item) => refused(item) === 'keys-changed'),
         folders: going.some((item) => item.node.kind === 'folder'),
         unopened,
@@ -371,8 +375,9 @@ type Stays = Pick<EmptyPlan, 'stays' | 'keysChanged' | 'unopened'>;
  * couldn't open: why those rows have no actions, and why Empty Trash leaves them. Null when
  * there is nothing to explain.
  */
-export function staysLine(plan: Stays) {
+export function staysLine(plan: Stays & Pick<EmptyPlan, 'others'>) {
     const parts = [
+        plan.others > 0 ? 'Only a family manager can delete what others added or changed.' : null,
         plan.stays > 0
             ? `Items this device can’t change stay up to ${TRASH_RETENTION_DAYS} days.`
             : null,
@@ -383,6 +388,10 @@ export function staysLine(plan: Stays) {
     ].filter(Boolean);
     return parts.length ? parts.join(' ') : null;
 }
+
+/* Added to a confirmation when some of what is selected isn't this person's to delete. */
+export const othersStay = (n: number) =>
+    n > 0 ? `${count(n)} others added or changed ${n === 1 ? 'stays' : 'stay'}.` : null;
 
 /*
  * What is said once Empty Trash has run: "Trash emptied" only when nothing can be left, so never

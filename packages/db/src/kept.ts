@@ -317,7 +317,7 @@ export async function dropKept(
  * to be re-keyed inside may open only through one.
  *
  * In a family folder a member who doesn't manage the family may run the key change an ended share
- * owes, and so drops what was kept, unchecked by a manager. They may delete the item forever as well.
+ * owes, and so drops what was kept, unchecked by a manager.
  *
  * `hold`: something of it was carried that a key out of reach may open, and all that is kept stays
  * (HELD). Called once the item has its new records and marks.

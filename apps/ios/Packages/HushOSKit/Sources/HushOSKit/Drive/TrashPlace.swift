@@ -31,12 +31,15 @@ public struct TrashRow: Sendable, Identifiable {
     public let parentTrashed: Bool
     /* The folders above it, nearest first, as far as this phone knows them. */
     public let above: [Opened]
+    /* Whether this person may delete it for good, as the server says: the owner or a family manager, others only what is theirs alone. */
+    public let mayDelete: Bool
     public var id: String { item.id }
 
-    public init(item: Opened, parentTrashed: Bool, above: [Opened] = []) {
+    public init(item: Opened, parentTrashed: Bool, above: [Opened] = [], mayDelete: Bool = true) {
         self.item = item
         self.parentTrashed = parentTrashed
         self.above = above
+        self.mayDelete = mayDelete
     }
 
     func inside(_ ids: Set<String>) -> Bool { above.contains { ids.contains($0.id) } }
@@ -194,10 +197,16 @@ public enum TrashRuns {
 
 // MARK: - Empty Trash
 
-/* What Empty Trash takes and what stays: only rows in folders this phone may write are asked for. */
+/*
+ * What Empty Trash takes and what stays: only rows in folders this phone may write, and only those this person may delete for
+ * good. `changeable`: what may be restored, theirs to delete or not.
+ */
 public struct EmptyTrashPlan: Sendable {
+    public let changeable: [TrashRow]
     public let going: [TrashRow]
     public let stays: Int
+    /* What stays too: in folders this phone can change, but not this person's to delete. */
+    public let others: Int
     /* Some of what stays is in a folder whose keys changed. */
     public let keysChanged: Bool
     /* A whole family folder couldn't be opened here: nothing in it is asked for. */
@@ -206,8 +215,10 @@ public struct EmptyTrashPlan: Sendable {
 
     public init(_ listing: TrashList, refused: (TrashRow) -> TrashRefused?) {
         unread = listing.unread
-        going = listing.rows.filter { refused($0) == nil }
-        stays = listing.rows.count - going.count
+        changeable = listing.rows.filter { refused($0) == nil }
+        going = changeable.filter(\.mayDelete)
+        stays = listing.rows.count - changeable.count
+        others = changeable.count - going.count
         keysChanged = listing.rows.contains { refused($0) == .keysChanged }
         unopened = listing.unopened
     }
@@ -240,9 +251,19 @@ public enum TrashWords {
             parts.append("Items in folders this phone can’t change stay until they’re deleted from a device that can, or after 30 days.")
             if plan.keysChanged { parts.append(openToCheck) }
         }
+        if plan.others > 0 { parts.append("Only a family manager can delete what others added or changed.") }
         if plan.unopened { parts.append("Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.") }
         if !plan.unread.isEmpty { parts.append("\(items(plan.unread.count)) couldn’t be opened on this phone, so \(plan.unread.count == 1 ? "it isn’t" : "they aren’t") shown here.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /* Added when some of what is picked isn't this person's to delete. */
+    public static func othersStay(_ n: Int) -> String? { n > 0 ? "\(items(n)) others added or changed \(n == 1 ? "stays" : "stay")." : nil }
+
+    /* What Delete forever says before it deletes the picked `rows` that may go. */
+    public static func delete(picked rows: [TrashRow], in place: TrashPlace) -> String {
+        let going = rows.filter(\.mayDelete)
+        return [delete(going, in: place), othersStay(rows.count - going.count)].compactMap { $0 }.joined(separator: " ")
     }
 
     /* What Delete forever says before it deletes `rows`. */
@@ -258,7 +279,10 @@ public enum TrashWords {
     }
 
     /* Whether there is anything to delete: in My files what didn't open here too, which the server's batches take with the rest. */
-    public static func empties(_ plan: EmptyTrashPlan, in place: TrashPlace) -> Bool { !plan.going.isEmpty || (place == .mine && !plan.unread.isEmpty) }
+    /* Not with others' items there: it could empty only some of it. */
+    public static func empties(_ plan: EmptyTrashPlan, in place: TrashPlace) -> Bool {
+        plan.others == 0 && (!plan.going.isEmpty || (place == .mine && !plan.unread.isEmpty))
+    }
 
     public static func emptyTitle(_ plan: EmptyTrashPlan, in place: TrashPlace) -> String {
         let count = plan.going.count + (place == .mine ? plan.unread.count : 0)
@@ -295,6 +319,7 @@ public enum TrashWords {
         let failed = plan.going.filter { !gone.contains($0.id) }.count
         var left: [String] = []
         if plan.stays > 0 { left.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "is" : "are") still there.") }
+        if let others = othersStay(plan.others) { left.append(others) }
         let unread = plan.unread.count - plan.unreadInside(gone)
         if unread > 0 { left.append("\(items(unread)) this phone couldn’t open \(unread == 1 ? "is" : "are") still there.") }
         if plan.unopened { left.append("Anything in the Trash of family folders this phone couldn’t open is still there.") }

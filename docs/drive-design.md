@@ -807,7 +807,7 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
 
-**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them. That member can delete the item forever as well, so nothing is added against it.
+**One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them.
 
 A confirm is also refused `rotating` while a key change has re-keyed the item and isn't finished.
 
@@ -906,6 +906,33 @@ Limits and the web client:
 - On Undo it puts folders back before what is in them.
 - It tries a `parent-trashed` item again once the other requests have landed.
 
+### Who may delete for good
+
+`packages/db/src/deletes.ts` (`mayDelete`), asked inside the transaction that deletes, under the workspace's lock.
+
+- **The owner** of a drive, and **a family's managers** in its folders, may delete anything in it for good.
+- **Any other family member** only what is theirs alone: they added the item, wrote every version it has, and the same holds for everything inside a folder. It is judged as it is now, so once someone else has saved over a file it is no longer theirs alone.
+- **An editor of a shared folder** may delete the earlier versions they wrote, and nothing else for good. They have no Trash there.
+- **Emptying a Trash and discarding every earlier version at once** are the owner's and the managers' alone.
+- **The 30-day sweep** and the other jobs ask nothing: they are not a person.
+
+What it asks about:
+
+- `nodes.created_by`: who added it.
+- `file_versions.written_by`: who uploaded that version. A key change signs versions again and leaves this alone, so the signer doesn't answer the question.
+- **When in doubt it is null, "not known", and then only a manager may delete it.** Every version from before the column is, since neither its signer (a key change signs again) nor anything else says for certain who wrote it. In a personal drive that costs the owner nothing.
+- **A file moved in from a place where the mover couldn't have deleted it** has no known writer either, so a move doesn't make someone else's file theirs to delete. That is asked as the move finishes, not as it starts. The move itself does take the original away.
+- **A folder is looked through** up to 25,000 items a request; past that, what isn't settled counts as not theirs.
+
+What people see:
+
+- Trash and versions lists carry `mayDelete` for each row, and the apps don't offer what would be refused. Restore is offered as before.
+- Empty Trash isn't offered while the Trash holds something that isn't theirs to delete. The line under the list says who can, and that it goes after 30 days.
+- "Replace and delete the original" is offered only when every version is theirs to delete. Otherwise the original would stay in the history after they were told it is gone.
+- The refusal is 403 `forbidden` with a sentence of its own. Apps from before this show that sentence.
+
+**What this doesn't do.** A file keeps one earlier version, so an editor who saves twice still pushes the owner's version out. That needs more than one kept version (`docs/version-history-design.md`).
+
 ### Purge
 
 **Purge** marks the one node `purged_at`, clears its envelopes, marks its versions purged, and releases each one's bytes from the counter that holds them:
@@ -928,7 +955,7 @@ A person does not have to wait.
 
 #### Delete forever for a selection
 
-**Delete forever for a selection** is `workspaces/:id/purge-batch`, for members only: anyone else is answered without the lock being taken.
+**Delete forever for a selection** is `workspaces/:id/purge-batch`, for members only: anyone else is answered without the lock being taken. Of a member's request, what isn't theirs to delete is refused `forbidden` and the rest goes on.
 
 It has the same limits and the same lock rules as `trash-batch`:
 
@@ -948,7 +975,7 @@ Each node in the batch:
 - `trashedAt` is when the caller's own trash moved it. One trashed at another time was put back by someone and trashed again: `changed`. One not in the Trash is `not-trashed`, as ever, and stays where it is.
 - Under the purge's own lock the server looks at what is there now, in one query however many nodes. Each item must be where it was made, at the metadata version it was made with, with its one version, no upload begun onto it, no live share or link, and not in the Trash on its own. A key change is nobody's change; a tag isn't seen, since it is kept in the workspace's sealed document, not with the item.
 - It looks through at most 25,000 items a request (`MAX_MADE_ITEMS`; 0.14 s on a laptop, of the 2 s the lock may be held). A node of more is `changed`, and what is past the request's share is `busy`.
-- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. `busy` ones are sent again with the same `made`.
+- A node that isn't exactly that is refused `changed`, with whatever of the request is inside it, and stays in the Trash whole. So does one that isn't theirs alone to delete, refused `forbidden`. Either ends the run: it is not asked again. `busy` ones are sent again with the same `made`.
 - Emptying the Trash, deleting from the Trash page and the 30-day sweep don't ask this: a person, or the time they were told of, decided those.
 - A server from before refuses the body, so nothing is deleted without looking. That is why it isn't a field beside `nodeIds`, which such a server would drop, and why the single `DELETE /nodes/:id` has none.
 
@@ -981,7 +1008,7 @@ Versions are created by every upload to an existing file, each with its own obje
 
 - When a new version completes, the current version becomes superseded. The version that was superseded before it is purged in the same transaction, bytes released.
 - The superseded version is kept 30 days and counts against quota.
-- `DELETE /api/drive/versions/:id` discards it early, which is what freeing space means for versions.
+- `DELETE /api/drive/versions/:id` discards it early, for those who may ("Who may delete for good"), which is what freeing space means for versions.
 - Restoring it is one statement: current and superseded swap, `superseded_at` cleared on the restored one and set on the displaced one.
 - The purge job never touches a current version, whatever its timestamps say.
 - A full history, and encrypted patches so that a small edit to a large file does not re-upload it, are later content suites and do not change this table.
@@ -2118,7 +2145,7 @@ Its defects are each answered above, and they are the tests to write first:
 ## Decisions
 
 1. **Hosted store**: Cloudflare R2 with the EU jurisdiction restriction as the primary; Backblaze B2 in the EU as the replica.
-2. **Retention**: 30 days for trash and for a file's superseded version, both counting against quota. A person can empty the trash, delete one item forever, or discard a file's previous version and get the space back at once, the way an operating system works.
+2. **Retention**: 30 days for trash and for a file's superseded version, both counting against quota. A person can empty the trash, delete one item forever, or discard a file's previous version and get the space back at once, the way an operating system works. In a family folder that is for managers, and for others only what is theirs alone.
 3. **Per-file limit**: 32 GiB by default, `DRIVE_MAX_FILE_BYTES` to change it.
 4. **Download path**: presigned URLs with ranged reads and streaming decryption; a blob only as a last resort.
 5. **Versions**: a new version on every upload; a file keeps the current version and the one it displaced, nothing older. History and encrypted patches are later content suites.

@@ -294,6 +294,7 @@ export const versionsResponse = t.Object({
             current: t.Boolean(),
             supersededAt: t.Nullable(t.String()),
             createdAt: t.String(),
+            mayDelete: t.Boolean(),
         }),
     ),
 });
@@ -606,6 +607,7 @@ const purgeRefusal = t.Union([
     t.Literal('not-found'),
     t.Literal('root'),
     t.Literal('not-trashed'),
+    t.Literal('forbidden'),
     t.Literal('busy'),
     t.Literal('changed'),
 ]);
@@ -828,7 +830,14 @@ export const drainResponse = t.Object({ purged: t.Integer(), remaining: t.Intege
 
 /* GET /drive/workspaces/:id/trash: each trash root with the folders above it. */
 export const trashResponse = t.Object({
-    items: t.Array(t.Object({ node, ancestors: t.Array(node), parentTrashed: t.Boolean() })),
+    items: t.Array(
+        t.Object({
+            node,
+            ancestors: t.Array(node),
+            parentTrashed: t.Boolean(),
+            mayDelete: t.Boolean(),
+        }),
+    ),
     nextCursor: t.Nullable(t.String()),
 });
 

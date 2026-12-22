@@ -1,0 +1,37 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "c7323eb5-62dd-4b79-a82f-16bff6307468",
+    "prevIds": ["5323c090-1717-4d33-bda8-0c65cf7be046"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "file_versions", "written_by"],
+            "writes": [
+                "s|col|public.file_versions.written_by",
+                "n|col|public.file_versions.written_by",
+                "e|col|public.file_versions.written_by"
+            ],
+            "reads": ["n|tbl|public.file_versions", "n|sch|public"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "written_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        }
+    ]
+}

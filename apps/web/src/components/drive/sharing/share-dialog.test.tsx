@@ -54,6 +54,8 @@ const links = vi.fn(async (_node?: DriveNode): Promise<unknown[]> => []);
 const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
 /* A family folder's item, and what this device may do there. */
 const FAMILY_WS = 'w-family';
+/* What the server says of the photo's versions: whether each is this person's to delete. */
+const versionsNow = vi.fn(async () => [{ mayDelete: true }]);
 const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null => ({
     writable: true,
     waiting: false,
@@ -176,6 +178,7 @@ vi.mock('@/lib/drive/drive', () => {
         share: (...args: unknown[]) => share(...(args as [])),
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
+        versionsNow: async () => versionsNow(),
     };
     return {
         driveClient,
@@ -799,10 +802,49 @@ describe('Remove location and camera details in a family folder', () => {
     async function askToReplace() {
         open(familyPhoto);
         fireEvent.click(await checkbox());
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pressShare();
         return screen.findByText(/deleted for good/);
     }
+
+    test('a photo somebody else had a part in is only copied: its original isn’t theirs to delete', async () => {
+        versionsNow.mockResolvedValueOnce([{ mayDelete: true }, { mayDelete: false }]);
+        open(familyPhoto);
+        fireEvent.click(await checkbox());
+        expect(await screen.findByText(/^You share a copy/)).toBeVisible();
+        await vi.waitFor(() => expect(versionsNow).toHaveBeenCalled());
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(screen.queryByRole('radio')).toBeNull();
+        await pressShare();
+        await vi.waitFor(() => expect(cleanForSharing).toHaveBeenCalledTimes(1));
+        expect(cleanForSharing.mock.calls[0]![1]).toMatchObject({ mode: 'copy' });
+    });
+
+    test('what an earlier opening was told never offers Replace in this one', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const sheet = () =>
+            render(
+                <QueryClientProvider client={client}>
+                    <ShareDialog node={familyPhoto} open onOpenChange={vi.fn()} />
+                </QueryClientProvider>,
+            );
+        const first = sheet();
+        fireEvent.click(await checkbox());
+        await screen.findByRole('radio', { name: 'Replace and delete the original' });
+        first.unmount();
+
+        // Asked again, with no answer: not known, so not offered.
+        versionsNow.mockClear().mockRejectedValueOnce(new Error('No network.'));
+        sheet();
+        fireEvent.click(await checkbox());
+        expect(screen.queryByRole('radio')).toBeNull();
+        await vi.waitFor(() => expect(versionsNow).toHaveBeenCalledTimes(1));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(screen.queryByRole('radio')).toBeNull();
+        expect(await screen.findByText(/^You share a copy/)).toBeVisible();
+    });
 
     test('replacing names the family first, then who another member shared it or a folder above it with', async () => {
         // Shared by someone else in the family, on the folder the photo is in; a link at the top.
@@ -1055,7 +1097,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             </QueryClientProvider>,
         );
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const question = await screen.findByText(/deleted for good/);
@@ -1128,7 +1172,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
         // The same at the question before a replacement.
         open(familyPhoto);
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const replace = await screen.findByRole('button', { name: 'Replace and delete' });
@@ -1160,7 +1206,9 @@ describe('a cleaned copy whose share didn’t go as asked', () => {
             </QueryClientProvider>,
         );
         fireEvent.click(await screen.findByRole('checkbox', option));
-        fireEvent.click(screen.getByRole('radio', { name: 'Replace and delete the original' }));
+        fireEvent.click(
+            await screen.findByRole('radio', { name: 'Replace and delete the original' }),
+        );
         await pickSam();
         fireEvent.click(screen.getByRole('button', { name: 'Share' }));
         const question = await screen.findByText(/deleted for good/);

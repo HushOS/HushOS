@@ -64,6 +64,8 @@ class ImageCleanTest {
         var released = 0
         var clean: suspend () -> Unit = {}
         var onDiscard: () -> Unit = {}
+        /* Versions this person may not delete. */
+        var others: Set<String> = emptySet()
         /* While the bytes go up, before the completion is sent; then, as SaveRun does, the hold is asked. */
         var uploading: () -> Unit = {}
         var hold: () -> Boolean = { true }
@@ -110,7 +112,7 @@ class ImageCleanTest {
             override fun holdTo(stillOn: () -> Boolean) { hold = stillOn }
         }
         override fun versions(item: Opened) = versions.mapIndexed { index, id ->
-            VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01")
+            VersionListView(id, "o-$id", "", "ready", 3u, "n", null, index == 0, "2026-12-01", if (index == 0) null else "2026-12-01", mayDelete = id !in others)
         }
         override fun discard(version: VersionListView, item: Opened, whileCurrent: String) {
             discarded += version.id
@@ -435,6 +437,20 @@ class ImageCleanTest {
         assertEquals("ver-1", cleaned.versionId)
         assertEquals(1, drive.ended)
         assertEquals(0, drive.cancelled)
+    }
+
+    /* A member who doesn't manage the family, over a version somebody else wrote. Fails if anything is read or saved before the refusal. */
+    @Test
+    fun anOriginalThisPersonCannotDeleteIsNeverReplaced() = runBlocking {
+        val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("v-original", "v-older"))
+        drive.others = setOf("v-older")
+        val refused = assertThrows(ImageConvertRefused::class.java) { runBlocking { clean(drive, ImageClean.Mode.REPLACE) } }
+        assertEquals("Only a family manager can delete the original of “quadrants.jpg”. Save a new file instead.", refused.message)
+        assertFalse(drive.read)
+        assertTrue(drive.made.isEmpty() && drive.discarded.isEmpty())
+        // A cleaned copy beside it is still theirs to make.
+        clean(drive, ImageClean.Mode.COPY)
+        assertEquals(1, drive.files.size)
     }
 
     @Test
