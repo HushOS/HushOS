@@ -92,6 +92,8 @@ final class DriveStore {
     var names: [String: String] = [:]
     /* Home's Recent rows: a recent folder standing in for what it holds. */
     var recents: [Opened] = []
+    /* Whether `recents` is an answer. While the server refuses the drive, or before the first answer, none in it says nothing. */
+    private(set) var recentsRead = false
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
     /*
@@ -971,6 +973,7 @@ final class DriveStore {
         catalogue = [:]
         catalogueReady = false
         recents = []
+        recentsRead = false
         latest = []
         for id in Array(folders.keys) where !isFamilyFolder(id) {
             let drive = workspace(ofFolder: id)
@@ -1593,6 +1596,9 @@ final class DriveStore {
         tagLists[workspace]
     }
 
+    /* Whether that list was read: one that wasn't has no tags to show, which doesn't make it empty. */
+    func tagsRead(in workspace: String?) -> Bool { tagLists.holds(workspace) }
+
     /*
      * Where tags live, for the tag views: My files, then every family folder this phone can open (its keys checked and
      * its top folder open), each as "<family> › <folder>", and whether this phone may change that list now.
@@ -1656,6 +1662,7 @@ final class DriveStore {
         guard let found = try? await inSession(session, { await $0.recentsFromDevice() }), let found, current(session), recents.isEmpty else { return }
         latest = found.latest
         recents = found.rows
+        recentsRead = true
     }
 
     func refreshRecents(session: Session? = nil) async {
@@ -1664,6 +1671,7 @@ final class DriveStore {
             await sync(session: session)
             try await loadRecents(session)
         } catch {
+            if current(session), recents.isEmpty, !ErrorWords.isCancellation(error) { recentsRead = false }
             report(error)
         }
     }
@@ -1674,6 +1682,7 @@ final class DriveStore {
         if let session, !current(session) { return }
         latest = loaded.latest
         recents = loaded.rows
+        recentsRead = true
     }
 
     /*

@@ -227,6 +227,8 @@ data class DriveState(
     val ahead: Map<String, List<Ahead>> = emptyMap(),
     /* Home's Recent rows: the chip's type, a recent folder standing in for what it holds. */
     val recents: List<Opened> = emptyList(),
+    /* Whether `recents` is an answer. While the server refuses the drive, or before the first answer, none in it says nothing. */
+    val recentsRead: Boolean = false,
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     val latest: List<Opened> = emptyList(),
     /* The Trash, one for My files and one for the folders of the family this person is in (TrashPlace); a family's goes with it. */
@@ -242,6 +244,8 @@ data class DriveState(
     val keepFailures: List<com.hushos.app.data.drive.KeepFailure> = emptyList(),
     val allowance: StorageAllowance? = null,
     val tags: TagRegistry = TagRegistry.empty(),
+    /* Whether `tags` was read: a list that wasn't has no tags to show, which doesn't make it empty. */
+    val tagsRead: Boolean = false,
     /* This account's own workspace: the only one `tags` is the list of. */
     val ownWorkspace: String? = null,
     /*
@@ -2584,7 +2588,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun loadRecents() {
         val from = vault ?: return
         // Read off the main thread: a family cleared or an account signed out meanwhile keeps its rows out (FamiliesModel.showRecents).
-        ioOn(from) { it.recents(families = true) }?.let { families.showRecents(it, from) }
+        val read = ioOn(from) { it.recents(families = true) }
+        if (read != null) families.showRecents(read, from)
+        else if (vault === from && state.value.recents.isEmpty()) _state.update { it.copy(recentsRead = false) }
     }
 
     private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =
@@ -2608,7 +2614,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
-        io { it.tags().first }?.let { tags -> _state.update { it.copy(tags = tags) } }
+        io { it.tags().first }?.let { tags -> _state.update { it.copy(tags = tags, tagsRead = true) } }
         refreshFamilyTags()
     }
 
@@ -2625,7 +2631,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun editTags(workspaceId: String? = null, change: (TagRegistry) -> Unit) = viewModelScope.launch {
         val ws = workspaceId?.takeIf { families.isFamilyWorkspace(it) }?.lowercase()
         if (ws == null) {
-            io { it.saveTags(change = change) }?.let { tags -> _state.update { it.copy(tags = tags) } }
+            io { it.saveTags(change = change) }?.let { tags -> _state.update { it.copy(tags = tags, tagsRead = true) } }
             return@launch
         }
         val began = vault ?: return@launch

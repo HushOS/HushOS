@@ -85,7 +85,7 @@ struct HomeView: View {
 
     /* A brand-new account: nothing recent, nothing in the top folder, no tags (a family's included), nothing kept. */
     private func firstRun(_ kept: Kept) -> Bool {
-        guard loaded, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, let root = store.rootId else { return false }
+        guard loaded, store.recentsRead, store.recents.isEmpty, placesWithTags.isEmpty, kept.isEmpty, let root = store.rootId else { return false }
         return store.folders[root]?.isEmpty == true && store.unreadable[root] == nil
     }
 
@@ -282,13 +282,17 @@ struct HomeView: View {
         .frame(minHeight: Theme.row)
     }
 
+    /* Nothing is called empty that wasn't read: when the server refuses the drive, its message stands alone. */
     @ViewBuilder private var emptyRecent: some View {
         if let tag = filteredTag {
-            EmptyStateView(title: "Nothing tagged \(tag.name)")
-        } else {
+            if store.recentsRead || taggedNothing(tag) { EmptyStateView(title: "Nothing tagged \(tag.name)") }
+        } else if store.recentsRead {
             EmptyStateView(title: "No recent files yet")
         }
     }
+
+    /* The tag's own list names no item: known without reading any. */
+    private func taggedNothing(_ tag: Tag) -> Bool { store.registry(in: tagFilter?.workspace).nodes(with: tag.id).isEmpty }
 
     @ViewBuilder private func row(_ item: Opened, kept: Kept) -> some View {
         // Offline, a file that isn't on this phone won't open: it dims and says so.
@@ -705,7 +709,7 @@ struct TagManagerSheet: View {
                 }
                 .alpineRow()
             }
-            if tags.isEmpty { Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow() }
+            if tags.isEmpty, store.tagsRead(in: place.workspace) { Text("No tags yet. Tags group items across folders.").foregroundStyle(Alpine.inkMuted).alpineRow() }
             ForEach(tags) { tag in row(PlacedTag(place: place, tag: tag)) }
         } header: {
             if titled { Text(place.title) }

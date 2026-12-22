@@ -218,7 +218,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
     val looking = filterTag != null && tagged == null
     // The tags row stays away until there is a tag to show.
     val placesWithTags = tagPlaces.filter { state.tagsIn(it.workspaceId)?.tags?.isNotEmpty() == true }
-    val firstRun = !loading && model.searchesEverything() && state.nothingYet(model.searchable(), tagged = placesWithTags.isNotEmpty())
+    val firstRun = !loading && state.recentsRead && model.searchesEverything() && state.nothingYet(model.searchable(), tagged = placesWithTags.isNotEmpty())
     val heading = filterTag?.name ?: "Recent"
     Scaffold(
         contentWindowInsets = WindowInsets(0),
@@ -276,8 +276,9 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
                     // The empty word sits in the list under its heading, never over the rows above it.
                     if (rows.isEmpty() && !loading && !looking) item(key = "empty") {
                         val name = filterTag?.name
-                        if (name != null) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6))
-                        else EmptyState("No recent files yet", modifier = Modifier.padding(top = AlpineSpace.S6))
+                        // Nothing is called empty that wasn't read: when the server refuses the drive, its message stands alone.
+                        if (name != null) { if (state.recentsRead || carrying.isNullOrEmpty()) EmptyState("Nothing tagged $name", modifier = Modifier.padding(top = AlpineSpace.S6)) }
+                        else if (state.recentsRead) EmptyState("No recent files yet", modifier = Modifier.padding(top = AlpineSpace.S6))
                     }
                     items(rows, key = { it.id }) { item ->
                         // Offline, a file that isn't on this phone can't open: it dims and says so.

@@ -224,7 +224,7 @@ fun TagManagerSheet(model: DriveViewModel, state: DriveState, dismiss: () -> Uni
                         androidx.compose.material3.FilledTonalButton(enabled = draft.isNotBlank(), onClick = { newNames = newNames - key; model.editTags(ws) { it.add(draft) } }, modifier = Modifier.padding(start = 8.dp)) { Text("Add") }
                     }
                 }
-                if (registry.tags.isEmpty()) item(key = "none:$key") {
+                if (registry.tags.isEmpty() && (ws != null || state.tagsRead)) item(key = "none:$key") {
                     Text(if (ws == null) "No tags yet. Tags group items across folders." else "No tags in this folder yet.", color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp))
                 }
                 items(registry.tags, key = { "$key:${it.id}" }) { tag ->
