@@ -73,7 +73,7 @@ export const driveOrphanSweep = (job: Job<unknown>) =>
     );
 export const driveTier = (job: Job<unknown>) =>
     run(job, () => tierObjects(stores(), { coldClass: storageEnv.STORAGE_COLD_CLASS ?? null }));
-export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks());
+export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks(stores()));
 export const reportsEvidence = (job: Job<unknown>) =>
     run(job, () => copyEvidence({ primary: primaryStore(), evidence: evidenceStore() }));
 export const reportsRequests = (job: Job<unknown>) =>

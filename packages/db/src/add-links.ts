@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import {
     changeable,
@@ -6,8 +6,10 @@ import {
     lockWorkspace,
     MAX_DEPTH,
     raiseHeightBounds,
+    standing,
     transactionKeeping,
     walk,
+    type Tx,
 } from './drive';
 import { endAddLinks } from './add-links-end';
 import { familySharing, mayEnd } from './family-shares';
@@ -211,33 +213,41 @@ export async function stopAddLink(workspaceId: string, linkId: string, userId: s
 }
 
 /*
- * What a token opens: the link, while it is live, its maker's account isn't suspended, and its
- * folder is there and outside the Trash. Null for anything else, and nothing says which: a token
- * that never was, one of a link that ended (whose row no longer holds it), one past its date and one
- * of a suspended maker are one query that finds no row. A suspension ends no link, so its links open
- * again when it is lifted.
+ * The one link `which` names, while it takes files: it is live, its maker's account isn't suspended
+ * and may still add to its folder (a family's manager can pause a member), and its folder is there
+ * and outside the Trash. Null for anything else, and nothing says which. Only the end is an end: a
+ * suspension, a pause or the Trash over, it opens again.
  */
-export async function resolveAddLink(tokenHash: Buffer) {
-    return db.transaction(async (tx) => {
-        const [link] = await tx
-            .select({
-                id: driveAddLinks.id,
-                workspaceId: driveAddLinks.workspaceId,
-                nodeId: driveAddLinks.nodeId,
-                generation: driveAddLinks.generation,
-                hasPassword: driveAddLinks.hasPassword,
-                salt: sql<Buffer>`${driveAddLinks.salt}`,
-                box: sql<Buffer>`${driveAddLinks.box}`,
-                title: sql<Buffer>`${driveAddLinks.title}`,
-                passHash: sql<Buffer>`${driveAddLinks.passHash}`,
-            })
-            .from(driveAddLinks)
-            .innerJoin(users, eq(users.id, driveAddLinks.makerUserId))
-            .where(and(eq(driveAddLinks.tokenHash, tokenHash), live(), isNull(users.suspendedAt)));
-        if (!link) return null;
-        const chain = await walk(tx, link.nodeId);
-        return chain && !chain.purged && !chain.trashed ? link : null;
-    });
+export async function addLinkOpen(tx: Tx, which: SQL) {
+    const [link] = await tx
+        .select({
+            id: driveAddLinks.id,
+            workspaceId: driveAddLinks.workspaceId,
+            nodeId: driveAddLinks.nodeId,
+            makerUserId: driveAddLinks.makerUserId,
+            generation: driveAddLinks.generation,
+            hasPassword: driveAddLinks.hasPassword,
+            spaceLimit: driveAddLinks.spaceLimit,
+            salt: sql<Buffer>`${driveAddLinks.salt}`,
+            box: sql<Buffer>`${driveAddLinks.box}`,
+            title: sql<Buffer>`${driveAddLinks.title}`,
+            passHash: sql<Buffer>`${driveAddLinks.passHash}`,
+        })
+        .from(driveAddLinks)
+        .innerJoin(users, eq(users.id, driveAddLinks.makerUserId))
+        .where(and(which, live(), isNull(users.suspendedAt)));
+    if (!link) return null;
+    const chain = await walk(tx, link.nodeId);
+    if (!chain || chain.trashed) return null;
+    return (await standing(tx, link.makerUserId, chain)).refused ? null : link;
+}
+
+/*
+ * What a token opens (addLinkOpen). A token that never was, one of a link that ended (whose row no
+ * longer holds it), one past its date and one of a suspended maker are one query that finds no row.
+ */
+export function resolveAddLink(tokenHash: Buffer) {
+    return db.transaction((tx) => addLinkOpen(tx, eq(driveAddLinks.tokenHash, tokenHash)));
 }
 
 /* A visit, counted at most once a minute a link, as a view link's (touchLink). No visitor is noted. */

@@ -16,7 +16,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { endAddLinks } from './add-links-end';
+import { dropSentFiles, endAddLinks } from './add-links-end';
 import { db } from './client';
 import {
     activeRotation,
@@ -928,6 +928,8 @@ async function retireArea(tx: Tx, groupId: string, workspaceId: string) {
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(eq(driveLinks.workspaceId, workspaceId), isNull(driveLinks.revokedAt)));
+    // Nobody can take anything into it any more.
+    await dropSentFiles(tx, eq(driveAddLinks.workspaceId, workspaceId));
     await endAddLinks(tx, eq(driveAddLinks.workspaceId, workspaceId));
 }
 
@@ -1244,14 +1246,13 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string) {
                 ),
             );
         // One that lets people add files doesn't outlive them: they know its address, and only
-        // their devices could take in what it brings (docs/editable-links-design.md 11).
-        await endAddLinks(
-            tx,
-            and(
-                inArray(driveAddLinks.workspaceId, areaIds),
-                eq(driveAddLinks.makerUserId, userId),
-            )!,
-        );
+        // their devices could take in what it brought: that goes too (docs/editable-links-design.md 11).
+        const theirs = and(
+            inArray(driveAddLinks.workspaceId, areaIds),
+            eq(driveAddLinks.makerUserId, userId),
+        )!;
+        await dropSentFiles(tx, theirs);
+        await endAddLinks(tx, theirs);
     }
     if (reached.size > 0)
         await tx
@@ -3698,6 +3699,7 @@ async function retireAllAreas(tx: Tx, groupId: string, at: Date | SQL) {
         .update(driveLinks)
         .set({ revokedAt: now })
         .where(and(inArray(driveLinks.workspaceId, retired), isNull(driveLinks.revokedAt)));
+    await dropSentFiles(tx, inArray(driveAddLinks.workspaceId, retired));
     await endAddLinks(tx, inArray(driveAddLinks.workspaceId, retired));
     return retired.length;
 }

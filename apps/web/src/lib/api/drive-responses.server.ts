@@ -936,6 +936,16 @@ export const openAddLinkResponse = t.Object({
 });
 /* POST /drive/add-links/visits. */
 export const addVisitResponse = t.Object({ ticket: t.String(), endsAt: t.String() });
+/* POST /drive/add-links/files: an upload and its first part URLs. */
+export const beginSentFileResponse = t.Object({
+    id: t.String(),
+    expiresAt: t.String(),
+    ...partUrlsFields,
+});
+/* POST /drive/add-links/files/:id/complete. */
+export const receivedResponse = t.Object({ received: t.Boolean() });
+/* DELETE /drive/add-links/files/:id. */
+export const cancelledResponse = t.Object({ cancelled: t.Boolean() });
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
 export const putDocumentResponse = t.Object({

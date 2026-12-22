@@ -103,6 +103,8 @@ describe('making one', () => {
             id: link.id,
             workspaceId: owner.workspaceId,
             nodeId: inbox.id,
+            makerUserId: owner.userId,
+            spaceLimit: link.spaceLimit,
             generation: 1,
             hasPassword: true,
             salt: link.salt,

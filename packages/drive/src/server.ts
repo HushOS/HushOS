@@ -1835,7 +1835,7 @@ const MAX_PADDED_BYTES = () =>
             Number(storageEnv.DRIVE_MAX_FILE_BYTES) + THUMBNAIL_MAX_BYTES + CHUNK_TAG_BYTES,
         ),
     ));
-function parseCiphertextSize(value: string, chunkCount: number) {
+export function parseCiphertextSize(value: string, chunkCount: number) {
     if (!Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 10_000)
         throw new DriveError('invalid', 'Invalid chunk count.');
     if (!/^[0-9]{1,16}$/.test(value)) throw new DriveError('invalid', 'Invalid object size.');
@@ -1851,11 +1851,20 @@ function parseCiphertextSize(value: string, chunkCount: number) {
     return size;
 }
 
-async function presignParts(upload: UploadRow, from: number, count: number) {
+function presignParts(upload: UploadRow, from: number, count: number) {
     const row = live(upload);
+    const ttl = row.audience ? QUEUED_PART_URL_TTL_SECONDS : PART_URL_TTL_SECONDS;
+    return partUrls(row, from, count, ttl);
+}
+/* Where the parts of an open upload go, `count` of them `from` one on. */
+export async function partUrls(
+    row: { objectKey: string; multipartId: string; chunkCount: number; ciphertextSize: bigint },
+    from: number,
+    count: number,
+    ttl = PART_URL_TTL_SECONDS,
+) {
     const store = primaryStore();
     const total = row.chunkCount;
-    const ttl = row.audience ? QUEUED_PART_URL_TTL_SECONDS : PART_URL_TTL_SECONDS;
     const size = Number(row.ciphertextSize);
     const to = Math.min(total, from + count - 1);
     const parts = [];
@@ -2890,9 +2899,13 @@ export function linkPathRetired(): never {
  */
 export async function limitLink(token: string, address: string) {
     if (!TOKEN_PATTERN.test(token)) throw linkGone();
-    if (!(await authRepository.consumeRateLimit(hashToken(`link:address:${address}`), 300, 60_000)))
-        throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
-    if (!(await authRepository.consumeRateLimit(hashToken(`link:token:${token}`), 120, 60_000)))
+    await addressLimit(address);
+    await limited(`link:token:${token}`, 120, 60_000);
+}
+/* What one address may ask of links in a minute, of either kind. */
+export const addressLimit = (address: string) => limited(`link:address:${address}`, 300, 60_000);
+export async function limited(what: string, most: number, during: number) {
+    if (!(await authRepository.consumeRateLimit(hashToken(what), most, during)))
         throw new DriveError('conflict', 'Too many requests. Please try again shortly.', 429);
 }
 

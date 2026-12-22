@@ -257,7 +257,8 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
         .returning({ workspaceId: driveLinks.workspaceId, nodeId: driveLinks.nodeId });
     // Each item they opened gets new keys, from the manager's device that changed the setting.
     await rekeyDue(tx, [...shares, ...links]);
-    // A link that only lets people add files opened nothing, so its item keeps its keys.
+    // A link that only lets people add files opened nothing, so its item keeps its keys. What it
+    // brought waits on: its maker is still in the family, and may put files there.
     const added = await endAddLinks(
         tx,
         and(inArray(driveAddLinks.workspaceId, areas), inArray(driveAddLinks.makerUserId, ended))!,

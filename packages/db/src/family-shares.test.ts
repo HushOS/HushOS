@@ -14,6 +14,7 @@ import {
     heldByAddLink,
     lockObserver,
     resetDatabase,
+    sentFileInput,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { createAddLink, listAddLinks, stopAddLink, updateAddLink } from './add-links';
@@ -23,9 +24,12 @@ import { listFamilyShares, listRekeysDue } from './family-shares';
 import * as groups from './groups';
 import { scopedId } from './ids';
 import * as rotations from './rotations';
+import { beginSentFile, finishReceiving, startReceiving } from './sent-files';
 import {
+    driveAddLinks,
     driveLinks,
     driveNodes,
+    driveSentFiles,
     driveShares,
     groupHolds,
     users,
@@ -1308,6 +1312,44 @@ describe('a link that lets people add files to a family folder', () => {
         expect(await liveIds(f)).toEqual([kept.id]);
         expect(await heldByAddLink(theirs.id)).toEqual([]);
         expect(await listRekeysDue(f.areaId)).toEqual([]);
+    });
+
+    test('what was sent goes with a maker who leaves, and waits for one the setting stops', async () => {
+        const f = await familyOf('everyone');
+        const send = async (link: Awaited<ReturnType<typeof made>>) => {
+            const [row] = await db
+                .select()
+                .from(driveAddLinks)
+                .where(eq(driveAddLinks.id, link.id));
+            const input = sentFileInput({
+                id: link.id,
+                workspaceId: f.areaId,
+                tokenHash: row!.tokenHash!,
+            });
+            expect(await beginSentFile(input)).toEqual({ status: 'ok' });
+            const started = await startReceiving(input.visit, input.id);
+            if (started.status !== 'ok') throw new Error(started.status);
+            const { ciphertextSize } = started.row;
+            expect((await finishReceiving(started.row, ciphertextSize)).status).toBe('received');
+            return input;
+        };
+        const waits = async () => (await db.select().from(driveSentFiles)).map(({ id }) => id);
+        const used = async () => (await drive.getStorage(f.areaId))!.used;
+        const link = await made(f, f.member);
+        const sent = await send(link);
+        const kept = await send(await made(f, f.creator));
+        const before = await used();
+
+        expect((await f.next([{ name: 'sharing', value: 'managers' }])).status).toBe('ok');
+        // Still a member, who may put files in the folder: only the link is over, and at once.
+        expect(await beginSentFile({ ...sent, id: randomUUID() })).toEqual({ status: 'gone' });
+        expect((await waits()).sort()).toEqual([sent.id, kept.id].sort());
+        expect((await heldByAddLink(link.id)).sort()).toEqual(['makerRecord', 'waiting']);
+
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        expect(await waits()).toEqual([kept.id]);
+        expect(await heldByAddLink(link.id)).toEqual([]);
+        expect(before - (await used())).toBe(sent.object.ciphertextSize);
     });
 
     test('ends as the setting no longer allows its maker, in the roster’s transaction', async () => {
