@@ -35,7 +35,9 @@ class FamilySharesListTest {
         val refusals = ArrayDeque<String>()
         val repairAnswers = ArrayDeque<Boolean>()
         var repairsAsked = 0
-        override fun repair(document: String, version: Int): Boolean { repairsAsked++; return repairAnswers.removeFirstOrNull() ?: false }
+        /* What each stored repair leaves off. */
+        var left = emptyList<LeftOff>()
+        override fun repair(document: String, version: Int): List<LeftOff>? { repairsAsked++; return if (repairAnswers.removeFirstOrNull() == true) left else null }
 
         override fun read() = if (version == 0) null else JSONObject().put("digests", JSONArray(digests)).toString() to version
         override fun open(version: Int, envelope: String) = envelope

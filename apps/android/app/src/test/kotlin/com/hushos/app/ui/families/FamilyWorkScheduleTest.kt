@@ -176,6 +176,42 @@ class FamilyWorkScheduleTest {
         until("the first failure, however often it waited") { asked > before }
     }
 
+    /*
+     * Shares a repair left off while the app was closed are said once the family is on screen, by name, and once only; and a
+     * model whose screens are gone hears of no more. Fails if what a background check left is never said, is said again at every
+     * check, or if each model that went stays held by what tells it.
+     */
+    @Test
+    fun whatARepairLeftOffWithTheAppClosedIsSaidOnceTheFamilyIsShown() {
+        val app = RuntimeEnvironment.getApplication()
+        val vault = Vault(app, DriveApi(Shared.session(app)!!))
+        val said = java.util.Collections.synchronizedList(ArrayList<Pair<String, Boolean>>())
+        val host = object : FamilyHost by Host(vault) {
+            override fun notice(text: String, untilRead: Boolean) { said.add(text to untilRead) }
+        }
+        vault.familyShares.tell(family.member.id, family.workspaceId, listOf(family.fileId.lowercase()))
+        val before = com.hushos.app.data.families.FamilySharesEnding.listening
+        val model = FamiliesModel(host)
+        assertEquals(before + 1, com.hushos.app.data.families.FamilySharesEnding.listening)
+        fun until(what: String, check: () -> Boolean) {
+            val end = System.currentTimeMillis() + 10_000
+            while (!check() && System.currentTimeMillis() < end) Thread.sleep(20)
+            assertTrue(what, check())
+        }
+        runBlocking { model.refreshFamilies() }
+        until("said: $said") { said.size == 1 }
+        val folder = model.shown.getValue(family.groupId).areas.single().name
+        val name = vault.item(family.workspaceId, family.fileId)!!.name
+        assertEquals("The shares of “$name” in “$folder” will end. Share them again if you still need them." to true, said.single())
+        assertTrue(vault.familyShares.ending(family.member.id).isEmpty())
+        runBlocking { model.refreshFamilies(force = true) }
+        com.hushos.app.data.families.FamilySharesEnding.tell(family.member.id)
+        Thread.sleep(300)
+        assertEquals("said again", 1, said.size)
+        host.familyScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        until("the model that went still listens") { com.hushos.app.data.families.FamilySharesEnding.listening == before }
+    }
+
     /* Fails if an unlisted family whose removal got no answer cancels the background check. */
     @Test
     fun theBackgroundCheckStaysWhileARemovalIsUnconfirmed() {

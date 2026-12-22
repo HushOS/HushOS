@@ -265,9 +265,12 @@ typealias FamilySession = SessionToken<Vault>
  */
 class FamiliesModel(private val model: FamilyHost, private val now: () -> Long = System::currentTimeMillis) {
     private val gate = SessionGate { model.currentVault }
-    /* What this session's repairs of a folder's list of shares left off, told to the manager whose device did it. */
-    @Suppress("unused")
-    private val endingHeard = com.hushos.app.data.families.FamilySharesEnding.listen { userId, workspaceId, nodeIds -> sayEnding(userId, workspaceId, nodeIds) }
+    init {
+        // What this session's repairs of a folder's list of shares left off, told to the manager whose device did it. Heard for
+        // as long as the screens' scope lasts: the object that tells outlives every model.
+        val stop = com.hushos.app.data.families.FamilySharesEnding.listen { sayEnding() }
+        model.familyScope.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { stop() }
+    }
     var list by mutableStateOf<List<GroupSummary>?>(null)
         private set
     /* Whether this server serves families: null until route 2 answers, false once it said it has none (404/501). */
@@ -1150,17 +1153,19 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * Shares this device left off a folder's list as it wrote it again, still live (FamilySharesEnding): said once, until
-     * read, to the manager of this session whose device did it, by item name where this device can open them.
+     * read, to the manager of this session whose device did it, by item name where this device can open them. Those of a
+     * folder not shown yet (the background check ran with the app closed) wait on disk until it is (`show`).
      */
-    private fun sayEnding(userId: String, workspaceId: String, nodeIds: List<String>) = model.familyScope.launch {
+    private fun sayEnding() = model.familyScope.launch {
         val s = begin() ?: return@launch
-        val names = gate.run(s) {
-            if (!s.owner.api.session.userId.equals(userId, ignoreCase = true)) null
-            else nodeIds.map { runCatching { s.owner.familyItemNamed(workspaceId, it)?.name }.getOrNull() }
-        }?.getOrNull() ?: return@launch
-        if (!gate.current(s)) return@launch
-        val folder = shown.values.flatMap { it.areas }.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }?.name
-        com.hushos.app.data.families.endingWords(folder, names)?.let { model.notice(it, untilRead = true) }
+        val user = s.owner.api.session.userId
+        val left = gate.run(s) { s.owner.familyShares.ending(user) }?.getOrNull().orEmpty()
+        for ((ws, nodeIds) in left) {
+            val folder = shown.values.flatMap { it.areas }.firstOrNull { it.workspaceId.equals(ws, ignoreCase = true) } ?: continue
+            val names = gate.run(s) { nodeIds.map { runCatching { s.owner.familyItemNamed(ws, it)?.name }.getOrNull() } }?.getOrNull() ?: return@launch
+            if (gate.run(s) { s.owner.familyShares.told(user, ws, nodeIds) }?.getOrNull() != true || !gate.current(s)) continue
+            com.hushos.app.data.families.endingWords(folder.name, names)?.let { model.notice(it, untilRead = true) }
+        }
     }
 
     fun loadOutside(groupId: String, session: FamilySession? = null) = model.familyScope.launch {
@@ -1880,6 +1885,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 if (!gate.current(s)) return true
                 rejudge(summary.id, s)
                 startWalks(summary, state.view, s)
+                sayEnding()
             }
             // No answer: what this phone opened before stays on screen, read only.
             state is FamilyState.Failed && state.words == FamilyWords.NO_ANSWER -> {}
