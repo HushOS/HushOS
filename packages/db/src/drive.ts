@@ -987,7 +987,7 @@ export async function selectNodes(tx: Tx, ids: string[]) {
 
 /*
  * Whether every statement carries a valid signature by `userId`'s current
- * version 2 identity's Ed25519 key, in either form (ordinary, or re-sealed for a record
+ * hybrid identity's Ed25519 key, in either form (ordinary, or re-sealed for a record
  * the writer re-locked without vouching for it). Checked inside the writing
  * transaction, before any row changes, so a write either lands signed or not
  * at all.
@@ -1024,7 +1024,7 @@ export async function currentSigningKey(tx: Tx, userId: string) {
         .from(accountIdentities)
         .where(eq(accountIdentities.userId, userId));
     if (!identity) return null;
-    if (identity.version !== 2) throw new OutdatedIdentityError();
+    if (identity.version < 2) throw new OutdatedIdentityError();
     return identity.signingPublicKey;
 }
 /*

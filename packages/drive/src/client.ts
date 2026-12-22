@@ -6629,10 +6629,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!currentUserId) return Promise.reject(new Error('Open Drive first.'));
         if (refresh || explicit !== undefined) mounts = undefined;
         mounts ??= (async () => {
-            // Opening a share may pin its granter (trustGranters): never for a drive the server
-            // hasn't confirmed.
+            // Asked for beside what `ready` waits for, and looked at only after it: opening a share
+            // may pin its granter (trustGranters), never for a drive the server hasn't confirmed,
+            // and never for the session after the one that asked.
+            const listing = api.sharedWithMe();
+            listing.catch(() => {});
             await ready();
-            const { shares } = await api.sharedWithMe();
+            const { shares } = await listing;
             const granteeUserId = currentUserId;
             // Everybody's granter first, together: the settings are read once for the whole list.
             const trusted = await granterKeys(

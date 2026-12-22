@@ -157,11 +157,15 @@ public actor Vault {
     /* Tests: runs right after each family guard write, so a test can stop there as a crash would. */
     var afterFamilyGuard: (@Sendable () throws -> Void)?
     /*
-     * Families whose acceptance may hand back a guard not stored yet (the web worker's `guardsOwed`
-     * and `ledger.owes`): raised before an acceptance commits, released once its guard is stored
-     * (or it had none to store). While raised, every write into the family is refused (FamilyGuard.swift).
+     * The guards owed, each acceptance's its own (GuardDebt; the web worker's `guardsOwed` and
+     * `ledger.owes`): raised before an acceptance commits, gone once its guard is stored (or it had
+     * none to store). A write into the family waits for the checks still running (`guardsStored`)
+     * and is refused while any debt is left.
      */
-    var familyGuardOwed: Set<String> = []
+    var familyGuardDebts: [GuardDebt: GuardDebt.Standing] = [:]
+    var familyGuardOwed: Set<String> { Set(familyGuardDebts.keys.map(\.groupId)) }
+    /* How long a write waits so, before it is refused as late; a test's may be shorter. */
+    var guardWait = Duration.seconds(10)
     /* Each family folder route 25 named this session, lowercased, to its family. */
     var familyAreaGroup: [String: String] = [:]
     /*
@@ -344,6 +348,8 @@ public actor Vault {
     /* One settings read for the readers that only look (`settingsToLook`, Settings.swift), and what drops it. */
     var settingsCopy: SettingsCopy?
     var settingsWrites: UInt64 = 0
+    /* The latest settings this vault read or saved, however long ago: what a read whose answer came after them goes on with. */
+    var latestSettings: Settings?
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */

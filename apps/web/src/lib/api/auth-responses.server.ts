@@ -88,7 +88,7 @@ const identityCommon = {
 const seedHalf = { publicKey: t.String(), seedNonce: t.String(), encryptedSeed: t.String() };
 const identityEnvelope = t.Union([
     t.Object({
-        version: t.Literal(2),
+        version: t.Union([t.Literal(2), t.Literal(3)]),
         ...identityCommon,
         kem: t.Object(seedHalf),
         mlDsa: t.Object(seedHalf),
@@ -113,22 +113,38 @@ export const identityResponse = t.Object({ identity: identityEnvelope });
 /* GET /auth/identity/history: the earlier identities, oldest first. */
 export const identityHistoryResponse = t.Object({ identities: t.Array(identityEnvelope) });
 
-/* GET /auth/contacts/:userId/succession: hybrid (version 2) links only; consent null without one. */
+const linkCommon = {
+    oldKeyVersion: t.Integer(),
+    newKeyVersion: t.Integer(),
+    oldEncryptionPublicKey: t.String(),
+    oldMlDsaPublicKey: t.String(),
+    newEncryptionPublicKey: t.String(),
+    newMlDsaPublicKey: t.String(),
+    newKemPublicKey: t.String(),
+    signature: t.String(),
+};
+/* From version 2 to 3: one Ed25519 key, before and after. */
+const upgradeLink = t.Object({
+    kind: t.Literal('upgrade'),
+    ...linkCommon,
+    signingPublicKey: t.String(),
+});
+const succession = {
+    ...linkCommon,
+    oldSigningPublicKey: t.String(),
+    newSigningPublicKey: t.String(),
+};
+/*
+ * GET /auth/contacts/:userId/succession: hybrid links only. One between version 2 keys has no kind,
+ * and a null consent without one.
+ */
 export const contactSuccessionResponse = t.Object({
     links: t.Array(
-        t.Object({
-            oldKeyVersion: t.Integer(),
-            newKeyVersion: t.Integer(),
-            oldEncryptionPublicKey: t.String(),
-            oldSigningPublicKey: t.String(),
-            oldMlDsaPublicKey: t.String(),
-            newEncryptionPublicKey: t.String(),
-            newSigningPublicKey: t.String(),
-            newMlDsaPublicKey: t.String(),
-            newKemPublicKey: t.String(),
-            signature: t.String(),
-            consent: t.Nullable(t.String()),
-        }),
+        t.Union([
+            t.Object({ ...succession, consent: t.Nullable(t.String()) }),
+            upgradeLink,
+            t.Object({ kind: t.Literal('replacement'), ...succession }),
+        ]),
     ),
 });
 
@@ -625,12 +641,14 @@ export const contactResponse = t.Object({
         name: t.String(),
         email: t.String(),
         keyVersion: t.Integer(),
-        identityVersion: t.Union([t.Literal(1), t.Literal(2)]),
+        identityVersion: t.Union([t.Literal(1), t.Literal(2), t.Literal(3)]),
         encryptionPublicKey: t.String(),
         signingPublicKey: t.String(),
         mlDsaPublicKey: t.Nullable(t.String()),
         kemPublicKey: t.Nullable(t.String()),
         keysSignature: t.Nullable(t.String()),
+        // Only for somebody whose keys now came by the upgrade to version 3.
+        upgrade: t.Optional(upgradeLink),
     }),
 });
 

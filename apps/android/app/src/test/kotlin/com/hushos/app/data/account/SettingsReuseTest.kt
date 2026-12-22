@@ -51,6 +51,9 @@ class SettingsReuseTest {
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
 
+    /* The marks are on the phone already: their first record reads the settings itself, for its key. */
+    private fun usedBefore() { another().loadSettings() }
+    private fun another() = Vault(context, DriveApi(Shared.session(context)!!))
     private fun marker(settings: Settings) = settings.json.optString("marker")
     private fun look() = vault.settingsToLook().first
 
@@ -107,6 +110,48 @@ class SettingsReuseTest {
         val reads = server.settingsGets.get()
         assertEquals("read elsewhere", marker(look()))
         assertEquals(reads + 1, server.settingsGets.get())
+    }
+
+    /*
+     * Later settings read while this one's answer is on its way: that answer is older than the mark by the time it lands,
+     * and isn't the server going back. The later ones are gone on with, in no second question: a queue of uploads would
+     * only lose the race again. Fails if the read is refused, asks again, or takes the older ones.
+     */
+    @Test
+    fun anAnswerOvertakenByALaterReadGoesOnWithTheLaterOnes() {
+        usedBefore()
+        server.settingsOvertaken = {
+            server.editSettings { it.json.put("marker", "read meanwhile") }
+            vault.loadSettings()
+        }
+        val reads = server.settingsGets.get()
+        assertEquals("read meanwhile", marker(vault.loadSettings()))
+        assertEquals("one question each", reads + 2, server.settingsGets.get())
+        assertEquals("read meanwhile", marker(look()))
+    }
+
+    /*
+     * The same with the later settings in another vault, whose copy this one doesn't have. A reader that only looks goes on
+     * with what the account held as it asked, that once; one that acts (seals a key, judges a check) never does: the later
+     * ones may have taken back what it goes by. An answer below the mark as it was asked is the server going back.
+     */
+    @Test
+    fun anAnswerOvertakenInAnotherVaultServesAReaderThatLooksAndNeverOneThatActs() {
+        usedBefore()
+        val older = server.settingsSnapshot()
+        val overtake = { name: String ->
+            server.settingsOvertaken = {
+                server.editSettings { it.json.put("marker", name) }
+                another().loadSettings()
+            }
+        }
+        overtake("read elsewhere")
+        assertEquals("first", marker(look()))
+        assertEquals("read elsewhere", marker(look()))
+        overtake("read elsewhere again")
+        assertEquals("read elsewhere again", marker(vault.loadSettings()))
+        older()
+        assertThrows(SettingsRolledBack::class.java) { vault.loadSettings() }
     }
 
     /* A rollback: a fresh read refuses it, and then no reader goes on with the copy. Fails if the copy hides the refusal. */

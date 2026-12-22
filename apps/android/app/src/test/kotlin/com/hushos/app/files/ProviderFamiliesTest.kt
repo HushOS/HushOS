@@ -33,7 +33,6 @@ import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import java.util.UUID
-import com.hushos.app.data.vault.oweFamilyGuard
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -450,7 +449,7 @@ class ProviderFamiliesTest {
         val doc = FamilyDoc.of(file) as FamilyDoc.Node
         val edit = families.editCopy(doc, keepContents = false).apply { writeText("held behind the guard") }
         val sent = server.requests.size
-        val debt = families.vault.oweFamilyGuard(family.groupId)
+        val debt = family.leaveGuardOwed(families.vault)
         assertThrows(FileNotFoundException::class.java) { provider.createDocument(folder, Document.MIME_TYPE_DIR, "Trips") }
         val job = writeBack(families, doc, edit)
         assertTrue("the edit wasn't kept for its job", WriteBacks.contentOf(app, job).exists())

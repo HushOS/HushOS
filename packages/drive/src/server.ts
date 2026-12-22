@@ -35,6 +35,7 @@ import type {
 } from './api';
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
+import { identityV3 } from '@hushos/env/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
 import {
     ANCESTOR_WALK_CAP,
@@ -116,6 +117,9 @@ export function capabilities(): Capabilities {
         trashRetentionDays: TRASH_RETENTION_DAYS,
         // Whether this server serves groups (GROUPS_ENABLED): a client offers families only then.
         groups: groupsEnv.GROUPS_ENABLED,
+        // The larger keys and the signed form of files (docs/identity-v3-design.md 8): said only when on.
+        ...(identityV3.identity ? { identityV3: true as const } : {}),
+        ...(identityV3.files ? { filesV4: true as const } : {}),
     };
 }
 
@@ -364,7 +368,12 @@ function publicIdentity(i: {
 }) {
     return {
         keyVersion: i.keyVersion,
-        identityVersion: i.identityVersion === 2 ? (2 as const) : (1 as const),
+        identityVersion:
+            i.identityVersion === 3
+                ? (3 as const)
+                : i.identityVersion === 2
+                  ? (2 as const)
+                  : (1 as const),
         encryptionPublicKey: b64(i.encryptionPublicKey),
         signingPublicKey: b64(i.signingPublicKey),
         mlDsaPublicKey: i.mlDsaPublicKey ? b64(i.mlDsaPublicKey) : null,

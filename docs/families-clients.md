@@ -25,6 +25,7 @@ A change to a rule here changes it on every client, in the same pull request. Th
 - A store that doesn't read is unreadable, never absent.
 - The guard an acceptance hands back is stored before the device record.
 - The write barrier goes up before the core commits an acceptance (`accept_served`, `accept_joining`) and comes down only once the guard is stored. While it is up, every family write and send is refused; reading goes on.
+- A write that meets a check still running waits for it, up to 10 seconds, and is judged afresh. One whose check failed to store its guard is refused at once with the storage words; one still waiting after that is refused as late ("This family is still being checked. Try again in a moment."), never with the storage words. A queued upload takes a late refusal as "later": its row and its file stay in the queue, and on Android a completion held back so is asked for again with the parts already up.
 - Letting a family go is two-phase over `forget_group`: what it hands back is stored, then it is asked again. A guard that can't be stored stops the wipe.
 - A not-member wipe keeps the guard and the settings pin. Sign-out deletes the guard with the contact guard.
 

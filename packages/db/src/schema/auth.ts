@@ -420,9 +420,9 @@ export const accountIdentities = pgTable(
         signingSeedNonce: bytea('signing_seed_nonce').notNull(),
         encryptedSigningSeed: bytea('encrypted_signing_seed').notNull(),
         /*
-         * The ML-KEM-768 half, for hybrid share sealing: the public key, the seed
-         * wrapped under the root, and the Ed25519 binding by the signing key. All
-         * null on an identity made before hybrid sharing, until its next unlock.
+         * The ML-KEM half (768, and 1024 on version 3), for hybrid share sealing: the
+         * public key, the seed wrapped under the root, and the Ed25519 binding by the
+         * signing key. All null on an identity made before hybrid sharing, until its next unlock.
          */
         kemPublicKey: bytea('kem_public_key'),
         kemSeedNonce: bytea('kem_seed_nonce'),
@@ -433,7 +433,8 @@ export const accountIdentities = pgTable(
          * Version 2 (docs/identity-pq-design.md): the ML-DSA-65 half of the
          * person's hybrid signature, its 32-byte seed wrapped under the root,
          * and the keys statement over all four public keys, signed with both
-         * signing keys (3373 bytes). Null on a version 1 identity.
+         * signing keys (3373 bytes). Null on a version 1 identity. Version 3
+         * (docs/identity-v3-design.md) has the same columns with ML-DSA-87 (4691 bytes).
          */
         mlDsaPublicKey: bytea('ml_dsa_public_key'),
         mlDsaSeedNonce: bytea('ml_dsa_seed_nonce'),
@@ -444,15 +445,15 @@ export const accountIdentities = pgTable(
     (table) => [
         check(
             'account_identities_versions_valid',
-            sql`${table.version} in (1, 2) and ${table.keyVersion} > 0`,
+            sql`${table.version} in (1, 2, 3) and ${table.keyVersion} > 0`,
         ),
         check(
             'account_identities_kem_valid',
-            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (${table.kemPublicKey} is not null and ${table.kemSeedNonce} is not null and ${table.encryptedKemSeed} is not null and octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = ${bytes(SIZES.mlKem[768].wrappedSeed)} and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = ${bytes(SIZES.ed25519.signature)}))`,
+            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (${table.kemPublicKey} is not null and ${table.kemSeedNonce} is not null and ${table.encryptedKemSeed} is not null and (octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and ${table.version} in (1, 2) or octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[1024].publicKey)} and ${table.version} = 3) and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = ${bytes(SIZES.mlKem[768].wrappedSeed)} and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = ${bytes(SIZES.ed25519.signature)}))`,
         ),
         check(
             'account_identities_ml_dsa_valid',
-            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null) or (${table.version} = 2 and ${table.kemPublicKey} is not null and ${table.kemSignature} is null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = ${bytes(SIZES.mlDsa[65].wrappedSeed)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)})`,
+            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null) or (${table.version} in (2, 3) and ${table.kemPublicKey} is not null and ${table.kemSignature} is null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = ${bytes(SIZES.mlDsa[65].wrappedSeed)} and (${table.version} = 2 and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} or ${table.version} = 3 and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[87].publicKey)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[3].hybridSignature)}))`,
         ),
         check(
             'account_identities_lengths_valid',
@@ -501,7 +502,11 @@ export const accountIdentityHistory = pgTable(
         newKemPublicKey: bytea('new_kem_public_key').notNull(),
         // Null on successions from a version 1 identity, made before hybrid signatures.
         newMlDsaPublicKey: bytea('new_ml_dsa_public_key'),
-        // 64 bytes (Ed25519, version 1 statements) or 3373 (hybrid, version 2).
+        /*
+         * What signs the link, told apart by its length: 64 bytes (Ed25519, version 1 statements) or
+         * 3373 (hybrid, version 2); 8000 for the upgrade to version 3 and 9382 for a replacement of
+         * version 3 keys, each with the new identity's own signature in it, so neither has a consent.
+         */
         successionSignature: bytea('succession_signature').notNull(),
         /*
          * The successor's consent (docs/identity-pq-design.md, "Successor consent"):
@@ -518,23 +523,23 @@ export const accountIdentityHistory = pgTable(
         primaryKey({ columns: [table.userId, table.keyVersion] }),
         check(
             'account_identity_history_consent_valid',
-            sql`${table.successionConsent} is null or (${table.version} = 2 and octet_length(${table.successionConsent}) = ${bytes(SIZES.identity[2].successionConsent)})`,
+            sql`${table.successionConsent} is null or (${table.version} = 2 and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.successionConsent}) = ${bytes(SIZES.identity[2].successionConsent)})`,
         ),
         check(
             'account_identity_history_versions_valid',
-            sql`${table.version} in (1, 2) and ${table.keyVersion} > 0 and ${table.replacedByKeyVersion} > ${table.keyVersion}`,
+            sql`${table.version} in (1, 2, 3) and ${table.keyVersion} > 0 and ${table.replacedByKeyVersion} > ${table.keyVersion}`,
         ),
         check(
             'account_identity_history_kem_valid',
-            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or (octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = ${bytes(SIZES.mlKem[768].wrappedSeed)} and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = ${bytes(SIZES.ed25519.signature)}))`,
+            sql`(${table.kemPublicKey} is null and ${table.kemSeedNonce} is null and ${table.encryptedKemSeed} is null and ${table.kemSignature} is null) or ((octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and ${table.version} in (1, 2) or octet_length(${table.kemPublicKey}) = ${bytes(SIZES.mlKem[1024].publicKey)} and ${table.version} = 3) and octet_length(${table.kemSeedNonce}) = 24 and octet_length(${table.encryptedKemSeed}) = ${bytes(SIZES.mlKem[768].wrappedSeed)} and (${table.kemSignature} is null or octet_length(${table.kemSignature}) = ${bytes(SIZES.ed25519.signature)}))`,
         ),
         check(
             'account_identity_history_ml_dsa_valid',
-            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null and ${table.newMlDsaPublicKey} is null and octet_length(${table.successionSignature}) = ${bytes(SIZES.ed25519.signature)}) or (${table.version} = 2 and ${table.kemPublicKey} is not null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and ${table.newMlDsaPublicKey} is not null and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = ${bytes(SIZES.mlDsa[65].wrappedSeed)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.successionSignature}) = ${bytes(SIZES.identity[2].hybridSignature)})`,
+            sql`(${table.version} = 1 and ${table.mlDsaPublicKey} is null and ${table.mlDsaSeedNonce} is null and ${table.encryptedMlDsaSeed} is null and ${table.keysSignature} is null and ${table.newMlDsaPublicKey} is null and octet_length(${table.successionSignature}) = ${bytes(SIZES.ed25519.signature)}) or (${table.version} in (2, 3) and ${table.kemPublicKey} is not null and ${table.mlDsaPublicKey} is not null and ${table.mlDsaSeedNonce} is not null and ${table.encryptedMlDsaSeed} is not null and ${table.keysSignature} is not null and ${table.newMlDsaPublicKey} is not null and octet_length(${table.mlDsaSeedNonce}) = 24 and octet_length(${table.encryptedMlDsaSeed}) = ${bytes(SIZES.mlDsa[65].wrappedSeed)} and (${table.version} = 2 and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.successionSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} or ${table.version} = 2 and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[2].hybridSignature)} and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[87].publicKey)} and octet_length(${table.successionSignature}) = ${bytes(SIZES.identity[3].upgrade)} and ${table.newSigningPublicKey} = ${table.signingPublicKey} or ${table.version} = 3 and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[87].publicKey)} and octet_length(${table.keysSignature}) = ${bytes(SIZES.identity[3].hybridSignature)} and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[87].publicKey)} and octet_length(${table.successionSignature}) = ${bytes(SIZES.identity[3].replacement)}))`,
         ),
         check(
             'account_identity_history_lengths_valid',
-            sql`octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.encryptionPublicKey}) = 32 and octet_length(${table.encryptionPrivateKeyNonce}) = 24 and octet_length(${table.encryptedEncryptionPrivateKey}) = 48 and octet_length(${table.signingPublicKey}) = 32 and octet_length(${table.signingSeedNonce}) = 24 and octet_length(${table.encryptedSigningSeed}) = 48 and octet_length(${table.newEncryptionPublicKey}) = 32 and octet_length(${table.newSigningPublicKey}) = 32 and octet_length(${table.newKemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)}`,
+            sql`octet_length(${table.wrappingSalt}) = 32 and octet_length(${table.encryptionPublicKey}) = 32 and octet_length(${table.encryptionPrivateKeyNonce}) = 24 and octet_length(${table.encryptedEncryptionPrivateKey}) = 48 and octet_length(${table.signingPublicKey}) = 32 and octet_length(${table.signingSeedNonce}) = 24 and octet_length(${table.encryptedSigningSeed}) = 48 and octet_length(${table.newEncryptionPublicKey}) = 32 and octet_length(${table.newSigningPublicKey}) = 32 and (octet_length(${table.newKemPublicKey}) = ${bytes(SIZES.mlKem[768].publicKey)} and (${table.newMlDsaPublicKey} is null or octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[65].publicKey)}) or octet_length(${table.newKemPublicKey}) = ${bytes(SIZES.mlKem[1024].publicKey)} and ${table.newMlDsaPublicKey} is not null and octet_length(${table.newMlDsaPublicKey}) = ${bytes(SIZES.mlDsa[87].publicKey)})`,
         ),
     ],
 );

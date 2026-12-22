@@ -6,6 +6,7 @@ import type {
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
 import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import type { IdentityEnvelopeV3, ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
@@ -19,6 +20,7 @@ import {
     type RecoveryReset,
 } from '@hushos/crypto/recovery';
 import { authEnv } from '@hushos/env/auth';
+import { identityV3 } from '@hushos/env/identity-v3';
 import {
     accountKeysRepository,
     adminRepository,
@@ -484,7 +486,7 @@ export async function finishRegistration(
         registrationRecord: string;
         envelope: AccountKeyEnvelope;
         recovery: RecoveryEnvelope;
-        identity: IdentityEnvelope;
+        identity: StoredIdentityEnvelope;
         workspace: { id: string; grant: WorkspaceKeyEnvelope };
         enrollmentId?: string;
     },
@@ -521,7 +523,7 @@ export async function finishRegistration(
     const result = await authRepository.registerAccount({
         enrollmentTokenHash: hash(token),
         recovery: decodeRecovery(input.recovery, 1),
-        identity: decodeIdentity(input.identity, 1, enrollment.id, { current: true }),
+        identity: await decodeIdentity(input.identity, 1, enrollment.id, { current: true }),
         workspace: decodeWorkspaceGrant(input.workspace, 1),
         initialQuotaBytes: authEnv.INITIAL_STORAGE_QUOTA_BYTES,
         name,
@@ -826,11 +828,13 @@ type IdentityRow = Pick<
     | 'encryptedMlDsaSeed'
     | 'keysSignature'
 >;
-function encodeIdentity(i: IdentityRow): IdentityEnvelope {
+/* An identity as the server keeps it, in any version. */
+export type StoredIdentityEnvelope = IdentityEnvelope | IdentityEnvelopeV3;
+function encodeIdentity(i: IdentityRow): StoredIdentityEnvelope {
     const b64 = (bytes: Buffer) => bytes.toString('base64url');
-    if (i.version === 2)
+    if (i.version === 2 || i.version === 3)
         return {
-            version: 2,
+            version: i.version,
             keyVersion: i.keyVersion,
             wrappingSalt: b64(i.wrappingSalt),
             encryptionPublicKey: b64(i.encryptionPublicKey),
@@ -891,10 +895,12 @@ export async function getIdentityEnvelope(sessionToken: string | null) {
  */
 export async function upgradeIdentity(
     sessionToken: string | null,
-    input: { identity: IdentityEnvelope },
+    input: { identity: StoredIdentityEnvelope },
 ) {
     const { user, token } = await requireSession(sessionToken, 'Sign in to upgrade your keys.');
-    const decoded = decodeIdentity(input.identity, input.identity.keyVersion, user.id, {
+    // To version 3 it is upgradeIdentityToV3, which carries a link.
+    if (input.identity.version === 3) throw new AuthError('Unsupported identity version.', 400);
+    const decoded = await decodeIdentity(input.identity, input.identity.keyVersion, user.id, {
         current: true,
     });
     const result = await authRepository.upgradeIdentity({
@@ -919,6 +925,48 @@ export async function upgradeIdentity(
 }
 
 /*
+ * The upgrade of a version 2 identity to version 3 (docs/identity-v3-design.md
+ * 2), made on the person's device from the seeds it has: the keys statement is
+ * checked here, the link under the account's lock in the repository. The answer
+ * is the identity as it is stored, which is another device's when that one was
+ * first: both made the same keys, and only one copy is kept.
+ */
+export async function upgradeIdentityToV3(
+    sessionToken: string | null,
+    input: { identity: IdentityEnvelopeV3; signature: string },
+) {
+    const { user, token } = await requireSession(sessionToken, 'Sign in to upgrade your keys.');
+    const decoded = await decodeIdentity(input.identity, input.identity.keyVersion, user.id, {
+        current: true,
+    });
+    const result = await authRepository.upgradeToV3({
+        userId: user.id,
+        credentialVersion: user.credentialVersion,
+        sessionTokenHash: hash(token),
+        identity: decoded as authRepository.IdentityV3,
+        signature: decodeField(input.signature, SIZES.identity[3].upgrade),
+    });
+    switch (result.status) {
+        case 'ok':
+            return { identity: encodeIdentity(result.current) };
+        case 'session':
+            throw new AuthError('Sign in again to upgrade your keys.', 401);
+        case 'no-identity':
+            throw new AuthError('Finish account setup first.', 409);
+        case 'not-upgraded':
+        case 'stale':
+            throw new AuthError(
+                'Your account changed on another device. Reload and try again.',
+                409,
+            );
+        case 'mismatch':
+            throw new AuthError('An upgrade must keep your signing key and change the rest.', 400);
+        case 'bad-signature':
+            throw new AuthError('The new keys are not signed by your current keys.', 400);
+    }
+}
+
+/*
  * Replaces the person's identity with one minted on their device at the next
  * key version, vouched for by the current identity's hybrid signature
  * (docs/identity-pq-design.md 2). The new identity's keys statement is checked
@@ -928,18 +976,24 @@ export async function upgradeIdentity(
  */
 export async function succeedIdentity(
     sessionToken: string | null,
-    input: { identity: IdentityEnvelope; signature: string; consent?: string },
+    input: { identity: StoredIdentityEnvelope; signature: string; consent?: string },
 ) {
     const { user, token } = await requireSession(sessionToken, 'Sign in to replace your keys.');
-    const decoded = decodeIdentity(input.identity, input.identity.keyVersion, user.id, {
-        current: true,
+    // Version 3 keys replace version 3 keys only, which the repository sees to under its lock. So an
+    // account that has them can still replace them while the switch is off.
+    const v3 = input.identity.version === 3;
+    const decoded = await decodeIdentity(input.identity, input.identity.keyVersion, user.id, {
+        current: !v3,
     });
     const result = await authRepository.succeedIdentity({
         userId: user.id,
         credentialVersion: user.credentialVersion,
         sessionTokenHash: hash(token),
-        identity: decoded as authRepository.IdentityV2,
-        signature: decodeField(input.signature, HYBRID_SIGNATURE_BYTES),
+        identity: decoded as authRepository.IdentityV2 | authRepository.IdentityV3,
+        signature: decodeField(
+            input.signature,
+            v3 ? SIZES.identity[3].replacement : HYBRID_SIGNATURE_BYTES,
+        ),
         // Optional until a later gate, once iOS and Android send it (docs/groups-server.md 5); checked when sent.
         consent:
             input.consent === undefined
@@ -1065,32 +1119,50 @@ export async function contactSuccession(
         throw new AuthError('Ask from a key version of 1 or more.', 400);
     const chain = await authRepository.successionChain(userId, from);
     if (!chain) throw new AuthError('No HushOS account with that id has finished setup.', 404);
+    return { links: chain.flatMap(encodeLink) };
+}
+
+/*
+ * A link as it is served, as many as one: only hybrid ones, because a chain
+ * through a link signed with Ed25519 alone is not followed anywhere, and the gap
+ * shows as the changed-key warning. A succession between version 2 keys has no
+ * `kind`, as it always had none.
+ */
+export function encodeLink(link: authRepository.IdentityLinkRow): ServedLink[] {
     const b64 = (bytes: Buffer) => bytes.toString('base64url');
-    // Only hybrid (version 2) links: a chain through a link signed with Ed25519 alone is
-    // not followed anywhere, so it is not served; the gap shows as the changed-key warning.
-    return {
-        links: chain.flatMap((link) =>
-            link.oldMlDsaPublicKey && link.newMlDsaPublicKey
-                ? [
-                      {
-                          oldKeyVersion: link.oldKeyVersion,
-                          newKeyVersion: link.newKeyVersion,
-                          oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
-                          oldSigningPublicKey: b64(link.oldSigningPublicKey),
-                          oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey),
-                          newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
-                          newSigningPublicKey: b64(link.newSigningPublicKey),
-                          newMlDsaPublicKey: b64(link.newMlDsaPublicKey),
-                          newKemPublicKey: b64(link.newKemPublicKey),
-                          signature: b64(link.signature),
-                          // The successor's consent, which the group walk asks of links from a
-                          // member's first keys; null on links made without it.
-                          consent: link.consent ? b64(link.consent) : null,
-                      },
-                  ]
-                : [],
-        ),
+    if (!link.oldMlDsaPublicKey || !link.newMlDsaPublicKey) return [];
+    if (link.signature.length === SIZES.identity[3].upgrade)
+        return [
+            {
+                kind: 'upgrade',
+                oldKeyVersion: link.oldKeyVersion,
+                newKeyVersion: link.newKeyVersion,
+                signingPublicKey: b64(link.oldSigningPublicKey),
+                oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
+                oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey),
+                newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
+                newMlDsaPublicKey: b64(link.newMlDsaPublicKey),
+                newKemPublicKey: b64(link.newKemPublicKey),
+                signature: b64(link.signature),
+            },
+        ];
+    const succession = {
+        oldKeyVersion: link.oldKeyVersion,
+        newKeyVersion: link.newKeyVersion,
+        oldEncryptionPublicKey: b64(link.oldEncryptionPublicKey),
+        oldSigningPublicKey: b64(link.oldSigningPublicKey),
+        oldMlDsaPublicKey: b64(link.oldMlDsaPublicKey),
+        newEncryptionPublicKey: b64(link.newEncryptionPublicKey),
+        newSigningPublicKey: b64(link.newSigningPublicKey),
+        newMlDsaPublicKey: b64(link.newMlDsaPublicKey),
+        newKemPublicKey: b64(link.newKemPublicKey),
+        signature: b64(link.signature),
     };
+    return link.signature.length === SIZES.identity[3].replacement
+        ? [{ kind: 'replacement', ...succession }]
+        : // The successor's consent, which the group walk asks of links from a member's first keys;
+          // null on links made without it.
+          [{ ...succession, consent: link.consent ? b64(link.consent) : null }];
 }
 
 /*
@@ -1103,12 +1175,20 @@ export async function lookupContact(sessionToken: string | null, email: string, 
     await limitLookups('lookup', user.id, address);
     const found = await authRepository.lookupIdentity(normalizeEmail(email));
     if (!found) throw new AuthError('No HushOS account with that email has finished setup.', 404);
+    const upgrade =
+        found.identityVersion === 3
+            ? await authRepository.upgradeLinkOf(found.userId, found.keyVersion)
+            : null;
     return {
         contact: {
             userId: found.userId,
             name: found.name,
             email: found.email,
             ...publicIdentityOf(found),
+            // How they came to the larger keys, for a pin from before; absent from everybody else.
+            ...(upgrade
+                ? { upgrade: encodeLink(upgrade)[0] as { kind: 'upgrade' } & UpgradeLink }
+                : {}),
         },
     };
 }
@@ -2044,9 +2124,11 @@ function encodeWorkspaceGrant(
         encryptedKey: grant.encryptedKey.toString('base64url'),
     };
 }
+export const servedIdentityVersion = (version: number) =>
+    version === 3 ? (3 as const) : version === 2 ? (2 as const) : (1 as const);
 /*
  * Someone's public identity as contacts and shares see it: every public key,
- * and a version 2 identity's keys statement. A version 1 identity (not yet
+ * and the keys statement of versions 2 and 3. A version 1 identity (not yet
  * upgraded) has no ML-DSA key and no keys statement, and nothing about it is
  * trusted; its ML-KEM key is served bare, without the old binding.
  */
@@ -2062,7 +2144,7 @@ export function publicIdentityOf(i: {
     const b64 = (bytes: Buffer | null) => bytes?.toString('base64url') ?? null;
     return {
         keyVersion: i.keyVersion,
-        identityVersion: i.identityVersion === 2 ? (2 as const) : (1 as const),
+        identityVersion: servedIdentityVersion(i.identityVersion),
         encryptionPublicKey: i.encryptionPublicKey.toString('base64url'),
         signingPublicKey: i.signingPublicKey.toString('base64url'),
         mlDsaPublicKey: b64(i.mlDsaPublicKey),
@@ -2072,21 +2154,22 @@ export function publicIdentityOf(i: {
 }
 
 /*
- * An identity envelope's columns, refused unless well formed. A version 2
- * identity needs its ML-KEM and ML-DSA halves and a keys statement that holds
- * for `userId`; `current` (registration, initialization, upgrade, succession)
- * accepts version 2 only. Version 1 is accepted only where an existing one is
- * rewrapped (master-key rotation), with its old KEM binding as stored.
+ * An identity envelope's columns, refused unless well formed. An identity of
+ * version 2 or 3 needs its ML-KEM and ML-DSA halves and a keys statement that
+ * holds for `userId`; `current` (registration, initialization, upgrade,
+ * succession) accepts version 2, and version 3 once the server's switch is on.
+ * Version 1 is accepted only where an existing one is rewrapped (master-key
+ * rotation), with its old KEM binding as stored.
  */
-function decodeIdentity(
-    input: IdentityEnvelope,
+async function decodeIdentity(
+    input: StoredIdentityEnvelope,
     keyVersion: number,
     userId: string,
     options: { current?: boolean } = {},
 ) {
     if (
-        (input.version !== 1 && input.version !== 2) ||
-        (options.current && input.version !== 2) ||
+        (input.version !== 1 && input.version !== 2 && input.version !== 3) ||
+        (options.current && input.version !== 2 && !(input.version === 3 && identityV3.identity)) ||
         input.keyVersion !== keyVersion ||
         !Number.isSafeInteger(keyVersion) ||
         keyVersion < 1
@@ -2128,21 +2211,32 @@ function decodeIdentity(
         };
     if (!input.kem || !input.mlDsa || !input.keysSignature)
         throw new AuthError('An identity needs all four of its keys.', 400);
+    const { version } = input;
+    const kem = SIZES.mlKem[version === 3 ? 1024 : 768];
+    const mlDsa = SIZES.mlDsa[version === 3 ? 87 : 65];
     const identity = {
         ...common,
-        version: 2 as const,
-        kemPublicKey: decodeField(input.kem.publicKey, SIZES.mlKem[768].publicKey),
+        version,
+        kemPublicKey: decodeField(input.kem.publicKey, kem.publicKey),
         kemSeedNonce: decodeField(input.kem.seedNonce, 24),
-        encryptedKemSeed: decodeField(input.kem.encryptedSeed, SIZES.mlKem[768].wrappedSeed),
+        encryptedKemSeed: decodeField(input.kem.encryptedSeed, kem.wrappedSeed),
         kemSignature: null,
-        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, SIZES.mlDsa[65].publicKey),
+        mlDsaPublicKey: decodeField(input.mlDsa.publicKey, mlDsa.publicKey),
         mlDsaSeedNonce: decodeField(input.mlDsa.seedNonce, 24),
-        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, SIZES.mlDsa[65].wrappedSeed),
-        keysSignature: decodeField(input.keysSignature, HYBRID_SIGNATURE_BYTES),
+        encryptedMlDsaSeed: decodeField(input.mlDsa.encryptedSeed, mlDsa.wrappedSeed),
+        keysSignature: decodeField(input.keysSignature, SIZES.identity[version].hybridSignature),
     };
-    if (!authRepository.identityKeysHold(userId, identity))
+    if (!(await authRepository.identityKeysHold(userId, identity)))
         throw new AuthError('These keys are not signed by this identity.', 400);
     return identity;
+}
+
+/* One after another: an account may have a thousand, and each takes two signatures to check. */
+async function decodeHistory(earlier: StoredIdentityEnvelope[], userId: string) {
+    const decoded = [];
+    for (const identity of earlier)
+        decoded.push(await decodeIdentity(identity, identity.keyVersion, userId));
+    return decoded;
 }
 
 /*
@@ -2297,7 +2391,7 @@ export async function initializeAccount(
     sessionToken: string | null,
     input: {
         recovery?: RecoveryEnvelope;
-        identity?: IdentityEnvelope;
+        identity?: StoredIdentityEnvelope;
         workspace?: { id: string; grant: WorkspaceKeyEnvelope };
     },
 ) {
@@ -2311,7 +2405,7 @@ export async function initializeAccount(
         initialQuotaBytes: authEnv.INITIAL_STORAGE_QUOTA_BYTES,
         recovery: input.recovery ? decodeRecovery(input.recovery, 1, keyVersion) : undefined,
         identity: input.identity
-            ? decodeIdentity(input.identity, keyVersion, user.id, { current: true })
+            ? await decodeIdentity(input.identity, keyVersion, user.id, { current: true })
             : undefined,
         workspace: input.workspace
             ? decodeWorkspaceGrant(input.workspace, undefined, keyVersion)
@@ -2372,12 +2466,14 @@ export async function startSecurityChange(
  * identity and the settings key, since a master-key rotation must re-wrap
  * those under the new root too or what they open is lost with the old root.
  */
-export type ServerSecurityChallenge = SecurityChallenge & {
-    identityHistory: IdentityEnvelope[];
+export type ServerSecurityChallenge = Omit<SecurityChallenge, 'identity' | 'identityHistory'> & {
+    identity: StoredIdentityEnvelope;
+    identityHistory: StoredIdentityEnvelope[];
     settingsKey: SettingsKeyEnvelope | null;
 };
-export type ServerSecurityUpdate = SecurityUpdate & {
-    identityHistory?: IdentityEnvelope[];
+export type ServerSecurityUpdate = Omit<SecurityUpdate, 'identity' | 'identityHistory'> & {
+    identity?: StoredIdentityEnvelope;
+    identityHistory?: StoredIdentityEnvelope[];
     settingsKey?: SettingsKeyEnvelope;
 };
 
@@ -2462,11 +2558,10 @@ export async function finishSecurityChange(
             // The identity keeps its own key version (or takes the root's, when higher); the
             // repository holds it to the current one, since a succession moves it on its own.
             identity: input.identity
-                ? decodeIdentity(input.identity, input.identity.keyVersion, user.id)
+                ? await decodeIdentity(input.identity, input.identity.keyVersion, user.id)
                 : undefined,
-            identityHistory: input.identityHistory?.map((earlier) =>
-                decodeIdentity(earlier, earlier.keyVersion, user.id),
-            ),
+            identityHistory:
+                input.identityHistory && (await decodeHistory(input.identityHistory, user.id)),
             settingsKey: input.settingsKey ? decodeSettingsKey(input.settingsKey) : undefined,
             workspaces: input.workspaces?.map((grant) =>
                 decodeWorkspaceGrant({ id: grant.workspaceId, grant }, keyVersion),

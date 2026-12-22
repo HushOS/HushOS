@@ -102,6 +102,41 @@ extension OnFakeDrive {
         }
 
         /*
+         * A queued upload meets a check of its family that takes longer than the write's wait, as it is begun and again once its
+         * parts are up: each time it stays in the queue with its file, nothing aborted, and it lands once the check has ended, from
+         * the one upload. Fails if a check that is merely slow ends an upload for good.
+         */
+        @Test func aCheckLongerThanTheWaitLeavesTheUploadQueuedUntilItEnds() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            await phone.vault.setGuardWait(.milliseconds(50))
+            let directory = try queued(Data("Rye bread, the long way.".utf8))
+            var upload = FamilyUpload(family: .init(groupId: family.groupId, workspaceId: family.workspaceId), folderId: family.rootId,
+                                      name: "Rye.txt", mime: "text/plain", replacingId: nil, replacingVersionId: nil)
+            let uploads = queue(phone)
+
+            let first = await phone.vault.oweFamilyGuard(family.groupId)
+            guard case .retry(GuardError.late) = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not kept for later"); return }
+            #expect(server.allBegins.isEmpty)
+            await phone.vault.familyGuardKept(first)
+            guard case .send = await uploads.seal(&upload, in: directory, thumbnail: nil, goesOver: { _ in }) else { Issue.record("not sealed"); return }
+            try await send(&upload, from: directory, with: phone.vault)
+            let id = try #require(upload.sealed).uploadId
+
+            let second = await phone.vault.oweFamilyGuard(family.groupId)
+            guard case .retry(GuardError.late) = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("its finish wasn't kept for later"); return }
+            #expect(upload.sealed?.uploadId == id && !server.requested("/api/drive/uploads/\(id)/abort", method: "POST"))
+            #expect(server.count("/api/drive/uploads/\(id)/complete", method: "POST") == 0)
+            await phone.vault.familyGuardKept(second)
+            guard case .landed = await uploads.finish(&upload, in: directory, asked: false) else { Issue.record("not landed"); return }
+            #expect(server.allBegins.count == 1)
+        }
+
+        /*
          * The server completes the upload but its row won't open in the process finishing it (a
          * background launch): it has landed. Finished once, never aborted, never sealed or sent
          * again, and its folder removed. Fails if that is taken for a failure (the old path aborted

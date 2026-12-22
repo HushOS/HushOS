@@ -84,7 +84,7 @@ export type ContactIdentity = {
  */
 export type PublicIdentity = {
     keyVersion: number;
-    identityVersion: 1 | 2;
+    identityVersion: 1 | 2 | 3;
     encryptionPublicKey: string;
     signingPublicKey: string;
     mlDsaPublicKey: string | null;
