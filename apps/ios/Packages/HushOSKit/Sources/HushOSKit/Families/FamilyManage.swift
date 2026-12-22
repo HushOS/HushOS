@@ -644,7 +644,7 @@ extension FamilySync {
     }
 
     /* Whether two routes are the same call's: a removal is its person's, whatever plans it ends. */
-    private static func same(_ route: ChainRoute, _ other: ChainRoute) -> Bool {
+    static func same(_ route: ChainRoute, _ other: ChainRoute) -> Bool {
         if case .remove(let a, _) = route, case .remove(let b, _) = other { return a.lowercased() == b.lowercased() }
         return route == other
     }
