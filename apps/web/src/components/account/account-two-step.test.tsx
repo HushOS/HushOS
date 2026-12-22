@@ -6,8 +6,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 /*
  * Turning two-step sign-in on, in Account. The offer to remove the account's other devices
  * must do what its tick says whatever this page knows of the device list (a list that failed
- * to load, or is a moment old, must not quietly skip it); the backup codes, shown once, must
- * never wait on that removal; and an answer that is not the server's must not be read as the
+ * to load, or is a moment old, must not quietly skip it), and goes with the request that turns
+ * the step on, so leaving the page cannot cut it off; and an answer that is not the server's must not be read as the
  * step being on.
  */
 
@@ -39,8 +39,12 @@ const api = {
         secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
         uri: 'otpauth://totp/HushOS:maya@example.com?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
     })),
-    confirmAuthenticator: vi.fn<() => Promise<{ backupCodes: string[] } | { replaced: true }>>(),
-    removeOtherDevices: vi.fn<(password: string) => Promise<{ removed: number }>>(),
+    confirmAuthenticator:
+        vi.fn<
+            (
+                ...input: unknown[]
+            ) => Promise<{ backupCodes: string[]; devicesRemoved?: number } | { replaced: true }>
+        >(),
     removeTwoStepMethod: vi.fn<(...input: unknown[]) => Promise<{ removed: true; on: boolean }>>(),
     stepChallenge: vi.fn(async (): Promise<object | null> => null),
     proveStep: vi.fn(async () => ({ token: 'step', proof: { kind: 'totp', code: '123456' } })),
@@ -48,7 +52,9 @@ const api = {
     startPasskey: vi.fn(async () => ({ registrationToken: 'registration', options: {} })),
     addPasskey:
         vi.fn<
-            (started: unknown, name?: string) => Promise<{ method: object; backupCodes?: string[] }>
+            (
+                ...input: unknown[]
+            ) => Promise<{ method: object; backupCodes?: string[]; devicesRemoved?: number }>
         >(),
     renameTwoStepMethod: vi.fn(async () => ({ method: {} })),
     setTwoStepDefault: vi.fn(async (kind: string) => ({ defaultKind: kind })),
@@ -116,7 +122,6 @@ beforeEach(() => {
     toasts.mockClear();
     api.devices.mockRejectedValue(new Error('offline'));
     api.confirmAuthenticator.mockResolvedValue({ backupCodes: codes });
-    api.removeOtherDevices.mockResolvedValue({ removed: 0 });
 });
 
 describe('turning two-step sign-in on', () => {
@@ -130,19 +135,19 @@ describe('turning two-step sign-in on', () => {
         await person.type(code, '123456');
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
         await screen.findByRole('heading', { name: 'Save your backup codes' });
-        await waitFor(() => expect(api.removeOtherDevices).toHaveBeenCalledWith(password));
+        expect(api.confirmAuthenticator).toHaveBeenCalledWith('app-1', '123456', true);
     });
 
     test('a list that shows no other device offers nothing, and does not skip it either: the server is asked, and says how many it removed', async () => {
         // Only this browser in the list: another may have signed in since it was read.
         api.devices.mockResolvedValue({ devices: [{ id: 'this', current: true }] });
-        api.removeOtherDevices.mockResolvedValue({ removed: 1 });
+        api.confirmAuthenticator.mockResolvedValue({ backupCodes: codes, devicesRemoved: 1 });
         const person = await toTheOffer();
         await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
         await person.type(await toTheCode(person), '123456');
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
         await screen.findByRole('heading', { name: 'Save your backup codes' });
-        await waitFor(() => expect(api.removeOtherDevices).toHaveBeenCalledTimes(1));
+        expect(api.confirmAuthenticator).toHaveBeenCalledWith('app-1', '123456', true);
         await screen.findByText('1 other device removed');
     });
 
@@ -161,7 +166,7 @@ describe('turning two-step sign-in on', () => {
         await person.type(await toTheCode(person), '123456');
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
         await screen.findByRole('heading', { name: 'Save your backup codes' });
-        expect(api.removeOtherDevices).not.toHaveBeenCalled();
+        expect(api.confirmAuthenticator).toHaveBeenCalledWith('app-1', '123456', false);
     });
 
     test('approving on another device offers it too, ticked, without counting the device that approves', async () => {
@@ -197,32 +202,18 @@ describe('turning two-step sign-in on', () => {
         expect(screen.getByRole('checkbox', { name: 'Remove my other device' })).toBeChecked();
     });
 
-    test('the codes are shown, and Done closes the dialog, while the removal is still running; its failure is said afterwards', async () => {
-        let fail!: (error: Error) => void;
-        api.removeOtherDevices.mockReturnValue(
-            new Promise((_resolve, reject) => {
-                fail = reject;
-            }),
-        );
+    test('an answer that does not say the devices were removed is not taken as if they were: the codes are shown, with what to do', async () => {
+        // A server from before it could remove them in the same request.
+        api.confirmAuthenticator.mockResolvedValue({ backupCodes: codes });
         const person = await toTheOffer();
         await person.type(await toTheCode(person), '123456');
         await person.click(screen.getByRole('button', { name: 'Turn on' }));
-        // The codes are on screen though the removal has not answered.
         const list = await screen.findByRole('list', { name: 'Backup codes' });
         expect(list).toHaveTextContent(codes[0]!);
-        expect(api.removeOtherDevices).toHaveBeenCalledTimes(1);
-        const done = screen.getByRole('button', { name: 'Done' });
-        expect(done).toBeEnabled();
-        await person.click(done);
+        expect(screen.getByRole('alert')).toHaveTextContent('Your other devices weren’t removed');
+        await person.click(screen.getByRole('button', { name: 'Done' }));
         await waitFor(() =>
             expect(screen.queryByRole('heading', { name: 'Save your backup codes' })).toBeNull(),
-        );
-        // The request fails after the dialog has gone: the person is still told.
-        fail(new Error('timeout'));
-        await waitFor(() =>
-            expect(toasts).toHaveBeenCalledWith(
-                expect.objectContaining({ title: 'Your other devices weren’t removed' }),
-            ),
         );
     });
 
@@ -235,7 +226,6 @@ describe('turning two-step sign-in on', () => {
         await screen.findByText(/can’t tell whether two-step sign-in was turned on/);
         expect(screen.queryByRole('heading', { name: 'Save your backup codes' })).toBeNull();
         expect(toasts).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
-        expect(api.removeOtherDevices).not.toHaveBeenCalled();
         // The settings behind the dialog were read again, to show what is true.
         expect(api.twoStep.mock.calls.length).toBeGreaterThan(1);
     });
@@ -288,7 +278,7 @@ describe('replacing the authenticator app', () => {
         await person.click(screen.getByRole('button', { name: 'Replace app' }));
         // The codes are shown, since the step was turned on after all.
         await screen.findByRole('heading', { name: 'Save your backup codes' });
-        expect(api.removeOtherDevices).not.toHaveBeenCalled();
+        expect(api.confirmAuthenticator).toHaveBeenCalledWith('app-1', '123456', false);
     });
 });
 
@@ -734,7 +724,70 @@ describe('passkeys, security keys and the default', () => {
         await person.click(await screen.findByRole('button', { name: 'Add' }));
         await waitFor(() => said('Passkey or security key added'));
         expect(api.addPasskey).toHaveBeenCalledTimes(1);
-        expect(api.removeOtherDevices).not.toHaveBeenCalled();
+        expect(api.addPasskey.mock.calls[0]![2]).toBe(false);
+    });
+
+    test('a first passkey answered without backup codes is not called a success: the codes were missed', async () => {
+        account([]);
+        const person = userEvent.setup();
+        view();
+        await person.type(await turnOnWith(person, 'Passkey'), password);
+        await person.click(screen.getByRole('button', { name: 'Continue' }));
+        api.addPasskey.mockResolvedValueOnce({ method: method('k1', 'webauthn') });
+        await person.click(await screen.findByRole('button', { name: 'Add and turn on' }));
+        await screen.findByText(/can’t tell whether two-step sign-in was turned on/);
+        expect(toasts).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
+    });
+
+    test('another tab turned the step on with an app while Turn on was open: this one asks to replace it, and says it did', async () => {
+        account([]);
+        const person = userEvent.setup();
+        view();
+        await person.type(await turnOnWith(person, 'Authenticator app'), password);
+        account([method('app', 'totp')], 'totp');
+        api.startAuthenticator.mockRejectedValueOnce(
+            Object.assign(new Error('Two-step sign-in is on.'), { status: 403, code: 'two-step' }),
+        );
+        api.stepChallenge.mockResolvedValueOnce({ token: 'step', methods: ['totp', 'phrase'] });
+        await person.click(screen.getByRole('button', { name: 'Continue' }));
+        const title = await screen.findByRole('heading', {
+            name: 'Replace your authenticator app?',
+        });
+        await waitFor(() => expect(title).toHaveFocus());
+        await person.type(
+            await screen.findByLabelText('Code from your authenticator app'),
+            '123456',
+        );
+        await person.click(screen.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('heading', { name: 'Add your new authenticator app' });
+        await person.type(screen.getByLabelText('Code from your authenticator app'), '123456');
+        api.confirmAuthenticator.mockResolvedValueOnce({ replaced: true });
+        await person.click(screen.getByRole('button', { name: 'Replace app' }));
+        await waitFor(() => said('Authenticator app replaced'));
+    });
+
+    test('an app added in another tab after Add was opened: nothing is started until the replacement is agreed to', async () => {
+        account([method('k1', 'webauthn')], 'webauthn');
+        api.stepChallenge.mockResolvedValueOnce({ token: 'step', methods: ['phrase', 'totp'] });
+        const person = userEvent.setup();
+        view();
+        await person.click(await screen.findByRole('button', { name: 'Add authenticator app' }));
+        const dialog = within(await screen.findByRole('dialog'));
+        await dialog.findByText('Use another way');
+        await person.type(dialog.getByLabelText('Password'), password);
+        await person.click(dialog.getByRole('button', { name: 'Use another way' }));
+        await person.click(await dialog.findByRole('button', { name: 'Authenticator app' }));
+        await person.type(dialog.getByLabelText('Code from your authenticator app'), '123456');
+        account([method('k1', 'webauthn'), method('app', 'totp')], 'webauthn');
+        await person.click(dialog.getByRole('button', { name: 'Continue' }));
+        const title = await dialog.findByRole('heading', {
+            name: 'Replace your authenticator app?',
+        });
+        await waitFor(() => expect(title).toHaveFocus());
+        expect(api.startAuthenticator).not.toHaveBeenCalled();
+        await person.click(dialog.getByRole('button', { name: 'Continue' }));
+        await screen.findByRole('heading', { name: 'Add your new authenticator app' });
+        expect(api.startAuthenticator).toHaveBeenCalledTimes(1);
     });
 
     test('a key is asked only on the press that adds it, and a closed sheet keeps the setup for another press', async () => {
@@ -773,7 +826,11 @@ describe('passkeys, security keys and the default', () => {
 
     test('the first key turns the step on: the codes are shown, and the other devices go as ticked', async () => {
         account([]);
-        api.addPasskey.mockResolvedValue({ method: method('k1', 'webauthn'), backupCodes: codes });
+        api.addPasskey.mockResolvedValue({
+            method: method('k1', 'webauthn'),
+            backupCodes: codes,
+            devicesRemoved: 2,
+        });
         const person = userEvent.setup();
         view();
         await person.type(await turnOnWith(person, 'Passkey'), password);
@@ -784,7 +841,8 @@ describe('passkeys, security keys and the default', () => {
         await person.click(await screen.findByRole('button', { name: 'Add and turn on' }));
         const list = await screen.findByRole('list', { name: 'Backup codes' });
         expect(within(list).getAllByRole('listitem')).toHaveLength(10);
-        await waitFor(() => expect(api.removeOtherDevices).toHaveBeenCalledWith(password));
+        expect(api.addPasskey.mock.calls[0]![2]).toBe(true);
+        expect(screen.getByText('2 other devices removed')).toBeVisible();
     });
 
     test('a refusal from the server ends the setup: the key’s one answer is used, and the password is asked again', async () => {

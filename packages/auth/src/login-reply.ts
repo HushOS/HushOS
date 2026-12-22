@@ -177,21 +177,33 @@ export function readEnrolment(reply: unknown) {
     if (!record(reply) || !text(reply.id) || !text(reply.secret) || !text(reply.uri)) return null;
     return { id: reply.id, secret: reply.secret, uri: reply.uri };
 }
+/* What came back with the backup codes: `devicesRemoved` when the other devices were to go with it. */
+export type TurnedOn = { backupCodes: string[]; devicesRemoved?: number };
+export function readTurnedOn(reply: Record<string, unknown>): TurnedOn | null {
+    const { backupCodes, devicesRemoved } = reply;
+    if (!texts(backupCodes)) return null;
+    if (devicesRemoved === undefined) return { backupCodes };
+    return Number.isSafeInteger(devicesRemoved) && Number(devicesRemoved) >= 0
+        ? { backupCodes, devicesRemoved: Number(devicesRemoved) }
+        : null;
+}
+/* The same, for a reply that holds nothing else. */
+export function onlyTurnedOn(reply: Record<string, unknown>) {
+    const known = ['backupCodes', 'devicesRemoved'];
+    return Object.keys(reply).every((key) => known.includes(key)) ? readTurnedOn(reply) : null;
+}
 /*
  * A confirmed app, exactly as the server answers: `{ backupCodes }` when this turned the step
- * on, `{ replaced: true }` when it replaced an app. Nothing else is one. An empty object, or
+ * on (with `devicesRemoved` when that was asked), `{ replaced: true }` when it replaced an app. Nothing else is one. An empty object, or
  * one that merely lacks `backupCodes` (a proxy's `{ "error": … }` with a 200), is not a
  * confirmation.
  */
-export function readConfirmed(
-    reply: unknown,
-): { backupCodes: string[] } | { replaced: true } | null {
+export function readConfirmed(reply: unknown): TurnedOn | { replaced: true } | null {
     if (!record(reply)) return null;
-    const keys = Object.keys(reply);
-    if (keys.length !== 1) return null;
-    if (keys[0] === 'replaced') return reply.replaced === true ? { replaced: true } : null;
-    if (keys[0] !== 'backupCodes') return null;
-    return texts(reply.backupCodes) ? { backupCodes: reply.backupCodes } : null;
+    const { replaced, ...rest } = reply;
+    if (replaced !== undefined)
+        return replaced === true && Object.keys(rest).length === 0 ? { replaced: true } : null;
+    return onlyTurnedOn(rest);
 }
 export function readBackupCodes(reply: unknown) {
     return record(reply) && texts(reply.codes) ? { codes: reply.codes } : null;
@@ -285,10 +297,11 @@ export function readKeyOptions(
  */
 export function readKeyAdded(
     reply: unknown,
-): { method: TwoStepMethod; backupCodes?: string[] } | null {
+): ({ method: TwoStepMethod } & Partial<TurnedOn>) | null {
     if (!record(reply)) return null;
     const added = method(reply.method);
     if (!added || added.kind !== 'webauthn') return null;
     if (reply.backupCodes === undefined) return { method: added };
-    return texts(reply.backupCodes) ? { method: added, backupCodes: reply.backupCodes } : null;
+    const on = readTurnedOn(reply);
+    return on && { method: added, ...on };
 }

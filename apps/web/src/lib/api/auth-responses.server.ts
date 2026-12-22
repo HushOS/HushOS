@@ -449,9 +449,17 @@ export const deviceEnrolmentResponse = t.Object({
     token: t.String(),
     expiresAt: t.String(),
 });
+/*
+ * What turning the step on answers: its backup codes, and how many other devices were removed
+ * with it when the request asked for that.
+ */
+const turnedOn = {
+    backupCodes: t.Array(t.String()),
+    devicesRemoved: t.Optional(t.Integer()),
+};
 /* POST /auth/two-step/device/:id/confirm: the backup codes when this turned the step on, or `added`. */
 export const deviceConfirmedResponse = t.Union([
-    t.Object({ backupCodes: t.Array(t.String()) }),
+    t.Object(turnedOn),
     t.Object({ added: t.Literal(true) }),
 ]);
 
@@ -482,7 +490,8 @@ export const keyOptionsResponse = t.Object({
 /* POST /auth/two-step/keys: the key as the list shows it, and the backup codes when this turned the step on. */
 export const keyAddedResponse = t.Object({
     method: twoStepMethod,
-    backupCodes: t.Optional(t.Array(t.String())),
+    backupCodes: t.Optional(turnedOn.backupCodes),
+    devicesRemoved: turnedOn.devicesRemoved,
 });
 
 /* PUT /auth/two-step/methods/:id: the renamed key. */
@@ -505,7 +514,7 @@ export const totpEnrolmentResponse = t.Object({
  * empty object: a client reads anything else as a reply that was not the server's.
  */
 export const totpConfirmedResponse = t.Union([
-    t.Object({ backupCodes: t.Array(t.String()) }),
+    t.Object(turnedOn),
     t.Object({ replaced: t.Literal(true) }),
 ]);
 

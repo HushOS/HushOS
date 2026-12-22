@@ -1,5 +1,6 @@
 import type { DeviceKind } from '@hushos/db/schema';
 import type { AuthApi } from './api';
+import { onlyTurnedOn, type TurnedOn } from './login-reply';
 import { TOKEN_PATTERN } from './tokens';
 
 /*
@@ -468,14 +469,10 @@ export function readDeviceEnrolment(reply: unknown) {
     return { id: reply.id, token: reply.token };
 }
 /* The confirmed method: the backup codes when this turned the step on, or `added`. Nothing else is one. */
-export function readDeviceConfirmed(
-    reply: unknown,
-): { backupCodes: string[] } | { added: true } | null {
+export function readDeviceConfirmed(reply: unknown): TurnedOn | { added: true } | null {
     if (!record(reply)) return null;
-    const keys = Object.keys(reply);
-    if (keys.length !== 1) return null;
-    if (keys[0] === 'added') return reply.added === true ? { added: true } : null;
-    if (keys[0] !== 'backupCodes' || !Array.isArray(reply.backupCodes)) return null;
-    const codes = reply.backupCodes;
-    return codes.length > 0 && codes.every(text) ? { backupCodes: codes as string[] } : null;
+    const { added, ...rest } = reply;
+    if (added !== undefined)
+        return added === true && Object.keys(rest).length === 0 ? { added: true } : null;
+    return onlyTurnedOn(rest);
 }

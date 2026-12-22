@@ -496,6 +496,27 @@ test('a browser signed in before the step was on is asked for it when it unlocks
     await page.context().close();
 });
 
+test('leaving the moment the backup codes are shown does not keep the other browser signed in', async ({
+    browser,
+}) => {
+    test.setTimeout(300_000);
+    const { page, email } = await account(browser);
+    const other = await newPage(browser);
+    await other.goto('/login', { waitUntil: 'networkidle' });
+    await enterPassword(other, email);
+    await inApp(other);
+    // Whatever the page would still ask the server for behind the codes never gets there.
+    await page.route(/\/api\/auth\/devices\/(reauth|others)/, () => {});
+    await page.reload({ waitUntil: 'networkidle' });
+    const { codes } = await turnOn(page);
+    expect(codes).toHaveLength(10);
+    await page.reload();
+    await other.goto('/app/settings/security', { waitUntil: 'networkidle' });
+    await expect(other).toHaveURL(/\/login/, { timeout: 60_000 });
+    await other.context().close();
+    await page.context().close();
+});
+
 /* From "Forgot your password?" to a reset sent with the typed phrase and a new password. */
 async function resetWithPhrase(page: Page, email: string, phrase: string, password: string) {
     await page.goto('/recover', { waitUntil: 'networkidle' });

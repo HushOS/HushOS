@@ -59,7 +59,12 @@ export const authApi: AuthApi = {
         ),
     approvalDeny: (id, reason) => unwrap(api().approvals({ id }).deny.post({ reason })),
     twoStepStartTotp: (input) => unwrap(api()['two-step'].totp.post(input)),
-    twoStepConfirmTotp: (id, code) => unwrap(api()['two-step'].totp({ id }).confirm.post({ code })),
+    twoStepConfirmTotp: (id, code, removeOthers) =>
+        unwrap(
+            api()
+                ['two-step'].totp({ id })
+                .confirm.post({ code, ...(removeOthers ? { removeOthers } : {}) }),
+        ),
     twoStepRemoveMethod: (id, input) => unwrap(api()['two-step'].methods({ id }).delete(input)),
     twoStepBackupCodes: (input) => unwrap(api()['two-step']['backup-codes'].post(input)),
     securityEvents: () => unwrap(api()['security-events'].get()),

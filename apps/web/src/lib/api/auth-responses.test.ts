@@ -728,6 +728,7 @@ const cases: Record<string, Case> = {
                     synced: false,
                 },
                 backupCodes: ['7KQ2M-9XD4P', '0A1B2-C3D4E'],
+                devicesRemoved: 0,
             } satisfies Reply<typeof auth.finishKeyEnrolment>,
             'another key': {
                 method: {
@@ -787,6 +788,10 @@ const cases: Record<string, Case> = {
         samples: {
             'the first method, with its codes': {
                 backupCodes: ['7KQ2M-9XD4P', '0A1B2-C3D4E'],
+            } satisfies Reply<typeof auth.confirmTotpEnrolment>,
+            'the first method, with the other devices gone': {
+                backupCodes: ['7KQ2M-9XD4P', '0A1B2-C3D4E'],
+                devicesRemoved: 2,
             } satisfies Reply<typeof auth.confirmTotpEnrolment>,
             'an app that replaced another': { replaced: true } satisfies Reply<
                 typeof auth.confirmTotpEnrolment

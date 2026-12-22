@@ -482,12 +482,17 @@ export const authApi = new Elysia()
         '/auth/two-step/totp/:id/confirm',
         {
             params: t.Object({ id: uuidSchema }),
-            body: t.Object({ code: t.String({ minLength: 6, maxLength: 16 }) }),
+            // `removeOthers`, here and for the other two ways: with the step turned on, the other
+            // devices are removed in the same change.
+            body: t.Object({
+                code: t.String({ minLength: 6, maxLength: 16 }),
+                removeOthers: t.Optional(t.Boolean()),
+            }),
             response: { 200: totpConfirmedResponse },
         },
         ({ request, sessionToken, params, body }) => {
             guardAuthMutation(request);
-            return auth.confirmTotpEnrolment(sessionToken, params.id, body.code);
+            return auth.confirmTotpEnrolment(sessionToken, params.id, body.code, body.removeOthers);
         },
     )
     // A passkey or security key: the password again (and the step, once it is on), then the
@@ -507,6 +512,7 @@ export const authApi = new Elysia()
                 registrationToken: tokenSchema,
                 name: t.Optional(t.String({ minLength: 1, maxLength: 200 })),
                 response: keyRegistrationSchema,
+                removeOthers: t.Optional(t.Boolean()),
             }),
             response: { 200: keyAddedResponse },
         },
@@ -581,6 +587,7 @@ export const authApi = new Elysia()
                 token: tokenSchema,
                 requestId: uuidSchema,
                 code: t.String({ minLength: 4, maxLength: 32 }),
+                removeOthers: t.Optional(t.Boolean()),
             }),
             response: { 200: deviceConfirmedResponse },
         },

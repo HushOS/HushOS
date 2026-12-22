@@ -318,7 +318,7 @@ describe('enrolling an authenticator app', () => {
                 credentialVersion: 1,
                 backupCodes: codeSet('maya'),
             }),
-        ).toEqual({ status: 'ok', turnedOn: true, replaced: false });
+        ).toEqual({ status: 'ok', turnedOn: true, replaced: false, devicesRemoved: 0 });
 
         const status = await twoStep.getTwoStep(user.id);
         expect(status).toMatchObject({ on: true, backupCodesLeft: 10, totpFrozen: false });
@@ -405,7 +405,12 @@ describe('enrolling an authenticator app', () => {
         expect((await factorRow(next))!.confirmedAt).toBeNull();
         // The step after the clock's is the latest code the server accepts: taken, though the
         // database's clock is twenty steps behind it.
-        expect(await confirm(now + 1)).toEqual({ status: 'ok', turnedOn: false, replaced: true });
+        expect(await confirm(now + 1)).toEqual({
+            status: 'ok',
+            turnedOn: false,
+            replaced: true,
+            devicesRemoved: 0,
+        });
     });
 
     test('a pending app cannot be confirmed after ten minutes, and the sweep deletes it and only it', async () => {
@@ -554,7 +559,7 @@ describe('enrolling an authenticator app', () => {
                 credentialVersion: 1,
                 backupCodes: codeSet('second'),
             }),
-        ).toEqual({ status: 'ok', turnedOn: false, replaced: true });
+        ).toEqual({ status: 'ok', turnedOn: false, replaced: true, devicesRemoved: 0 });
         expect(await twoStep.getTotpFactor(maya.userId)).toEqual({
             id: next,
             ...sealed('second'),
@@ -2210,7 +2215,7 @@ describe('removing a method', () => {
                 credentialVersion: 1,
                 backupCodes: codes,
             }),
-        ).toEqual({ status: 'ok', turnedOn: true, replaced: false });
+        ).toEqual({ status: 'ok', turnedOn: true, replaced: false, devicesRemoved: 0 });
         expect(await unusedHashes(maya.userId)).toEqual(hex(codes.hashes));
         expect(
             (

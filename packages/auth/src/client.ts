@@ -1641,8 +1641,12 @@ export function createAuthClient(
                 (input) => api.twoStepReauth(input),
             ),
         /* Only the server's own answer says the app was confirmed: anything else is a lost reply. */
-        async confirmAuthenticator(id: string, code: string) {
-            const confirmed = readConfirmed(await api.twoStepConfirmTotp(id, code.trim()));
+        async confirmAuthenticator(id: string, code: string, removeOthers = false) {
+            const confirmed = readConfirmed(
+                await (removeOthers
+                    ? api.twoStepConfirmTotp(id, code.trim(), true)
+                    : api.twoStepConfirmTotp(id, code.trim())),
+            );
             if (!confirmed) throw lostChange('your authenticator app was added');
             return confirmed;
         },
@@ -1696,6 +1700,7 @@ export function createAuthClient(
         async addPasskey(
             started: { registrationToken: string; options: KeyCreationOptions },
             name?: string,
+            removeOthers = false,
         ) {
             if (!passkeys?.supported()) throw passkeyUnused(null, PASSKEY_NOT_ADDED);
             // The session the press was made under. The browser's sheet can stay open for
@@ -1712,6 +1717,7 @@ export function createAuthClient(
                     registrationToken: started.registrationToken,
                     ...(name?.trim() ? { name: name.trim() } : {}),
                     response,
+                    ...(removeOthers ? { removeOthers } : {}),
                 }),
             );
             if (!added) throw lostChange('your passkey or security key was added');
@@ -1825,12 +1831,14 @@ export function createAuthClient(
             started: { id: string; token: string },
             requestId: string,
             code: string,
+            removeOthers = false,
         ) {
             const confirmed = readDeviceConfirmed(
                 await api.twoStepConfirmDevice(started.id, {
                     token: started.token,
                     requestId,
                     code,
+                    ...(removeOthers ? { removeOthers } : {}),
                 }),
             );
             if (!confirmed) throw lostChange('approving on another device was turned on');

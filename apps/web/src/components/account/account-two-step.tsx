@@ -958,44 +958,20 @@ const devicesGone = (count: number) =>
     `${count} other ${count === 1 ? 'device' : 'devices'} removed`;
 
 /*
- * The end of turning it on: the backup codes, and the other devices removed behind them. The
- * codes come first, since they are shown once and nothing that follows may cost them; the removal
- * never holds them or the dialog. What it did is the server's to say, whatever the list showed:
- * how many, beside the codes, or in a notice once the dialog has closed. So is a failure.
+ * The end of turning it on: the backup codes, shown once, and how many other devices went. The
+ * server removed them with the change itself, so nothing here is left to finish: closing the
+ * dialog or the page takes nothing back. The number is the server's, whatever the list showed.
  */
 function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClose' | 'onDone'>) {
     const [codes, setCodes] = useState<string[] | null>(null);
-    const [removal, setRemoval] = useState<'no' | 'running' | 'failed' | number>('no');
+    // How many went, or null when the answer to a request that asked doesn't say.
+    const [removed, setRemoved] = useState<number | null>(0);
     const [kept, setKept] = useState(false);
-    const closed = useRef(false);
     return {
-        show(backupCodes: string[]) {
-            setCodes(backupCodes);
+        show(answer: { backupCodes: string[]; devicesRemoved?: number }, asked: boolean) {
+            setCodes(answer.backupCodes);
+            setRemoved(asked ? (answer.devicesRemoved ?? null) : 0);
             onDone('');
-        },
-        /* `keep`: the device that approves, which is the method. */
-        signOutOthers(password: string, keep?: string) {
-            setRemoval('running');
-            void (
-                keep === undefined
-                    ? authClient.removeOtherDevices(password)
-                    : authClient.removeOtherDevices(password, keep)
-            ).then(
-                (answer) => {
-                    // A reply that is not the server's own claims no number.
-                    const removed = Number.isInteger(answer?.removed) ? answer.removed : 0;
-                    setRemoval(removed);
-                    onDone(closed.current && removed > 0 ? devicesGone(removed) : '');
-                },
-                () => {
-                    setRemoval('failed');
-                    toast.add({
-                        type: 'error',
-                        title: 'Your other devices weren’t removed',
-                        description: 'You can remove them under Devices.',
-                    });
-                },
-            );
         },
         /* The codes' own screen, once there are codes. */
         screen: codes && (
@@ -1003,9 +979,7 @@ function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClo
                 {...codesStep(2, kept)}
                 title="Save your backup codes"
                 description="Use one if you can’t confirm another way. Each works once, and they aren’t shown again."
-                // Never held by the removal: a request that hangs must not keep the person here.
                 onSubmit={() => {
-                    closed.current = true;
                     onDone('Two-step sign-in is on');
                     onClose();
                 }}
@@ -1016,17 +990,14 @@ function useTurnedOn({ user, onClose, onDone }: Pick<SetupProps, 'user' | 'onClo
                     kept={kept}
                     onKept={() => setKept(true)}
                 />
-                {removal === 'failed' ? (
+                {removed === null ? (
                     <Problem>
                         Your other devices weren’t removed. You can remove them under Devices.
                     </Problem>
                 ) : (
-                    removal !== 'no' &&
-                    removal !== 0 && (
+                    removed > 0 && (
                         <output className="text-[13px] text-muted-foreground">
-                            {removal === 'running'
-                                ? 'Removing your other devices'
-                                : devicesGone(removal)}
+                            {devicesGone(removed)}
                         </output>
                     )
                 )}
@@ -1101,16 +1072,6 @@ function AppDialog({
     onDone,
 }: Omit<SetupProps, 'first'> & {
     /* `on`: the account's first method. `add`: an app beside its keys. `replace`: a new app for the old. */
-    // The new title is read out from there; the press was elsewhere.
-    const toTitle = () => document.getElementById(`${frameId}-title`)?.focus();
-    /* True when the account turns out to have an app this dialog did not know of. */
-    async function appThere() {
-        if (replacing) return false;
-        const now = await queryClient.fetchQuery({ ...twoStepQueryOptions, staleTime: 0 });
-        if (!now.methods.some(({ kind }) => kind === 'totp')) return false;
-        setReplacing(true);
-        return true;
-    }
     mode: 'on' | 'add' | 'replace';
 }) {
     const codeId = useId();
@@ -1118,8 +1079,6 @@ function AppDialog({
     const [password, setPassword] = useState('');
     const [tried, setTried] = useState(false);
     const [pending, setPending] = useState(false);
-            // Before anything is sent: a replacement is agreed to as one.
-            if (step.challenge && (await appThere())) return toTitle();
     const [error, setError] = useState('');
     const [app, setApp] = useState<{ id: string; secret: string; uri: string } | null>(null);
     const [code, setCode] = useState('');
@@ -1129,13 +1088,7 @@ function AppDialog({
     // this is open: the dialog then says so, and waits for another press (`appThere`).
     const [replacing, setReplacing] = useState(mode === 'replace');
     const queryClient = useQueryClient();
-            // The step went on elsewhere, perhaps with an app: said with the step's fields. If it
-            // can't be read now, the next press looks again.
-            const there =
-                (cause as { code?: unknown } | null)?.code === 'two-step' &&
-                (await appThere().catch(() => false));
     const { id: frameId } = useContext(FrameContext);
-            if (there) toTitle();
     // Another tab can turn the step on while this is open: it then asks for the step, and this
     // app is added beside the method there.
     const turningOn = mode === 'on' && !step.challenge;
@@ -1148,6 +1101,16 @@ function AppDialog({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [mode]);
 
+    // The new title is read out from there; the press was elsewhere.
+    const toTitle = () => document.getElementById(`${frameId}-title`)?.focus();
+    /* True when the account turns out to have an app this dialog did not know of. */
+    async function appThere() {
+        if (replacing) return false;
+        const now = await queryClient.fetchQuery({ ...twoStepQueryOptions, staleTime: 0 });
+        if (!now.methods.some(({ kind }) => kind === 'totp')) return false;
+        setReplacing(true);
+        return true;
+    }
     async function start() {
         setTried(true);
         if (!password) return;
@@ -1155,6 +1118,8 @@ function AppDialog({
         setError('');
         try {
             if (await step.ask()) return;
+            // Before anything is sent: a replacement is agreed to as one.
+            if (step.challenge && (await appThere())) return toTitle();
             const twoStep = await step.prove();
             if (twoStep === null) return;
             const at = era.current;
@@ -1164,7 +1129,13 @@ function AppDialog({
             setTried(false);
         } catch (cause) {
             cue('error');
+            // The step went on elsewhere, perhaps with an app: said with the step's fields. If it
+            // can't be read now, the next press looks again.
+            const there =
+                (cause as { code?: unknown } | null)?.code === 'two-step' &&
+                (await appThere().catch(() => false));
             if (!(await step.failed(cause))) setError(authError(cause));
+            if (there) toTitle();
         } finally {
             setPending(false);
         }
@@ -1180,11 +1151,17 @@ function AppDialog({
         setError('');
         try {
             const at = era.current;
-            const confirmed = await authClient.confirmAuthenticator(app.id, code);
+            // The other devices, which signed in before the step was on, are removed by the same
+            // request whenever the box is ticked, whatever the list said (the server removes none
+            // when there are none), and also when it showed none and so no box.
+            // Only when the step is being turned on. Replacing or adding an app never removes
+            // a device, even when it comes back with codes: another tab removed the last
+            // method meanwhile, and nobody was offered, or agreed to, any removal here.
+            const removeOthers = turningOn && signOutOthers;
+            const confirmed = await authClient.confirmAuthenticator(app.id, code, removeOthers);
             if (at !== era.current) return;
-            const backupCodes = 'backupCodes' in confirmed ? confirmed.backupCodes : null;
             cue('success');
-            if (!backupCodes) {
+            if (!('backupCodes' in confirmed)) {
                 // Turning the step on always comes back with the codes. An answer without
                 // them is not the server's answer to that: nothing is claimed, and the
                 // section behind this dialog is read again (below).
@@ -1196,14 +1173,7 @@ function AppDialog({
                 onClose();
                 return;
             }
-            on.show(backupCodes);
-            // Then the other devices, which signed in before the step was on: removed whenever
-            // the box is ticked, whatever the list said (the server removes none when there
-            // are none), and also when it showed none and so no box.
-            // Only when the step is being turned on. Replacing or adding an app never removes
-            // a device, even when it comes back with codes: another tab removed the last
-            // method meanwhile, and nobody was offered, or agreed to, any removal here.
-            if (turningOn && signOutOthers) on.signOutOthers(password);
+            on.show(confirmed, removeOthers);
         } catch (cause) {
             cue('error');
             // The setup ran out (ten minutes): back to the start, with why.
@@ -1455,10 +1425,12 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
         try {
             const at = era.current;
             // The browser's sheet opens here, on this press.
-            const added = await authClient.addPasskey(started, label || undefined);
+            const removeOthers = turningOn && signOutOthers;
+            const added = await authClient.addPasskey(started, label || undefined, removeOthers);
             if (at !== era.current) return;
             cue('success');
-            if (!added.backupCodes) {
+            const { backupCodes, devicesRemoved } = added;
+            if (!backupCodes) {
                 // Turning the step on always comes back with the codes: without them they were
                 // missed, and the section behind is read again.
                 if (turningOn)
@@ -1469,8 +1441,7 @@ function KeyDialog({ user, first, onBack, onClose, onForget, onDone }: SetupProp
                 onClose();
                 return;
             }
-            on.show(added.backupCodes);
-            if (turningOn && signOutOthers) on.signOutOthers(password);
+            on.show({ backupCodes, devicesRemoved }, removeOthers);
         } catch (cause) {
             cue('error');
             // Nothing was sent when the browser's sheet was closed: the same setup still stands.
@@ -1665,13 +1636,18 @@ function DeviceDialog({
             const at = era.current;
             const code = words?.normalizeApprovalCode(typed);
             if (!code) return;
-            const confirmed = await authClient.confirmDeviceMethod(started, ready.requestId, code);
+            // Every other device but the one that approved: it is the method.
+            const removeOthers = turningOn && signOutOthers;
+            const confirmed = await authClient.confirmDeviceMethod(
+                started,
+                ready.requestId,
+                code,
+                removeOthers,
+            );
             if (at !== era.current) return;
             cue('success');
             if ('backupCodes' in confirmed) {
-                on.show(confirmed.backupCodes);
-                // Every other device but the one that approved: it is the method.
-                if (turningOn && signOutOthers && chosen) on.signOutOthers(password, chosen.id);
+                on.show(confirmed, removeOthers);
                 return;
             }
             // Turning the step on always comes back with the codes: without them this is not
