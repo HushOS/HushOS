@@ -692,6 +692,33 @@ class UploadWorkerTest {
     }
 
     /*
+     * The sweep comes while the list of failed uploads can't be read: the copy an old one keeps for its Retry stays, its job
+     * long forgotten by WorkManager, and the panel's look for failures not listed yet goes on. Once the list says the row is
+     * gone, the next sweep deletes the copy. Fails if a list that can't be read is taken for an empty one, or ends the
+     * panel's watch.
+     */
+    @Test
+    fun aSweepThatCannotReadTheListDeletesNoCopy() {
+        val id = UUID.randomUUID().toString()
+        val copy = File(app.filesDir, "queue/$id/content").apply { parentFile!!.mkdirs(); writeText("the only copy") }
+        copy.parentFile!!.setLastModified(System.currentTimeMillis() - 2 * 86_400_000L)
+        FailedTransfers.of(app).record(FailedTransfer(id, TransferQueue.UPLOAD, "Scan.pdf", "Couldn’t reach HushOS.", 1L, copy.path, "application/pdf", family.rootId))
+        val list = File(app.filesDir, FailedTransfers.FILE)
+        assertTrue(list.setReadable(false, false))
+        try {
+            val unlisted = androidx.work.WorkInfo(UUID.randomUUID(), androidx.work.WorkInfo.State.FAILED, setOf(TransferQueue.TAG, "kind:${TransferQueue.UPLOAD}"))
+            TransferQueue.recordUnrecordedFailures(app, listOf(unlisted), emptySet(), Reservations.generation) { "Menu.txt" }
+            TransferQueue.sweep(app, inUse = emptySet())
+        } finally {
+            list.setReadable(true, false)
+        }
+        assertTrue("the copy went with a list nobody could read", copy.isFile)
+        FailedTransfers.of(app).forget(id)
+        TransferQueue.sweep(app, inUse = emptySet())
+        assertFalse(copy.isFile)
+    }
+
+    /*
      * The account signs out as a Retry takes its row off the list, another failed upload still on it. Once the sign-out is
      * through, no list is left. Fails if a Retry writes the list outside the lock a wipe holds: the account's file names
      * would then be there for the next one.

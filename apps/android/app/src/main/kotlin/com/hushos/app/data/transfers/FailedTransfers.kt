@@ -62,10 +62,21 @@ data class FailedTransfer(
  * delete. Reads take no lock: the list is written beside and moved over, so they find it as it was or as it is.
  */
 class FailedTransfers(private val store: File) {
-    fun all(): List<FailedTransfer> = runCatching { store.readLines() }.getOrDefault(emptyList()).mapNotNull(::decode)
+    /* For showing: a list that can't be read shows nothing. */
+    fun all(): List<FailedTransfer> = runCatching { stored() }.getOrDefault(emptyList())
+
+    /*
+     * The list as it is on disk, for what writes it back or deletes what it doesn't name. None only while there is no such
+     * file: one that is there and can't be read throws, never taken for an empty one.
+     */
+    fun stored(): List<FailedTransfer> = try {
+        String(java.nio.file.Files.readAllBytes(store.toPath())).lines().mapNotNull(::decode)
+    } catch (_: java.nio.file.NoSuchFileException) {
+        emptyList()
+    }
 
     /* A failure to keep on the list; the same id again replaces it. */
-    fun record(transfer: FailedTransfer) = synchronized(LOCK) { write(all().filter { it.id != transfer.id } + transfer) }
+    fun record(transfer: FailedTransfer) = synchronized(LOCK) { write(stored().filter { it.id != transfer.id } + transfer) }
 
     /* Retried, made room for (and so sent again), or removed: off the list. */
     fun forget(id: String) = forgetWhere { it.id == id }
@@ -74,7 +85,7 @@ class FailedTransfers(private val store: File) {
 
     /* Every row `matches` picks goes (a landed slot's obsolete failures). */
     fun forgetWhere(matches: (FailedTransfer) -> Boolean) = synchronized(LOCK) {
-        val list = all()
+        val list = stored()
         if (list.any(matches)) write(list.filterNot(matches))
     }
 

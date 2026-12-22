@@ -4,6 +4,7 @@ import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -94,6 +95,24 @@ class FailedTransfersTest {
         var missing = 0
         while (writing.isAlive) { reads++; if (!record.has("kept")) missing++ }
         assertEquals("reads without the row, of $reads", 0, missing)
+    }
+
+    /*
+     * The list is there and can't be read as another upload fails: that change fails, and what was on the list is still
+     * there. Fails if a list that can't be read is taken for an empty one and written over.
+     */
+    @Test
+    fun aListThatCannotBeReadIsNotWrittenOver() {
+        val list = File(files, FailedTransfers.FILE)
+        record.record(upload("older"))
+        assertTrue(list.setReadable(false, false))
+        try {
+            assertThrows(java.io.IOException::class.java) { record.record(upload("just failed")) }
+            assertThrows(java.io.IOException::class.java) { record.forget("older") }
+        } finally {
+            list.setReadable(true, false)
+        }
+        assertEquals(listOf("older"), record.all().map { it.id })
     }
 
     @Test
