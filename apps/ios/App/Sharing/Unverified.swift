@@ -83,7 +83,7 @@ struct FileVerdict: View {
     var version: VersionListView?
     /* Whether the text on screen is the version's (the text editor's, TextEditing.headerProvenance). */
     var contentKnown = true
-    /* The person the viewer's foot already names ("From Sam"): their name isn't said here again. */
+    /* Who the viewer's foot names ("From Sam"): that nobody checked them is said there (SharerLine), not here again. */
     var namedBelow: String?
 
     var body: some View {
@@ -105,9 +105,7 @@ struct FileVerdict: View {
                 Text(SavedCopy.unconfirmed)
             }
             .accessibilityElement(children: .combine))
-        } else if version == nil, let seen = store.seenBy(of: item), let namedBelow, seen.id.lowercased() == namedBelow.lowercased() {
-            quiet(Text(SeenWriter.notVerified)).accessibilityLabel("Added by \(seen.shown), \(SeenWriter.notVerified)")
-        } else if version == nil, let seen = store.seenBy(of: item) {
+        } else if version == nil, let seen = store.seenBy(of: item), seen.id.lowercased() != namedBelow?.lowercased() {
             quiet(ViewThatFits(in: .horizontal) {
                 Text("Added by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
                 VStack(spacing: 0) {
@@ -128,6 +126,33 @@ struct FileVerdict: View {
             .multilineTextAlignment(.center)
             // Off the page below it, about as far as the bar holds it from the title. Here, so a file with nothing to say has no gap.
             .padding(.bottom, Alpine.Space.s3)
+    }
+}
+
+/*
+ * The viewer's foot for what somebody shares with this account: "From Sam Lindqvist", and "Not verified" when they also added it
+ * and nobody checked them. Only that calm state: a mark, a check that couldn't run and a saved copy stand under the title. Side by
+ * side, or on two lines where that doesn't fit; the name is what gives way, never the state.
+ */
+struct SharerLine: View {
+    @Environment(DriveStore.self) private var store
+    let item: Opened
+    let name: String
+    let id: String
+
+    var body: some View {
+        if store.provenance(of: item) == nil, store.savedCopy(of: item) == nil, let seen = store.seenBy(of: item), seen.id.lowercased() == id.lowercased() {
+            ViewThatFits(in: .horizontal) {
+                Text("From \(name) · \(SeenWriter.notVerified)").lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("From \(name)").lineLimit(1).truncationMode(.middle)
+                    Text(SeenWriter.notVerified).lineLimit(1).fixedSize()
+                }
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            Text("From \(name)").lineLimit(1)
+        }
     }
 }
 

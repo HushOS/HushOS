@@ -110,8 +110,15 @@ struct FileViewer: View {
             }
             ToolbarItem(placement: .bottomBar) {
                 HStack(spacing: Alpine.Space.s2) {
-                    access.font(Theme.Text.footnote).lineLimit(1)
-                        .task(id: "who-\(current.pageKey)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
+                    Group {
+                        if let granter = received?.share.granter {
+                            SharerLine(item: current, name: granter.name.isEmpty ? granter.email : granter.name, id: granter.id).foregroundStyle(Alpine.inkMuted)
+                        } else {
+                            access.lineLimit(1)
+                        }
+                    }
+                    .font(Theme.Text.footnote)
+                    .task(id: "who-\(current.pageKey)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
                     if familyWho == .incomplete { Button("Try again") { familyTries += 1 }.font(Theme.Text.footnote).foregroundStyle(Alpine.primary) }
                     Spacer(minLength: 0)
                 }
@@ -225,6 +232,9 @@ struct FileViewer: View {
         .onChange(of: movedAway) { _, gone in
             if gone, editing == nil, imageEditing == nil { dismiss() }
         }
+        .onAppear { store.shareOnScreen = received != nil }
+        .onChange(of: received != nil) { _, now in store.shareOnScreen = now }
+        .onDisappear { store.shareOnScreen = false }
         // Its share ended: the person's text in an open editor stays, as when the file was moved.
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
             guard received != nil || seenShared?.ref == current.ref else { return }
@@ -232,9 +242,6 @@ struct FileViewer: View {
             let through = await store.throughShare(item)
             guard !Task.isCancelled else { return }
             if through {
-        .onAppear { store.shareOnScreen = received != nil }
-        .onChange(of: received != nil) { _, now in store.shareOnScreen = now }
-        .onDisappear { store.shareOnScreen = false }
                 seenShared = (item.ref, Offline.isKept(store.keptID(item)))
             } else if let seen = seenShared, seen.ref == item.ref {
                 // What was kept is told of as it is removed (DriveStore.dropUnshared).
@@ -493,7 +500,7 @@ struct FileViewer: View {
             }
         }
         guard store.isOwn(current) else {
-            return Text(received.map { "From \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you").foregroundStyle(Alpine.inkMuted)
+            return Text("Shared with you").foregroundStyle(Alpine.inkMuted)
         }
         if let line = store.accessLine(for: current) {
             return AccessText.line(line.link ?? line.text, link: line.link != nil, colour: Alpine.ink)
