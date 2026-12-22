@@ -269,7 +269,7 @@ extension Auth {
         if whole, read == .lost, reply.status >= 500 { return StepError.lost(lost) }
         if reply.status == 401 { return AuthError.sessionEnded(session: reply.session.tag) }
         if reply.status == 409 { return AuthError.conflict(reply.body["message"] as? String ?? "This changed on another device. Try again.") }
-        return AuthError.message(reply.body["message"] as? String ?? "Something went wrong on HushOS. Try again in a moment.")
+        return AuthError.message(reply.body["message"] as? String ?? "Something went wrong. Try again in a moment.")
     }
 
     struct SessionReply {

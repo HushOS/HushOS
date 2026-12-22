@@ -221,26 +221,19 @@ public struct EmptyTrashPlan: Sendable {
 /* The words that differ between the two, and those about what stays (the web's, with "this phone"; Android says the same). */
 public enum TrashWords {
     private static func items(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
-    static let openToCheck = "If a folder’s keys changed, open it to check again."
+    static let openToCheck = "If a folder’s keys changed, check it again."
 
-    public static func kept(_ place: TrashPlace) -> String {
-        let line = "Items stay here for 30 days, then they’re deleted for good."
-        return place == .mine ? line : line + " They count towards the family’s storage until then."
-    }
-
-    public static func empty(_ place: TrashPlace) -> String {
-        place == .mine ? "Items you move to the Trash stay here for 30 days."
-            : "What anyone in the family moves to the Trash from the family folders stays here for 30 days."
-    }
+    public static let kept = "Items are deleted for good after 30 days."
+    public static let empty = "Items stay here for 30 days."
 
     /* Under the list, while rows in it offer nothing or folders are missing from it; nil when there is nothing to explain. */
     public static func stays(_ plan: EmptyTrashPlan) -> String? {
         var parts: [String] = []
         if plan.stays > 0 {
-            parts.append("Items in folders this phone can’t change stay until they’re deleted from a device that can, or after 30 days.")
+            parts.append("Items this device can’t change stay up to 30 days.")
             if plan.keysChanged { parts.append(openToCheck) }
         }
-        if plan.unopened { parts.append("Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.") }
+        if plan.unopened { parts.append("Some family folders couldn’t be opened, so their Trash isn’t shown.") }
         if !plan.unread.isEmpty { parts.append("\(items(plan.unread.count)) couldn’t be opened on this phone, so \(plan.unread.count == 1 ? "it isn’t" : "they aren’t") shown here.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
@@ -248,13 +241,13 @@ public enum TrashWords {
     /* What Delete forever says before it deletes `rows`. */
     public static func delete(_ rows: [TrashRow], in place: TrashPlace) -> String {
         let one = rows.count == 1
-        let after = one ? "It can’t be restored after this." : "They can’t be restored after this."
+        let after = "This can’t be undone."
         let folder = rows.contains(where: \.item.isFolder)
         if place == .mine {
-            return folder ? "Everything inside\(one ? "" : " the folders") goes too. \(after)" : after
+            return folder ? "Everything inside goes too. \(after)" : after
         }
-        return (folder ? "Everything inside\(one ? "" : " the folders") goes too, for everyone in the family. "
-            : one ? "It goes for everyone in the family. " : "They go for everyone in the family. ") + after
+        return (folder ? "Everything inside goes too, for everyone in the family. "
+            : one ? "It’s deleted for everyone in the family. " : "They’re deleted for everyone in the family. ") + after
     }
 
     /* Whether there is anything to delete: in My files what didn't open here too, which the server's batches take with the rest. */
@@ -274,16 +267,16 @@ public enum TrashWords {
             let one = plan.unread.count == 1, shut = "\(items(plan.unread.count)) this phone couldn’t open"
             let folders = plan.going.filter(\.item.isFolder)
             var parts: [String] = []
-            if !folders.isEmpty { parts.append("Everything inside\(plan.going.count == 1 ? "" : " the folders") goes too.") }
+            if !folders.isEmpty { parts.append("Everything inside goes too.") }
             parts.append(plan.going.isEmpty ? "\(shut) \(one ? "is" : "are") deleted for good." : "\(shut) \(one ? "goes" : "go") too.")
             return (parts + ["This can’t be undone."]).joined(separator: " ")
         }
         var parts = [delete(plan.going, in: place)]
-        if plan.stays > 0 { parts.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "stays" : "stay").") }
+        if plan.stays > 0 { parts.append("\(items(plan.stays)) this device can’t change \(plan.stays == 1 ? "stays" : "stay").") }
         let inside = plan.unreadInside(Set(plan.going.map(\.id))), left = plan.unread.count - inside
         if inside > 0 { parts.append("\(items(inside)) this phone couldn’t open \(inside == 1 ? "goes with its folder" : "go with their folders").") }
         if left > 0 { parts.append("\(items(left)) this phone couldn’t open \(left == 1 ? "stays" : "stay").") }
-        if plan.unopened { parts.append("Anything in the Trash of family folders this phone couldn’t open stays too.") }
+        if plan.unopened { parts.append("Trash in family folders that couldn’t be opened stays.") }
         return parts.joined(separator: " ")
     }
 
@@ -294,10 +287,10 @@ public enum TrashWords {
     public static func emptied(_ plan: EmptyTrashPlan, gone: Set<String>) -> String {
         let failed = plan.going.filter { !gone.contains($0.id) }.count
         var left: [String] = []
-        if plan.stays > 0 { left.append("\(items(plan.stays)) in folders this phone can’t change \(plan.stays == 1 ? "is" : "are") still there.") }
+        if plan.stays > 0 { left.append("\(items(plan.stays)) this device can’t change \(plan.stays == 1 ? "is" : "are") still there.") }
         let unread = plan.unread.count - plan.unreadInside(gone)
         if unread > 0 { left.append("\(items(unread)) this phone couldn’t open \(unread == 1 ? "is" : "are") still there.") }
-        if plan.unopened { left.append("Anything in the Trash of family folders this phone couldn’t open is still there.") }
+        if plan.unopened { left.append("Trash in family folders that couldn’t be opened is still there.") }
         if failed > 0 { return (["\(failed) of \(items(plan.going.count)) couldn’t be deleted. Try again."] + left).joined(separator: " ") }
         return left.isEmpty ? "Trash emptied" : left.joined(separator: " ")
     }

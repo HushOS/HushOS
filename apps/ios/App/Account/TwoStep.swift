@@ -34,16 +34,6 @@ private extension StepMethod {
         case .device: "Use another device"
         }
     }
-
-    var hint: String {
-        switch self {
-        // The label and the field say what to type: nothing beneath but what was wrong with it.
-        case .totp, .backup, .phrase: ""
-        case .webauthn: "Your phone asks for it when you continue."
-        // Nothing is typed: the request's own panel says what to do (DeviceAskView).
-        case .device: ""
-        }
-    }
 }
 
 /* The other ways to answer a step, behind one control: the system's menu, in the server's order. */
@@ -121,8 +111,8 @@ private struct StepNote: View {
                 let count = StepDraft.words(draft.phrase).count
                 Text("\(count) of 24 words").monospacedDigit().foregroundStyle(count == 24 ? Alpine.success : Alpine.inkMuted)
             }
-            let said = problem.isEmpty ? method.hint : problem
-            if !said.isEmpty { Text(said).foregroundStyle(problem.isEmpty ? Alpine.inkMuted : Alpine.danger) }
+            // The label and the field say what to type: nothing beneath but what was wrong with it.
+            if !problem.isEmpty { Text(problem).foregroundStyle(Alpine.danger) }
         }
         .font(Theme.Text.footnote)
     }
@@ -139,7 +129,7 @@ struct StepUpSections: View {
                 Section {
                     if method == .webauthn {
                         // No field: the form's own button asks the key when it is pressed.
-                        StepNote(method: method, draft: step.step.draft, problem: step.step.problem).alpineRow()
+                        if !step.step.problem.isEmpty { StepNote(method: method, draft: step.step.draft, problem: step.step.problem).alpineRow() }
                     } else if method == .device {
                         // No field either: the other device is asked on a press, and the form's own button sends the change once it approved.
                         if step.asking.idle && !step.step.deviceApproved {

@@ -27,7 +27,7 @@ public struct LinkView: Codable, Sendable, Identifiable, Hashable {
  * secret under an older derivation is weaker than what the owner thinks they handed out.
  */
 public enum LinkKdf {
-    public static let older = "This link was made by an older version of HushOS. Ask for a new link."
+    public static let older = "This link is too old. Ask for a new one."
 
     /* Absent counts as older: a server that does not say predates the current derivation. */
     public static func check(_ version: Int?) throws {

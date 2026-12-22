@@ -294,7 +294,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                             val who = gone.map { id -> everyone.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.name?.let(::firstNameOf) ?: "Someone" }
                             Notice("${namesInWords(who)} left the family. A manager needs to finish that before anyone can join or roles change.",
                                 if (families.dueRunning[groupId] == true) "HushOS is finishing it on this device now."
-                                else "HushOS finishes it on this device the next time it checks the family.")
+                                else "HushOS tries again by itself.")
                         }
                         KeyChanges(model, groupId, name, view)
                         // What a key change did with the folders' shares and links, for the managers to look over.
@@ -451,7 +451,7 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
         title = { Text("Leave $family?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                Text(if (alone) "You’re the only one in $family, so leaving ends it. You’ll lose the family folders. Your own files stay yours."
+                Text(if (alone) "Nobody else is in $family, so leaving ends it. You lose the family folders, not your own files."
                     else "You’ll lose the family folders. Your own files stay yours.")
                 if (kept) Text("Files from $family kept on this phone are removed.")
                 if (plans.isNotEmpty()) Text(com.hushos.app.data.families.FamilyLapsedPlan.endsWhenYouLeave(family, plans))
@@ -516,7 +516,7 @@ private fun Waiting(model: DriveViewModel, groupId: String, family: String) {
             }
             if (row.keptOther) Column(Modifier.fillMaxWidth().padding(start = 56.dp, top = AlpineSpace.S2).background(alpine.warningSoft, RoundedCornerShape(12.dp)).padding(AlpineSpace.S3),
                 verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text("An earlier Let them in for $first hasn’t reached the server, and it was made before $first’s account changed. Drop it and let $first in again.",
+                Text("$first’s account changed before this was sent. Drop it and let $first in again.",
                     style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
                 androidx.compose.material3.OutlinedButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text("Drop it and let them in")
@@ -604,7 +604,7 @@ private fun RoleConfirmDialog(model: DriveViewModel, ask: RoleAsk, family: Strin
     val who = firstNameOf(ask.member.name)
     val (title, body, action) = when (ask.kind) {
         RoleKind.MANAGE -> Triple("Let $who manage the family?", "$who can invite people, let them in and change who manages $family.", "Let them manage")
-        RoleKind.STOP -> Triple("Stop $who managing the family?", "$who stays in $family and keeps the family folders, but can’t change who’s in it any more.", "Stop managing")
+        RoleKind.STOP -> Triple("Stop $who managing the family?", "$who keeps the family folders, but can’t change who’s in $family any more.", "Stop managing")
         RoleKind.ORGANIZER, RoleKind.FINISH -> Triple("Make $who the organizer?", "$who takes over the family’s billing.", "Make organizer")
     }
     androidx.compose.material3.AlertDialog(
@@ -856,7 +856,7 @@ private fun RemoveDialog(model: DriveViewModel, sheet: RemovalSheet, family: Str
     val alpine = Alpine.colors
     val families = model.families
     val who = firstNameOf(sheet.member.name)
-    val about = "$who loses the family folders straight away. HushOS replaces their keys, which can take a few minutes."
+    val about = "$who loses the family folders straight away."
     val phase = sheet.phase
     val plan = phase as? RemovalPhase.ConfirmPlan
     val asking = phase == RemovalPhase.Confirm || plan != null
@@ -923,20 +923,20 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
     val alpine = Alpine.colors
     when (end) {
         is com.hushos.app.data.families.RemovalEnd.Removed ->
-            Text("$who is no longer in $family. HushOS is replacing the family folders’ keys in the background; you can close this.")
+            Text("$who is no longer in $family. You can close this.")
         is com.hushos.app.data.families.RemovalEnd.Held -> {
             val by = end.heldBy
             // Named only as route 3 names them; nobody is blamed on a guess.
             val holder = by?.takeIf { !it.equals(targetId, ignoreCase = true) }?.let(nameOf)
             if (by == null || !by.equals(targetId, ignoreCase = true) || !end.targetManages)
-                Text(holder?.let { "$it paused your changes in $family for now, so $who wasn’t removed. Try again later, or ask $it." }
-                    ?: "Your changes in $family are paused for now, so $who wasn’t removed. Try again later, or ask the family’s other managers.")
+                Text(holder?.let { "$it paused your changes in $family, so $who wasn’t removed. Ask $it, or try later." }
+                    ?: "Your changes in $family are paused, so $who wasn’t removed. Ask another manager, or try later.")
             else Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text("$who manages $family too and paused your changes, so you can’t remove them yet. Stop them managing the family first: that ends their pause, then HushOS removes them.")
+                Text("$who also manages $family and paused your changes. Stop them managing it first; then HushOS removes them.")
                 TextButton(onClick = demoteThenRemove) { Text("Stop managing, then remove", color = alpine.danger) }
             }
         }
-        com.hushos.app.data.families.RemovalEnd.Changed -> Text("$who isn’t in $family any more, so there was nothing to remove.")
+        com.hushos.app.data.families.RemovalEnd.Changed -> Text("$who isn’t in $family any more.")
         // Still in the family, not as confirmed: the web's members-changed words, nothing changed.
         com.hushos.app.data.families.RemovalEnd.Moved -> Text("$family changed while you were working on it. Try again.")
         is com.hushos.app.data.families.RemovalEnd.Pending -> Text(end.words)
@@ -994,9 +994,9 @@ private fun Alerts(model: DriveViewModel, groupId: String, name: String, state: 
         is FamilyState.Accepted -> {
             val view = state.view
             if (view.ownEntryWrong) Notice("$name has your account wrong on this device", "Ask someone who manages the family to check it’s you, from the family’s page.")
-            else if (view.ownEntryBehind) Note("$name still has your account as it was before you updated it. A manager’s device catches up the next time they open the family.")
+            else if (view.ownEntryBehind) Note("A manager’s device updates your account in $name the next time they open the family.")
             for (foreign in view.foreign) Notice(foreign.title(name), foreign.body(name) { owner -> model.families.list?.firstOrNull { it.id == owner }?.name })
-            if (view.recordReset) Note("This device’s saved check of $name couldn’t be opened, so HushOS checked the family again from the start.")
+            if (view.recordReset) Note("This device lost its saved check of $name, so HushOS checked it again.")
         }
         else -> {}
     }
@@ -1028,7 +1028,7 @@ private fun Note(text: String) {
 /* The hard warning (6.11, the web's ForkAlert): calm words in the warning colours, with both sides under Technical details. */
 @Composable
 fun ForkAlert(name: String, fork: FamilyFork, organizer: String?) {
-    Notice("$name looks different on this device", "HushOS has paused changes to the family here. Let ${organizer ?: "the others"} know, and check each other from the family page.") {
+    Notice("$name looks different on this device", "Changes are paused here. Tell ${organizer ?: "the others"}, and check each other from the family page.") {
         TechnicalDetails {
             Text("${if (fork.memberList) "Member list version" else "Family key version"} ${fork.version}", style = MaterialTheme.typography.bodySmall)
             for (side in fork.sides) {

@@ -309,7 +309,7 @@ internal fun Vault.writableKey(item: Opened): ByteArray {
     } catch (refused: com.hushos.core.CoreException) {
         throw FamilyFailure(FamilyWords.keyChangeWords(refused.message.orEmpty()))
     } ?: throw ApiError(500, "Open the containing folder first.")
-    if (held.epoch != item.node.keyEpoch) throw Refused("Nothing was changed", "This item changed since it was opened. Refresh and retry.")
+    if (held.epoch != item.node.keyEpoch) throw Refused("Nothing was changed", "This item changed. Refresh and try again.")
     return held.key
 }
 

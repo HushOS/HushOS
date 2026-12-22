@@ -128,7 +128,7 @@ private fun FamilyCheckContent(model: DriveViewModel, check: MemberCheck, done: 
         shown != null && !mismatch -> {
             WordGrid(shown.code)
             TechnicalDetails {
-                Text("These words are worked out from the family’s member list as it was when $who joined, and from your two accounts. When they match, your devices see the same family, and each confirms the other’s keys.",
+                Text("The words come from the family’s member list when $who joined, and your two accounts. A match confirms you see the same family, and each other’s keys.",
                     style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
                 Text("Member list version ${shown.rosterVersion}", style = MaterialTheme.typography.bodySmall)
                 shown.rosterDigest?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }

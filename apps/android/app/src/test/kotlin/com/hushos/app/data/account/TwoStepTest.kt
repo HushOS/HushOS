@@ -341,8 +341,8 @@ class TwoStepTest {
             assertEquals(Reset.Settled.Refused("This link has expired."), Reset.settle(Reset.Sent.Refused("This link has expired."), proved))
         assertEquals("This link has expired. ${StepWords.NOT_RESET}", Reset.refusal("This link has expired.", StepWords.NOT_RESET))
         assertEquals(StepWords.NOT_ROTATED, Reset.refusal(" ", StepWords.NOT_ROTATED))
-        assertEquals("Your password was not changed. Nothing changed, and your recovery phrase is still the one you have. Please try again.", StepWords.NOT_RESET)
-        assertEquals("Your account key was not rotated. Nothing changed, and your recovery phrase is still the one you have. Please try again.", StepWords.NOT_ROTATED)
+        assertEquals("Your password wasn’t changed, and your recovery phrase is still the same. Try again.", StepWords.NOT_RESET)
+        assertEquals("Nothing changed. Your recovery phrase is still the same. Try again.", StepWords.NOT_ROTATED)
     }
 
     @Test
@@ -769,7 +769,7 @@ class TwoStepTest {
         val signing = StepPhrase(user, 1uL, made.envelope.wrappingSalt)
         val refused = assertThrows(com.hushos.core.CoreException::class.java) { StepDraft(StepMethod.PHRASE, phrase = words.joinToString(" ")).answer(challenge(phrase = signing), StepMethod.PHRASE) }
         // Said beside the field, in the core's own sentence and nothing of its type.
-        assertEquals(StepOutcome.Again("That is not a valid recovery phrase. Check each word and try again.", true, all), StepOutcome.after(refused, all))
+        assertEquals(StepOutcome.Again("That phrase didn’t work. Check each word and try again.", true, all), StepOutcome.after(refused, all))
         val unsigned = assertThrows(AuthFailure::class.java) { StepDraft(StepMethod.PHRASE, phrase = made.phrase).answer(challenge(phrase = null), StepMethod.PHRASE) }
         assertEquals(StepWords.CANNOT_ANSWER, unsigned.message)
     }
@@ -1085,7 +1085,7 @@ class TwoStepTest {
         for (body in notAnswers) {
             session = serving(200, body)
             val lost = assertThrows(body, LostReply::class.java) { TwoStep.confirmAuthenticator(session, "factor", "123456") }
-            assertEquals("The server’s answer didn’t arrive, so HushOS can’t tell whether your authenticator app was added. Check before you try again.", lost.message)
+            assertEquals("The answer didn’t arrive. Check whether your authenticator app was added before you try again.", lost.message)
         }
         session = serving(400, refusal("That code didn’t work. Codes change every 30 seconds.", "step-wrong"))
         assertEquals(StepRefusal.WRONG, assertThrows(StepRefused::class.java) { TwoStep.confirmAuthenticator(session, "factor", "000000") }.refusal)

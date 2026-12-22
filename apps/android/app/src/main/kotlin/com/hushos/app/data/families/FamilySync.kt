@@ -141,8 +141,7 @@ data class ForeignNotice(val owner: String?, val count: Int) {
         val them = if (count == 1 && owner != null) "it" else "them"
         val what = owner?.let { "${if (count == 1) "one" else count.toString()} of ${familyOf(it) ?: "another family"}’s folders" } ?: "your own files, in My files"
         return listOf("It names $what.", "HushOS ignored that, so nothing in $them changed.",
-            "Someone who manages, or managed, $family signed it.",
-            "A member list keeps everything it names, so this notice stays.", "Tell the other members of $family.").joinToString(" ")
+            "Someone who manages, or managed, $family signed it. Tell its other members.").joinToString(" ")
     }
 }
 

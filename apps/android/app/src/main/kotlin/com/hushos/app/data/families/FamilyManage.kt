@@ -528,7 +528,7 @@ internal val FamilySync.outbox: FamilyOutbox get() = FamilyOutbox.of(vault.conte
  */
 internal fun callWords(answer: CallAnswer, first: String?, family: String = "this family"): String = when (answer.code) {
     "invalid" -> "Couldn’t save that change. Try again."
-    "succession-due" -> "A manager of $family needs to finish an earlier change first. Try again."
+    "succession-due" -> "A manager needs to finish an earlier change first. Try again later."
     "left-due" -> "Someone left the family. A manager must finish that before anyone joins or roles change."
     "members-changed", "stale" -> "$family changed while you were working on it. Try again."
     "busy" -> "This plan is already changing. Try again in a moment."
@@ -536,11 +536,11 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
     // refuses one that would need a purchase as `full`, said as the web's plain "no free places".
     "seats" -> when (answer.data?.optString("reason")) {
         "no-plan" -> "Choose a plan for $family before letting anyone in."
-        "payer" -> "Every place in the plan for $family is taken. Ask the person who pays for it to add a place."
+        "payer" -> "Every place in $family is taken. Ask the person who pays to add one."
         "cap" -> "The plan for $family allows no more members."
         else -> "Every place in $family is taken."
     }
-    "no-plan" -> "Choose a plan for $family first. Until it has one, nobody can be invited and no family folders can be made."
+    "no-plan" -> "Choose a plan for $family first, to invite people and make family folders."
     // Let them in: the newcomer's other family is never named to this one.
     "in-family" -> if (answer.data?.optString("reason") == "newcomer") "They’ve joined another family since they accepted. They can join yours once they leave it."
         else "You’re in a family already. Leave it before you create another."
@@ -557,7 +557,7 @@ internal fun callWords(answer: CallAnswer, first: String?, family: String = "thi
     "not-rotating", "area-moved" -> "A family folder changed meanwhile. Try again."
     "no-seal" -> "Another manager needs to open the family first. Try again later."
     "area-limit" -> answer.data?.takeIf { it.has("limit") }?.optInt("limit")?.let { "A family can have at most $it folders here." }
-        ?: "This family has as many shared folders as this server allows."
+        ?: "This family can’t have more folders here."
     "grants-due" -> GRANTS_DUE
     "already-member" -> "That person is already in the family."
     "too-large" -> "That change is too large for this server."
@@ -1096,7 +1096,7 @@ internal sealed interface Staged {
 }
 
 /* A change asked for while an earlier one waits for an answer: refused, nothing kept for it, nothing promised. */
-internal fun earlierWaiting(family: String) = "An earlier change to $family hasn’t reached the server yet. Try again once it has."
+internal fun earlierWaiting(family: String) = "An earlier change is still being sent. Try again soon."
 
 /* The core's words for the refusal a role change answers differently (roster_calls.rs). */
 internal const val UNCHANGED = "That doesn’t change their roles."

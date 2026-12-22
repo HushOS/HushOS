@@ -63,7 +63,7 @@ fun SelfHostingScreen(model: DriveViewModel, state: DriveState, signedIn: Boolea
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (!signedIn) save() }),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("Use this only if you or your organisation runs your own HushOS server.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+            Text("Only if you run your own HushOS server.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             if (!signedIn) {
                 TextButton(onClick = { draft = ServerAddress.HUSHOS; error = null }) { Text("Use hushos.com") }
                 Button(onClick = ::save, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Save") }

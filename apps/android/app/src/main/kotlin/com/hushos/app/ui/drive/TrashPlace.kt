@@ -149,33 +149,26 @@ data class EmptyTrashPlan(
 /* The words that differ between the two, and those about what stays (the web's, with "this phone"; iOS says the same). */
 object TrashWords {
     private fun items(n: Int) = if (n == 1) "1 item" else "$n items"
-    private const val OPEN_TO_CHECK = "If a folder’s keys changed, open it to check again."
+    private const val OPEN_TO_CHECK = "If a folder’s keys changed, check it again."
 
-    fun kept(place: TrashPlace): String {
-        val line = "Items stay here for 30 days, then they’re deleted for good."
-        return if (place == TrashPlace.Mine) line else "$line They count towards the family’s storage until then."
-    }
-
-    fun empty(place: TrashPlace): String =
-        if (place == TrashPlace.Mine) "Items you move to the Trash stay here for 30 days."
-        else "What anyone in the family moves to the Trash from the family folders stays here for 30 days."
+    const val KEPT = "Items are deleted for good after 30 days."
+    const val EMPTY = "Items stay here for 30 days."
 
     /* Under the list, while rows in it offer nothing or folders are missing from it; null when there is nothing to explain. */
     fun stays(plan: EmptyTrashPlan): String? = listOfNotNull(
-        "Items in folders this phone can’t change stay until they’re deleted from a device that can, or after 30 days.".takeIf { plan.stays > 0 },
+        "Items this device can’t change stay up to 30 days.".takeIf { plan.stays > 0 },
         OPEN_TO_CHECK.takeIf { plan.stays > 0 && plan.keysChanged },
-        "Some family folders couldn’t be opened on this phone, so their Trash isn’t shown here.".takeIf { plan.unopened },
+        "Some family folders couldn’t be opened, so their Trash isn’t shown.".takeIf { plan.unopened },
         "${items(plan.unread.size)} couldn’t be opened on this phone, so ${if (plan.unread.size == 1) "it isn’t" else "they aren’t"} shown here.".takeIf { plan.unread.isNotEmpty() },
     ).ifEmpty { null }?.joinToString(" ")
 
     /* What Delete forever says before it deletes `rows`. */
     fun delete(rows: List<TrashItem>, place: TrashPlace): String {
-        val one = rows.size == 1
-        val after = if (one) "It can’t be restored after this." else "They can’t be restored after this."
+        val after = "This can’t be undone."
         val family = place != TrashPlace.Mine
         return when {
-            rows.any { it.item.isFolder } -> "Everything inside${if (one) "" else " the folders"} goes too${if (family) ", for everyone in the family" else ""}. $after"
-            family -> "${if (one) "It goes" else "They go"} for everyone in the family. $after"
+            rows.any { it.item.isFolder } -> "Everything inside goes too${if (family) ", for everyone in the family" else ""}. $after"
+            family -> "${if (rows.size == 1) "It’s" else "They’re"} deleted for everyone in the family. $after"
             else -> after
         }
     }
@@ -209,10 +202,10 @@ object TrashWords {
         return listOfNotNull(
             "$all${items(count)}$where ${if (count == 1) "is" else "are"} deleted for good$forWhom.",
             "What’s inside a folder goes with it.".takeIf { place != TrashPlace.Mine && plan.going.any { it.item.isFolder } },
-            "${items(plan.stays)} in folders this phone can’t change ${if (plan.stays == 1) "stays" else "stay"}.".takeIf { plan.stays > 0 },
+            "${items(plan.stays)} this device can’t change ${if (plan.stays == 1) "stays" else "stay"}.".takeIf { plan.stays > 0 },
             "${items(inside)} this phone couldn’t open ${if (inside == 1) "goes with its folder" else "go with their folders"}.".takeIf { inside > 0 },
             "${items(left)} this phone couldn’t open ${if (left == 1) "stays" else "stay"}.".takeIf { left > 0 },
-            "Anything in the Trash of family folders this phone couldn’t open stays too.".takeIf { plan.unopened },
+            "Trash in family folders that couldn’t be opened stays.".takeIf { plan.unopened },
             "This can’t be undone.",
         ).joinToString(" ")
     }
@@ -225,9 +218,9 @@ object TrashWords {
         val failed = plan.going.count { it.item.id !in gone }
         val unread = plan.unread.size - plan.unreadInside(gone)
         val left = listOfNotNull(
-            "${items(plan.stays)} in folders this phone can’t change ${if (plan.stays == 1) "is" else "are"} still there.".takeIf { plan.stays > 0 },
+            "${items(plan.stays)} this device can’t change ${if (plan.stays == 1) "is" else "are"} still there.".takeIf { plan.stays > 0 },
             "${items(unread)} this phone couldn’t open ${if (unread == 1) "is" else "are"} still there.".takeIf { unread > 0 },
-            "Anything in the Trash of family folders this phone couldn’t open is still there.".takeIf { plan.unopened },
+            "Trash in family folders that couldn’t be opened is still there.".takeIf { plan.unopened },
         )
         if (failed > 0) return (listOf("$failed of ${items(plan.going.size)} couldn’t be deleted. Try again.") + left).joinToString(" ")
         return if (left.isEmpty()) "Trash emptied" else left.joinToString(" ")

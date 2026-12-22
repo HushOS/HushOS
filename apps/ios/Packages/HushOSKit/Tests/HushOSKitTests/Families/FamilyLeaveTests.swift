@@ -72,7 +72,7 @@ extension OnFakeDrive {
                 (409, ["code": "organizer", "message": "Hand the group’s billing to another member before you leave."], FamilyLeave.organizerFirst),
                 (409, ["code": "last-holder", "message": "Let another member manage the group before you leave."], FamilyLeave.managerFirst),
                 (409, ["code": "payer", "message": payer], payer),
-                (409, ["code": "busy", "message": "Another change to this plan is in progress."], "HushOS couldn’t do that just now. Try again in a moment."),
+                (409, ["code": "busy", "message": "Another change to this plan is in progress."], "Something went wrong. Try again in a moment."),
             ]
             for (status, body, words) in cases {
                 server.lock.withLock { server.rotations.leaveRefusal = (status, body) }
@@ -138,7 +138,7 @@ extension OnFakeDrive {
             func member(_ id: String, state: String = "active") -> GroupDetail.Member {
                 GroupDetail.Member(userId: id, name: id, email: nil, state: state, roles: [])
             }
-            let ends = "You’re the only one in Lindqvist family, so leaving ends it. \(FamilyLeave.whatGoes)"
+            let ends = "Nobody else is in Lindqvist family, so leaving ends it. \(FamilyLeave.whatGoes)"
             #expect(FamilyLeave.body(family: "Lindqvist family", members: nil) == FamilyLeave.whatGoes, "an unknown member list read as the only one")
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me")]) == ends)
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me"), member("sam")]) == FamilyLeave.whatGoes)

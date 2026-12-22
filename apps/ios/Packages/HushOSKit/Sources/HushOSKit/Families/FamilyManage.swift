@@ -81,7 +81,7 @@ public enum ManageWords {
     /* A new family folder kept on this phone that another manager's change overtook: nothing of it was made. */
     public static func folderNotMade(_ family: String) -> String { "The folder wasn’t made because \(family) changed. Make it again." }
     /* The gate's words (Android #281's): an earlier change of this phone's is still unresolved. */
-    public static func earlierWaiting(_ family: String) -> String { "An earlier change to \(family) hasn’t reached the server yet. Try again once it has." }
+    public static func earlierWaiting(_ family: String) -> String { "An earlier change is still being sent. Try again soon." }
     /* The core's and the web's words (roster_calls.rs). */
     /* NO_ACCOUNT: the ledger hasn't had the account opened in it (no family sync since this process started). */
     static let unlockFirst = "Unlock your account first."
@@ -130,18 +130,18 @@ public enum ManageWords {
         let detail = answer.detail
         switch answer.code {
         case "invalid": return "Couldn’t save that change. Try again."
-        case "succession-due": return "A manager of \(family) needs to finish an earlier change first. Try again."
+        case "succession-due": return "A manager needs to finish an earlier change first. Try again later."
         case "left-due": return "Someone left the family. A manager must finish that before anyone joins or roles change."
         case "members-changed", "stale": return "\(family) changed while you were working on it. Try again."
         case "busy": return "This plan is already changing. Try again in a moment."
         case "seats":
             switch detail["reason"] as? String {
             case "no-plan": return "Choose a plan for \(family) before letting anyone in."
-            case "payer": return "Every place in the plan for \(family) is taken. Ask the person who pays for it to add a place."
+            case "payer": return "Every place in \(family) is taken. Ask the person who pays to add one."
             case "cap": return "The plan for \(family) allows no more members."
             default: return "Every place in \(family) is taken."
             }
-        case "no-plan": return "Choose a plan for \(family) first. Until it has one, nobody can be invited and no family folders can be made."
+        case "no-plan": return "Choose a plan for \(family) first, to invite people and make family folders."
         case "in-family":
             if detail["reason"] as? String == "newcomer" { return "They’ve joined another family since they accepted. They can join yours once they leave it." }
             return "You’re in a family already. Leave it before you create another."
@@ -157,7 +157,7 @@ public enum ManageWords {
         case "no-seal": return noSeal
         case "area-limit":
             if let limit = detail["limit"] as? Int { return "A family can have at most \(limit) folders here." }
-            return "This family has as many shared folders as this server allows."
+            return "This family can’t have more folders here."
         case "grants-due": return grantsDue
         case "already-member": return "That person is already in the family."
         case "too-large": return "That change is too large for this server."

@@ -139,7 +139,7 @@ class FamilyManageModelTest {
         runBlocking { model.loadManaged(family.groupId) }
         val read = host.read()
         assertEquals(2, read.size)
-        assertEquals(setOf("A change to Lindqvist family hadn’t reached the server and couldn’t be opened on this device. Make it again.",
+        assertEquals(setOf("A change to Lindqvist family was lost before it was sent. Make it again.",
             "Grace isn’t waiting to join any more."), read.toSet())
         assertTrue(outbox.list(family.member.id, family.groupId).isEmpty())
     }
@@ -154,7 +154,7 @@ class FamilyManageModelTest {
         family.pendingAnswer = 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
         runBlocking { model.loadManaged(family.groupId) }
         assertEquals(listOf(server.grace.id.lowercase()), model.waiting[family.groupId]?.map { it.userId.lowercase() })
-        assertEquals("HushOS couldn’t do that just now. Try again in a moment.", model.managedErrors[family.groupId])
+        assertEquals("Something went wrong. Try again in a moment.", model.managedErrors[family.groupId])
         family.pendingAnswer = null
         runBlocking { model.loadManaged(family.groupId) }
         assertEquals(null, model.managedErrors[family.groupId])
@@ -349,7 +349,7 @@ class FamilyManageModelTest {
         answers(3, 429, "rate-limited")
         model.letIn(family.groupId, grace)
         until("Let them in finished") { model.waitingRow(family.groupId, grace.userId).busy == null && host.shown != null }
-        assertEquals(listOf("Saved on this device. That’s been tried too often. Wait a little, then try again."), host.read())
+        assertEquals(listOf("Saved on this device. Too many tries. Try again later."), host.read())
     }
 
     /*
@@ -381,7 +381,7 @@ class FamilyManageModelTest {
         server.onNextSettingsGet = { server.settingsReadAnswer = 400 to JSONObject().put("message", "Bad request.") }
         runBlocking { model.loadManaged(family.groupId) }
         server.settingsReadAnswer = null
-        assertTrue(host.read().contains("An earlier admission of Grace wasn’t sent; let them in again."))
+        assertTrue(host.read().contains("Grace wasn’t let in earlier. Let them in again."))
     }
 
     /*

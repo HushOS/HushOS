@@ -74,10 +74,7 @@ fun SignupScreen(model: DriveViewModel, state: DriveState) {
                 DriveViewModel.SignupStep.SENT -> SignupSent(model, flow)
                 DriveViewModel.SignupStep.CHECKING -> {
                     FlowHeading("Checking your link…", null)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("This only takes a moment.", Modifier.padding(start = AlpineSpace.S3), color = Alpine.colors.inkMuted)
-                    }
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
                 DriveViewModel.SignupStep.LINK_FAILED -> SignupLinkFailed(model, flow)
                 DriveViewModel.SignupStep.DETAILS -> SignupDetails(model, flow)
@@ -148,7 +145,7 @@ private fun SignupSent(model: DriveViewModel, flow: DriveViewModel.SignupFlow) {
         TextButton(onClick = model::signupEmailAgain, enabled = !flow.pending) { Text("Use another email") }
         TextButton(enabled = !flow.pending, onClick = { model.sendSignupEmail(flow.email, again = true) }) { Text(if (flow.pending) "Sending…" else "Send a new link") }
     }
-    Text("Not there? Check your spam folder. The link opens HushOS on this phone, or the web anywhere else.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
+    Text("Not there? Check your spam folder.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
 }
 
 /* The web's words for a link that can't be used: another flow's, expired or used, or something else. */
@@ -161,7 +158,7 @@ private fun SignupLinkFailed(model: DriveViewModel, flow: DriveViewModel.SignupF
         when { otherFlow -> "This link is for something else"; expired -> "This link has expired"; else -> "This link didn’t work" },
         when {
             otherFlow -> "It resets a password. Open the newest email, or send a new one."
-            expired -> "Links work once, for 30 minutes. Send yourself a new one and open the newest email."
+            expired -> "Links work once, for 30 minutes."
             else -> error
         },
     )

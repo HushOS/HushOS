@@ -567,7 +567,7 @@ extension Vault {
             case .notUpgraded(let pin):
                 throw ContactError.notUpgraded(pin.displayName)
             case .succession(let pin):
-                throw ContactError.notFollowed("\(pin.firstName) updated their account. Share with them again to follow it.")
+                throw ContactError.notFollowed("\(pin.firstName)’s account changed. Share with them again.")
             case .changed(.some(let pin), _, _):
                 throw AccountChangedError(change: note(AccountChange(contactId: pin.userId, name: pin.name, email: pin.email)))
             case .ok(let pin, _, _):
@@ -631,7 +631,7 @@ extension Vault {
     private func judgeGranter(_ granter: SharedWithMeView.Granter, explicit: Bool, pass: MountPass?) async throws -> PinnedGranter {
         let contact = Contact(granter: granter)
         let first = contact.firstName
-        let removedWords = "You removed \(first) from your contacts. Open this to add them again."
+        let removedWords = "You removed \(first). Open this to add them again."
         return try await withGuardTurn {
             try await decidedAgain {
                 var standing: Standing

@@ -266,8 +266,8 @@ fun JoinContent(model: DriveViewModel, groupId: String, family: String, title: (
             }
             is JoinStep.Waiting -> Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
                 CircularProgressIndicator(Modifier.padding(top = 2.dp).size(18.dp), strokeWidth = 2.dp)
-                Text(only?.let { "$it lets you in from the family’s page. This page updates when you’re in." }
-                    ?: "Someone who manages $family lets you in from the family’s page. This page updates when you’re in.", style = MaterialTheme.typography.bodyMedium)
+                Text(only?.let { "This page updates when $it lets you in." }
+                    ?: "This page updates when a manager lets you in.", style = MaterialTheme.typography.bodyMedium)
             }
             is JoinStep.Fork -> ForkAlert(family, shown.fork, null)
         }

@@ -92,7 +92,7 @@ struct FamilyCheckView: View {
                 } else if let shown, stage == .words {
                     WordGrid(words: shown.code).padding(.vertical, Alpine.Space.s2).alpineRow()
                     TechnicalDetails {
-                        Text("These words are worked out from the family’s member list as it was when \(who) joined, and from your two accounts. When they match, your devices see the same family, and each confirms the other’s keys.")
+                        Text("The words come from the family’s member list when \(who) joined, and your two accounts. A match confirms you see the same family, and each other’s keys.")
                         HStack {
                             Text("Member list version")
                             Spacer()

@@ -87,7 +87,7 @@ public enum FamilyLeave {
     public static func body(family: String, members: [GroupDetail.Member]?, kept: Bool = false) -> String {
         let goes = kept ? "\(whatGoes) \(keptGoes(family))" : whatGoes
         guard let members, members.filter({ $0.state == "active" }).count == 1 else { return goes }
-        return "You’re the only one in \(family), so leaving ends it. \(goes)"
+        return "Nobody else is in \(family), so leaving ends it. \(goes)"
     }
 
     /* Said when there are any, as signing out says it of everything kept. */

@@ -247,36 +247,36 @@ public enum ImageClean {
 
     /* The option is on and the file can't be cleaned as it is now. */
     public static func cannotWords(_ name: String) -> String {
-        "Location and camera details can’t be removed from “\(name)” now, so nothing was shared. Turn the option off to share it as it is."
+        "Nothing was shared: “\(name)” can’t be cleaned now. Turn the option off to share it with its details."
     }
 
     /* What became of a copy whose share or link wasn't made, or may have been. */
-    public static func keptWords(_ copy: String) -> String { "“\(copy)” was changed or shared by someone else meanwhile, so it was kept." }
-    public static func leftWords(_ copy: String) -> String { "“\(copy)” is still in the folder. Delete it if you don’t need it." }
-    public static func unknownWords(_ copy: String) -> String { "HushOS couldn’t tell whether “\(copy)” was shared, so it was kept. Check who can open it." }
+    public static func keptWords(_ copy: String) -> String { "“\(copy)” was changed or shared meanwhile, so it was kept." }
+    public static func leftWords(_ copy: String) -> String { "“\(copy)” is still in the folder." }
+    public static func unknownWords(_ copy: String) -> String { "“\(copy)” may have been shared, so it was kept. Check who can open it." }
 
     public static func staleWords(_ name: String) -> String {
-        "“\(name)” changed since you opened it, so nothing was replaced or shared. Try again."
+        "“\(name)” changed, so nothing was shared. Try again."
     }
 
     public static func purgeWords(_ name: String) -> String {
-        "“\(name)” was saved without location and camera details, but its earlier versions couldn’t all be deleted, so nothing was shared. Delete them from Versions, then try again."
+        "“\(name)” was cleaned but not shared: earlier versions are still there. Delete them in Versions, then try again."
     }
 
     public static func purgeUnsupportedWords(_ name: String) -> String {
-        "“\(name)” was saved without location and camera details, but this server can’t yet delete its earlier versions safely, so nothing was deleted or shared. Whoever runs it needs to update HushOS."
+        "“\(name)” was cleaned but not shared: this server can’t delete its earlier versions until it’s updated."
     }
 
     public static func unknownVersionWords(_ name: String) -> String {
-        "“\(name)” was saved without location and camera details, but HushOS couldn’t tell which version that is, so nothing was deleted or shared. Check Versions, then try again."
+        "“\(name)” was cleaned but not shared: HushOS couldn’t tell which version is new. Check Versions, then try again."
     }
 
     public static func animatedWords(_ name: String) -> String {
-        "“\(name)” moves, and only its first frame would be kept, so it wasn’t cleaned or shared."
+        "“\(name)” is animated, so it can’t be cleaned. Nothing was shared."
     }
 
     public static func motionWords(_ name: String) -> String {
-        "“\(name)” is a motion photo, and its video would be lost, so it wasn’t cleaned or shared."
+        "“\(name)” is a motion photo, so it can’t be cleaned. Nothing was shared."
     }
 
     /* The copy may have been shared: kept, and said as that alone. */
@@ -418,7 +418,7 @@ public enum ImageClean {
         guard let listedPlan = Self.plan(file) else { throw Changed(now: file, message: cannotWords(file.name)) }
         guard listedPlan == plan else { throw ImageConvertRefused(staleWords(item.name)) }
         if (file.size ?? 0) > ImageConvert.limits.maxBytes {
-            throw ImageConvertRefused("“\(item.name)” is larger than 64 MB, too large to clean here.")
+            throw ImageConvertRefused("“\(item.name)” is over 64 MB, too large to clean.")
         }
         let sources = try await drive.sources(of: file)
         try Task.checkCancellation()

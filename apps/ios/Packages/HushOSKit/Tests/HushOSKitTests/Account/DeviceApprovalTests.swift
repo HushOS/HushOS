@@ -727,7 +727,7 @@ private func wrong(_ code: String) -> String {
         await #expect(throws: ApprovalProblem.changed) { try await phone.flow.approve(typed: code) }
         #expect(server.calls("/approve").isEmpty)
         #expect(server.signature == nil)
-        #expect(ApprovalProblem.changed.errorDescription == "The server changed this device’s part of the code, so nothing was approved. Ask again on the other device.")
+        #expect(ApprovalProblem.changed.errorDescription == "The server changed the code on the way, so nothing was approved. Ask again on the other device.")
     }
 
     @Test func aRequestAlreadyOpenedThatThisRunHoldsNoValueForIsEndedWithoutOpeningIt() async throws {
@@ -753,7 +753,7 @@ private func wrong(_ code: String) -> String {
             await #expect(throws: ApprovalProblem.restarted) { try await phone.flow.approve(typed: code) }
             #expect(server.calls("/approve").isEmpty, "scanned: \(scanned)")
         }
-        #expect(ApprovalProblem.restarted.errorDescription == "This request was opened before HushOS was restarted. Ask again on the other device.")
+        #expect(ApprovalProblem.restarted.errorDescription == "This request ended. Ask again on the other device.")
     }
 
     @Test func openingAgainInTheSameRunSendsTheSameValueAndKeepsTheCommitmentSeenBeforeTheFirst() async throws {
@@ -2041,7 +2041,7 @@ private let notTheCode = StepError.refused(.deviceCode, "That code didn’t matc
             })
         }
         #expect(sent.values == ["\(ask.requestId) \(typedCode)"])
-        #expect(lost.errorDescription == "The server’s answer didn’t arrive, so HushOS can’t tell whether approving on another device was turned on. Check before you try again.")
+        #expect(lost.errorDescription == "The answer didn’t arrive. Check whether approving on another device was turned on before you try again.")
         #expect(setup.started == nil && !setup.confirming && setup.codes == nil && !setup.awaitsCode)
         // Any refusal but a code that did not match is the end of the setup too, in the server's words: the token ran out.
         try await setup.begin(password: "a password", twoStep: nil) { _, _ in enrolment }

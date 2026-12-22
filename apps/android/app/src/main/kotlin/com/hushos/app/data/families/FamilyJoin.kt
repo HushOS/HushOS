@@ -62,8 +62,8 @@ object JoinWords {
             "already-member" -> "That person is already in the family."
             "in-family" -> if (error.reason == "newcomer") "They’ve joined another family since they accepted. They can join yours once they leave it."
                 else error.family?.let { "You’re in ${it.name}. Leave it before you create another." } ?: "You’re in a family already. Leave it before you create another."
-            "no-plan" -> if (error.invitee) "${family ?: "This family"} can’t take anyone new right now. Ask whoever invited you; this invitation works again once the family has a plan."
-                else "Choose a plan for ${family ?: "this family"} first. Until it has one, nobody can be invited and no family folders can be made."
+            "no-plan" -> if (error.invitee) "Nobody can join ${family ?: "This family"} until it has a plan. Then this invitation works again."
+                else "Choose a plan for ${family ?: "this family"} first, to invite people and make family folders."
             "unsupported" -> "Update HushOS to do this."
             "rate-limited" -> "Too many tries. Try again later."
             "not-member" -> FamilyWords.NOT_IN_FAMILY
@@ -95,7 +95,7 @@ data class InvitationNotice(val note: Note?, val canAccept: Boolean) {
             return when (code) {
                 "already-member" -> InvitationNotice(Note.AlreadyMember, true)
                 "in-family" -> InvitationNotice(Note.Problem(JoinWords.refusal(refusal, invitation.name)), false)
-                "email-mismatch" -> InvitationNotice(Note.Problem("This invitation is for another email address than ${email ?: "this one"}. Sign in with that one."), false)
+                "email-mismatch" -> InvitationNotice(Note.Problem("This invitation is for another email address. Sign in with that one."), false)
                 else -> InvitationNotice(Note.Problem(JoinWords.refusal(refusal, invitation.name)), true)
             }
         }

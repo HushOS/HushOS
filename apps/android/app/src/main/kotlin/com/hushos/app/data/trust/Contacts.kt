@@ -545,8 +545,8 @@ fun openSettingsText(userId: String, settingsKey: ByteArray?, envelope: Settings
 /* Why a contact act stopped, in a sentence that says what to do. */
 class ContactProblem(message: String) : Refused("Nothing was shared", message) {
     companion object {
-        fun notUpgraded(name: String) = ContactProblem("${firstNameOf(name)} needs to sign in to HushOS once more before you can share with them.")
-        fun unpinned() = ContactProblem("This person is not in your contacts. Add them before sharing.")
+        fun notUpgraded(name: String) = ContactProblem("${firstNameOf(name)} needs to sign in to HushOS once more first.")
+        fun unpinned() = ContactProblem("Add them to Contacts first.")
         fun otherAccount() = ContactProblem("That address now belongs to a different account.")
     }
 }
@@ -582,7 +582,7 @@ sealed class GranterTrust(message: String) : Exception(message) {
     /* This phone's guard couldn't be read: never first use. */
     class Unchecked : GranterTrust(GuardWords.UNREADABLE)
     /* Sealed under keys the granter has since replaced, which vouch for nothing now: it waits for their re-seal. */
-    class Reshare(name: String) : GranterTrust("$name replaced their sharing keys since sharing this. Ask $name to share it again.")
+    class Reshare(name: String) : GranterTrust("$name’s account changed. Ask them to share it again.")
 }
 
 /*

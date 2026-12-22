@@ -521,7 +521,7 @@ class FamilyRolesTest {
         family.memberAnswers.add { body -> family.apply(body, null) }
         family.memberAnswers.add { _ -> 409 to JSONObject().put("code", "held").put("message", "Paused.") }
         val end = phone.sync.handOver(summary, graceId, "Grace")
-        assertEquals(RoleEnd.Refused("Grace is an organizer now, and so are you still: Another manager paused your changes in this family for now."), end)
+        assertEquals(RoleEnd.Refused("Grace is an organizer now, and so are you still: Another manager paused your changes for now."), end)
         assertNull(phone.sync.outbox.handover(family.member.id, family.groupId))
         val view = (phone.sync.sync(summary) as FamilyState.Accepted).view
         assertEquals(graceId, handoverToFinish(view, family.member.id)?.lowercase())

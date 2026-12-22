@@ -402,20 +402,20 @@ object StepWords {
     /* A rotation the server refused, after its own words: nothing changed. Said only after an answered refusal. */
     const val NOT_ROTATED = "Nothing changed. Your recovery phrase is still the same. Try again."
     /* A rotation whose request left without an answered refusal, and nothing showed it was made: the words are shown, and the old ones kept. */
-    const val ROTATION_UNCERTAIN = "We couldn’t confirm that your recovery phrase was replaced. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you know which one your account uses."
+    const val ROTATION_UNCERTAIN = "We couldn’t confirm the change. Either these words or your old ones are your phrase now. Keep both."
     /* A phrase reset the server refused, after its own words: nothing changed. Said only after an answered refusal. */
     const val NOT_RESET = "Your password wasn’t changed, and your recovery phrase is still the same. Try again."
     /* A phrase reset whose request left without an answered refusal, and nothing showed it was made. */
-    const val RESET_UNCERTAIN = "We couldn’t confirm that your password was changed. If it was, these 24 words are your recovery phrase now. If it wasn’t, your old phrase still is. Keep both until you have signed in."
+    const val RESET_UNCERTAIN = "We couldn’t confirm the change. If your new password works, these words are your phrase; if not, your old ones are. Keep both until you’ve signed in."
     /*
      * The panel that shows new words to someone the change did not sign in again here, in the web's
      * words (apps/web/src/components/account/new-phrase.tsx): its title, what it says after each change, the
      * line under the words, and its way on.
      */
     const val NEW_PHRASE_TITLE = "Save your new recovery phrase"
-    const val NEW_PHRASE_AFTER_RESET = "Your password is changed, and your old recovery phrase no longer works. These 24 words replace it."
-    const val NEW_PHRASE_AFTER_ROTATION = "Your old recovery phrase no longer works. These 24 words replace it."
-    const val NEW_PHRASE_ONCE = "They are shown here once. If your account asks for a second step when you sign in, these words answer it."
+    const val NEW_PHRASE_AFTER_RESET = "Your password is changed, and your old phrase no longer works. Save these 24 words."
+    const val NEW_PHRASE_AFTER_ROTATION = "Your old phrase no longer works. Save these 24 words."
+    const val NEW_PHRASE_ONCE = "They’re shown only once."
     const val NEW_PHRASE_SAVED = "I’ve saved these words"
     /* After a reset nothing confirmed: the password is not said to have changed. */
     const val SIGN_IN_AFTER_UNCERTAIN_RESET = "Sign in with your new password. If it doesn’t work, your old one still does."
@@ -641,7 +641,7 @@ data class StepDraft(
         /* The core's own sentence for a phrase it refused (it writes these for people), without the type around it. */
         fun phraseRefused(error: CoreException): String =
             error.message?.substringAfter(": ")?.takeIf { it.startsWith("Enter your 24-word") || it.startsWith("That is not a valid recovery phrase") }
-                ?: "That is not a valid recovery phrase. Check each word and try again."
+                ?: "That phrase didn’t work. Check each word and try again."
     }
 }
 

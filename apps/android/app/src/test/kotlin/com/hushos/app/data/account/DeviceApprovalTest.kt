@@ -691,7 +691,7 @@ class DeviceApprovalTest {
         // The server answers the open with a value of its own: it has seen the commitment by now, and could pick one to steer the code.
         server.echoes = random32()
         val refused = assertThrows(ApprovalProblem.NotOwnValue::class.java) { phone.flow.open() }
-        assertEquals("The server changed this device’s part of the code, so nothing was approved. Ask again on the other device.", refused.message)
+        assertEquals("The server changed the code on the way, so nothing was approved. Ask again on the other device.", refused.message)
         // What went out was this phone's own; what came back was not, and the request is ended as a mismatch (not a failed step).
         assertNotEquals(server.echoes, server.calls("/open").single().body.getString("ephemeralKey"))
         assertEquals("mismatch", server.deniedFor)
@@ -716,7 +716,7 @@ class DeviceApprovalTest {
         val phone = Phone(server)
         assertEquals(server.listedApproverKey, phone.prompt.approverKey)
         val refused = assertThrows(ApprovalProblem.NotOwnValue::class.java) { phone.flow.open() }
-        assertEquals("This request was opened before HushOS was restarted. Ask again on the other device.", refused.message)
+        assertEquals("This request ended. Ask again on the other device.", refused.message)
         assertTrue(server.calls("/open").isEmpty())
         assertEquals("mismatch", server.deniedFor)
         assertNull(server.signature)
@@ -1192,7 +1192,7 @@ class DeviceApprovalTest {
             assertTrue("$status $body: $lost", lost is LostReply)
             assertEquals(StepWords.LOST_DEVICE_ON, lost?.message)
         }
-        assertEquals("The server’s answer didn’t arrive, so HushOS can’t tell whether approving on another device was turned on. Check before you try again.", StepWords.LOST_DEVICE_ON)
+        assertEquals("The answer didn’t arrive. Check whether approving on another device was turned on before you try again.", StepWords.LOST_DEVICE_ON)
         assertTrue(confirming(401, """{"message":"Sign in again."}""").exceptionOrNull() is NotAuthenticated)
         // The flow: codes are kept before anything else; "added" for a step that was being turned on claims nothing.
         val approver = TwoStepStatus.Approver("40206e32-e631-4237-8b49-066d096eb7ed", "ios", "Maya’s iPad", "2026-11-02T09:30:00.000Z")

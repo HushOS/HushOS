@@ -218,7 +218,7 @@ extension OnFakeDrive {
                 #expect(Offline.keptFolders().isEmpty)
                 #expect(kit.files == ["mine.txt", "theirs.txt"], "the family's plaintext outlived it")
                 #expect(Offline.keepFailures().keys.sorted() == ["other"])
-                #expect(Offline.takeRemovals().map(\.words) == ["2 files and folders were removed from this phone because you’re no longer in Lindqvist family."])
+                #expect(Offline.takeRemovals().map(\.words) == ["2 files and folders were removed from this phone: you’re no longer in Lindqvist family."])
                 #expect(Offline.takeRemovals().isEmpty, "said twice")
                 let left = try String(contentsOf: kit.home.appendingPathComponent("state/\(Offline.familiesFile)"), encoding: .utf8)
                 #expect(!left.contains("Lindqvist"), "the family's name stayed on the phone")
@@ -251,7 +251,7 @@ extension OnFakeDrive {
                 (kit.server.listed, kit.server.notMember) = (false, true)
                 #expect(try await phone.sync.listReconciling().removed == [kit.family.groupId])
                 #expect(kit.files.isEmpty)
-                #expect(Offline.takeRemovals().map(\.words) == ["“Beach.jpg” was removed from this phone because you’re no longer in Lindqvist family."])
+                #expect(Offline.takeRemovals().map(\.words) == ["“Beach.jpg” was removed from this phone: you’re no longer in Lindqvist family."])
             }
         }
 

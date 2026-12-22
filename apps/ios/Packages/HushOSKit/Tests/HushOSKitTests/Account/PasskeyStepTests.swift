@@ -246,7 +246,7 @@ private final class Key: @unchecked Sendable {
         #expect(thrown as? KeyUnused == .atStep)
         let failure = try #require(thrown)
         #expect(form.failed(failure) == .again)
-        #expect(form.problem == "Your passkey or security key wasn’t used. Try again, or use another way.")
+        #expect(form.problem == "That didn’t work. Try again, or use another way.")
         // The same step, every way still offered, and the key can be asked again.
         #expect(form.challenge?.token == token)
         #expect(form.methods == [.webauthn, .totp, .backup])
@@ -626,7 +626,7 @@ final class AdvertMemory: @unchecked Sendable {
         // A self-hosted server: its keys are listed, renamed and removed here, never added.
         #expect(try !status().canAddKey(passkeys: false))
         #expect(try !status(keys: 1).canAddKey(passkeys: false))
-        let browser = "Passkeys and security keys are added in a browser on this server."
+        let browser = "Passkeys and security keys are added on the web."
         #expect(try status().keyNotes(passkeys: false) == [browser])
         #expect(try status().keyNotes(passkeys: true) == [])
     }
@@ -704,7 +704,7 @@ extension OnFakeDrive {
             // The step is as it was, with why under its label.
             let failure = try #require(thrown)
             #expect(screen.failed(failure, tried: sending.method, answer: made.last) == nil)
-            #expect(screen.fieldError == "Your passkey or security key wasn’t used. Try again, or use another way.")
+            #expect(screen.fieldError == "That didn’t work. Try again, or use another way.")
             #expect(screen.notice == "")
             #expect(screen.lost == nil)
             #expect(screen.methods == [.webauthn, .totp, .backup, .phrase])
@@ -870,7 +870,7 @@ extension OnFakeDrive {
                 StepServer.current = StepServer(200, body)
                 await #expect(throws: StepError.lost(StepWords.lostKeyAdded), "\(body)") { _ = try await TwoStep.addKey(creation, name: nil, registration: registration) }
             }
-            #expect(StepWords.lostKeyAdded == "The server’s answer didn’t arrive, so HushOS can’t tell whether your passkey or security key was added. Check before you try again.")
+            #expect(StepWords.lostKeyAdded == "The answer didn’t arrive. Check whether your passkey or security key was added before you try again.")
             // A gateway's error may hide a key that was added.
             StepServer.current = StepServer(502, "<html>Bad gateway</html>")
             await #expect(throws: StepError.lost(StepWords.lostKeyAdded)) { _ = try await TwoStep.addKey(creation, name: nil, registration: registration) }

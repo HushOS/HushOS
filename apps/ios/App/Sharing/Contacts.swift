@@ -158,7 +158,7 @@ struct CheckContactView: View {
             Group {
                 Section {
                     Text(stage == .mismatch ? mismatchWords
-                        : "Ask \(first) to open Contacts in HushOS and choose Your twelve words. If theirs match these, it’s really them. Do it in person or on a call.")
+                        : "Ask \(first) for Your twelve words, in Contacts, in person or on a call. If they match, it’s really \(first).")
                         .font(Theme.Text.callout).foregroundStyle(stage == .mismatch ? Alpine.ink : Alpine.inkMuted).alpineRow()
                     if let failure {
                         Text(failure).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow()
@@ -166,7 +166,7 @@ struct CheckContactView: View {
                     } else if found == nil {
                         HStack(spacing: Alpine.Space.s2) { ProgressView(); Text("Getting their words").foregroundStyle(Alpine.inkMuted) }.alpineRow()
                     } else if let found, !found.upgraded {
-                        Text("\(first) needs to sign in to HushOS once more before you can share with them.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
+                        Text("\(first) needs to sign in to HushOS once more first.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                     }
                     if let found, let fingerprint = found.contact.fingerprint, stage == .words {
                         if let replaced = parseDate(found.pinned?.keysReplacedAt) {
@@ -175,7 +175,7 @@ struct CheckContactView: View {
                         }
                         FingerprintWordsView(fingerprint: fingerprint).padding(.vertical, Alpine.Space.s2).alpineRow()
                         TechnicalDetails {
-                            Text("These words are worked out from \(first)’s four public keys. Comparing them confirms the keys HushOS gave your device are theirs.")
+                            Text("The words come from \(first)’s four public keys. A match confirms the keys HushOS gave you are theirs.")
                             Text(fingerprint).font(.footnote.monospaced()).textSelection(.enabled)
                         }
                         .alpineRow()
@@ -291,7 +291,7 @@ struct AccountChangedView: View {
     var body: some View {
         List {
             Section {
-                Text("This happens when someone starts their HushOS account over, for example after losing their phone.")
+                Text("This happens when someone starts over, for example after losing their phone.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                 if let failure {
                     Text(failure).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow()
@@ -299,12 +299,12 @@ struct AccountChangedView: View {
                 } else if found == nil {
                     HStack(spacing: Alpine.Space.s2) { ProgressView(); Text("Checking").foregroundStyle(Alpine.inkMuted) }.alpineRow()
                 } else if let found, !found.changed {
-                    Text("Nothing needs doing: you can share with \(name) as before.").font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
+                    Text("You can keep sharing with \(name) as before.").font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
                 } else if let found {
-                    Text(found.wasVerified ? "You’d checked it was \(name) before. You may want to check again." : "You can keep sharing with \(name) as before.")
+                    Text(found.wasVerified ? "You’d checked \(name) before. You may want to check again." : "You can keep sharing with \(name) as before.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink).alpineRow()
                     TechnicalDetails {
-                        Text("\(name)’s keys are different from the ones your device remembered, and their previous keys didn’t sign the change.")
+                        Text("\(name)’s keys changed, and their old keys didn’t confirm it.")
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Remembered").foregroundStyle(Alpine.inkMuted)
                             Text(found.heldFingerprint ?? "None").font(.footnote.monospaced()).textSelection(.enabled)

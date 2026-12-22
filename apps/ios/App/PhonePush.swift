@@ -81,7 +81,7 @@ final class PhonePush {
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
         }
         guard await Self.authorized else {
-            throw PushNotifications.PushError.refused("Notifications are off for HushOS. Turn them on in Settings, then try again.")
+            throw PushNotifications.PushError.refused("Turn on notifications for HushOS in Settings, then try again.")
         }
         let token: Data
         do {

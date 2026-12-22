@@ -110,9 +110,7 @@ public struct ForeignNotice: Sendable, Equatable {
         return [
             "It names \(what).",
             "HushOS ignored that, so nothing in \(them) changed.",
-            "Someone who manages, or managed, \(family) signed it.",
-            "A member list keeps everything it names, so this notice stays.",
-            "Tell the other members of \(family).",
+            "Someone who manages, or managed, \(family) signed it. Tell its other members.",
         ].joined(separator: " ")
     }
 }

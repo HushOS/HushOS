@@ -187,8 +187,8 @@ fun ImagesPdfSheet(model: DriveViewModel, state: DriveState, images: List<Opened
             OutlinedTextField(name, { typed = it }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true, label = { Text("Name") })
             Text("Location, camera and other photo details are left out.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
             when (stage) {
-                ImagesPdf.Stage.OFFER -> Text("These images are ${formatBytes(total)}. Making the PDF uses a lot of memory and may be slow on this phone.")
-                ImagesPdf.Stage.CEILING -> Text("These images are too many or too large for one PDF here: at most ${ImagesPdf.limits.maxImages} images and 256 MB.",
+                ImagesPdf.Stage.OFFER -> Text("The images come to ${formatBytes(total)}. Making the PDF may be slow here.")
+                ImagesPdf.Stage.CEILING -> Text("One PDF holds at most ${ImagesPdf.limits.maxImages} images and 256 MB.",
                     color = alpine.danger)
                 ImagesPdf.Stage.FINE -> {}
             }

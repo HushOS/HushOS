@@ -140,14 +140,6 @@ private val StepMethod.other: String get() = when (this) {
     StepMethod.DEVICE -> "Use another device"
 }
 
-private val StepMethod.hint: String get() = when (this) {
-    StepMethod.WEBAUTHN -> "Your phone asks for it when you continue."
-    // The label and the field say what to type: nothing beneath but what was wrong with it.
-    StepMethod.TOTP, StepMethod.BACKUP, StepMethod.PHRASE -> ""
-    // Nothing is typed: the request's own panel says what to do (DeviceAskPanel).
-    StepMethod.DEVICE -> ""
-}
-
 /*
  * The ways whose own part of the screen is a secret: the recovery phrase as it is typed, and the QR code and the code
  * another device is shown, which pass the step for whoever reads them. Their window stays out of screenshots, screen
@@ -189,7 +181,8 @@ internal fun StepFields(
             if (method == StepMethod.PHRASE) StepDraft.words(draft.phrase).size.let { count ->
                 Text("$count of 24 words", color = if (count == 24) alpine.success else alpine.inkMuted)
             }
-            problem.ifEmpty { method.hint }.takeIf { it.isNotEmpty() }?.let { Text(it) }
+            // The label and the field say what to type: nothing beneath but what was wrong with it.
+            if (problem.isNotEmpty()) Text(problem)
         }
     }
     if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
@@ -199,29 +192,28 @@ internal fun StepFields(
             // No field, and nothing asked yet: the phone's sheet opens when the form's button is pressed.
             StepMethod.WEBAUTHN -> if (!bare || problem.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S1)) {
                 if (!bare) FieldLabel(method.label)
-                Text(
-                    problem.ifEmpty { method.hint }, style = MaterialTheme.typography.bodyMedium, color = if (problem.isEmpty()) alpine.inkMuted else alpine.danger,
-                    // A key that wasn't used is said aloud: nothing else on the screen changed.
-                    modifier = if (problem.isEmpty()) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                // A key that wasn't used is said aloud: nothing else on the screen changed.
+                if (problem.isNotEmpty()) Text(
+                    problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
             StepMethod.TOTP -> OutlinedTextField(
                 value = draft.totp, onValueChange = { typed -> onDraft(draft.copy(method = method, totp = typed.filter { it in '0'..'9' || it == ' ' }.take(7))) },
-                label = { Text(method.label) }, placeholder = { Text("000000") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method.hint.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
+                label = { Text(method.label) }, placeholder = { Text("000000") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
                 textStyle = mono.copy(letterSpacing = 3.sp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go, autoCorrectEnabled = false), keyboardActions = go,
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).semantics { contentType = ContentType.SmsOtpCode },
             )
             StepMethod.BACKUP -> OutlinedTextField(
                 value = draft.backup, onValueChange = { typed -> onDraft(draft.copy(method = method, backup = typed.take(16))) },
-                label = { Text(method.label) }, placeholder = { Text("XXXXX-XXXXX") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method.hint.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
+                label = { Text(method.label) }, placeholder = { Text("XXXXX-XXXXX") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
                 textStyle = mono.copy(letterSpacing = 1.sp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go, autoCorrectEnabled = false),
                 keyboardActions = go, modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
             StepMethod.PHRASE -> OutlinedTextField(
                 value = draft.phrase, onValueChange = { typed -> onDraft(draft.copy(method = method, phrase = typed)) },
-                label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method.hint.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null, textStyle = mono,
+                label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null, textStyle = mono,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )

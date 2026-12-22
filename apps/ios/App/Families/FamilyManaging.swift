@@ -773,7 +773,7 @@ struct FamilyManageSections: View {
             } else {
                 if let shown = row.keptOther {
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                        Text("An earlier Let them in for \(first) hasn’t reached the server, and it was made before \(first)’s account changed. Drop it and let \(first) in again.")
+                        Text("\(first)’s account changed before this was sent. Drop it and let \(first) in again.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
                         Button("Drop it and let them in") { store.letIn(summary, person, expected: shown, dropKept: true) }
                             .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
@@ -1107,7 +1107,7 @@ struct FamilyRoleDialogs: ViewModifier {
         let who = firstName(ask.member.name)
         switch ask.kind {
         case .manage: return "\(who) can invite people, let them in and change who manages \(family)."
-        case .stop: return "\(who) stays in \(family) and keeps the family folders, but can’t change who’s in it any more."
+        case .stop: return "\(who) keeps the family folders, but can’t change who’s in \(family) any more."
         case .organizer, .finish: return "\(who) takes over the family’s billing."
         }
     }

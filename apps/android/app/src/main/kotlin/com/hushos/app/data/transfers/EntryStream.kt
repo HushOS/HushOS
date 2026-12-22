@@ -138,7 +138,7 @@ sealed class EntryStreamFailure(message: String) : Exception(message) {
     class TooLong : EntryStreamFailure(DAMAGED)
     class TooShort : EntryStreamFailure(DAMAGED)
     /* The upload would read it again: it was sealed afresh after its first bytes went. */
-    class Again : EntryStreamFailure("This file was saved as it was read, so it can’t be started again. Try again.")
+    class Again : EntryStreamFailure("This couldn’t be restarted. Start it again.")
 
     private companion object {
         const val DAMAGED = "This archive is damaged, or isn’t something HushOS can read."

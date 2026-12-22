@@ -360,8 +360,8 @@ struct JoinSections: View {
 
     /* The web's waiting screen: the title is the screen's, then one line of what happens, with a spinner beside it. */
     @ViewBuilder private var waiting: some View {
-        let words = only.map { "\($0) lets you in from the family’s page. This page updates when you’re in." }
-            ?? "Someone who manages \(family) lets you in from the family’s page. This page updates when you’re in."
+        let words = only.map { "This page updates when \($0) lets you in." }
+            ?? "This page updates when a manager lets you in."
         Section {
             HStack(alignment: .firstTextBaseline, spacing: Alpine.Space.s2) {
                 ProgressView().accessibilityHidden(true)
