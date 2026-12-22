@@ -82,7 +82,7 @@ export function VerifiedEmailStep({
             <AuthLayout title="Checking your link…">
                 <output className="flex items-center gap-2.5 text-sm text-muted-foreground">
                     <Spinner />
-                    This only takes a moment.
+                    <span className="sr-only">Checking your link</span>
                 </output>
             </AuthLayout>
         );

@@ -576,7 +576,7 @@ test('someone with only their recovery phrase resets the password and is not str
     await another(other, 'Recovery phrase');
     await other.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await other.getByRole('button', { name: 'Continue' }).click();
-    await expect(other.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
+    await expect(other.getByRole('alert')).toContainText('That phrase didn’t work', {
         timeout: 60_000,
     });
     await other.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
@@ -622,7 +622,7 @@ test('when the sign-in after a reset does not happen, the new phrase is shown on
     await another(page, 'Recovery phrase');
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
+    await expect(page.getByRole('alert')).toContainText('That phrase didn’t work', {
         timeout: 60_000,
     });
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);
@@ -689,7 +689,7 @@ test('a new recovery phrase whose reply is lost does not lock out someone with o
     await another(page, 'Recovery phrase');
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(phrase);
     await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByRole('alert')).toContainText('That recovery phrase didn’t work', {
+    await expect(page.getByRole('alert')).toContainText('That phrase didn’t work', {
         timeout: 60_000,
     });
     await page.getByRole('textbox', { name: 'Recovery phrase' }).fill(fresh);

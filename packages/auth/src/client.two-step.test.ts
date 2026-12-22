@@ -805,8 +805,8 @@ describe('proving the password again for two things at once', () => {
         // The browser is locked (or signed out) while the second waits its turn.
         await client.lock();
         answerFirst({ attemptToken: 'first' });
-        await expect(removal).rejects.toThrow(/locked or signed out meanwhile/);
-        await expect(another).rejects.toThrow(/locked or signed out meanwhile/);
+        await expect(removal).rejects.toThrow(/You were locked or signed out/);
+        await expect(another).rejects.toThrow(/You were locked or signed out/);
         // Neither exchange was finished for whoever is signed in now, and nothing was started.
         expect(secondExchange).toBe(false);
         expect(started).toEqual([]);
@@ -1638,7 +1638,7 @@ describe('a key that answers after this browser was locked', () => {
         const refused = await adding;
         expect(refused).toBeInstanceOf(Error);
         expect((refused as Error).message).toBe(
-            'This browser was locked or signed out meanwhile. Nothing was changed.',
+            'You were locked or signed out, so nothing was changed.',
         );
         expect(sent).toEqual([]);
     });
@@ -1708,7 +1708,7 @@ describe('a key that answers after this browser was locked', () => {
         key.answer();
         const refused = await proving;
         expect(refused).toBeInstanceOf(Error);
-        expect((refused as Error).message).toContain('locked or signed out meanwhile');
+        expect((refused as Error).message).toContain('You were locked or signed out');
         // Unlocked throughout, the same press hands the change its answer.
         const again = slowKey();
         const open = setup({}, again.passkeys);

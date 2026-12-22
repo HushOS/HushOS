@@ -169,7 +169,7 @@ function LoginPage() {
                 setError(
                     // An old page that cannot answer a second step: a reload brings one that can.
                     (error as { code?: unknown } | null)?.code === 'update-required'
-                        ? 'This page is out of date and can’t ask for your second step. Reload it, then sign in again.'
+                        ? 'This page is out of date. Reload it, then sign in again.'
                         : authError(error, { signIn: true }),
                 );
             } finally {
@@ -184,7 +184,7 @@ function LoginPage() {
             ? {
                   ...notices.password,
                   tone: 'warning' as const,
-                  text: `${new DeviceStorageUnreadable(unreadable).why.replace(/^./, (c) => c.toUpperCase())}, so you weren’t signed in here. Sign in with your new password.`,
+                  text: `You weren’t signed in here: ${new DeviceStorageUnreadable(unreadable).why}. Use your new password.`,
               }
             : notices[securityChanged]
         : null;
@@ -242,7 +242,9 @@ function LoginPage() {
                                     </AuthNote>
                                 )}
                                 {removed && !notice && (
-                                    <AuthNote>This browser was removed from your account.</AuthNote>
+                                    <AuthNote>
+                                        This browser was removed from your account. Sign in again.
+                                    </AuthNote>
                                 )}
                                 {error && <AuthNote tone="danger">{error}</AuthNote>}
                                 <form.Field name="email">
@@ -346,6 +348,6 @@ const notices = {
     uncertain: {
         tone: 'warning',
         title: 'We lost the connection',
-        text: 'Your change may not have saved. Try your new password first, then the old one.',
+        text: 'Try your new password first, then the old one.',
     },
 } as const;

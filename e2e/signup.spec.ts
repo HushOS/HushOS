@@ -252,7 +252,7 @@ test('a new code replaces the old one, and the kept words are checked when no ki
     await otherWay('Copy words');
     await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
     await next.click();
-    await expect(page.getByRole('heading', { name: 'Check you saved it' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Check three words' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Finish', exact: true })).toBeDisabled();
     await page.getByRole('button', { name: 'Show my words again' }).click();
     // A kit saved after all: the check is not asked for.

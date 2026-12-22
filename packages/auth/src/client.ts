@@ -299,7 +299,7 @@ export function stepFailure(error: unknown): StepFailure {
     if (typeof status !== 'number')
         return new StepFailure(
             'offline',
-            'We couldn’t reach HushOS. Check your connection, then try again.',
+            'Couldn’t reach HushOS. Check your connection and try again.',
             { cause: error },
         );
     if (status >= 500)
@@ -350,7 +350,8 @@ const NOT_DONE: Record<SecurityAction, string> = {
     password:
         'Your password wasn’t changed, and your recovery phrase is still the same. Try again.',
     'master-key': 'Nothing changed. Your recovery phrase is still the same. Try again.',
-    'recovery-key': 'Nothing changed. Your recovery phrase is still the same. Try again.',
+    'recovery-key':
+        'Your recovery phrase wasn’t replaced. The one you have still works. Try again.',
 };
 /*
  * The server's reason, when it gave one of its own, then what that means for the account. Its
@@ -832,7 +833,7 @@ export function createAuthClient(
         const finish = await own('loginFinish', challenge);
         const device = await deviceProof(stored, email, challenge.attemptToken);
         // A lock here has already dropped the export key; do not create a session for it.
-        if (epoch !== loginEpoch) throw new Error('Your account was locked. Please sign in again.');
+        if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
         const finishWith = (methods: boolean) =>
             api.loginFinish({
                 attemptToken: challenge.attemptToken,
@@ -852,8 +853,7 @@ export function createAuthClient(
         if (reply.kind === 'lost') throw new StepFailure('lost', LOST_REPLY);
         if (reply.kind === 'step') {
             if (step === 'refuse') throw new Error('This account asks for a second step.');
-            if (epoch !== loginEpoch)
-                throw new Error('Your account was locked. Please sign in again.');
+            if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
             if (typeof step === 'object') {
                 // The step names the recovery key the account has now. Only if that is the
                 // reset's is the new phrase the account's phrase: anything else is left
@@ -905,11 +905,9 @@ export function createAuthClient(
         try {
             await own('unlock', { userId: result.user.id, envelope: result.envelope });
         } catch {
-            throw new Error(
-                'Signed in, but your account key could not be unlocked. Please sign in again.',
-            );
+            throw new Error('Your account couldn’t be unlocked. Sign in again.');
         }
-        if (epoch !== loginEpoch) throw new Error('Your account was locked. Please sign in again.');
+        if (epoch !== loginEpoch) throw new Error('Your account was locked. Sign in again.');
         // The account is open in the worker: nothing is held that another operation could
         // throw away. Let go before saying so, because the app acts on "unlocked" at once
         // (Drive opens the identity), and saving device access below can take a while.
@@ -946,7 +944,7 @@ export function createAuthClient(
             );
             store.setState({
                 rememberError:
-                    'This browser could not save device access. You can continue, but a refresh will require your password.',
+                    'This browser couldn’t save your sign-in. You’ll need your password after a reload.',
             });
         }
         return result.user;
@@ -959,10 +957,7 @@ export function createAuthClient(
     ): Promise<StepInput> {
         if (answer.kind === 'webauthn') {
             if (!challenge.webauthn || !passkeys?.supported())
-                throw new StepFailure(
-                    'wrong',
-                    'A passkey or security key can’t be used for this step here.',
-                );
+                throw new StepFailure('wrong', 'That can’t be used here. Use another way.');
             // The sheet opens here, on the press that sent this answer.
             const response = await passkeys.get(challenge.webauthn).catch((cause: unknown) => {
                 throw passkeyUnused(cause);
@@ -980,7 +975,7 @@ export function createAuthClient(
                 proof: { kind: answer.kind, code: answer.code.trim() },
             };
         if (!challenge.phrase)
-            throw new StepFailure('wrong', 'Your recovery phrase can’t be used for this step.');
+            throw new StepFailure('wrong', 'That can’t be used here. Use another way.');
         const { signature } = await worker('twoStepPhrase', {
             phrase: answer.phrase,
             userId: challenge.phrase.userId,
@@ -1095,8 +1090,7 @@ export function createAuthClient(
         if (asked !== epoch) throw lockedSince();
         return action(proof);
     }
-    const lockedSince = () =>
-        new Error('This browser was locked or signed out meanwhile. Nothing was changed.');
+    const lockedSince = () => new Error('You were locked or signed out, so nothing was changed.');
     /*
      * One password exchange at a time. The worker holds a single exchange's state between its
      * start and its finish, so a second one begun meanwhile would overwrite the first's, and
@@ -1247,14 +1241,11 @@ export function createAuthClient(
                     if ((error as { invalid?: unknown } | null)?.invalid === true)
                         store.setState({
                             device: null,
-                            rememberError: `Saved device access could not be restored (${describeTrail()}). Please sign in again.`,
+                            rememberError: `Your sign-in couldn’t be opened (${describeTrail()}). Sign in again.`,
                         });
                     else
                         store.setState({
-                            rememberError:
-                                error instanceof DeviceStorageTimeout
-                                    ? `Saved device access did not respond (${describeTrail()}). Enter your password to continue.`
-                                    : `Saved device access could not be opened this time (${describeTrail()}). Enter your password to continue.`,
+                            rememberError: `Your sign-in couldn’t be opened (${describeTrail()}). Enter your password to continue.`,
                         });
                 } finally {
                     store.setState({ restoring: false, restoreStep: null });

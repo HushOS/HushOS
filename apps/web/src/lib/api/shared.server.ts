@@ -69,7 +69,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 },
             });
             useLogger().error(new Error('A response did not match its schema.'));
-            return status(500, { message: 'Something went wrong on our side. Please try again.' });
+            return status(500, { message: 'Something went wrong. Try again in a moment.' });
         }
         // A route the API does not define is not an outage: nothing is logged as an error. Drive
         // and admin answer 501, never 404: their clients read a 404 as "this item is gone" and drop
@@ -79,7 +79,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 new URL(request.url).pathname,
             )
                 ? status(501, {
-                      message: 'This server does not offer that yet. It may need an update.',
+                      message: 'This server needs an update first.',
                       code: 'unsupported' as const,
                   })
                 : status(404, { message: 'Not found.' });
@@ -156,7 +156,7 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
             if (error instanceof driveRepository.AccessEndedError)
                 return error.reason === 'held'
                     ? status(409, {
-                          message: 'Another manager has paused your changes in this group for now.',
+                          message: 'Another manager paused your changes for now.',
                           code: 'held' as const,
                       })
                     : status(409, {
@@ -845,11 +845,7 @@ export const guards = new Elysia({ name: 'hushos-api-guards' }).use(requestConte
         derive: function familyChangeFloor({ request }) {
             const client = requireClient(request, groupWriteFloor);
             if (!followsGroupWrites(client.name, request.headers.get(GROUP_WRITE_HEADER)))
-                throw new drive.DriveError(
-                    'unsupported',
-                    'This version of HushOS is out of date. Reload the page to update.',
-                    426,
-                );
+                throw new drive.DriveError('unsupported', 'Reload the page to update HushOS.', 426);
             return {};
         },
     },
