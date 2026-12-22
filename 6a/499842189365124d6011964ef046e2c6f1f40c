@@ -1,0 +1,31 @@
+crates/hushos-core/src/drive/photo.rs
+  s_4677cab5ae2f49::t_25ac8e553d2fe2 155-158
+docs/drive-design.md
+  s_4677cab5ae2f49::t_ddb769823b78d9 311
+docs/photos-design.md
+  s_4677cab5ae2f49::t_9efbfafa17e805 431,444,637,639-642,831
+packages/crypto/src/drive/photo.ts
+  s_4677cab5ae2f49::t_fb0217890b1b7e 96-100
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_50b88ce5c6e78e 3793-3795,3805
+packages/drive/src/transfers.photo.test.ts
+  s_4677cab5ae2f49::t_a68ee476c08eb7 4-6,23-29,228,243,250-295
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_40e2a893ae9d2f 191-193,572-573
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6a499842189365124d6011964ef046e2c6f1f40c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
