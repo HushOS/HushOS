@@ -18,6 +18,24 @@ extension OnFakeDrive {
                 return (409, ["code": "stale", "message": "Another change to the family landed first."])
             }
         }
+        /*
+         * A share listed elsewhere since this phone last saw the folder's list whole: its digest. A mark only moved past the list
+         * (as the call's own reading does) leaves it out; one that counts the list as seen has it.
+         */
+        private static func listedSince(_ m: Managed) async throws -> String {
+            _ = try await FamilySharingTests.sharedFile(m)
+            _ = try await m.phone.sync.rekeyDueItems(try await view(m))
+            let read = try await m.phone.vault.readList(m.family.workspaceId)
+            let new = try FamilySharingTests.phantom(m)
+            let next = try await FamilySharingTests.elsewhere(m, after: read.json, try await m.phone.vault.checkList(m.family.workspaceId, read: read) + [new],
+                                                              version: read.version + 1)
+            m.server.storeDocument(m.family.workspaceId, "family-shares", version: read.version + 1, envelope: next.envelope)
+            #expect(!countsAsSeen(new.digest, by: m.me, in: m.family.workspaceId))
+            return new.digest
+        }
+        private static func countsAsSeen(_ digest: String, by me: String, in workspace: String) -> Bool {
+            ((try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil)?.seen.contains { $0.records?.contains(digest) == true } == true
+        }
         private static let noAnswer = answering(503, ["message": "HushOS is temporarily unavailable."])
 
         /* Grace let in, and the server landing new keys with a member list. */
@@ -156,10 +174,7 @@ extension OnFakeDrive {
         @Test(arguments: [false, true]) func theFoldersListIsSeenBeforeTheMemberListMoves(moves: Bool) async throws {
             let m = try await Self.family()
             defer { m.phone.done() }
-            _ = try await FamilySharingTests.sharedFile(m)
-            let marks = FamilySharesMarks.shared(for: m.me)
-            try FamilySharingTests.forgetMarks(m)
-            #expect(try marks.read(m.family.workspaceId) == nil)
+            let listed = try await Self.listedSince(m)
             let seen = Steps()
             let (me, workspace, server) = (m.me, m.family.workspaceId, m.server)
             if moves {
@@ -172,8 +187,7 @@ extension OnFakeDrive {
                 }
             }
             Self.answers(m, [{ _ in
-                let mark = (try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil
-                if mark != nil { seen.add(.remove) }
+                if Self.countsAsSeen(listed, by: me, in: workspace) { seen.add(.remove) }
                 return nil
             }])
             #expect(try await Self.remove(m) == .removed)
@@ -189,9 +203,7 @@ extension OnFakeDrive {
         @Test(arguments: [1, 2]) func aLookWithoutAnAnswerDoesNotKeepHerIn(unanswered: Int) async throws {
             let m = try await Self.family()
             defer { m.phone.done() }
-            _ = try await FamilySharingTests.sharedFile(m)
-            let entry = try await Self.entry(m)
-            try FamilySharingTests.forgetMarks(m)
+            let (listed, entry) = (try await Self.listedSince(m), try await Self.entry(m))
             let (me, workspace, server) = (m.me, m.family.workspaceId, m.server)
             let (looks, counted) = (Steps(), Steps())
             server.lock.withLock {
@@ -204,7 +216,7 @@ extension OnFakeDrive {
                 }
             }
             Self.answers(m, [{ _ in
-                if ((try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil) != nil { counted.add(.remove) }
+                if Self.countsAsSeen(listed, by: me, in: workspace) { counted.add(.remove) }
                 return nil
             }])
             #expect(try await Self.remove(m, as: entry) == .removed)
@@ -241,9 +253,8 @@ extension OnFakeDrive {
         @Test func readsThatOutlastEveryPauseCountForNothing() async throws {
             let m = try await Self.family()
             defer { m.phone.done() }
-            _ = try await FamilySharingTests.sharedFile(m)
+            let listed = try await Self.listedSince(m)
             let (late, server, entry) = (Late(), m.server, try await Self.entry(m))
-            try FamilySharingTests.forgetMarks(m)
             let (me, workspace, counted) = (m.me, m.family.workspaceId, Steps())
             server.lock.withLock {
                 server.manage.beforeDocumentGet = { kind, _ in
@@ -251,7 +262,7 @@ extension OnFakeDrive {
                 }
             }
             Self.answers(m, [{ _ in
-                if ((try? FamilySharesMarks.shared(for: me).read(workspace)) ?? nil) != nil { counted.add(.remove) }
+                if Self.countsAsSeen(listed, by: me, in: workspace) { counted.add(.remove) }
                 return nil
             }])
             #expect(try await FamilySync.$clock.withValue({ late.now }) { try await Self.remove(m, as: entry) } == .removed)
@@ -681,6 +692,8 @@ extension OnFakeDrive {
             guard case .failed = said else { Issue.record("\(said)"); return }
             #expect(try m.kept.isEmpty && Self.intents(m).isEmpty)
             server.lock.withLock { server.manage.previewAnswer = nil }
+            // Signed in as it was again.
+            SessionVerdicts.lift(SessionVerdicts.suspensions(m.phone.vault.api.session), m.phone.vault.api.session)
             let before = Self.raw(m).count
             let next = try await Self.relaunched(m)
             defer { next.phone.done() }
