@@ -185,10 +185,10 @@ export function TagsView({
                     // What is shown first; anywhere else this person can write is a choice in it.
                     places={places.filter((place) => place.writable && place.ready && !place.error)}
                     initial={
-                        (filter === 'family'
+                        filter === 'family'
                             ? shown.find((place) => place.writable && place.ready && !place.error)
                                   ?.workspaceId
-                            : null) ?? null
+                            : null
                     }
                     onClose={() => setCreating(false)}
                 />

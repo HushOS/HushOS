@@ -30,7 +30,9 @@ const MINE = 'mine';
 /*
  * A tag made without putting it on anything: its name, its colour, and, for someone who can write
  * in more than one place, which it is for. Each place keeps its own list, so a name already in the
- * one chosen makes no second tag there. Mounted only while open.
+ * one chosen makes no second tag there. The place is only ever the one chosen: where that can't be
+ * written (any more), another has to be, since a family's tag must not end up in My files unasked,
+ * nor the other way round. Mounted only while open.
  */
 export function NewTagDialog({
     places,
@@ -39,7 +41,8 @@ export function NewTagDialog({
 }: {
     /* Where this device may write, open here. */
     places: readonly TagPlace[];
-    initial: string | null;
+    /* The one chosen as it opens; undefined where none of those shown can be written. */
+    initial: string | null | undefined;
     onClose: () => void;
 }) {
     const id = useId();
@@ -47,25 +50,28 @@ export function NewTagDialog({
     const [name, setName] = useState('');
     const [picked, setPicked] = useState<TagColour | null>(null);
     const [chosen, setChosen] = useState(initial);
-    // The folder chosen may go meanwhile (deleted, or its key changed): My files, always there, then.
-    const at = places.some((place) => place.workspaceId === chosen) ? chosen : null;
-    const registry = useQuery(placeTagsQueryOptions(at));
+    // The folder chosen may go meanwhile (deleted, or its key changed): nothing is chosen then.
+    const at = places.find((place) => place.workspaceId === chosen)?.workspaceId;
+    const list = useQuery({ ...placeTagsQueryOptions(at ?? null), enabled: at !== undefined });
+    const registry = at === undefined ? undefined : list.data;
+    const unread = at !== undefined && list.isError;
+    const lost = at === undefined && chosen !== undefined;
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const trimmed = name.trim();
 
     async function submit(event: FormEvent) {
         event.preventDefault();
-        if (!trimmed || !registry.data || pending) return;
+        if (!trimmed || at === undefined || !registry || pending) return;
         setPending(true);
         setError('');
         try {
             const { registry: next } = addTag(
-                registry.data,
+                registry,
                 trimmed,
-                picked ?? suggestedColour(registry.data),
+                picked ?? suggestedColour(registry),
             );
-            if (next !== registry.data) await saveTags(at, next);
+            if (next !== registry) await saveTags(at, next);
             await invalidateTags(queryClient);
             cue('success', { volume: 0.4 });
             onClose();
@@ -92,9 +98,9 @@ export function NewTagDialog({
                             Name
                         </label>
                         <div className="flex items-center gap-2">
-                            {registry.data && (
+                            {registry && (
                                 <TagColourButton
-                                    value={picked ?? suggestedColour(registry.data)}
+                                    value={picked ?? suggestedColour(registry)}
                                     onChange={setPicked}
                                     disabled={pending}
                                 />
@@ -108,29 +114,27 @@ export function NewTagDialog({
                                 maxLength={40}
                                 disabled={pending}
                                 aria-invalid={Boolean(error) || undefined}
-                                aria-describedby={
-                                    error || registry.isError ? `${id}-error` : undefined
-                                }
+                                aria-describedby={error || unread ? `${id}-error` : undefined}
                                 className="flex-1"
                             />
                         </div>
-                        {(error || registry.isError) && (
+                        {(error || unread) && (
                             <p
                                 id={`${id}-error`}
                                 role="alert"
                                 className="text-[13px] text-destructive"
                             >
-                                {error || driveError(registry.error)}
+                                {error || driveError(list.error)}
                             </p>
                         )}
                     </div>
-                    {places.length > 1 && (
+                    {(places.length > 1 || at === undefined) && (
                         <div className="flex flex-col gap-1.5">
                             <label htmlFor={`${id}-place`} className="text-[13px] font-semibold">
                                 Used in
                             </label>
                             <Select
-                                value={at ?? MINE}
+                                value={at === undefined ? null : (at ?? MINE)}
                                 onValueChange={(next) => {
                                     setChosen(next === MINE ? null : (next as string));
                                     setError('');
@@ -143,9 +147,10 @@ export function NewTagDialog({
                             >
                                 <SelectTrigger
                                     id={`${id}-place`}
+                                    aria-describedby={lost ? `${id}-lost` : undefined}
                                     className="w-full min-w-0 text-[15px]"
                                 >
-                                    <SelectValue />
+                                    <SelectValue placeholder="Choose a place" />
                                 </SelectTrigger>
                                 <SelectContent>
                                     {places.map((place) => (
@@ -158,6 +163,15 @@ export function NewTagDialog({
                                     ))}
                                 </SelectContent>
                             </Select>
+                            {lost && (
+                                <p
+                                    id={`${id}-lost`}
+                                    role="alert"
+                                    className="text-[13px] text-destructive"
+                                >
+                                    You can’t add tags there now. Choose another place.
+                                </p>
+                            )}
                         </div>
                     )}
                     <DialogFooter>
@@ -169,7 +183,7 @@ export function NewTagDialog({
                         >
                             Cancel
                         </Button>
-                        <Button type="submit" disabled={pending || !trimmed || !registry.data}>
+                        <Button type="submit" disabled={pending || !trimmed || !registry}>
                             <PendingLabel pending={pending} idle="Add tag" busy="Adding" />
                         </Button>
                     </DialogFooter>
