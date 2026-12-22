@@ -315,6 +315,7 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         var step = asked()
         #expect(step.failed(AuthError.message("That isn’t your current password.")) == .notStep)
         #expect(step.failed(StepError.refused(.setupRequired, "Finish setting up your account first.")) == .notStep)
+        #expect(step.failed(StepError.refused(.lastMethod, "This is your only method now.")) == .notStep)
         #expect(step.failed(StepError.lost(StepWords.lostChange)) == .notStep)
         #expect(step.methods == [.totp, .backup, .phrase])
     }

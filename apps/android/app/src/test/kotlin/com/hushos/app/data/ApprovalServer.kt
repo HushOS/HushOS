@@ -66,6 +66,8 @@ internal class ApprovalServer {
     var loseOpenReply = false
     /* Takes the next approval and answers it with a gateway's page. */
     var loseApproveReply = false
+    /* The request moves on to this just before the next reveal lands: the reveal is refused as too late. */
+    var movesOnAtReveal: String? = null
     /* Says `opened` however often it is asked, even after the reveal. */
     var staysOpened = false
     /* Refuses to make a request, with this status and body. */
@@ -141,6 +143,11 @@ internal class ApprovalServer {
                 200 to status.toString()
             }
             method == "POST" && path == "$own/reveal" -> {
+                movesOnAtReveal?.let {
+                    state = it
+                    movesOnAtReveal = null
+                    return 409 to JSONObject().put("message", "This request can’t be revealed now.").toString()
+                }
                 val key = body.optString("deviceSigningKey")
                 val nonce = body.optString("nonce")
                 if (state != "opened" || runCatching { deviceStepCommitment(purpose, tokenDigest.orEmpty(), key, nonce) }.getOrNull() != commitment) {

@@ -1196,9 +1196,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun newBackupCodes(password: String, twoStep: com.hushos.app.data.account.StepAnswer?, failed: suspend (Throwable) -> String?) =
         twoStepChange(failed, { com.hushos.app.data.account.TwoStep.newBackupCodes(it, password, twoStep) }) { newCodes(it) }
 
-    /* `kind`: the method's kind (the app, a key, or Approve on another device), for the words once it is gone. */
-    fun removeTwoStepMethod(id: String, kind: String, password: String, twoStep: com.hushos.app.data.account.StepAnswer?, failed: suspend (Throwable) -> String?) =
-        twoStepChange(failed, { com.hushos.app.data.account.TwoStep.removeMethod(it, id, password, twoStep) }) {
+    /*
+     * `kind`: the method's kind (the app, a key, or Approve on another device), for the words once it is gone.
+     * `stepStays`: the page said that the step stays on without it (TwoStep.removeMethod).
+     */
+    fun removeTwoStepMethod(id: String, kind: String, password: String, twoStep: com.hushos.app.data.account.StepAnswer?, stepStays: Boolean, failed: suspend (Throwable) -> String?) =
+        twoStepChange(failed, { com.hushos.app.data.account.TwoStep.removeMethod(it, id, password, twoStep, stepStays) }) {
             removed(it, app = kind == com.hushos.app.data.account.TwoStepStatus.TOTP, device = kind == com.hushos.app.data.account.TwoStepStatus.DEVICE)
         }
 

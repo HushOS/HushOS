@@ -88,6 +88,8 @@ private final class ApprovalServer: @unchecked Sendable {
     var listedReveal: (key: String, nonce: String)?
     /* Takes the next reveal and answers it with a gateway's page. */
     var loseRevealReply = false
+    /* The request moves on to this just before the next reveal lands: the reveal is refused as too late. */
+    var movesOnAtReveal: String?
     /* Says `opened` however often it is asked, even after the reveal. */
     var staysOpened = false
     /* Other requests in the list, as `(id, class)`. */
@@ -155,6 +157,10 @@ private final class ApprovalServer: @unchecked Sendable {
             if state == "ended" { status["ended"] = ended }
             return (200, json(status))
         case ("POST", own + "/reveal"):
+            if let next = movesOnAtReveal {
+                (movesOnAtReveal, state) = (nil, next)
+                return (409, json(["message": "This request can’t be revealed now."]))
+            }
             guard state == "opened", let key = body["deviceSigningKey"] as? String, let nonce = body["nonce"] as? String,
                   (try? deviceStepCommitment(purpose: purpose, tokenDigest: tokenDigest ?? "", deviceSigningKey: key, nonce: nonce)) == commitment
             else {
@@ -317,6 +323,37 @@ private final class Seen<Value: Sendable>: @unchecked Sendable {
             return
         }
         #expect(server.calls("/reveal").count == 1)
+    }
+
+    @Test func aRevealThatCameTooLateIsAnsweredByWhereTheRequestStandsNow() async throws {
+        for purpose in ["login", "device-approval"] {
+            // The other device pressed Deny, or a newer request replaced this one, between the look and the reveal.
+            for (ended, why) in [("refused", ApprovalEnded.refused), ("replaced", .replaced)] {
+                let server = ApprovalServer()
+                let ask = try await begin(server, purpose: purpose)
+                server.open()
+                (server.movesOnAtReveal, server.ended) = ("ended", ended)
+                #expect(try await ask.poll() == .ended(why))
+                #expect(server.calls("/reveal").count == 1)
+            }
+            // An earlier reveal, whose answer was lost, landed first: the server has it, and the request goes on.
+            let server = ApprovalServer()
+            let ask = try await begin(server, purpose: purpose)
+            server.open()
+            server.movesOnAtReveal = "revealed"
+            switch try await ask.poll() {
+            case .code: #expect(!approvalTurnsOn(purpose: purpose))
+            case .opened: #expect(approvalTurnsOn(purpose: purpose))
+            case let other: Issue.record("The request goes on: \(other)")
+            }
+            #expect(server.calls("/reveal").count == 1)
+            // Still open by the server's own word, so nothing was shown to the other device: the refusal, and no code.
+            let open = ApprovalServer()
+            let refused = try await begin(open, purpose: purpose)
+            open.open()
+            open.movesOnAtReveal = "opened"
+            await #expect(throws: StepError.refused(.other, "This request can’t be revealed now.")) { try await refused.poll() }
+        }
     }
 
     @Test func theStepIsAnsweredOnlyOnceApprovedAndAPendingAnswerKeepsWaitingWithoutAnError() async throws {

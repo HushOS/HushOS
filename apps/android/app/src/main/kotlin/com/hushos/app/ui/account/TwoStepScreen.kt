@@ -1155,13 +1155,15 @@ private fun ApproverChoice(approvers: List<TwoStepStatus.Approver>, chosen: TwoS
  * model's answer (TwoStepFlow.finished).
  */
 @Composable
-private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, last: Boolean, onBack: () -> Unit) {
+private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, only: Boolean, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val holder = retain { StepUpHolder(model, StepPurpose.TWO_STEP) }
     val sheet = rememberKeySheet()
     val scope = rememberCoroutineScope()
     val flow = model.twoStepFlow
     val pending = flow.pending || holder.asking
+    // What this removal does: turns the step off. The account's only method as the page opened, or the server's word since.
+    val last = only || flow.onlyMethod
     var password by retain { mutableStateOf("") }
     var tried by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { holder.prepare() }
@@ -1193,7 +1195,7 @@ private fun RemoveScreen(model: DriveViewModel, method: TwoStepStatus.Method, la
                     tried = true
                     if (password.isEmpty()) return@Button
                     // A reply that is lost says so here, and the settings behind this page are read again: they show what is left.
-                    scope.withStep(holder, sheet) { twoStep -> model.removeTwoStepMethod(method.id, method.kind, password, twoStep, holder::failed) }
+                    scope.withStep(holder, sheet) { twoStep -> model.removeTwoStepMethod(method.id, method.kind, password, twoStep, stepStays = !last, holder::failed) }
                 }, modifier = Modifier.fillMaxWidth().height(48.dp),
             ) { Text(if (last || device) { if (flow.pending) "Turning off" else "Turn off" } else if (flow.pending) "Removing" else "Remove") }
         }
