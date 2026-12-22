@@ -7,7 +7,15 @@ import {
     openEnvelopeBytes,
     READABLE_CONTENT_SUITES,
 } from './drive';
-import { judgeKept, keptRef, readName, type KeptInput, type KeptItem } from './kept';
+import {
+    judgeKept,
+    keptRef,
+    readName,
+    refusePage,
+    UUID,
+    type KeptInput,
+    type KeptItem,
+} from './kept';
 
 /*
  * What a manager's device makes of what a key change's batch replaced in a family folder, sent by
@@ -149,9 +157,37 @@ const SUITE = 1;
 const same = (a: Uint8Array, b: Uint8Array) =>
     a.length === b.length && a.every((byte, at) => byte === b[at]);
 
+/*
+ * Of what a page has beside a kept one, what no honest server sends: judgeKept refuses the rest. Two
+ * records for one name or version would have one of them dropped unseen.
+ */
+function checkItem({ node, versions, replaced }: ReplacedItem) {
+    const refuse = (when: boolean) => {
+        if (when) throw refusePage();
+    };
+    const whole = (value: number) => Number.isSafeInteger(value) && value > 0;
+    const seen = new Set<string | number>();
+    const once = (id: string | number) => {
+        refuse(seen.has(id));
+        seen.add(id);
+    };
+    for (const { id, objectId } of versions) {
+        refuse(!UUID.test(id) || !UUID.test(objectId));
+        once(id);
+    }
+    seen.clear();
+    for (const { metadataVersion, versionId, keyEpoch } of replaced.parts) {
+        refuse(!whole(keyEpoch) || (metadataVersion === null) === (versionId === null));
+        if (versionId !== null) refuse(!UUID.test(versionId));
+        else refuse(!whole(metadataVersion!) || metadataVersion! > node.metadataVersion);
+        once(versionId ?? metadataVersion!);
+    }
+}
+
 /* Throws as judgeKept does for a page nothing may be decided from. */
 export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpened> {
     const { workspaceId, page } = input;
+    page.items.forEach(checkItem);
     const opened = await judgeKept({
         ...input,
         page: {

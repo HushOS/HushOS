@@ -32,7 +32,7 @@ const TRIES: u32 = 20_000;
 const TRIES_ALONE: u32 = 200_000;
 pub(super) const SUITE: u32 = 1;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-pub(super) const UNREADABLE: &str = "HushOS answered with something this app can’t read.";
+pub(crate) const UNREADABLE: &str = "HushOS answered with something this app can’t read.";
 const KEYS_CHANGED: &str = "This folder’s keys changed. Reload to continue.";
 const NOTHING_OPENS: &str = "This item could not be opened. It may be damaged.";
 
@@ -116,7 +116,7 @@ pub(super) struct Step {
 }
 
 impl Node {
-    fn trashed(&self) -> bool {
+    pub(super) fn trashed(&self) -> bool {
         self.trashed_at.as_ref().is_some_and(|at| !at.is_empty())
     }
 }
@@ -146,7 +146,7 @@ impl Page {
         }
     }
 
-    fn is_whole(&self, workspace_id: &str) -> bool {
+    pub(super) fn is_whole(&self, workspace_id: &str) -> bool {
         let id = |id: &str| uuid(id, "id").is_ok();
         let from_one = |number: u64| (1..=MAX_SAFE_INTEGER).contains(&number);
         let mut named = HashSet::from([workspace_id]);
@@ -810,6 +810,8 @@ pub(super) struct JudgedPage {
     pub(super) whole: bool,
     /* The items and folders whose present key opens through the drive as it is now. */
     pub(super) present: HashSet<String>,
+    /* Folders and items a key may be missing for here, so that nothing under one is garbage for certain. */
+    pub(super) closed: HashSet<At>,
 }
 
 /* A page read already. `known`: keys tried as those found on it, which decide nothing about writing. */
@@ -930,9 +932,9 @@ pub(super) fn judge_page(
     let opens = |node: &&Node| judge.live[node.id.as_str()].contains_key(&node.key_epoch);
     let present =
         judge.nodes.iter().map(|item| &item.node).filter(opens).map(|node| node.id.clone()).collect();
-    let Judge { held, keys, cut, .. } = judge;
+    let Judge { held, keys, cut, closed, .. } = judge;
     let kept = KeptKeys { verdicts, right, names, epochs, held, keys, workspace_id };
-    Ok(JudgedPage { kept, whole: !cut, present })
+    Ok(JudgedPage { kept, whole: !cut, present, closed })
 }
 
 /// The words [`judge_kept`] refuses a whole page with: what no honest server

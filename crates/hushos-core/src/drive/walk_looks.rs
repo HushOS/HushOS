@@ -9,6 +9,7 @@
 
 use crate::drive::kept::{KeptFamily, KeptKeys, KeptWorkspaceKey, UNREADABLE};
 use crate::drive::look::{judge_look_in, HadPath, KeptLook, LookAnswer, LookName, LookPaths};
+use crate::drive::replaced::{ReplacedAnswer, ReplacedVerdict};
 use crate::groups::rotation_records::{CarriedParts, PutBackName};
 use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
@@ -98,6 +99,18 @@ pub struct LastTry {
     pub freeze: Vec<ItemAt>,
 }
 
+/// What a member's batch replaced, compared for the items of a look before it
+/// is asked for ([`WalkLooks::settle_compared`]): with it, nothing is given up on.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ComparedStep {
+    /// As [`LookStep::again`]: at the change's epoch already, under a key that
+    /// opens for nobody.
+    pub again: Vec<String>,
+    /// Nothing of these is lost: say so to the server.
+    pub confirm: Vec<ItemAt>,
+}
+
 struct Decided {
     change_seq: u64,
     looked: LookedParts,
@@ -112,8 +125,38 @@ struct Owed {
     waits: bool,
 }
 
+/* An item that goes back, or a folder on the way to one. */
+struct Back {
+    change_seq: u64,
+    within: Vec<String>,
+    /* Those of them that open for nobody. */
+    shut: Vec<String>,
+    /* At the change's epoch already. */
+    again: bool,
+}
+
+/* What the items in flight are compared with before their look. */
+#[derive(Default)]
+struct Comparing {
+    asked: HashSet<String>,
+    asking: Vec<String>,
+    back: HashMap<String, Back>,
+    fine: Vec<ItemAt>,
+}
+
 #[derive(Default)]
 struct State {
+    /* What members' batches replaced isn't this account's to see, or the server keeps none. */
+    no_compare: bool,
+    comparing: Option<Comparing>,
+    /* The items in flight were compared. */
+    compared: bool,
+    /* Items put back, at the change number of each: not tried again as they are. */
+    tried_back: HashSet<(String, u64)>,
+    /* Those that go in the batches after these looks: what is in them goes back with them. */
+    going_back: HashSet<String>,
+    /* Those of them to be given another key, at that number. */
+    again_at: HashMap<String, u64>,
     /* This account isn't served looks, or the server has none. */
     refused: bool,
     asking: Vec<String>,
@@ -214,6 +257,13 @@ struct LookPage {
     left: Vec<String>,
 }
 
+/* Where a page of what batches replaced stopped. */
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Next {
+    next_cursor: Option<String>,
+}
+
 impl LookPage {
     /* The folders an item is in. */
     fn folders_above(&self, id: &str) -> Vec<String> {
@@ -262,6 +312,7 @@ impl WalkLooks {
         let mut guard = self.lock();
         let state = &mut *guard;
         let asked = std::mem::take(&mut state.in_flight);
+        state.compared = false;
         let mut step = LookStep::default();
         (state.giving, state.sure) = Default::default();
         for verdict in look.looks() {
@@ -453,9 +504,140 @@ impl WalkLooks {
         if state.in_flight.is_empty() {
             let count = state.asking.len().min(LOOK_MAX);
             state.in_flight = state.asking.drain(..count).collect();
+            state.compared = false;
         }
         let items = state.in_flight.clone();
         (!items.is_empty()).then(|| LookAsk { items, had: self.paths.had() })
+    }
+
+    /// In a family folder, the items to ask for what a member's batch replaced
+    /// of them, before the look [`WalkLooks::ask`] named is asked for: at most
+    /// two hundred, in order. None once there are none, and then
+    /// [`WalkLooks::settle_compared`] says what follows.
+    pub fn ask_compared(&self) -> Option<Vec<String>> {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if state.no_compare || state.refused || state.in_flight.is_empty() || state.compared {
+            return None;
+        }
+        let comparing = state.comparing.get_or_insert_with(|| {
+            let mut asking = state.in_flight.clone();
+            asking.sort();
+            Comparing { asked: asking.iter().cloned().collect(), asking, ..Default::default() }
+        });
+        let items: Vec<String> = comparing.asking.iter().take(LOOK_MAX).cloned().collect();
+        (!items.is_empty()).then_some(items)
+    }
+
+    /// Not this account's to see (403), or a server from before it (404).
+    pub fn refuse_compared(&self) {
+        let mut state = self.lock();
+        (state.no_compare, state.comparing) = (true, None);
+    }
+
+    /// The server's answer to [`WalkLooks::ask_compared`], as it came, and what
+    /// [`crate::AreaLedger::judge_replaced`] settled of it. One whose stored
+    /// file is to be asked first goes on as any other, and a later look puts it
+    /// back: a key change waits for no download. `shut`: the folders above that
+    /// don't open here.
+    pub fn compared(
+        &self,
+        page: String,
+        verdicts: Vec<ReplacedVerdict>,
+        shut: Vec<String>,
+    ) -> CoreResult<()> {
+        let rows: LookPage = serde_json::from_str(&page).map_err(|_| input(UNREADABLE))?;
+        let Next { next_cursor } = serde_json::from_str(&page).map_err(|_| input(UNREADABLE))?;
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let Some(comparing) = state.comparing.as_mut() else { return Ok(()) };
+        // Fewer than were asked for, where there was too much around them all.
+        let last = next_cursor.or_else(|| comparing.asking.iter().take(LOOK_MAX).next_back().cloned());
+        comparing.asking.retain(|id| last.as_ref().is_none_or(|last| id > last));
+        if rows.items.is_empty() {
+            return Ok(());
+        }
+        for folder in &shut {
+            if comparing.asked.insert(folder.clone()) {
+                comparing.asking.push(folder.clone());
+            }
+        }
+        comparing.asking.sort();
+        for verdict in verdicts {
+            let ReplacedVerdict { id, change_seq, answer } = verdict;
+            let key = match answer {
+                ReplacedAnswer::Confirm => {
+                    comparing.fine.push(ItemAt { id, change_seq });
+                    continue;
+                }
+                ReplacedAnswer::PutBack { key, .. } => key,
+                ReplacedAnswer::Wait { .. } => continue,
+            };
+            let Some(item) = rows.items.iter().find(|item| item.node.id == id) else { continue };
+            let within = rows.folders_above(&id);
+            // Only what this change is of. One it has re-keyed already, whose key opens for nobody, gets
+            // another, as a look's do.
+            if id != self.root_id && !within.contains(&self.root_id)
+                || state.tried_back.contains(&(id.clone(), change_seq))
+            {
+                continue;
+            }
+            let again = item.node.key_epoch >= self.target_epoch;
+            if again && (!key || state.not_given.get(&id) == Some(&change_seq)) {
+                continue;
+            }
+            let shut = within.iter().filter(|folder| shut.contains(folder)).cloned().collect();
+            comparing.back.insert(id, Back { change_seq, within, shut, again });
+        }
+        Ok(())
+    }
+
+    /// What follows once everything [`WalkLooks::ask_compared`] named is
+    /// answered. What goes back is no part of the look any more: it goes in the
+    /// batches after it.
+    pub fn settle_compared(&self) -> ComparedStep {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        state.compared = true;
+        let Some(Comparing { mut back, fine, .. }) = state.comparing.take() else {
+            return ComparedStep::default();
+        };
+        // One in a folder that stays shut goes on to the look, which finds what else puts that right.
+        loop {
+            let stays: Vec<String> = back
+                .iter()
+                .filter(|(_, each)| {
+                    each.shut
+                        .iter()
+                        .any(|folder| !back.contains_key(folder) && !state.going_back.contains(folder))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if stays.is_empty() {
+                break;
+            }
+            for id in stays {
+                back.remove(&id);
+            }
+        }
+        let mut again = vec![];
+        for (id, each) in back {
+            let Back { change_seq, within, again: given, .. } = each;
+            state.moved = true;
+            state.looked_at.insert(id.clone(), change_seq);
+            state.in_flight.retain(|asked| *asked != id);
+            state.asking.retain(|asked| *asked != id);
+            state.tried_back.insert((id.clone(), change_seq));
+            state.going_back.insert(id.clone());
+            if given {
+                state.giving.insert(id.clone(), false);
+                state.again_at.insert(id.clone(), change_seq);
+                state.owed.insert(id.clone(), Owed { change_seq, within, waits: false });
+                again.push(id);
+            }
+        }
+        again.sort();
+        ComparedStep { again, confirm: fine }
     }
 
     /// Not this account's to look at (403), a server without looks (404), or
@@ -463,7 +645,7 @@ impl WalkLooks {
     pub fn refuse(&self) {
         let mut state = self.lock();
         state.refused = true;
-        (state.asking, state.in_flight) = Default::default();
+        (state.asking, state.in_flight, state.comparing) = Default::default();
     }
 
     /// The server's answer to [`WalkLooks::ask`] for a personal drive, as it
@@ -522,6 +704,7 @@ impl WalkLooks {
         let mut state = self.lock();
         let undecided = std::mem::take(&mut state.undecided);
         let moved = std::mem::take(&mut state.moved);
+        state.going_back.clear();
         if moved {
             for id in undecided {
                 state.looked_at.remove(&id);
@@ -556,8 +739,9 @@ impl WalkLooks {
         let state = &mut *guard;
         for id in ids {
             state.again.remove(&id);
-            if let Some(decided) = state.decided.remove(&id) {
-                state.not_given.insert(id.clone(), decided.change_seq);
+            let compared = state.again_at.remove(&id);
+            if let Some(at) = state.decided.remove(&id).map(|decided| decided.change_seq).or(compared) {
+                state.not_given.insert(id.clone(), at);
             }
             state.looked_at.remove(&id);
             if !state.refused && !state.asking.contains(&id) && !state.in_flight.contains(&id) {
@@ -581,5 +765,133 @@ impl WalkLooks {
     /// set aside as it is, unless it has its new key already. Said once.
     pub fn take_shut_above(&self) -> bool {
         std::mem::take(&mut self.lock().shut_above)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TARGET: u64 = 10;
+
+    /* A page of these items, each with the folder it is in and the epoch of its key. */
+    fn page(items: &[(&str, &str, u64)], above: &[(&str, &str)], next: Option<&str>) -> String {
+        let row = |id: &str, parent: &str, epoch: u64| {
+            serde_json::json!({
+                "node": { "id": id, "parentId": parent, "keyEpoch": epoch }, "keys": [], "names": [],
+            })
+        };
+        serde_json::json!({
+            "items": items.iter().map(|(id, parent, epoch)| row(id, parent, *epoch)).collect::<Vec<_>>(),
+            "above": above.iter().map(|(id, parent)| row(id, parent, 1)).collect::<Vec<_>>(),
+            "nextCursor": next,
+        })
+        .to_string()
+    }
+    fn back(id: &str, change_seq: u64, key: bool) -> ReplacedVerdict {
+        let answer = ReplacedAnswer::PutBack { key, name: None, versions: vec![], within: None, by: None };
+        ReplacedVerdict { id: id.into(), change_seq, answer }
+    }
+    fn walk(failed: &[&str]) -> Arc<WalkLooks> {
+        let walk = WalkLooks::new("ws".into(), "root".into(), TARGET);
+        for id in failed {
+            assert!(walk.failed(id.to_string(), Some(5)));
+        }
+        assert!(walk.ask().is_some());
+        walk
+    }
+    fn asked(walk: &WalkLooks) -> Vec<String> {
+        walk.ask().map(|ask| ask.items).unwrap_or_default()
+    }
+
+    #[test]
+    fn what_goes_back_is_in_no_look_and_takes_what_is_in_it_along() {
+        let walk = walk(&["file", "other"]);
+        assert_eq!(walk.ask_compared(), Some(vec!["file".into(), "other".into()]));
+        let rows = page(&[("file", "folder", 1)], &[("folder", "root"), ("root", "ws")], None);
+        walk.compared(rows, vec![back("file", 5, false)], vec!["folder".into()]).unwrap();
+        // The folder above it that opens for nobody is asked for next.
+        assert_eq!(walk.ask_compared(), Some(vec!["folder".into()]));
+        let rows = page(&[("folder", "root", 1)], &[("root", "ws")], None);
+        walk.compared(rows, vec![back("folder", 4, true)], vec![]).unwrap();
+        assert_eq!(walk.ask_compared(), None);
+        assert_eq!(walk.settle_compared(), ComparedStep::default());
+        assert_eq!(asked(&walk), ["other"]);
+        assert_eq!(walk.ask_compared(), None);
+        // As they are, they had their turn: nothing looks at them twice.
+        assert!(!walk.failed("file".into(), Some(5)) && !walk.failed("folder".into(), Some(4)));
+        assert!(walk.settle());
+    }
+
+    #[test]
+    fn one_in_a_folder_that_stays_shut_goes_on_to_the_look() {
+        let walk = walk(&["file"]);
+        walk.ask_compared();
+        let rows = page(&[("file", "folder", 1)], &[("folder", "root"), ("root", "ws")], None);
+        walk.compared(rows, vec![back("file", 5, false)], vec!["folder".into()]).unwrap();
+        walk.ask_compared();
+        walk.compared(page(&[], &[], None), vec![], vec![]).unwrap();
+        walk.settle_compared();
+        assert_eq!(asked(&walk), ["file"]);
+        assert!(!walk.settle());
+    }
+
+    #[test]
+    fn only_what_the_change_is_of_goes_back_in_it() {
+        let walk = walk(&["beside"]);
+        walk.ask_compared();
+        let rows = page(&[("beside", "elsewhere", 1)], &[("elsewhere", "ws")], None);
+        walk.compared(rows, vec![back("beside", 5, false)], vec![]).unwrap();
+        walk.settle_compared();
+        assert_eq!(asked(&walk), ["beside"]);
+    }
+
+    #[test]
+    fn one_re_keyed_already_gets_another_key_once_and_only_where_its_own_is_kept() {
+        let rows = || page(&[("a", "root", TARGET), ("b", "root", TARGET)], &[("root", "ws")], None);
+        let walk = walk(&["a", "b"]);
+        walk.ask_compared();
+        walk.compared(rows(), vec![back("a", 5, true), back("b", 5, false)], vec![]).unwrap();
+        assert_eq!(walk.settle_compared().again, ["a"]);
+        walk.given_again(vec!["a".into()], 40);
+        assert_eq!(walk.again("a".into()), Some(AgainAt { epoch: 40, before: false }));
+        assert_eq!(asked(&walk), ["b"]);
+        // It holds the change open until the server has it.
+        assert!(walk.from_the_top().is_some());
+        // The server took none, and it is as it was: it isn't given another in the same way.
+        walk.refuse_compared();
+        walk.not_given(vec!["a".into()]);
+        assert_eq!(walk.again("a".into()), None);
+        assert_eq!(walk.lock().not_given.get("a"), Some(&5));
+    }
+
+    #[test]
+    fn an_item_that_failed_as_it_was_put_back_is_not_put_back_again() {
+        let walk = walk(&["file"]);
+        let rows = || page(&[("file", "root", 1)], &[("root", "ws")], None);
+        walk.ask_compared();
+        walk.compared(rows(), vec![back("file", 5, false)], vec![]).unwrap();
+        walk.settle_compared();
+        walk.settle();
+        // It changed, and didn't open: compared again. As it was then, never a second time.
+        assert!(walk.failed("file".into(), Some(6)));
+        walk.ask();
+        walk.ask_compared();
+        walk.compared(rows(), vec![back("file", 5, false)], vec![]).unwrap();
+        walk.settle_compared();
+        assert_eq!(asked(&walk), ["file"]);
+    }
+
+    #[test]
+    fn a_page_that_stopped_short_is_gone_on_with() {
+        let walk = walk(&["a", "b", "c"]);
+        walk.ask_compared();
+        walk.compared(page(&[("a", "root", 1)], &[("root", "ws")], Some("b")), vec![], vec![]).unwrap();
+        assert_eq!(walk.ask_compared(), Some(vec!["c".into()]));
+        let fine = ReplacedVerdict { id: "c".into(), change_seq: 7, answer: ReplacedAnswer::Confirm };
+        walk.compared(page(&[("c", "root", 1)], &[("root", "ws")], None), vec![fine], vec![]).unwrap();
+        assert_eq!(walk.ask_compared(), None);
+        assert_eq!(walk.settle_compared().confirm, [ItemAt { id: "c".into(), change_seq: 7 }]);
+        assert_eq!(asked(&walk), ["a", "b", "c"]);
     }
 }
