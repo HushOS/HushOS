@@ -5,7 +5,9 @@ import com.hushos.app.ui.account.ScreenLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,13 +22,20 @@ class PhraseCheckTest {
     private var words = CompletableDeferred<String?>("abandon ability able")
     private var asked = 0
     private var reads = 0
+    private val passwords = mutableListOf<String>()
+    /* The app on screen: left and come back to by the test. */
+    private val front = Foreground().apply { entered() }
 
-    private fun check(justMade: Boolean = false, memoryOnly: Boolean = false) = PhraseCheck(
-        CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), justMade, memoryOnly,
-        system = { asked++; lock.await() },
-        password = { typed.await() },
-        read = { reads++; words.await() },
+    private fun check(madeIn: Foreground.Stay? = null, memoryOnly: Boolean = false, asksOnAPage: Boolean = false) = PhraseCheck(
+        CoroutineScope(SupervisorJob() + Dispatchers.Unconfined), front, madeIn, memoryOnly, asksOnAPage,
+        // What is waited for may swallow its cancelling (a request's own catch): the answer lands all the same.
+        system = { asked++; lock.let { withContext(NonCancellable) { it.await() } } },
+        password = { passwords += it; typed.let { withContext(NonCancellable) { it.await() } } },
+        read = { reads++; words.let { withContext(NonCancellable) { it.await() } } },
     )
+
+    private fun PhraseCheck<String>.type(password: String) { typed = password; answer() }
+    private fun leaveAndComeBack() { front.left(); front.entered() }
 
     private val shown = PhraseCheck.State.Shown("abandon ability able")
 
@@ -67,12 +76,14 @@ class PhraseCheckTest {
         assertEquals("shown to anyone on a phone with no lock", 0, reads)
         val wrong = AuthFailure("That password isn’t right. Check it and try again.")
         typed.completeExceptionally(wrong)
-        check.answer("not it")
+        check.type("not it")
+        assertEquals("a sent password stayed in the field", "", check.typed)
         assertEquals(wrong.message, (check.state.value as PhraseCheck.State.Password).error?.message)
         assertEquals(0, reads)
         typed = CompletableDeferred(Unit)
-        check.answer("the password")
+        check.type("the password")
         assertEquals(shown, check.state.value)
+        assertEquals(listOf("not it", "the password"), passwords)
     }
 
     @Test
@@ -80,8 +91,10 @@ class PhraseCheckTest {
         lock.complete(ScreenLockAnswer.PASSED)
         val check = check()
         check.present()
-        check.away()
+        assertEquals(shown, check.state.value)
+        front.left()
         assertEquals(PhraseCheck.State.Closed(asks = true), check.state.value)
+        front.entered()
         lock = CompletableDeferred()
         check.present()
         assertEquals(PhraseCheck.State.Asking, check.state.value)
@@ -97,9 +110,42 @@ class PhraseCheckTest {
         val check = check()
         check.present()
         assertEquals(PhraseCheck.State.Reading, check.state.value)
-        check.away()
+        // And back in front before they land: the app being on screen again is not the person who asked.
+        leaveAndComeBack()
         words.complete("abandon ability able")
         assertEquals(PhraseCheck.State.Closed(asks = true), check.state.value)
+    }
+
+    /*
+     * The phone's yes came for somebody who then put the phone down. It opens nothing for whoever picks it up, before the
+     * prompt they get themselves or while it is up.
+     */
+    @Test
+    fun aYesFromBeforeTheAppLeftOpensNothing() {
+        val check = check()
+        check.present()
+        val first = lock
+        leaveAndComeBack()
+        assertEquals(PhraseCheck.State.Closed(asks = true), check.state.value)
+        lock = CompletableDeferred()
+        check.present()
+        first.complete(ScreenLockAnswer.PASSED)
+        assertEquals("an old yes counted", PhraseCheck.State.Asking, check.state.value)
+        assertEquals(0, reads)
+        lock.complete(ScreenLockAnswer.REFUSED)
+        assertEquals(PhraseCheck.State.Closed(asks = false), check.state.value)
+    }
+
+    /* The page of words is closed while they are on their way: they must not turn up in it, or in what comes after. */
+    @Test
+    fun wordsThatArriveAfterThePageWasClosedAreNotShown() {
+        lock.complete(ScreenLockAnswer.PASSED)
+        words = CompletableDeferred()
+        val check = check()
+        check.present()
+        check.leave()
+        words.complete("abandon ability able")
+        assertEquals(PhraseCheck.State.Closed(asks = false), check.state.value)
     }
 
     /* A right password answered while the app is away: nobody may be there any more, so it is asked again. */
@@ -108,33 +154,72 @@ class PhraseCheckTest {
         lock.complete(ScreenLockAnswer.UNAVAILABLE)
         val check = check()
         check.present()
-        check.answer("the password")
-        check.away()
+        check.type("the password")
+        leaveAndComeBack()
         typed.complete(Unit)
-        assertEquals(PhraseCheck.State.Password(), check.state.value)
+        assertEquals(PhraseCheck.State.Closed(asks = true), check.state.value)
         assertEquals(0, reads)
     }
 
-    /* Android 10 shows the phone's passcode as a screen of its own: the app is away while it is asked, and the yes counts. */
+    /* Typed and not sent, then the phone put down: the next person must not find it in the field, ready to send. */
     @Test
-    fun aCheckThatTakesTheAppOffTheScreenStillCounts() {
+    fun aTypedPasswordIsForgottenWhenTheAppLeaves() {
+        lock.complete(ScreenLockAnswer.UNAVAILABLE)
         val check = check()
         check.present()
-        check.away()
+        check.typed = "the password"
+        front.left()
+        assertEquals("", check.typed)
+    }
+
+    /*
+     * Android 10 shows the phone's passcode as a page of its own: the app is off the screen while it is asked, and the yes
+     * counts once the app is back. Only that one leaving is the page's: another one is the person putting the phone down.
+     */
+    @Test
+    fun aPasscodePageOfItsOwnTakesTheAppOffTheScreenAndItsYesCounts() {
+        val check = check(asksOnAPage = true)
+        check.present()
+        front.left()
         lock.complete(ScreenLockAnswer.PASSED)
+        assertEquals("read while the app was off the screen", 0, reads)
+        front.entered()
         assertEquals(shown, check.state.value)
+
+        lock = CompletableDeferred()
+        val other = check(asksOnAPage = true)
+        other.present()
+        leaveAndComeBack()
+        front.left()
+        front.entered()
+        lock.complete(ScreenLockAnswer.PASSED)
+        assertEquals(PhraseCheck.State.Closed(asks = true), other.state.value)
     }
 
     @Test
     fun wordsJustMadeAreShownOnceWithoutAsking() {
-        val check = check(justMade = true)
+        val check = check(madeIn = front.stay)
         check.present()
         assertEquals(shown, check.state.value)
         assertEquals(0, asked)
-        check.away()
+        leaveAndComeBack()
         check.present()
         assertEquals("new words came back without a check", 1, asked)
         assertEquals(PhraseCheck.State.Asking, check.state.value)
+    }
+
+    /* A sign-up or a rotation takes seconds: put down meanwhile, the words it made are for nobody in particular. */
+    @Test
+    fun wordsAskedForBeforeTheAppLeftAreNotShownWithoutAsking() {
+        val before = front.stay
+        front.left()
+        val away = front.stay
+        front.entered()
+        for ((n, stay) in listOf(before, away).withIndex()) {
+            check(madeIn = stay).present()
+            assertEquals(n + 1, asked)
+            assertEquals(0, reads)
+        }
     }
 
     /* New words with no session behind them exist nowhere else: a phone that can't check must still show them. */
@@ -146,7 +231,7 @@ class PhraseCheckTest {
         assertEquals(shown, check.state.value)
         // But a phone that can check does, and a no is a no.
         lock = CompletableDeferred(ScreenLockAnswer.REFUSED)
-        check.away()
+        leaveAndComeBack()
         check.present()
         assertEquals(PhraseCheck.State.Closed(asks = false), check.state.value)
     }
@@ -166,7 +251,7 @@ class PhraseCheckTest {
         val other = check()
         words = CompletableDeferred(null as String?)
         other.present()
-        other.away()
+        leaveAndComeBack()
         other.retry()
         assertTrue(other.state.value is PhraseCheck.State.Closed)
     }

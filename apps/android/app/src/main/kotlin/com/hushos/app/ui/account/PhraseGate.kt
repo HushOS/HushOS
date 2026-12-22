@@ -20,14 +20,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.retain.retain
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.hushos.app.data.account.PhraseCheck
@@ -80,13 +76,12 @@ internal object ScreenLock {
 }
 
 /*
- * Keeps `check` in step with the app: it asks when the page is in front, and the words go when the app leaves the screen
- * (a rotation is not leaving). `inFront` is false while the three-word check covers the words.
+ * Has `check` ask when the page is in front; the words go by themselves when the app leaves the screen (Foreground), and
+ * with the page. `inFront` is false while the three-word check covers the words.
  */
 @Composable
 internal fun PhraseGate(check: PhraseCheck<*>, inFront: Boolean) {
     val activity = LocalActivity.current
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (activity?.isChangingConfigurations != true) check.away() }
     DisposableEffect(check) { onDispose { if (activity?.isChangingConfigurations != true) check.leave() } }
     val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val ready = inFront && state == Lifecycle.State.RESUMED
@@ -99,10 +94,9 @@ internal fun PhraseAsk(check: PhraseCheck<*>, state: PhraseCheck.State<*>) {
     when (state) {
         is PhraseCheck.State.Closed -> Button(onClick = check::ask, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(PhraseAskWords.SHOW) }
         is PhraseCheck.State.Password -> {
-            var typed by retain { mutableStateOf("") }
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
-                PasswordField(typed, { typed = it }, "Password", error = state.error?.let { Problems.say(it, Problems.SERVER) }, enabled = !state.pending, onGo = { check.answer(typed) })
-                Button(enabled = !state.pending && typed.isNotEmpty(), onClick = { check.answer(typed) }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(PhraseAskWords.SHOW) }
+                PasswordField(check.typed, { check.typed = it }, "Password", error = state.error?.let { Problems.say(it, Problems.SERVER) }, enabled = !state.pending, onGo = check::answer)
+                Button(enabled = !state.pending && check.typed.isNotEmpty(), onClick = check::answer, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(PhraseAskWords.SHOW) }
             }
         }
         PhraseCheck.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {

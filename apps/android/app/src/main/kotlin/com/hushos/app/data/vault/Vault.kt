@@ -2112,8 +2112,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return failed
     }
 
-    /* The 24 words again, for someone who holds the account key and wants to check their copy. */
-    fun recoveryPhrase(@Suppress("UNUSED_PARAMETER") pass: com.hushos.app.data.account.PhrasePass): String = recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryKey(context))
+    /*
+     * The 24 words again, for someone the phone has just checked (PhraseCheck), with the recovery key they were read from
+     * (the kit file's) and whether the server has them as saved: all of this vault's account, whoever is signed in by now.
+     */
+    fun recoveryPhrase(@Suppress("UNUSED_PARAMETER") pass: com.hushos.app.data.account.PhrasePass): OwnPhrase {
+        val (recovery, confirmed) = Auth.recoveryBackup(api.session)
+        return OwnPhrase(recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryEnvelope(recovery)), recovery, confirmed)
+    }
+    class OwnPhrase(val phrase: String, val recovery: JSONObject, val confirmed: Boolean)
 
     /* The workspace a node lives in: a share's subtree belongs to the granter's. */
     internal fun workspaceOf(nodeId: String): String = nodes.find(nodeId)?.node?.workspaceId ?: familyNodes[nodeId] ?: workspaceId

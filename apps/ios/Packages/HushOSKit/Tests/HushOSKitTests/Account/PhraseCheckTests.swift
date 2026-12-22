@@ -15,11 +15,14 @@ import Testing
         let lock = Answers<ScreenLockAnswer>()
         let password = Answers<Void>()
         let account = Answers<String>()
+        /* Whether the app is on screen: left and come back to by the test. */
+        let front = Foreground()
+        private(set) var passwords: [String] = []
 
-        func check(justMade: Bool = false, memoryOnly: Bool = false) -> PhraseCheck<String> {
-            PhraseCheck(justMade: justMade, memoryOnly: memoryOnly,
+        func check(madeIn: Foreground.Stay? = nil, memoryOnly: Bool = false) -> PhraseCheck<String> {
+            PhraseCheck(madeIn: madeIn, memoryOnly: memoryOnly, foreground: front,
                         system: { (try? await self.lock.next()) ?? .refused },
-                        password: { _ in try await self.password.next() },
+                        password: { self.passwords.append($0); try await self.password.next() },
                         read: { _ in try await self.account.next() })
         }
     }
@@ -84,14 +87,18 @@ import Testing
         try await phone.lock.give(.success(.unavailable))
         #expect(asksPassword(check))
         #expect(phone.account.asked == 0, "shown to anyone on a phone with no passcode")
-        check.answer("not it")
+        check.typed = "not it"
+        check.answer()
+        #expect(check.typed.isEmpty, "a sent password stayed in the field")
         try await phone.password.give(.failure(AuthError.message("That password isn’t right. Check it and try again.")))
         guard case .password(pending: false, .some) = check.state else { Issue.record("a wrong password said nothing: \(check.state)"); return }
         #expect(phone.account.asked == 0)
-        check.answer("the password")
+        check.typed = "the password"
+        check.answer()
         try await phone.password.give(.success(()))
         try await phone.account.give(.success(Self.words))
         #expect(shown(check) == Self.words)
+        #expect(phone.passwords == ["not it", "the password"])
     }
 
     @Test func theWordsGoWhenTheAppLeavesTheScreenAndComingBackAsks() async throws {
@@ -99,8 +106,9 @@ import Testing
         check.present()
         try await phone.lock.give(.success(.passed))
         try await phone.account.give(.success(Self.words))
-        check.away()
+        phone.front.left()
         #expect(closed(check) == true)
+        phone.front.entered()
         check.present()
         try await Self.until("asked the phone again") { phone.lock.asked == 2 }
         #expect(phone.account.asked == 1, "read again without a check")
@@ -112,9 +120,31 @@ import Testing
         check.present()
         try await phone.lock.give(.success(.passed))
         try await Self.until("read") { phone.account.asked == 1 }
-        check.away()
+        // And back in front before they land: the app being on screen again is not the person who asked.
+        phone.front.left()
+        phone.front.entered()
         try await phone.account.give(.success(Self.words))
         #expect(closed(check) == true)
+    }
+
+    /*
+     * The phone's yes came for somebody who then put the phone down. It opens nothing for whoever picks it up, before
+     * the prompt they get themselves or while it is up.
+     */
+    @Test func aYesFromBeforeTheAppLeftOpensNothing() async throws {
+        let phone = Phone(), check = phone.check()
+        check.present()
+        try await Self.until("asked the phone") { phone.lock.asked == 1 }
+        phone.front.left()
+        #expect(closed(check) == true)
+        phone.front.entered()
+        check.present()
+        try await Self.until("asked again") { phone.lock.asked == 2 }
+        try await phone.lock.give(.success(.passed))
+        guard case .asking = check.state else { Issue.record("an old yes counted: \(check.state)"); return }
+        #expect(phone.account.asked == 0)
+        try await phone.lock.give(.success(.refused))
+        #expect(closed(check) == false)
     }
 
     /* A right password answered while the app is away: nobody may be there any more, so it is asked again. */
@@ -122,24 +152,66 @@ import Testing
         let phone = Phone(), check = phone.check()
         check.present()
         try await phone.lock.give(.success(.unavailable))
-        check.answer("the password")
+        check.typed = "the password"
+        check.answer()
         try await Self.until("checked the password") { phone.password.asked == 1 }
-        check.away()
+        phone.front.left()
+        phone.front.entered()
         try await phone.password.give(.success(()))
-        #expect(asksPassword(check))
+        #expect(closed(check) == true)
         #expect(phone.account.asked == 0)
     }
 
-    @Test func wordsJustMadeAreShownOnceWithoutAsking() async throws {
-        let phone = Phone(), check = phone.check(justMade: true)
+    /* Typed and not sent, then the phone put down: the next person must not find it in the field, ready to send. */
+    @Test func aTypedPasswordIsForgottenWhenTheAppLeaves() async throws {
+        let phone = Phone(), check = phone.check()
         check.present()
+        try await phone.lock.give(.success(.unavailable))
+        check.typed = "the password"
+        phone.front.left()
+        #expect(check.typed.isEmpty)
+    }
+
+    @Test func wordsJustMadeAreShownOnceWithoutAsking() async throws {
+        let phone = Phone(), check = phone.check(madeIn: phone.front.stay)
+        check.present()
+        guard case .reading = check.state else { Issue.record("a second present would read again: \(check.state)"); return }
         try await phone.account.give(.success(Self.words))
         #expect(shown(check) == Self.words)
         #expect(phone.lock.asked == 0)
-        check.away()
+        phone.front.left()
+        phone.front.entered()
         check.present()
         try await Self.until("asked the phone") { phone.lock.asked == 1 }
         #expect(phone.account.asked == 1, "new words came back without a check")
+    }
+
+    /* A sign-up or a rotation takes seconds: put down meanwhile, the words it made are for nobody in particular. */
+    @Test func wordsAskedForBeforeTheAppLeftAreNotShownWithoutAsking() async throws {
+        let phone = Phone(), asked = phone.front.stay
+        phone.front.left()
+        let away = phone.front.stay
+        phone.front.entered()
+        for stay in [asked, away] {
+            let check = phone.check(madeIn: stay), before = phone.lock.asked
+            check.present()
+            try await Self.until("asked the phone") { phone.lock.asked == before + 1 }
+            #expect(phone.account.asked == 0)
+        }
+    }
+
+    /* The words on their way as the app leaves were the one free look: coming back asks. */
+    @Test func newWordsStillOnTheirWayAsTheAppLeavesAreNotShown() async throws {
+        let phone = Phone(), check = phone.check(madeIn: phone.front.stay)
+        check.present()
+        phone.front.left()
+        #expect(closed(check) == true)
+        phone.front.entered()
+        await Self.settle()
+        if phone.account.asked > 0 { try await phone.account.give(.success(Self.words)) }
+        #expect(closed(check) == true)
+        check.present()
+        try await Self.until("asked the phone") { phone.lock.asked == 1 }
     }
 
     /* New words with no session behind them exist nowhere else: a phone that can't check must still show them. */
@@ -150,7 +222,8 @@ import Testing
         try await phone.account.give(.success(Self.words))
         #expect(shown(check) == Self.words)
         // But a phone that can check does, and a no is a no.
-        check.away()
+        phone.front.left()
+        phone.front.entered()
         check.present()
         try await phone.lock.give(.success(.refused))
         #expect(closed(check) == false)
@@ -166,7 +239,8 @@ import Testing
         try await phone.account.give(.failure(URLError(.notConnectedToInternet)))
         #expect(phone.lock.asked == 1, "asked the phone again for a lost connection")
         // Put away meanwhile, Try again is no way round the check.
-        check.away()
+        phone.front.left()
+        phone.front.entered()
         check.retry()
         await Self.settle()
         #expect(phone.account.asked == 2)

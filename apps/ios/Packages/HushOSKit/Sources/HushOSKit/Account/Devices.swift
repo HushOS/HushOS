@@ -124,9 +124,9 @@ public enum Devices {
      * Removing devices proves the password again (OPAQUE in the core, bound to this session), so a
      * session alone cannot sign the other devices out and have them clear what they kept.
      */
-    private static func passwordProof(_ password: String) async throws -> [String: Any] {
+    private static func passwordProof(_ password: String, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
         let login = try opaqueStartLogin(password: password)
-        let started = try await Auth.call("/api/auth/devices/reauth", method: "POST", body: ["startLoginRequest": login.request])
+        let started = try await Auth.call("/api/auth/devices/reauth", method: "POST", body: ["startLoginRequest": login.request], as: owner)
         guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
             throw AuthError.message("Unexpected reply from HushOS.")
         }
@@ -137,13 +137,13 @@ public enum Devices {
     }
 
     /*
-     * Returns when `password` is the account's; a wrong one throws. The exchange proves it on this phone (the core opens
+     * Returns when `password` is that of `owner`'s account; a wrong one throws. The exchange proves it on this phone (the core opens
      * the server's reply only with the right password), so nothing is finished or changed there.
      */
-    public static func checkPassword(_ password: String) async throws {
+    static func checkPassword(_ password: String, as owner: SharedKeychain.Session) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        _ = try await passwordProof(password)
+        _ = try await passwordProof(password, as: owner)
     }
 
     /* Signs another device out at once; the server refuses this phone (sign out instead). */

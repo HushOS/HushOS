@@ -336,7 +336,7 @@ struct FirstKitView: View {
                     Section {
                         // Not filled: the screen's one filled button is Continue, below.
                         Button {
-                            Task { await KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "") }
+                            KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "")
                         } label: { Text("Save the kit").frame(maxWidth: .infinity) }
                             .buttonStyle(SecondaryCapsuleStyle())
                             .listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
@@ -368,11 +368,12 @@ struct FirstKitView: View {
         if let key = try? await Self.minding(model, { try await Auth.recoveryKey() }), key.confirmed { model.wordsChecked(); return }
         // The session ended: sign-in is on screen, and nobody is asked for a check first.
         guard !Task.isCancelled, model.state == .signedIn else { return }
-        check = PhraseCheck(justMade: model.takePhraseMade(), password: { typed in
-            try await Self.minding(model) { try await Devices.checkPassword(typed) }
+        // One vault for the password and the words: another account's sign-in from Files makes a check of its own.
+        guard let vault = model.vault else { return }
+        check = PhraseCheck(madeIn: model.takePhraseMade(), password: { typed in
+            try await Self.minding(model) { try await vault.checkPassword(typed) }
         }) { pass in
             try await Self.minding(model) {
-                guard let vault = model.vault else { throw AuthError.message("Your recovery phrase didn’t open. Try again.") }
                 let words = try await vault.recoveryPhrase(pass)
                 if words.confirmed { model.wordsChecked() }
                 return WordsToCheck(phrase: words.phrase, version: words.version)

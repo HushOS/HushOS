@@ -849,9 +849,11 @@ struct PhraseGrid: View {
 enum KitShare {
     private static weak var sheet: UIActivityViewController?
     private static var folder: URL?
+    private static var task: Task<Void, Never>?
 
     /* The app left the screen: whoever comes back to it hasn't been checked, so the kit isn't waiting there to be sent. */
     static func close() {
+        task?.cancel()
         sheet?.dismiss(animated: false)
         sheet = nil
         if let folder { try? FileManager.default.removeItem(at: folder) }
@@ -859,9 +861,19 @@ enum KitShare {
     }
 
     /* `recovery`: the recovery key when the caller holds it (a rotation's, before any session can read it back); else it is read from the account. */
-    static func present(phrase: String, email: String, accountId: String, recovery: [String: Any]? = nil) async {
-        let envelope: [String: Any]
-        if let recovery { envelope = recovery } else { envelope = (try? await Auth.recoveryEnvelopeJSON()) ?? [:] }
+    static func present(phrase: String, email: String, accountId: String, recovery: [String: Any]? = nil) {
+        task?.cancel()
+        if let recovery { return show(phrase: phrase, email: email, accountId: accountId, recovery: recovery) }
+        let pressed = Foreground.shared.stay
+        task = Task {
+            let recovery = (try? await Auth.recoveryEnvelopeJSON()) ?? [:]
+            // The app left the screen since the button was pressed: whoever is there now didn't ask for this.
+            guard !Task.isCancelled, Foreground.shared.stands(pressed) else { return }
+            show(phrase: phrase, email: email, accountId: accountId, recovery: recovery)
+        }
+    }
+
+    private static func show(phrase: String, email: String, accountId: String, recovery envelope: [String: Any]) {
         let text = RecoveryKit.text(email: email, accountId: accountId, phrase: phrase, recovery: envelope)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("kit-" + UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -873,8 +885,6 @@ enum KitShare {
         // The kit holds the phrase in plain text: gone once the sheet has handed it on or was dismissed.
         sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: directory) }
         guard let top = TextPrompt.topController() else { try? FileManager.default.removeItem(at: directory); return }
-        // Read from the server meanwhile: the app may have left the screen since the button was pressed.
-        guard UIApplication.shared.applicationState != .background else { try? FileManager.default.removeItem(at: directory); return }
         (Self.sheet, folder) = (sheet, directory)
         top.present(sheet, animated: true)
     }
@@ -902,7 +912,7 @@ struct RecoveryPhraseSheet: View {
                     Section { PhraseGrid(phrase: phrase).padding(.vertical, Alpine.Space.s2).alpineRow() }
                     BareSection {
                         HStack(spacing: Alpine.Space.s2) {
-                            Button { Task { await KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "") } } label: {
+                            Button { KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "") } label: {
                                 Text("Save the kit").frame(maxWidth: .infinity)
                             }
                             .buttonStyle(PrimaryCapsuleStyle())
@@ -929,7 +939,12 @@ struct RecoveryPhraseSheet: View {
                 CheckWordsView(phrase: words.phrase, recoveryVersion: words.version) { store.notify("Recovery phrase saved"); dismiss() }
             }
             .phraseGate(check, inFront: checking == nil)
-            .onAppear { if check == nil { check = PhraseCheck { [store] in try await store.vault.recoveryPhrase($0) } } }
+            .onAppear {
+                guard check == nil else { return }
+                let vault = store.vault
+                check = PhraseCheck(password: { try await vault.checkPassword($0) }) { try await vault.recoveryPhrase($0) }
+            }
+        }
         }
     }
 }
@@ -979,7 +994,7 @@ struct ResetKeysSheet: View {
                         }
                         Section {
                             VStack(spacing: Alpine.Space.s2) {
-                                Button { Task { await KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "", recovery: recovery.value) } } label: {
+                                Button { KitShare.present(phrase: phrase, email: model.user?.email ?? "", accountId: model.user?.id ?? "", recovery: recovery.value) } label: {
                                     Text("Save the kit").frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(PrimaryCapsuleStyle())
@@ -1053,6 +1068,7 @@ struct ResetKeysSheet: View {
         do { sending = try step.prove() } catch { if !(error is StepUp.Unready) { self.error = ErrorWords.say(error) ?? "" }; return }
         pending = true
         error = ""
+        let asked = Foreground.shared.stay
         // Raised before the request goes: the rotation ends this session, and another request's 401 can arrive first.
         model.ownChange.begin()
         Task {
@@ -1071,7 +1087,7 @@ struct ResetKeysSheet: View {
                 // Held too when a session was kept but nothing confirmed the rotation: if it landed after all, that session
                 // ends, and "You've been signed out" must not come up over words nobody has saved yet.
                 if signInAfter || uncertain { model.ownChange.hold() } else { model.ownChange.ended() }
-                check = PhraseCheck(justMade: UIApplication.shared.applicationState != .background, memoryOnly: signInAfter || uncertain) { _ in made.phrase }
+                check = .made(made.phrase, in: asked, of: made.user == nil ? nil : model.shownOwner, onlyHere: signInAfter || uncertain, model)
             } catch {
                 model.ownChange.ended()
                 if let words = await step.failed(error) { self.error = words }

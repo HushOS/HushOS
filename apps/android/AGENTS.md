@@ -487,9 +487,10 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 
 - Nothing shows the 24 words before `PhraseCheck` says so (`data/account/PhraseCheck.kt`; iPhone's `PhraseCheck.swift` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
     - It asks the phone (`ScreenLock`: a face, a finger or the PIN), every time a page of words opens.
-    - No screen lock on the phone: the account's password (`Auth.checkPassword`). Too many wrong tries is a no, never the way to the password.
-    - Words made just now are shown at once (`DriveViewModel.phraseMade`), once, and only while the app has stayed in front.
-    - The app leaves the screen: the words go, and coming back asks. A rotation is not leaving.
+    - No screen lock on the phone: the password of the account the words are of, through the vault that reads them, whoever a file picker has signed in since. Too many wrong tries is a no, never the way to the password.
+    - `Foreground` counts the times the app left the screen (`MainActivity`; a rotation is not leaving). The check and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
+    - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. On Android 10 the phone's passcode is a page of its own, so the one leaving it causes is allowed for (`asksOnAPage`).
+    - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
     - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
 - A new page of words uses `PhraseGate` and `PhraseAsk`.
 - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.

@@ -889,13 +889,10 @@ object Auth {
     }
 
     /*
-     * Returns when `password` is the account's; a wrong one throws. The exchange proves it on this phone (the core opens
+     * Returns when `password` is that of `session`'s account; a wrong one throws. The exchange proves it on this phone (the core opens
      * the server's reply only with the right password), so nothing is finished or changed there.
      */
-    fun checkPassword(context: Context, password: String) {
-        val session = sessionOf(context)
-        passwordTurn { passwordProof(session, password) }
-    }
+    fun checkPassword(session: Shared.Session, password: String) { passwordTurn { passwordProof(session, password) } }
 
     /* Signs another device out at once; the server refuses this phone (sign out instead). */
     fun removeDevice(context: Context, id: String, password: String) {
@@ -1124,7 +1121,7 @@ object Auth {
         return out
     }
 
-    private fun recoveryEnvelope(json: JSONObject) = com.hushos.core.RecoveryEnvelope(
+    internal fun recoveryEnvelope(json: JSONObject) = com.hushos.core.RecoveryEnvelope(
         json.getInt("version").toUInt(), json.getLong("keyVersion").toULong(), json.getLong("recoveryVersion").toULong(),
         json.getString("wrappingSalt"), json.getString("wrappingNonce"), json.getString("encryptedKey"),
         json.getString("backupNonce"), json.getString("encryptedRecoveryKey"), json.getString("publicKey"),
@@ -1173,10 +1170,6 @@ object Auth {
             .optLong("settingsVersion", envelope.settingsVersion.toLong()).toULong()
 
     private fun json(key: com.hushos.core.SettingsKeyEnvelope): JSONObject = JSONObject().put("nonce", key.nonce).put("ciphertext", key.ciphertext)
-
-    /* The recovery key envelope the server keeps. */
-    fun recoveryKey(context: Context): com.hushos.core.RecoveryEnvelope =
-        recoveryEnvelope(call(context, "/api/auth/recovery-key").optJSONObject("recovery") ?: throw NoRecoveryKey())
 
     /*
      * The new recovery phrase, with the recovery key as the server now holds it: what the kit file
@@ -1328,7 +1321,8 @@ object Auth {
             ?: throw AuthFailure("HushOS returned no account.")
 
     /* The recovery key as the server keeps it (for the kit file) and whether its phrase was confirmed as saved. */
-    fun recoveryBackup(context: Context): Pair<JSONObject, Boolean> = call(context, "/api/auth/recovery-key").let {
+    fun recoveryBackup(context: Context): Pair<JSONObject, Boolean> = recoveryBackup(sessionOf(context))
+    internal fun recoveryBackup(session: Shared.Session): Pair<JSONObject, Boolean> = callAt(session, "/api/auth/recovery-key").let {
         (it.optJSONObject("recovery") ?: throw NoRecoveryKey()) to it.optBoolean("confirmed")
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -2313,6 +2314,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun recover(words: List<String>, password: String) {
         val flow = recovery ?: return
         val enrollment = flow.enrollment ?: return
+        val asked = foreground.stay
         recovery = flow.copy(pending = true, error = null)
         // A session this phone has for the account is ended by the reset: from here its end is this phone's own doing.
         ownChange = ownChange.begin()
@@ -2335,14 +2337,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     val user = recovered.user
                     if (user != null) {
                         recovery = RecoveryFlow(RecoveryStep.NEW_PHRASE, email = enrollment.email, newPhrase = recovered.phrase)
-                        phraseMade = onScreen
+                        phraseMade = asked
                         signedIn(user)
                     } else {
                         // No session came of it: the words are shown from here, over everything, and the marker stays
                         // until they are checked (stopped before that, the next sign-in shows them first).
                         recovery = null
                         heldWords = HeldWords(RecoveryKit(recovered.phrase, recovered.recovery, confirmed = false), recovered.userId, recovered.email,
-                            password = null, origin = origin, certain = recovered.certain, reset = true)
+                            password = null, origin = origin, certain = recovered.certain, reset = true, asked = asked)
                         ownChange = ownChange.hold()
                     }
                 },
@@ -2496,6 +2498,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val flow = signup ?: return
         val enrollment = flow.enrollment ?: return
         if (flow.pending) return
+        val asked = foreground.stay
         signup = flow.copy(pending = true, error = null)
         creatingAccount.value = true
         viewModelScope.launch {
@@ -2521,7 +2524,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             result.fold(
                 { user ->
                     if (user == null) signup = SignupFlow(SignupStep.CREATED, email = enrollment.email)
-                    else { signup = SignupFlow(SignupStep.PHRASE, email = enrollment.email); phraseMade = onScreen; signedIn(user) }
+                    else { signup = SignupFlow(SignupStep.PHRASE, email = enrollment.email); phraseMade = asked; signedIn(user) }
                 },
                 {
                     if (!created) signup = signup?.copy(pending = false, error = com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER))
@@ -3057,6 +3060,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun rotateKeys(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Boolean, Throwable?) -> Unit) = viewModelScope.launch {
         val user = state.value.user ?: return@launch
         val origin = state.value.origin
+        val stay = foreground.stay
         // Before the request, not after its answer: the rotation ends this session, and another request's 401 (the
         // feed's, every ten seconds) can arrive first and would take the app to "You've been signed out".
         ownChange = ownChange.begin()
@@ -3067,12 +3071,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return@launch
         }
         val signedInAs = keys.user
-        if (signedInAs != null) { phraseMade = onScreen; signedIn(signedInAs) }
+        if (signedInAs != null) { phraseMade = stay; signedIn(signedInAs) }
         // No session came of it: the words from memory, and the sign-in after them. Or one did, on the account as it
         // was, and nothing confirmed the rotation: the person stays in the app, and the words are shown from memory
         // all the same (the account would only show the old ones), with "keep both".
         if (signedInAs == null || !keys.certain) {
-            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password, origin, keys.certain, reset = false,
+            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password, origin, keys.certain, reset = false, asked = stay,
                 keepsSession = signedInAs != null)
             if (signedInAs == null) ownChange = ownChange.hold()
         }
@@ -3086,6 +3090,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * `password`: what the sign-in after a rotation needs; null after a reset, where the person signs in themselves.
      */
     class HeldWords(val kit: RecoveryKit, val userId: String, val email: String, val password: String?, val origin: String, val certain: Boolean, val reset: Boolean,
+        /* When the change that made them was asked for: shown without the phone's check only while the app has stayed in front since. */
+        val asked: com.hushos.app.data.account.Foreground.Stay,
         /* The app is signed in already (a rotation nothing confirmed, on the account as it was): saving the words leads nowhere else. */
         val keepsSession: Boolean = false) {
         /* What checking them records at the next sign-in: this phrase, this account, this server. Nothing when nothing says they are the account's. */
@@ -3246,46 +3252,36 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The phrase, the recovery key for the kit file, and whether the phrase was confirmed as saved. */
     data class RecoveryKit(val phrase: String, val recovery: org.json.JSONObject, val confirmed: Boolean)
 
-    private suspend fun recoveryKit(pass: com.hushos.app.data.account.PhrasePass): RecoveryKit? {
-        val phrase = io { it.recoveryPhrase(pass) } ?: return null
-        val asked = Shared.session(context)
-        val backup = withContext(Dispatchers.IO) { runCatching { Auth.recoveryBackup(context) } }
-        if (backup.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
-        val (recovery, confirmed) = backup.getOrNull() ?: return null
-        return RecoveryKit(phrase, recovery, confirmed)
-    }
-
     /*
      * The check before the account's words are on screen (PhraseCheck), for a screen just opened. `fresh`: a screen for
-     * words this phone made. They are shown without asking only if it made them just now, with the app in front
-     * (`phraseMade`), and once: the same words at a later start, or after the app was away, ask.
+     * words this phone made. They are shown without asking only while the app has stayed in front since it was asked to
+     * make them (`phraseMade`), and once: the same words at a later start, or after the app was away, ask.
      */
     internal fun phraseCheck(fresh: Boolean): com.hushos.app.data.account.PhraseCheck<RecoveryKit> {
-        val made = phraseMade && fresh
-        phraseMade = false
-        return com.hushos.app.data.account.PhraseCheck(viewModelScope, justMade = made, system = ::askScreenLock, password = ::checkPassword, read = ::recoveryKit)
+        val made = phraseMade.takeIf { fresh }
+        phraseMade = null
+        // One vault for the password and the words: another account's sign-in (a file picker's) proves nothing about them.
+        val owner by lazy(LazyThreadSafetyMode.NONE) { vault }
+        return com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = made, asksOnAPage = Build.VERSION.SDK_INT < 30, system = ::askScreenLock,
+            password = { checkPassword(owner, it) }, read = { pass -> owner?.let { of -> ioOn(of) { it.recoveryPhrase(pass) }?.let { RecoveryKit(it.phrase, it.recovery, it.confirmed) } } })
     }
 
     /* The same for words only this phone's memory holds (heldWords), with no session left to check a password with. */
     internal fun phraseCheck(held: HeldWords): com.hushos.app.data.account.PhraseCheck<RecoveryKit> =
-        com.hushos.app.data.account.PhraseCheck(viewModelScope, justMade = onScreen, memoryOnly = true, system = ::askScreenLock, password = {}, read = { held.kit })
+        com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = held.asked, memoryOnly = true, asksOnAPage = Build.VERSION.SDK_INT < 30, system = ::askScreenLock,
+            password = {}, read = { held.kit })
 
     private suspend fun askScreenLock() = com.hushos.app.ui.account.ScreenLock.ask(context, com.hushos.app.data.account.PhraseAskWords.ASK)
 
-    /* Throws unless `password` is the account's. */
-    private suspend fun checkPassword(password: String) {
-        val asked = Shared.session(context)
-        change { Auth.checkPassword(context, password) }.onFailure { if (it is NotAuthenticated) sessionEnded(asked); throw it }
+    /* Throws unless `password` is that of `of`'s account. */
+    private suspend fun checkPassword(of: Vault?, password: String) {
+        val asked = of?.api?.session ?: throw NotAuthenticated()
+        change { Auth.checkPassword(asked, password) }.onFailure { if (it is NotAuthenticated) sessionEnded(asked); throw it }
     }
 
-    /* Whether MainActivity is on screen, and whether new words were made while it was. */
-    private var onScreen = false
-    private var phraseMade = false
-
-    internal fun onScreen(now: Boolean) {
-        onScreen = now
-        if (!now) phraseMade = false
-    }
+    /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
+    internal val foreground = com.hushos.app.data.account.Foreground()
+    private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
 
     /* After the check: the server records that this phrase was saved. */
     /*

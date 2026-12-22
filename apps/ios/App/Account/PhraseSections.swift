@@ -9,7 +9,6 @@ struct PhraseSections<Words: Sendable, Content: View>: View {
     /* Nil while the screen is still finding out whether there are words to show. */
     let check: PhraseCheck<Words>?
     @ViewBuilder let content: (Words) -> Content
-    @State private var password = ""
 
     var body: some View {
         if let check { sections(check) } else { waiting }
@@ -27,8 +26,8 @@ struct PhraseSections<Words: Sendable, Content: View>: View {
             button(PhraseAskWords.show) { check.ask() }
         case let .password(pending, error):
             if let error, let words = ErrorWords.say(error) { Section { Text(words).foregroundStyle(Alpine.danger).alpineRow() } }
-            Section { PasswordField(label: "Password", text: $password, content: nil).disabled(pending).alpineRow() }
-            button(PhraseAskWords.show) { check.answer(password) }.disabled(pending || password.isEmpty)
+            Section { PasswordField(label: "Password", text: Bindable(check).typed, content: nil).disabled(pending).alpineRow() }
+            button(PhraseAskWords.show) { check.answer() }.disabled(pending || check.typed.isEmpty)
         case let .failed(error):
             Section { Text(ErrorWords.say(error, otherwise: "Your recovery phrase didn’t open. Try again.") ?? "Your recovery phrase didn’t open. Try again.").foregroundStyle(Alpine.danger).alpineRow() }
             button("Try again") { check.retry() }
@@ -51,10 +50,23 @@ struct WordsToCheck: Hashable {
     var version: UInt64?
 }
 
+extension PhraseCheck where Words == String {
+    /*
+     * For words this phone has just made and still holds, asked for in `stay`. `onlyHere`: no session came of them, or
+     * nothing says they are the account's, so a phone that can't check shows them. Otherwise they are `owner`'s alone.
+     */
+    static func made(_ phrase: String, in stay: Foreground.Stay, of owner: AccountOwner?, onlyHere: Bool, _ model: AppModel) -> PhraseCheck {
+        PhraseCheck(madeIn: stay, memoryOnly: onlyHere, password: { try await model.vault(of: owner).checkPassword($0) }) { _ in
+            if !onlyHere { _ = try model.vault(of: owner) }
+            return phrase
+        }
+    }
+}
+
 extension View {
     /*
-     * Keeps `check` in step with the app: it asks when the words' screen is in front, and the words go, with the kit's
-     * share sheet, when the app leaves the screen. `inFront` is false while the three-word check covers them.
+     * Has `check` ask when the words' screen is in front. They go by themselves when the app leaves it (`Foreground`), as
+     * the kit's share sheet does (`SceneDelegate`). `inFront` is false while the three-word check covers them.
      */
     func phraseGate<Words: Sendable>(_ check: PhraseCheck<Words>?, inFront: Bool) -> some View {
         modifier(PhraseGate(check: check, inFront: inFront))
@@ -68,11 +80,7 @@ private struct PhraseGate<Words: Sendable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: phase, initial: true) { _, phase in
-                // Face ID's own prompt makes the app inactive, never in the background.
-                if phase == .background { check?.away(); KitShare.close() }
-                present()
-            }
+            .onChange(of: phase, initial: true) { present() }
             .onChange(of: inFront) { present() }
             .onChange(of: check.map(ObjectIdentifier.init)) { present() }
     }

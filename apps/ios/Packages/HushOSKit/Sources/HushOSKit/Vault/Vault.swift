@@ -835,6 +835,9 @@ public actor Vault {
         return (phrase, envelope.recoveryVersion, confirmed)
     }
 
+    /* Returns when `typed` is the password of the account `recoveryPhrase` reads, whoever is signed in by now; a wrong one throws. */
+    public func checkPassword(_ typed: String) async throws { try await Devices.checkPassword(typed, as: session) }
+
     /* The workspace a node lives in: a share's subtree belongs to the granter's. */
     public func workspaceId(of nodeId: String) async throws -> String {
         // An id a family row shared with another workspace's: never guessed (the own drive would answer).

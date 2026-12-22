@@ -20,14 +20,14 @@ struct RecoveryView: View {
     @State private var resent = false
 
     enum Step: Equatable {
-        case email, inbox(String), checking, linkFailed(String), kit(RecoveryEnrollment), done(RecoveredAccount)
+        case email, inbox(String), checking, linkFailed(String), kit(RecoveryEnrollment), done(AppModel.NewWords)
 
         static func == (a: Step, b: Step) -> Bool {
             switch (a, b) {
             case (.email, .email), (.checking, .checking): return true
             case let (.inbox(x), .inbox(y)), let (.linkFailed(x), .linkFailed(y)): return x == y
             case let (.kit(x), .kit(y)): return x == y
-            case let (.done(x), .done(y)): return x.phrase == y.phrase
+            case let (.done(x), .done(y)): return x.account.phrase == y.account.phrase
             default: return false
             }
         }
@@ -44,8 +44,9 @@ struct RecoveryView: View {
                 case .checking: checking
                 case let .linkFailed(why): linkFailed(why)
                 case let .kit(enrollment): RecoverKitStep(enrollment: enrollment) { step = .done($0) }
-                case let .done(account):
-                    NewPhraseStep(account: account) {
+                case let .done(words):
+                    let account = words.account
+                    NewPhraseStep(words: words, model: model) {
                         // Signed in: the drive. Not signed in (the sign-in after the reset didn't happen): sign-in, told why.
                         if account.user != nil { model.wordsChecked(); model.recoveryDone() } else { Task { await model.recoveredSignedOut(account) } }
                     }
@@ -179,7 +180,7 @@ struct RecoveryView: View {
 private struct RecoverKitStep: View {
     @Environment(AppModel.self) private var model
     let enrollment: RecoveryEnrollment
-    let done: (RecoveredAccount) -> Void
+    let done: (AppModel.NewWords) -> Void
 
     private enum Source: Equatable { case kit(String), typed }
     @State private var source: Source?
@@ -377,8 +378,7 @@ private struct RecoverKitStep: View {
         error = ""
         Task {
             do {
-                let account = try await model.recover(enrollment, password: password, phrase: phrase)
-                done(account)
+                done(try await model.recover(enrollment, password: password, phrase: phrase))
             } catch {
                 if let words = ErrorWords.say(error, otherwise: "Please try again.") { self.error = words }
                 reveal = "error"
@@ -475,11 +475,10 @@ private struct NewPhraseStep: View {
     /* The reset did not sign the app in: the words are shown from memory, in the web's panel and its words (`StepWords.newPhrase…`). */
     private var held: Bool { account.user == nil }
 
-    init(account: RecoveredAccount, finish: @escaping () -> Void) {
-        self.account = account
+    init(words: AppModel.NewWords, model: AppModel, finish: @escaping () -> Void) {
+        account = words.account
         self.finish = finish
-        let shown = UIApplication.shared.applicationState != .background
-        _check = State(initialValue: PhraseCheck(justMade: shown, memoryOnly: account.user == nil || !account.certain) { _ in account.phrase })
+        _check = State(initialValue: .made(words.account.phrase, in: words.asked, of: words.owner, onlyHere: words.account.user == nil || !words.account.certain, model))
     }
 
     var body: some View {
@@ -501,7 +500,7 @@ private struct NewPhraseStep: View {
                     Button {
                         // The new recovery key came with the reset: with no session there is nothing to read it back with.
                         let recovery = try? JSONSerialization.jsonObject(with: account.recovery) as? [String: Any]
-                        Task { await KitShare.present(phrase: account.phrase, email: account.email, accountId: account.userId, recovery: recovery) }
+                        KitShare.present(phrase: account.phrase, email: account.email, accountId: account.userId, recovery: recovery)
                     } label: { Text("Save the kit").frame(maxWidth: .infinity) }
                         .buttonStyle(PrimaryCapsuleStyle())
                         .listRowBackground(Color.clear).listRowInsets(EdgeInsets())

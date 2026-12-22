@@ -39,15 +39,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /* Words shown without asking are for whoever made them, while the app stays in front (DriveViewModel.phraseCheck). */
+    /* What is only for the person in front (the recovery phrase) counts on these two; a rotation is not leaving. */
     override fun onStart() {
         super.onStart()
-        model.onScreen(true)
+        model.foreground.entered()
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) model.onScreen(false)
+        if (!isChangingConfigurations) model.foreground.left()
     }
 
     override fun onResume() {

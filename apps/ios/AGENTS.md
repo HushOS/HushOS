@@ -189,9 +189,10 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - `PhraseGrid` hides the words while the screen is captured.
 - Nothing shows the 24 words before `PhraseCheck` says so (`HushOSKit/Account/PhraseCheck.swift`; Android's `PhraseCheck.kt` keeps the same rules). `Vault.recoveryPhrase` takes a `PhrasePass`, which only it makes.
     - It asks the phone (`ScreenLock`: Face ID, Touch ID or the passcode), every time a screen of words opens.
-    - No passcode on the phone: the account's password (`Devices.checkPassword`). Too many wrong tries is a no, never the way to the password.
-    - Words made just now are shown at once (`AppModel.takePhraseMade`), once, and only while the app has stayed in front.
-    - The app goes to the background: the words go, with the kit's share sheet, and coming back asks. Face ID's own prompt only makes the app inactive.
+    - No passcode on the phone: the password of the account the words are of (`Vault.checkPassword`), whoever Files has signed in since. Too many wrong tries is a no, never the way to the password.
+    - `Foreground` counts the times the app went to the background. The check, the kit's share sheet and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
+    - Going to the background ends all of it: the words, an answer under way, the kit, a typed password. Coming back asks. Face ID's own prompt only makes the app inactive.
+    - Words made just now are shown at once, once (`AppModel.takePhraseMade`, `PhraseCheck.made`).
     - Words only in memory, with no certain session, are shown on a phone that can't check: they are nowhere else.
     - A new screen of words uses `PhraseSections` and `phraseGate`.
     - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.

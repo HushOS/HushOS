@@ -21,8 +21,10 @@ public enum ScreenLockAnswer: Sendable { case passed, refused, unavailable }
  * - Where the phone can't check (no passcode is set), the account's password is asked instead, so nobody is shut out
  *   of their own words. Words that are only in this phone's memory, with no session left to check a password with
  *   (`memoryOnly`), are shown then: not showing them would lose the account.
- * - Words made a moment ago (`justMade`) are shown at once: the person has just proved who they are, and has to save them.
- * - The words go when the app leaves the screen (`away`), those too, and coming back asks.
+ * - Words made a moment ago (`madeIn`) are shown at once, while the app is still in the stay they were asked for in:
+ *   the person has just proved who they are, and has to save them.
+ * - The app leaving the screen ends all of it (`Foreground`): the words go, an answer under way opens nothing, a typed
+ *   password is forgotten, and coming back asks.
  *
  * It protects the screen, not the key: the phone still holds what opens the words.
  */
@@ -39,97 +41,103 @@ public final class PhraseCheck<Words: Sendable> {
     }
 
     public private(set) var state = State.closed(asks: true)
+    /* The password being typed: only until it is sent, or the app leaves the screen. */
+    public var typed = ""
 
-    @ObservationIgnored private var made: Bool
+    @ObservationIgnored private var made: Foreground.Stay?
     @ObservationIgnored private var task: Task<Void, Never>?
+    private let foreground: Foreground
     private let memoryOnly: Bool
     private let system: @MainActor () async -> ScreenLockAnswer
     private let password: @MainActor (String) async throws -> Void
     private let read: @MainActor (PhrasePass) async throws -> Words
 
+    /*
+     * `madeIn`: the stay in which making the words was asked for, taken before the request went out. `password` proves
+     * the password of the account the words are of, whoever is signed in by then.
+     */
     public init(
-        justMade: Bool = false, memoryOnly: Bool = false,
+        madeIn: Foreground.Stay? = nil, memoryOnly: Bool = false, foreground: Foreground = .shared,
         system: @escaping @MainActor () async -> ScreenLockAnswer = { await ScreenLock.ask(PhraseAskWords.ask) },
-        password: @escaping @MainActor (String) async throws -> Void = { try await Devices.checkPassword($0) },
+        password: @escaping @MainActor (String) async throws -> Void,
         read: @escaping @MainActor (PhrasePass) async throws -> Words
     ) {
-        made = justMade
+        made = madeIn
         self.memoryOnly = memoryOnly
+        self.foreground = foreground
         self.system = system
         self.password = password
         self.read = read
+        foreground.onLeave(self) { [weak self] in self?.away() }
     }
 
     /* The screen is in front: asks, once, unless the person already answered. */
     public func present() {
         guard case .closed(asks: true) = state else { return }
-        if made { step { await $0.open() } } else { ask() }
+        if let made, foreground.stands(made) { open() } else { ask() }
     }
 
     /* Asks the phone. The button's too, after a no. */
     public func ask() {
         guard case .closed = state else { return }
-        state = .asking
-        step { check in
+        step(.asking) { check, stay in
             let answer = await check.system()
-            guard !Task.isCancelled else { return }
+            guard check.still(stay) else { return }
             switch answer {
-            case .passed: await check.open()
+            case .passed: check.open()
             case .refused: check.state = .closed(asks: false)
-            case .unavailable: if check.memoryOnly { await check.open() } else { check.state = .password(pending: false, error: nil) }
+            case .unavailable: if check.memoryOnly { check.open() } else { check.state = .password(pending: false, error: nil) }
             }
         }
     }
 
-    /* The account's password, on a phone that can't check. */
-    public func answer(_ typed: String) {
+    /* The typed password, on a phone that can't check. */
+    public func answer() {
         guard case .password(pending: false, _) = state, !typed.isEmpty else { return }
-        state = .password(pending: true, error: nil)
-        step { check in
+        let sent = typed
+        typed = ""
+        step(.password(pending: true, error: nil)) { check, stay in
             do {
-                try await check.password(typed)
+                try await check.password(sent)
+                if check.still(stay) { check.open() }
             } catch {
-                if !Task.isCancelled { check.state = .password(pending: false, error: error) }
-                return
+                if check.still(stay) { check.state = .password(pending: false, error: error) }
             }
-            if !Task.isCancelled { await check.open() }
         }
     }
 
     /* The words couldn't be had after the check was passed: only they are asked for again. */
-    public func retry() {
-        guard case .failed = state else { return }
-        step { await $0.open() }
+    public func retry() { if case .failed = state { open() } }
+
+    /* The app left the screen: whatever was under way or shown is over. */
+    private func away() {
+        task?.cancel()
+        made = nil
+        typed = ""
+        if case .closed = state { return }
+        state = .closed(asks: true)
     }
 
-    /* The app left the screen. */
-    public func away() {
-        made = false
-        switch state {
-        case .shown, .reading, .failed:
-            task?.cancel()
-            state = .closed(asks: true)
-        case .password(pending: true, _):
-            task?.cancel()
-            state = .password(pending: false, error: nil)
-        case .password, .closed, .asking: break
+    private func open() {
+        step(.reading) { check, stay in
+            do {
+                let words = try await check.read(PhrasePass())
+                if check.still(stay) { check.state = .shown(words) }
+            } catch {
+                if check.still(stay) { check.state = .failed(error) }
+            }
         }
     }
 
-    private func open() async {
-        state = .reading
-        do {
-            let words = try await read(PhrasePass())
-            if !Task.isCancelled { state = .shown(words) }
-        } catch {
-            if !Task.isCancelled { state = .failed(error) }
-        }
+    /* Only one under way at a time. Each says at once what it is, and changes nothing once its stay is over. */
+    private func step(_ now: State, _ work: @escaping @MainActor (PhraseCheck, Foreground.Stay) async -> Void) {
+        let stay = foreground.stay
+        guard foreground.stands(stay) else { return }
+        state = now
+        task = Task { await work(self, stay) }
     }
 
-    /* Only one under way at a time: each begins from a state in which none is. */
-    private func step(_ work: @escaping @MainActor (PhraseCheck) async -> Void) {
-        task = Task { await work(self) }
-    }
+    private func still(_ stay: Foreground.Stay) -> Bool { !Task.isCancelled && foreground.stands(stay) }
 }
 
 /*
@@ -138,14 +146,26 @@ public final class PhraseCheck<Words: Sendable> {
  */
 public enum ScreenLock {
     public static func ask(_ reason: String) async -> ScreenLockAnswer {
-        let context = LAContext()
-        return await withTaskCancellationHandler {
-            do {
-                return try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) ? .passed : .refused
-            } catch {
-                return answer(to: error)
+        let prompt = Prompt()
+        return await withTaskCancellationHandler { await prompt.ask(reason) } onCancel: { prompt.end() }
+    }
+
+    /*
+     * One system prompt, ended by whoever stops waiting for it. Asked and ended from different threads: its only stored
+     * value never changes, and LAContext takes both calls from any thread.
+     */
+    private final class Prompt: @unchecked Sendable {
+        private let context = LAContext()
+
+        func ask(_ reason: String) async -> ScreenLockAnswer {
+            await withCheckedContinuation { waiting in
+                context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { passed, error in
+                    waiting.resume(returning: passed ? .passed : error.map(ScreenLock.answer(to:)) ?? .refused)
+                }
             }
-        } onCancel: { context.invalidate() }
+        }
+
+        func end() { context.invalidate() }
     }
 
     /*
