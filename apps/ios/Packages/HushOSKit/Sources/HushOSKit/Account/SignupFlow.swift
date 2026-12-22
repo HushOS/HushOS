@@ -47,6 +47,9 @@ public final class SignupFlow {
     public private(set) var right = false
     /* Said over the inbox page when it took the code page's place, and over the name and password. */
     public private(set) var note = ""
+    /* Which name and password are being typed: another one once another address is confirmed, so a password meant for one address never makes the account of another. */
+    public private(set) var form = 0
+    private var confirmed: String?
     /* The account is being made: no link replaces what it was made from. */
     public var creating = false
 
@@ -148,6 +151,7 @@ public final class SignupFlow {
     private func verified(_ enrollment: SignupEnrollment) {
         sent?.handle = nil
         (doing, wrong, failed, resent, note) = (nil, "", "", false, "")
+        if enrollment.email != confirmed { (confirmed, form) = (enrollment.email, form + 1) }
         step = .details(enrollment)
     }
 
@@ -202,10 +206,20 @@ public final class SignupFlow {
         step = .email
     }
 
-    /* Sign-up itself is left: a link still waiting is not opened behind it, where its token would be spent unseen. */
+    /* Sign-up itself is left. */
     public func close() {
+        end()
         leave()
-        waitingLink = nil
+    }
+
+    /*
+     * Sign-up is over, whoever ended it (Cancel, the account made, a reset link in its place): a link still waiting is not
+     * opened behind it, where its token would be spent unseen. The page stays as it is while it slides away.
+     */
+    public func end() {
+        visit += 1
+        (doing, waitingLink) = (nil, nil)
+        sent?.handle = nil
     }
 
     /* The account exists, but the sign-in after it didn't happen. */

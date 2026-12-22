@@ -224,6 +224,23 @@ class SignOutTest {
         }
     }
 
+    /* The same between a long password's two tries: the second is a request of its own. */
+    @Test
+    fun theAppsOwnSignInMakesNoSecondTryOnceItsSessionIsNotThePhones() {
+        val real = TypedPassword.finishLogin
+        TypedPassword.finishLogin = { _, _, _ -> null }
+        try {
+            ScriptedServer { _, _, nth ->
+                aliceAgain()
+                ScriptedServer.ok(org.json.JSONObject().put("attemptToken", "attempt $nth").put("loginResponse", "$nth"))
+            }.use { server ->
+                val refused = runCatching { Auth.startSignIn(app, server.origin, "alice@example.org", "w".repeat(200), SignInBy.change(alice)) }.exceptionOrNull()
+                assertTrue("$refused", refused is SignedOutMeanwhile)
+                assertEquals(1, server.sent("/api/auth/login/start").size)
+            }
+        } finally { TypedPassword.finishLogin = real }
+    }
+
     private fun aliceIsBack() = SessionGuard.storing {
         AccountStore.of(app).claim(alice.userId)
         Shared.writeSession(app, alice)

@@ -37,11 +37,18 @@ test.each([
 
         // The right code without the right handle, as someone it was read out to would send it.
         // Asked again while its code happens to be the same one, which would be right for it.
+        // An address gets three emails, so two are left.
         let stranger;
-        do stranger = await edge.call('POST', '/register/email', { email, code: true });
-        while (codeIn(edge.verifications.at(-1)!.text) === code);
+        for (const mail of [1, 2]) {
+            stranger = await edge.call('POST', '/register/email', { email, code: true });
+            expect(stranger.status).toBe(200);
+            const other = codeIn(edge.verifications[mail]!.text);
+            expect(other).toMatch(/^\d{6}$/);
+            if (other !== code) break;
+            stranger = undefined;
+        }
         expect(
-            await edge.call('POST', '/register/code', { ...typed, handle: stranger.body.handle }),
+            await edge.call('POST', '/register/code', { ...typed, handle: stranger!.body.handle }),
         ).toMatchObject({ status: 400, body: { code: 'code-wrong' }, enrollment: undefined });
 
         const verified = await edge.call('POST', '/register/code', typed);

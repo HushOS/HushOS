@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -188,6 +189,26 @@ class SignupFlowTest {
         launch { flow.send(maya, "https://other.test") }
         server.fail(AuthUnreachable())
         assertEquals(listOf(origin), heard)
+    }
+
+    /* A password typed for one address must never make the account of another. */
+    @Test
+    fun anotherConfirmedAddressStartsTheNameAndPasswordAgain() = test {
+        val server = Server()
+        val flow = atCode(server)
+        type("482107", flow)
+        server.answer(enrollment("by code"))
+        val form = flow.form
+        launch { flow.openLink("dead", origin) }
+        server.fail(spent)
+        assertEquals(form, flow.form)
+        // The same address again, by a newer email: what was typed is still for it.
+        launch { flow.openLink("newer", origin) }
+        server.answer(enrollment("newer"))
+        assertEquals(Step.Details(enrollment("newer")) to form, flow.step to flow.form)
+        launch { flow.openLink("another", origin) }
+        server.answer(Auth.SignupEnrollment("other@example.org", "o", origin))
+        assertNotEquals(form, flow.form)
     }
 
     @Test

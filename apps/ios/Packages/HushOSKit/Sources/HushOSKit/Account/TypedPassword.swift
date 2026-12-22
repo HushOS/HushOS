@@ -60,11 +60,20 @@ enum TypedPassword {
     }
 
     /*
-     * The proof a change carries, from a route that only answers the exchange (`…/reauth`, `delete/start`).
-     * `owner`: the session both tries are made in, when the caller names one; else whichever is stored.
+     * The proof a change carries, from a route that only answers the exchange (`…/reauth`, `delete/start`), and the
+     * session to send that change in: the one stored when it was asked for. Both tries are made in it, and nothing is
+     * handed over once another account has signed in through the Files app.
      */
-    static func proof(_ typed: String, from path: String, as owner: SharedKeychain.Session? = nil, wrong: String) async throws -> [String: Any] {
-        let opened = try await open(typed, in: owner ?? Auth.currentSession) { _, request in
+    static func proof(_ typed: String, from path: String, wrong: String) async throws -> (body: [String: Any], session: SharedKeychain.Session) {
+        let asked = try Auth.session()
+        let body = try await proof(typed, from: path, as: asked, wrong: wrong)
+        try SignInBy.change(asked).require()
+        return (body, asked)
+    }
+
+    /* The same for a session the caller names, whoever is signed in by now. */
+    static func proof(_ typed: String, from path: String, as owner: SharedKeychain.Session, wrong: String) async throws -> [String: Any] {
+        let opened = try await open(typed, in: owner) { _, request in
             let started = try await Auth.call(path, method: "POST", body: ["startLoginRequest": request], as: owner)
             guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
                 throw AuthError.message("Unexpected reply from HushOS.")

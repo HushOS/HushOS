@@ -2,9 +2,12 @@ package com.hushos.app.ui.account
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
+import android.service.chooser.ChooserResult
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hushos.app.data.account.PhraseAskWords
 import com.hushos.app.data.account.PhraseCheck
@@ -57,7 +61,6 @@ import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.tokens.AlpineSpace
-import java.io.File
 import kotlinx.coroutines.launch
 
 /* Which words an app took the kit of, and the session they are recorded as saved under. Never the words: they go when the app leaves the screen. */
@@ -100,8 +103,7 @@ private fun FirstKit(model: DriveViewModel, signingUp: Boolean, onDone: () -> Un
     SecureWindow()
     BackHandler { checking = null }
     PhraseGate(check, inFront = checking == null && saved == null)
-    // The kit file is only on this phone while this page is open.
-    DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
+    KitFileWithPage(context)
     val picked = kitTaken(context) { taken = offered }
 
     /* The kit is somewhere: recorded as saved, then in. */
@@ -171,20 +173,40 @@ private fun FirstKit(model: DriveViewModel, signingUp: Boolean, onDone: () -> Un
 }
 
 /*
- * Tells when an app was picked in the share sheet opened with what this returns. Android says only that one was
- * picked, never what it did; closing the sheet, or its own Copy, says nothing.
+ * Tells when another app was picked in the share sheet opened with what this returns. Android says only which one was
+ * picked, never what it did.
  */
 @Composable
 private fun kitTaken(context: Context, took: () -> Unit): android.content.IntentSender {
-    val action = "${context.packageName}.KIT_TAKEN"
     DisposableEffect(context) {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = took()
-        }
-        ContextCompat.registerReceiver(context, receiver, IntentFilter(action), ContextCompat.RECEIVER_NOT_EXPORTED)
+        val receiver = KitPicked.receiver(took)
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(KitPicked.action(context)), ContextCompat.RECEIVER_NOT_EXPORTED)
         onDispose { context.unregisterReceiver(receiver) }
     }
-    return remember(context) {
-        PendingIntent.getBroadcast(context, 0, Intent(action).setPackage(context.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE).intentSender
+    return remember(context) { KitPicked.sender(context) }
+}
+
+/*
+ * What the share sheet says about a kit. The chooser doesn't offer HushOS (shareChooser), and should it still be the
+ * app picked, the kit is inside the account it is meant to open: not kept. Nor is it when no app is named, which is how
+ * newer Androids report the sheet's own Copy.
+ */
+internal object KitPicked {
+    fun action(context: Context) = "${context.packageName}.KIT_TAKEN"
+
+    /* Mutable, or the system could not write in it which app was picked; only this app can receive it. */
+    fun sender(context: Context): android.content.IntentSender =
+        PendingIntent.getBroadcast(context, 0, Intent(action(context)).setPackage(context.packageName), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE).intentSender
+
+    fun receiver(took: () -> Unit) = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val app = app(intent)
+            if (app != null && app != context.packageName) took()
+        }
+    }
+
+    private fun app(intent: Intent): String? {
+        val said = if (Build.VERSION.SDK_INT >= 35) IntentCompat.getParcelableExtra(intent, Intent.EXTRA_CHOOSER_RESULT, ChooserResult::class.java)?.selectedComponent else null
+        return (said ?: IntentCompat.getParcelableExtra(intent, Intent.EXTRA_CHOSEN_COMPONENT, ComponentName::class.java))?.packageName
     }
 }

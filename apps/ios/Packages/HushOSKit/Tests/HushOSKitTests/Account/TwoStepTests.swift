@@ -504,21 +504,23 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         let userId = UUID().uuidString.lowercased()
         let memory = try deviceRemember(userId: userId, accountKey: randomBytes(length: 32), keyVersion: 2, credentialVersion: 4, deviceKeyId: UUID().uuidString.lowercased())
         var tried = 0
-        let keys = try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "the new words", recovery: ["recoveryVersion": 2], recoveryVersion: 2, memory: memory, settled: .show(nil, certain: true)) { _ in
+        let keys = try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "the new words", recovery: ["recoveryVersion": 2], recoveryVersion: 2, password: "p", memory: memory, settled: .show(nil, certain: true)) { _ in
             tried += 1
             throw Full()
         }
         #expect(tried == 1)
         #expect(keys.phrase == "the new words")
+        // What opened the account, not what was typed: the sign-in after the words gets no second guess at it.
+        #expect(keys.password == "p")
         #expect(keys.certain)
         // Nothing is remembered for a rotation nothing confirmed, or one whose own sign-in has written it already.
         tried = 0
-        #expect(try await !Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .show(nil, certain: false)) { _ in tried += 1 }.certain)
-        #expect(try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .show(user, certain: true)) { _ in tried += 1 }.user == user)
+        #expect(try await !Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, password: "p", memory: memory, settled: .show(nil, certain: false)) { _ in tried += 1 }.certain)
+        #expect(try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, password: "p", memory: memory, settled: .show(user, certain: true)) { _ in tried += 1 }.user == user)
         #expect(tried == 0)
         // An answered refusal is the only thing thrown: the server's why, then that nothing changed.
         await #expect(throws: AuthError.message("Too many attempts. Please try again in 15 minutes. \(StepWords.notRotated)")) {
-            try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .refused("Too many attempts. Please try again in 15 minutes.")) { _ in tried += 1 }
+            try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, password: "p", memory: memory, settled: .refused("Too many attempts. Please try again in 15 minutes.")) { _ in tried += 1 }
         }
     }
 

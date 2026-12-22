@@ -602,8 +602,7 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, onDone: () -> Unit) {
     var checking by retain { mutableStateOf<DriveViewModel.RecoveryKit?>(null) }
     SecureWindow()
     PhraseGate(check, inFront = checking == null)
-    // The kit file is only on this phone while this page is open.
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
+    KitFileWithPage(context)
     checking?.let { kept ->
         BackHandler { checking = null }
         CheckWordsScreen(kept.phrase, onBack = { checking = null }) {
@@ -921,8 +920,7 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
     val context = LocalContext.current
     val kit = held.kit
     val phrase = kit.phrase
-    // The kit file is only on this phone while this page is open.
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { File(context.cacheDir, "kit").deleteRecursively() } }
+    KitFileWithPage(context)
     var saved by rememberSaveable { mutableStateOf(false) }
     var checking by rememberSaveable { mutableStateOf(false) }
     val check = retain { model.phraseCheck(held) }

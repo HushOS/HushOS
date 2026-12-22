@@ -34,6 +34,9 @@ struct SignupView: View {
             openLink()
         }
         .onChange(of: model.signupLink) { openLink() }
+        .onChange(of: model.signingUp) { if !model.signingUp { flow?.end() } }
+        // Only once it is over: two full screens changing places can take this one away and bring it back.
+        .onDisappear { if !model.signingUp { flow?.end() } }
     }
 
     /* The emailed link arrived (or opened the app). */
@@ -61,7 +64,7 @@ private struct SignupSteps: View {
             case .inbox: InboxStep(flow: flow).transition(slide)
             case .openingLink: OpeningLink().transition(.opacity)
             case .linkFailed(let why): LinkFailed(why: why) { flow.leave() }.transition(slide)
-            case .details(let enrollment): DetailsStep(flow: flow, enrollment: enrollment).transition(slide)
+            case .details(let enrollment): DetailsStep(flow: flow, enrollment: enrollment).id(flow.form).transition(slide)
             case .created: Created().transition(slide)
             }
         }
@@ -317,7 +320,8 @@ private struct CodeField: View {
         .animation(still ? nil : .snappy(duration: 0.3), value: flow.right)
         .sensoryFeedback(.error, trigger: flow.refusals)
         .sensoryFeedback(.success, trigger: flow.right) { _, right in right }
-        .onAppear { focused = true }
+        // Back from a link that failed, with some digits typed before it: the next one goes after them.
+        .onAppear { (text, focused) = (flow.code, true) }
         .onChange(of: text) {
             if flow.type(text) { Task { await flow.check() } }
             if text != flow.code { text = flow.code }

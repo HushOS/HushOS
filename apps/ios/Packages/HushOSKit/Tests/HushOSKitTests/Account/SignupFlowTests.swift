@@ -219,16 +219,39 @@ import Testing
         #expect(server.asked == [.open("one"), .open("two")])
     }
 
+    /* By Cancel, or by a reset link that took its place: what is under way then is no one's either. */
     @Test func aLinkThatWaitedIsNotSpentAfterSignUpWasLeft() async {
+        for left in [SignupFlow.close, SignupFlow.end] {
+            let server = Server()
+            let flow = SignupFlow(requests: server.requests)
+            Task { await flow.openLink("one", origin: origin) }
+            await server.quiet()
+            Task { await flow.openLink("two", origin: origin) }
+            await server.quiet()
+            left(flow)()
+            await server.answer(.success(enrollment("one")))
+            #expect(server.asked == [.open("one")])
+            #expect(flow.step != .details(enrollment("one")))
+        }
+    }
+
+    /* A password typed for one address must never make the account of another. */
+    @Test func anotherConfirmedAddressStartsTheNameAndPasswordAgain() async {
         let server = Server()
-        let flow = SignupFlow(requests: server.requests)
-        Task { await flow.openLink("one", origin: origin) }
-        await server.quiet()
-        Task { await flow.openLink("two", origin: origin) }
-        await server.quiet()
-        flow.close()
-        await server.answer(.success(enrollment("one")))
-        #expect(server.asked == [.open("one")])
+        let flow = await atCode(server)
+        type("482107", into: flow)
+        await server.answer(.success(enrollment("by code")))
+        let form = flow.form
+        Task { await flow.openLink("dead", origin: origin) }
+        await server.answer(.failure(AuthError.message("This link has expired or was already used.")))
+        #expect(flow.form == form)
+        // The same address again, by a newer email: what was typed is still for it.
+        Task { await flow.openLink("newer", origin: origin) }
+        await server.answer(.success(enrollment("newer")))
+        #expect(flow.step == .details(enrollment("newer")) && flow.form == form)
+        Task { await flow.openLink("another", origin: origin) }
+        await server.answer(.success(SignupEnrollment(email: "other@example.org", origin: origin, token: "o")))
+        #expect(flow.form != form)
     }
 
     @Test func aDeadLinkLeavesTheCodeToType() async {

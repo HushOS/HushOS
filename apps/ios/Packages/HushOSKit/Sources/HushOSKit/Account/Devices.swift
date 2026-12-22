@@ -124,9 +124,11 @@ public enum Devices {
      * Removing devices proves the password again (OPAQUE in the core, bound to this session), so a
      * session alone cannot sign the other devices out and have them clear what they kept.
      */
-    private static func passwordProof(_ password: String, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
-        try await TypedPassword.proof(password, from: "/api/auth/devices/reauth", as: owner, wrong: "That password isn’t right. Check it and try again.")
+    private static func passwordProof(_ password: String) async throws -> (body: [String: Any], session: SharedKeychain.Session) {
+        try await TypedPassword.proof(password, from: reauth, wrong: wrongPassword)
     }
+    private static let reauth = "/api/auth/devices/reauth"
+    private static let wrongPassword = "That password isn’t right. Check it and try again."
 
     /*
      * Returns when `password` is that of `owner`'s account; a wrong one throws. Finished with the server, which counts an exchange
@@ -136,7 +138,7 @@ public enum Devices {
     static func checkPassword(_ password: String, as owner: SharedKeychain.Session, proof: (@Sendable (String) async throws -> [String: Any])? = nil) async throws {
         try await PasswordTurn.take(session: { owner })
         defer { PasswordTurn.shared.leaveSoon() }
-        let proven = if let proof { try await proof(password) } else { try await passwordProof(password, as: owner) }
+        let proven = if let proof { try await proof(password) } else { try await TypedPassword.proof(password, from: reauth, as: owner, wrong: wrongPassword) }
         let reply = try await Auth.request("/api/auth/recovery-key", method: "POST", body: proven, as: owner)
         if reply.status != 404, let refusal = Auth.refusal(reply, whole: false, lost: StepWords.lostChange) { throw refusal }
     }
@@ -145,7 +147,8 @@ public enum Devices {
     public static func remove(_ id: String, password: String) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        _ = try await Auth.call("/api/auth/devices/\(id)", method: "DELETE", body: try await passwordProof(password))
+        let (body, asked) = try await passwordProof(password)
+        _ = try await Auth.call("/api/auth/devices/\(id)", method: "DELETE", body: body, as: asked)
     }
 
     /*
@@ -155,17 +158,19 @@ public enum Devices {
      */
     @discardableResult
     public static func removeOthers(password: String, keep: String? = nil) async throws -> Int {
-        try await removeOthers(password: password, keep: keep, proof: { try await passwordProof($0) })
+        try await removeOthers(password: password, keep: keep, proof: { try await TypedPassword.proof($0, from: reauth, as: $1, wrong: wrongPassword) })
     }
 
     /* `proof`: the password proof the request carries; tests put their own here, since a real one needs a real server's reply. */
     @discardableResult
-    static func removeOthers(password: String, keep: String?, proof: @Sendable (String) async throws -> [String: Any]) async throws -> Int {
+    static func removeOthers(password: String, keep: String?, proof: @Sendable (String, SharedKeychain.Session) async throws -> [String: Any]) async throws -> Int {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        var body = try await proof(password)
+        let asked = try Auth.session()
+        var body = try await proof(password, asked)
+        try SignInBy.change(asked).require()
         if let keep { body["keep"] = keep }
-        return try await Auth.call("/api/auth/devices/others", method: "DELETE", body: body)["removed"] as? Int ?? 0
+        return try await Auth.call("/api/auth/devices/others", method: "DELETE", body: body, as: asked)["removed"] as? Int ?? 0
     }
 
     /*

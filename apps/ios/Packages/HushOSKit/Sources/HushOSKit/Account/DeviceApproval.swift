@@ -1197,7 +1197,8 @@ public extension TwoStep {
     static func startDevice(password: String, twoStep: StepAnswer? = nil) async throws -> DeviceEnrolment {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        return try deviceStarted(try await Auth.request("/api/auth/two-step/device", method: "POST", body: try await change(password, twoStep)))
+        let (body, asked) = try await change(password, twoStep)
+        return try deviceStarted(try await Auth.request("/api/auth/two-step/device", method: "POST", body: body, as: asked))
     }
 
     /*

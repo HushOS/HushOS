@@ -68,6 +68,10 @@ class SignupFlow(private val requests: Requests, private val onSent: (origin: St
     /* Said over the inbox page when it took the code page's place, and over the name and password. */
     var note by mutableStateOf("")
         private set
+    /* Which name and password are being typed: another one once another address is confirmed, so a password meant for one address never makes the account of another. */
+    var form by mutableIntStateOf(0)
+        private set
+    private var confirmed: String? = null
     /* The account is being made: no link replaces what it was made from. */
     var creating by mutableStateOf(false)
         private set
@@ -156,6 +160,7 @@ class SignupFlow(private val requests: Requests, private val onSent: (origin: St
     private fun verified(enrollment: Auth.SignupEnrollment) {
         sent = sent?.copy(handle = null)
         doing = null; wrong = ""; failed = ""; resent = false; note = ""; refused = ""
+        if (enrollment.email != confirmed) { confirmed = enrollment.email; form++ }
         step = Step.Details(enrollment)
     }
 

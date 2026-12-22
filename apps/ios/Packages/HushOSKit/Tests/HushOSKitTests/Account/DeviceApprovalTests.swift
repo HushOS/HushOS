@@ -2369,7 +2369,7 @@ extension OnFakeDrive {
         @MainActor @Test func turningTheStepOnRemovesEveryOtherDeviceButTheOneThatApproved() async throws {
             // The password proof is an OPAQUE exchange with a real server; here it is given, and the request it goes in is the app's own.
             let remove: DeviceSetup.Remove = { password, keep in
-                try await Devices.removeOthers(password: password, keep: keep, proof: { _ in ["attemptToken": "attempt", "finishLoginRequest": "finish"] })
+                try await Devices.removeOthers(password: password, keep: keep, proof: { _, _ in ["attemptToken": "attempt", "finishLoginRequest": "finish"] })
             }
             func turnOn(first: Bool, ticked: Bool) async throws -> (StepServer, DeviceSetup, [Bool]) {
                 let server = StepServer(200, json: ["removed": 2])
@@ -2415,7 +2415,7 @@ extension OnFakeDrive {
             // Without a device to keep, the plain removal carries none.
             let plain = StepServer(200, json: ["removed": 1])
             serve(plain)
-            _ = try await Devices.removeOthers(password: "a password", keep: nil, proof: { _ in ["attemptToken": "attempt", "finishLoginRequest": "finish"] })
+            _ = try await Devices.removeOthers(password: "a password", keep: nil, proof: { _, _ in ["attemptToken": "attempt", "finishLoginRequest": "finish"] })
             #expect(plain.requests.last?.body["keep"] == nil)
             #expect(StepWords.othersButApprover == "All but this one and the one that approves. They’ll need to sign in again.")
         }

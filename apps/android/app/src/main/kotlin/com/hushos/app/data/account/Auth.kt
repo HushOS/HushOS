@@ -1224,9 +1224,10 @@ object Auth {
      * carries. `user`: who the sign-in after the rotation signed in, or null when no session came of it
      * (the words are then shown from memory, and the sign-in follows them). `certain` is false when the
      * rotation's reply was lost and no later reply showed a version either way: the words are shown,
-     * and kept beside the old ones.
+     * and kept beside the old ones. `password`: as it opened the account, which a long one typed may not
+     * be; the sign-in that follows the words uses it.
      */
-    class RotatedKeys(val phrase: String, val recovery: JSONObject, val recoveryVersion: Long, val certain: Boolean, val user: SessionUser?)
+    class RotatedKeys(val phrase: String, val recovery: JSONObject, val recoveryVersion: Long, val certain: Boolean, val user: SessionUser?, val password: String)
 
     /*
      * Rotates the master key, as the web's "Rotate keys" does: a fresh account
@@ -1277,7 +1278,7 @@ object Auth {
         is Reset.Settled.Refused -> throw AuthFailure(Reset.refusal(settled.said, StepWords.NOT_ROTATED))
         is Reset.Settled.Show -> {
             if (settled.certain && settled.user == null) made.memory?.let { memory -> runCatching { remember(memory) } }
-            RotatedKeys(made.phrase, made.recovery, made.recovery.optLong("recoveryVersion"), settled.certain, settled.user)
+            RotatedKeys(made.phrase, made.recovery, made.recovery.optLong("recoveryVersion"), settled.certain, settled.user, made.password)
         }
     }
 

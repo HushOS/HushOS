@@ -10,6 +10,19 @@ import HushOSCore
 public enum RecoveryKit {
     public static let fileName = "hushos-recovery-kit.txt"
 
+    /* A kit is marked with this on its way to the share sheet, and Save to HushOS doesn't take what bears it (its activation rule in project.yml): iOS has no other way to leave an app's own extension out. */
+    public static let mark = "com.hushos.recovery-kit"
+
+    /*
+     * Whether a finished share keeps the kit. `activity`: what the share sheet says finished; `app`: this app's bundle id.
+     * One of the app's own extensions doesn't: there the kit is inside the account it is meant to open, and Cancel in
+     * it reports the same as Save.
+     */
+    public static func kept(by activity: String?, app: String) -> Bool {
+        guard let activity else { return false }
+        return activity != app && !activity.hasPrefix(app + ".")
+    }
+
     public static func text(email: String, accountId: String, phrase: String, recovery: [String: Any], madeOn: Date = .now) -> String {
         let words = phrase.split(whereSeparator: \.isWhitespace).map(String.init)
         let numbered = words.enumerated().map { index, word in

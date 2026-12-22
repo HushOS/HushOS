@@ -39,6 +39,15 @@ struct RecoveryKitTests {
         #expect(RecoveryKit.text(email: "a@b.c", accountId: "id-1", phrase: words.joined(separator: " "), recovery: fixed, madeOn: day) == web)
     }
 
+    /* A kit put into HushOS is inside the account it is meant to open, and Cancel in its share extension reports the same as Save: neither may pass for a kept kit, which lets a new account in without the three words. */
+    @Test func aKitPutIntoHushOSIsNotKept() {
+        #expect(!RecoveryKit.kept(by: "com.hushos.app.share", app: "com.hushos.app"))
+        #expect(!RecoveryKit.kept(by: "com.hushos.app", app: "com.hushos.app"))
+        #expect(!RecoveryKit.kept(by: nil, app: "com.hushos.app"))
+        #expect(RecoveryKit.kept(by: "com.apple.DocumentManagerUICore.SaveToFiles", app: "com.hushos.app"))
+        #expect(RecoveryKit.kept(by: "com.hushos.application.share", app: "com.hushos.app"))
+    }
+
     @Test func somethingThatIsNotAKitGivesNoWords() {
         #expect(RecoveryKit.phrase(from: "Hello\nThe same phrase on one line, for pasting:\n" + words.joined(separator: " ")) == nil)
         let short = RecoveryKit.text(email: "a@b.c", accountId: "id-1", phrase: words.dropLast().joined(separator: " "), recovery: recovery)

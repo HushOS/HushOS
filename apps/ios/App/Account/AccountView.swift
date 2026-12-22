@@ -904,14 +904,17 @@ enum KitShare {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appendingPathComponent(RecoveryKit.fileName)
         guard (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil else { return }
-        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        // Not into HushOS: a kit kept in the drive it opens is no way back into it. iOS excludes only its own activities by name.
+        let item = NSItemProvider(contentsOf: file)
+        item?.registerDataRepresentation(forTypeIdentifier: RecoveryKit.mark, visibility: .all) { done in done(Data(), nil); return nil }
+        let sheet = UIActivityViewController(activityItems: [item ?? file], applicationActivities: nil)
         // Not onto the clipboard: every app can read it, and Universal Clipboard takes it to the person's other devices.
-        // Nor into HushOS: a kit kept in the drive it opens is no way back into it.
-        sheet.excludedActivityTypes = [.copyToPasteboard, UIActivity.ActivityType("com.hushos.app.share")]
+        // A reading list is offered for a file sent this way, and is no place for it.
+        sheet.excludedActivityTypes = [.copyToPasteboard, .addToReadingList]
         // The kit holds the phrase in plain text: gone once the sheet has handed it on or was dismissed.
-        sheet.completionWithItemsHandler = { _, completed, _, _ in
+        sheet.completionWithItemsHandler = { activity, completed, _, _ in
             try? FileManager.default.removeItem(at: directory)
-            if completed { taken() }
+            if completed, RecoveryKit.kept(by: activity?.rawValue, app: Bundle.main.bundleIdentifier ?? "com.hushos.app") { taken() }
         }
         guard let top = TextPrompt.topController() else { try? FileManager.default.removeItem(at: directory); return }
         (Self.sheet, folder) = (sheet, directory)
@@ -1073,12 +1076,12 @@ struct ResetKeysSheet: View {
                     }
                     // Whose words were checked, where, and which: recorded only at a sign-in that is theirs.
                     model.ownChange.wordsChecked(uncertain ? nil : CheckedWords(userId: keys.owner.userId, origin: keys.owner.origin, recoveryVersion: words.version))
-                    let (model, password) = (model, password)
+                    let model = model
                     dismiss()
                     Task {
                         // Muted until the sign-in has answered: a late 401 from the old session says nothing over it.
                         // A second step that names these words' recovery key is answered with them; any other is the person's.
-                        let signedIn = try? await model.signIn(email: keys.email, password: password, by: .change(session), holding: (words.phrase, keys.recovery["wrappingSalt"] as? String ?? ""))
+                        let signedIn = try? await model.signIn(email: keys.email, password: keys.password, by: .change(session), holding: (words.phrase, keys.recovery["wrappingSalt"] as? String ?? ""))
                         model.ownChange.settled()
                         // No sign-in (no connection): the ended session is said now, as it would have been.
                         if signedIn == nil { await model.sessionEnded(refused: session) }

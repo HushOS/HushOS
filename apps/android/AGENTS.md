@@ -492,6 +492,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - `SignupFlow` holds the steps' rules, the iPhone's twin; the screen only draws it. Change both with their tests, `SignupFlowTest`.
     - One request at a time. An answer counts only for the visit that asked: the person may have gone on to another address.
     - Digits typed while a new code is on its way wait for it and then go by themselves. A refused new code leaves the old one good.
+    - The name and password start again when a link confirms another address (`SignupFlow.form`), and stay for the same one: a password typed for one address never makes the account of another.
     - The code's handle is in memory only. It is gone once the code is used or given up on, and when sign-up is left. If the app is stopped before the code is typed, the emailed link still finishes the sign-up.
     - A link that arrives during a request waits for it. One that fails never takes away the code page or the name and password.
 - Every password typed for an account that exists goes through `TypedPassword`: sign-in, Change password, Rotate account key, Delete account, Devices and two-step.
@@ -519,6 +520,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen.
     - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
     - On the first kit's page, Continue needs no check once an app took the kit: it shows nothing, and that app has just covered this one. The page keeps the kit's version and session for it (`KitTaken`), never the words.
+        - Only a named app that isn't HushOS counts (`KitPicked`): the share sheet reports its own Copy and Edit too.
+        - The kit's file goes with its page (`KitFileWithPage`), not with a rotation or a fold: the app picked may not have read it yet.
     - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
 - A new page of words uses `PhraseGate` and `PhraseAsk`.
 - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.

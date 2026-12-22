@@ -603,6 +603,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - The steps' rules are HushOSKit's `SignupFlow`, Android's twin; the views only draw it. Change both with their tests, `SignupFlowTests`.
     - One request at a time. An answer counts only for the visit that asked (`visit`): the person may have gone on to another address.
     - Digits typed while a new code is on its way wait for it and then go by themselves. A refused new code leaves the old one good.
+    - The name and password start again when a link confirms another address (`SignupFlow.form`), and stay for the same one: a password typed for one address never makes the account of another.
     - The code's handle is in memory only. It is gone once the code is used or given up on, and when sign-up is left. If the app is stopped before the code is typed, the emailed link still finishes the sign-up.
     - A link that arrives during a request waits for it. One that fails never takes away the code page or the name and password.
 - No plans, prices or invite codes anywhere on the way.
@@ -626,6 +627,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - It is not in `state/`, which signing in to the new account wipes.
 - `RootView` shows `FirstKitView` instead of the drive while the signed-in account is the one marked.
 - That lasts until the phrase is recorded as saved, or the server says it was elsewhere. Two things record it: Continue after the share sheet's activity took the kit (`KitShare.present`'s `taken`; Copy and HushOS's own extension are not in that sheet), and the check of three words (`CheckWordsView`).
+    - iOS ignores `excludedActivityTypes` for app extensions. The kit bears the type `RecoveryKit.mark`, and the share extension's activation rule (a predicate, `project.yml`) refuses it. `RecoveryKit.kept(by:app:)` doesn't count our own extension either: Cancel in it reports the same as Save.
 
 ## Keys, trust and integrity
 

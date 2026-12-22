@@ -16,6 +16,8 @@ final class ScriptedServer: @unchecked Sendable {
     init(_ answer: @escaping (_ path: String, _ body: [String: Any], _ nth: Int) -> Reply) { self.answer = answer }
 
     func sent(to path: String) -> [[String: Any]] { lock.withLock { heard.filter { $0.path == path }.map(\.body) } }
+    /* Every path asked, in order. */
+    var paths: [String] { lock.withLock { heard.map(\.path) } }
     /* The session cookie of each request to `path`. */
     func cookies(to path: String) -> [String] { lock.withLock { heard.filter { $0.path == path }.map(\.cookie) } }
 
@@ -168,20 +170,69 @@ extension OnFakeDrive {
             }
             await rotation.whileServing(as: mine) {
                 await #expect(throws: AuthError.message("That isn’t your password.")) {
-                    try await opening("neither") { _ = try await Auth.rotateKeysKit(email: "maya@example.org", password: Self.long) }
+                    try await opening("neither") { _ = try await Auth.rotateKeysKit(as: mine, email: "maya@example.org", password: Self.long) }
                 }
             }
             #expect(rotation.cookies(to: "/api/auth/security/start").map { $0.contains(mine.token) } == [true, true])
         }
 
-        /* The account of `held`, as `security/start` hands it over, and what `security/finish` was sent. */
-        func change(to new: String) async throws -> (server: ScriptedServer, result: Result<Void, Error>) {
+        /* Every other change the password is typed for: none of it reaches the account signed in since. */
+        @Test func anAccountSignedInMeanwhileIsAskedNothingAndChangedNothing() async throws {
+            let (another, typed) = (session(), Self.long)
+            let changes: [(String, @Sendable () async throws -> Void)] = [
+                ("/api/auth/delete/start", { try await Auth.deleteAccount(password: typed) }),
+                ("/api/auth/devices/reauth", { try await Devices.remove("other", password: typed) }),
+                ("/api/auth/devices/reauth", { try await Devices.removeOthers(password: typed) }),
+                ("/api/auth/two-step/reauth", { _ = try await TwoStep.startAuthenticator(password: typed) }),
+                ("/api/auth/two-step/reauth", { _ = try await TwoStep.removeMethod("m", password: typed, twoStep: nil) }),
+                ("/api/auth/two-step/reauth", { _ = try await TwoStep.startKey(password: typed) }),
+                ("/api/auth/two-step/reauth", { _ = try await TwoStep.newBackupCodes(password: typed, twoStep: nil) }),
+                ("/api/auth/two-step/reauth", { _ = try await TwoStep.startDevice(password: typed) }),
+            ]
+            // A session each: one that has met the cut form tries that first, and once.
+            for (index, (start, change)) in changes.enumerated() {
+                let mine = session()
+                let server = ScriptedServer { _, _, nth in
+                    Auth.testSession = another
+                    return ScriptedServer.ok(["attemptToken": "attempt \(nth)", "loginResponse": "\(nth)"])
+                }
+                await server.whileServing(as: mine) {
+                    await #expect(throws: SignedOutMeanwhile(), "change \(index)") { try await opening(Self.held) { try await change() } }
+                }
+                #expect(server.paths == [start, start], "change \(index)")
+                #expect(server.cookies(to: start).allSatisfy { $0.contains(mine.token) }, "change \(index)")
+            }
+            let mine = session()
+            let (server, result) = try await self.change(to: "a new password for this", as: mine, meanwhile: another)
+            #expect(throws: SignedOutMeanwhile()) { try result.get() }
+            #expect(server.paths == ["/api/auth/security/start", "/api/auth/security/start"])
+            #expect(server.cookies(to: "/api/auth/security/start").allSatisfy { $0.contains(mine.token) })
+        }
+
+        /* The app's own sign-in after a change asks before its second try too whether the phone is still that session's. */
+        @Test func theAppsOwnSignInMakesNoSecondTryOnceItsSessionIsNotThePhones() async throws {
+            let (mine, another) = (session(), session())
+            let server = ScriptedServer { _, _, nth in
+                Auth.testSession = another
+                return ScriptedServer.ok(["attemptToken": "attempt \(nth)", "loginResponse": "\(nth)"])
+            }
+            await server.whileServing(as: mine) {
+                await #expect(throws: SignedOutMeanwhile()) {
+                    try await opening(Self.held) { _ = try await Auth.startSignIn(origin: mine.origin, email: "maya@example.org", password: Self.long, by: .change(mine)) }
+                }
+            }
+            #expect(server.paths == ["/api/auth/login/start"])
+        }
+
+        /* The account of `held`, as `security/start` hands it over, and what `security/finish` was sent. `meanwhile`: signed in while the first answer is out. */
+        func change(to new: String, as mine: SharedKeychain.Session? = nil, meanwhile: SharedKeychain.Session? = nil) async throws -> (server: ScriptedServer, result: Result<Void, Error>) {
             let key = try randomBytes(length: 64)
             let account = try accountCreate(userId: me, exportKey: key).envelope
             // The server's half of a registration, two points; any that aren't the phone's own will do.
             let point = try base64urlDecode(value: opaqueStartRegistration(password: "another").request)
             let me = me
             let server = ScriptedServer { path, _, nth in
+                if let meanwhile { Auth.testSession = meanwhile }
                 guard path == "/api/auth/security/start" else { return ScriptedServer.ok(["success": true]) }
                 return ScriptedServer.ok([
                     "userId": me, "attemptToken": "attempt \(nth)", "loginResponse": "\(nth)", "registrationResponse": base64urlEncode(bytes: point + point),
@@ -192,8 +243,9 @@ extension OnFakeDrive {
                 ])
             }
             var result: Result<Void, Error> = .success(())
-            await server.whileServing(as: session()) {
-                do { try await opening(Self.held, key: key) { try await Auth.changePassword(current: Self.long, new: new) } } catch { result = .failure(error) }
+            let asked = mine ?? session()
+            await server.whileServing(as: asked) {
+                do { try await opening(Self.held, key: key) { try await Auth.changePassword(as: asked, current: Self.long, new: new) } } catch { result = .failure(error) }
             }
             return (server, result)
         }

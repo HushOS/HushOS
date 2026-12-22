@@ -18,6 +18,7 @@ struct RecoveryView: View {
     @State private var pending = false
     @State private var error = ""
     @State private var resent = false
+    @State private var check: Task<Void, Never>?
 
     enum Step: Equatable {
         case email, inbox(String), checking, linkFailed(String), kit(RecoveryEnrollment), done(AppModel.NewWords)
@@ -62,22 +63,30 @@ struct RecoveryView: View {
         }
         .interactiveDismissDisabled()
         .onAppear { if email.isEmpty { email = model.recoveryEmail.isEmpty ? model.lastEmail : model.recoveryEmail } }
-        .task(id: model.recoveryLink) { await openLink() }
+        .onChange(of: model.recoveryLink, initial: true) { openLink() }
     }
 
-    /* The emailed link arrived (or opened the app): trade its token for the enrollment. */
-    private func openLink() async {
+    /*
+     * The emailed link arrived (or opened the app): trade its token for the enrollment. In a task of its own, not the
+     * view's: taking the place of an open sign-up, this screen goes and comes back once, which would end the view's
+     * task with the link spent and nothing left to say so. Only a newer link ends it.
+     */
+    private func openLink() {
         // A screen the model has started over from (`recoveryRun`) is on its way out: the one-use link is the new screen's to spend.
         guard run == model.recoveryRun, let token = model.recoveryLink else { return }
         step = .checking
-        // Cleared only once the check is done: clearing it first changes the task's id, which
-        // cancels this task and its request mid-flight.
-        defer { if model.recoveryLink == token { model.recoveryLink = nil } }
-        do {
-            step = .kit(try await Auth.verifyRecoveryLink(origin: model.origin, token: token))
-        } catch is CancellationError {
-        } catch {
-            step = .linkFailed(ErrorWords.say(error, otherwise: "Please try again.") ?? "Please try again.")
+        check?.cancel()
+        check = Task {
+            let next: Step
+            do {
+                next = .kit(try await Auth.verifyRecoveryLink(origin: model.origin, token: token))
+            } catch {
+                next = .linkFailed(ErrorWords.say(error, otherwise: "Please try again.") ?? "Please try again.")
+            }
+            guard !Task.isCancelled else { return }
+            // Cleared only now: the same link opened again meanwhile is the one being checked, and works once.
+            if model.recoveryLink == token { model.recoveryLink = nil }
+            step = next
         }
     }
 

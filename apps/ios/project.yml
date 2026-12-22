@@ -268,14 +268,15 @@ targets:
                         # several at once; a web page (its PDF or web archive when Safari offers one, else its
                         # link), a link, or text, each saved as a file.
                         NSExtensionJavaScriptPreprocessingFile: GetPage
-                        NSExtensionActivationRule:
-                            NSExtensionActivationSupportsAttachmentsWithMaxCount: 20
-                            NSExtensionActivationSupportsFileWithMaxCount: 20
-                            NSExtensionActivationSupportsImageWithMaxCount: 20
-                            NSExtensionActivationSupportsMovieWithMaxCount: 20
-                            NSExtensionActivationSupportsWebPageWithMaxCount: 1
-                            NSExtensionActivationSupportsWebURLWithMaxCount: 1
-                            NSExtensionActivationSupportsText: true
+                        # But not HushOS's own recovery kit (RecoveryKit.mark): inside the account it is meant to open
+                        # it is no way back into it. Only a predicate can leave something out.
+                        NSExtensionActivationRule: >-
+                            SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $file,
+                            ANY $file.registeredTypeIdentifiers UTI-CONFORMS-TO "com.hushos.recovery-kit").@count > 0).@count == 0
+                            AND SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $file,
+                            ANY $file.registeredTypeIdentifiers UTI-CONFORMS-TO "public.data"
+                            OR ANY $file.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url"
+                            OR ANY $file.registeredTypeIdentifiers UTI-CONFORMS-TO "public.text").@count >= 1).@count >= 1
         settings:
             base:
                 PRODUCT_BUNDLE_IDENTIFIER: com.hushos.app.share

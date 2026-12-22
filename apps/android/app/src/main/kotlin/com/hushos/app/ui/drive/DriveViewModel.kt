@@ -3056,7 +3056,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (failure is NotAuthenticated) sessionEnded(asked) else done(false, failure)
             return@launch
         }
-        rotated(keys, asked, stillOpen = vault === from, user, password, stay)
+        rotated(keys, asked, stillOpen = vault === from, user, stay)
         done(true, null)
     }
 
@@ -3065,7 +3065,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * If the person did, or someone else's session is on the phone, the words are shown all the same, as they are the
      * account's now, or may be, and nothing else has them; but they lead no way back into it.
      */
-    internal fun rotated(keys: Auth.RotatedKeys, session: Shared.Session, stillOpen: Boolean, user: SessionUser, password: String, stay: com.hushos.app.data.account.Foreground.Stay) {
+    internal fun rotated(keys: Auth.RotatedKeys, session: Shared.Session, stillOpen: Boolean, user: SessionUser, stay: com.hushos.app.data.account.Foreground.Stay) {
         val signedInAs = keys.user.takeIf { stillOpen }
         val left = !stillOpen || (signedInAs == null && !com.hushos.app.data.account.SignInBy.change(session).stands(context))
         if (signedInAs != null) { phraseMade = stay; signedIn(signedInAs) }
@@ -3073,7 +3073,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // was, and nothing confirmed the rotation: the person stays in the app, and the words are shown from memory
         // all the same (the account would only show the old ones), with "keep both".
         if (signedInAs == null || !keys.certain) {
-            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password.takeUnless { left }, session.origin, keys.certain, reset = false, asked = stay,
+            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, keys.password.takeUnless { left }, session.origin, keys.certain, reset = false, asked = stay,
                 keepsSession = signedInAs != null, session = session, left = left)
             ownChange = if (left) ownChange.ended() else if (signedInAs == null) ownChange.hold() else ownChange
         }

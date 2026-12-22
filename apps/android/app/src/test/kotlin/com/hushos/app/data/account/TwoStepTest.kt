@@ -531,6 +531,8 @@ class TwoStepTest {
         assertEquals(1, tried)
         assertEquals(fresh.phrase, keys.phrase)
         assertEquals(2L, keys.recoveryVersion)
+        // What opened the account, not what was typed: the sign-in after the words gets no second guess at it.
+        assertEquals("a new password", keys.password)
         assertTrue(keys.certain)
         // Nothing is remembered for a rotation nothing confirmed, or one whose own sign-in has written it already.
         tried = 0

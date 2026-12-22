@@ -241,7 +241,7 @@ extension Auth {
     /* The session a change would be sent under now, or none: for a change that waits its turn (PasswordTurn). */
     static var currentSession: SharedKeychain.Session? { testSession ?? SharedKeychain.session }
 
-    private static func session() throws -> SharedKeychain.Session {
+    static func session() throws -> SharedKeychain.Session {
         if let testSession { return testSession }
         guard let session = SharedKeychain.session else { throw AuthError.message("Sign in first.") }
         return session
@@ -392,6 +392,8 @@ extension Auth {
         ]
         // No replacement session is asked for (`keepSession`): this phone signs in again, and is asked for the step.
         if let twoStep { body["twoStep"] = try twoStep.json() }
+        // Another account signed in through the Files app while the challenge was out: nothing of this one's is changed any more.
+        try SignInBy.change(asked).require()
         try done(try await call("/api/auth/security/finish", method: "POST", body: body, as: asked, whole: true, lost: StepWords.lostSaved), lost: StepWords.lostSaved)
         // The device memory names the credential version; remember the account key under the new one.
         let memory = try deviceRemember(userId: userId, accountKey: accountKey, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
@@ -403,12 +405,11 @@ extension Auth {
     public static func deleteAccount(password: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        var body = try await TypedPassword.proof(password, from: "/api/auth/delete/start", wrong: "That isn’t your password.")
+        var (body, leaving) = try await TypedPassword.proof(password, from: "/api/auth/delete/start", wrong: "That isn’t your password.")
         if let twoStep { body["twoStep"] = try twoStep.json() }
-        let leaving = SharedKeychain.session
-        try done(try await call("/api/auth/delete/finish", method: "POST", body: body, whole: true, lost: StepWords.lostDeleted), lost: StepWords.lostDeleted)
+        try done(try await call("/api/auth/delete/finish", method: "POST", body: body, as: leaving, whole: true, lost: StepWords.lostDeleted), lost: StepWords.lostDeleted)
         // Owed from here, so the wipe happens even if the app stops before it.
-        if let leaving { AccountStore.shared.owe(OwedWipe(leaving)) }
+        AccountStore.shared.owe(OwedWipe(leaving))
     }
 
     /* Recovery needs the recovery phrase and runs on the web for now. */
@@ -549,6 +550,8 @@ extension Auth {
         public let certain: Bool
         /* Who the sign-in after the rotation signed in; nil when no session came of it, and the sign-in follows the words. */
         public let user: SessionUser?
+        /* The password as it opened the account, which a long one typed may not be: the sign-in after the words uses it. */
+        public let password: String
     }
 
     /*
@@ -628,7 +631,7 @@ extension Auth {
             }
         }
         let owner = AccountOwner(userId: userId, origin: asked.origin)
-        return try await rotated(owner: owner, email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
+        return try await rotated(owner: owner, email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, password: password, memory: memory,
                                  settled: Reset.settle(sent: sent, proved: proved)) { memory in
             // Never over what the phone remembers of an account signed in since, or after this one's wipe.
             try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
@@ -663,14 +666,14 @@ extension Auth {
      * the envelope it was handed). Best effort: a keychain that refuses the write costs an unlock later, never
      * the new phrase, which is returned whatever `remember` does.
      */
-    static func rotated(owner: AccountOwner, email: String, phrase: String, recovery: [String: Any], recoveryVersion: UInt64, memory: DeviceMemory?, settled: Reset.Settled,
+    static func rotated(owner: AccountOwner, email: String, phrase: String, recovery: [String: Any], recoveryVersion: UInt64, password: String, memory: DeviceMemory?, settled: Reset.Settled,
                         remember: (DeviceMemory) async throws -> Void) async throws -> RotatedKeys {
         switch settled {
         case .refused(let said):
             throw AuthError.message(Reset.refusal(said, notMade: StepWords.notRotated))
         case .show(let user, let certain):
             if certain, user == nil, let memory { try? await remember(memory) }
-            return RotatedKeys(owner: owner, email: email, phrase: phrase, recovery: recovery, recoveryVersion: recoveryVersion, certain: certain, user: user)
+            return RotatedKeys(owner: owner, email: email, phrase: phrase, recovery: recovery, recoveryVersion: recoveryVersion, certain: certain, user: user, password: password)
         }
     }
 }
