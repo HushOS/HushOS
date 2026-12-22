@@ -60,6 +60,7 @@ jobs:
             rust: ${{ steps.paths.outputs.rust }}
             relay: ${{ steps.paths.outputs.relay }}
             kit: ${{ steps.paths.outputs.kit }}
+            android: ${{ steps.paths.outputs.android }}
             # On a push to main: the suites a pull request run passed on this tree, which this run skips.
             reused_app: ${{ steps.reuse.outputs.app }}
             reused_browser: ${{ steps.reuse.outputs.browser }}
@@ -104,6 +105,32 @@ jobs:
                       done
                       return 1
                   }
+                  # Whether any file named on the input can change how the Android app builds or how its unit
+                  # tests do: the app, the crates and tokens it is built on, and the fixtures its tests read.
+                  touches_android() {
+                      local file
+                      while IFS= read -r file; do
+                          if scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                              continue
+                          fi
+                          case "$file" in
+                              crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
+                              # A release changes the version in it, and nothing else.
+                              apps/android/app/build.gradle.kts)
+                                  if ! cmp -s <(git show "HEAD^1:$file" | grep -v x-release-please-version) <(git show "HEAD:$file" | grep -v x-release-please-version); then
+                                      return 0
+                                  fi
+                                  ;;
+                              # The release's scripts and the emulator's; the job runs build-core.sh alone.
+                              apps/android/scripts/build-core.sh) return 0 ;;
+                              apps/android/scripts/*) ;;
+                              apps/android/* | .github/actions/android-toolchain/* | packages/tokens/generated/Alpine.kt) return 0 ;;
+                              crates/* | Cargo.toml | Cargo.lock | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
+                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
+                          esac
+                      done
+                      return 1
+                  }
                   files=''
                   # Both sides of a rename: a file moved out of the app into docs/ is an app change.
                   if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
@@ -116,15 +143,20 @@ jobs:
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       echo "relay=true" >> "$GITHUB_OUTPUT"
                       # A push of one commit is a pull request landing: what it changed is known, no deploy
-                      # waits for the kit, and Mac runners are few. Any other push runs it.
+                      # waits for the kit or the Android app, and runners are few. Any other push runs both.
                       kit=true
+                      android=true
                       if [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; then
                           landed=$(git diff --name-only --no-renames HEAD^1 HEAD)
                           if [ -n "$landed" ] && ! touches_kit <<< "$landed"; then
                               kit=false
                           fi
+                          if [ -n "$landed" ] && ! touches_android <<< "$landed"; then
+                              android=false
+                          fi
                       fi
                       echo "kit=$kit" >> "$GITHUB_OUTPUT"
+                      echo "android=$android" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
                   app=false
@@ -132,6 +164,7 @@ jobs:
                   rust=false
                   relay=false
                   kit=false
+                  android=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
                   # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
                   deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
@@ -154,8 +187,8 @@ jobs:
                           # app, so check and build still compile it; no browser suite reads
                           # its words, and it changes no header or script.
                           apps/web/src/content/*.mdx) app=true ;;
-                          # The phone apps: native code the web build never reads. Their own
-                          # workflows build and ship them.
+                          # The phone apps: native code the web build never reads. HushOSKit and
+                          # Android have jobs below, and their own workflows ship them.
                           apps/ios/* | apps/android/* | apps/macos/*) ;;
                           # Releases: what builds, signs and publishes the store apps, images and
                           # notes. The browser suites run none of it, and the release runs it.
@@ -181,12 +214,16 @@ jobs:
                   if touches_kit <<< "$files"; then
                       kit=true
                   fi
+                  if touches_android <<< "$files"; then
+                      android=true
+                  fi
                   echo "app=$app" >> "$GITHUB_OUTPUT"
                   echo "browser=$browser" >> "$GITHUB_OUTPUT"
                   echo "rust=$rust" >> "$GITHUB_OUTPUT"
                   echo "relay=$relay" >> "$GITHUB_OUTPUT"
                   echo "kit=$kit" >> "$GITHUB_OUTPUT"
-                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay, HushOSKit on a Mac: $kit"
+                  echo "android=$android" >> "$GITHUB_OUTPUT"
+                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay, HushOSKit on a Mac: $kit, Android: $android"
             # A squash merge of a pull request that was up to date when its run passed lands the
             # tree that run tested (refs/pull/N/merge) on the parent it was merged onto.
             - name: Suites this tree already passed
@@ -482,6 +519,99 @@ jobs:
                   cd apps/macos
                   xcodegen generate --quiet
                   xcodebuild -project HushOSMac.xcodeproj -scheme HushOS -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath DerivedData -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
+
+    # The Android app: the debug build, and the unit tests, which load the Rust core built for this machine
+    # (`hostCore` in apps/android/app/build.gradle.kts). No emulator, signing key or secret, so a fork's pull
+    # request runs it too; android-release.yml builds what ships, from none of these caches. The debug APK is
+    # put together with one of the two ABIs the app ships, the phones' own.
+    # A push to main runs it even when a pull request run passed the same tree: a cache a pull request saves is
+    # read by that pull request alone, so main's run fills the ones they all start from. No deploy waits for it.
+    android:
+        name: Android
+        needs: changes
+        if: needs.changes.outputs.android == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        env:
+            # Without the shipped build's whole-program link, over a minute for the two libraries.
+            CARGO_PROFILE_RELEASE_LTO: 'off'
+            CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+        steps:
+            - uses: actions/checkout@v7
+            - name: What the core is built with
+              id: with
+              run: |
+                  ndk=$(sed -n 's/^[[:space:]]*ndkVersion = "\([0-9.]*\)".*/\1/p' apps/android/app/build.gradle.kts)
+                  echo "tools=rust-$(rustc --version | cut -d' ' -f2)-ndk-$ndk" >> "$GITHUB_OUTPUT"
+            # The built core and its Kotlin: most changes to the app leave the crates alone, and then no Rust is
+            # built. The key names all that goes into them; a changed profile (`env` above) needs a new name here.
+            - name: Restore the built core
+              id: core
+              uses: actions/cache/restore@v6
+              with:
+                  path: |
+                      apps/android/core/src/main/jniLibs
+                      apps/android/core/src/main/kotlin
+                      target/release/libhushos_native.so
+                  key: android-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/android/scripts/build-core.sh') }}
+            - uses: Swatinem/rust-cache@v2
+              if: steps.core.outputs.cache-hit != 'true'
+              with:
+                  key: android-${{ steps.with.outputs.tools }}
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
+            - uses: ./.github/actions/android-toolchain
+              with:
+                  native: ${{ steps.core.outputs.cache-hit != 'true' }}
+            - name: Build the Rust core and its Kotlin bindings
+              if: steps.core.outputs.cache-hit != 'true'
+              run: |
+                  apps/android/scripts/build-core.sh arm64-v8a
+                  cargo build -p hushos-native --release --locked
+            - name: Save the built core
+              if: steps.core.outputs.cache-hit != 'true'
+              uses: actions/cache/save@v6
+              with:
+                  path: |
+                      apps/android/core/src/main/jniLibs
+                      apps/android/core/src/main/kotlin
+                      target/release/libhushos_native.so
+                  key: ${{ steps.core.outputs.cache-primary-key }}
+            # Gradle, the libraries, and the Android that Robolectric runs the tests on. Saved by main alone:
+            # it is most of a gigabyte, and the repository's caches share ten.
+            - name: Restore Gradle's downloads
+              id: gradle
+              uses: actions/cache/restore@v6
+              with:
+                  path: |
+                      ~/.gradle/caches/modules-2
+                      ~/.gradle/wrapper
+                      ~/.m2/repository/org/robolectric
+                  key: android-gradle-${{ hashFiles('apps/android/gradle/**') }}
+            - name: Build the debug app and compile the device tests
+              working-directory: apps/android
+              run: ./gradlew :app:assembleDebug :app:compileDebugAndroidTestKotlin -PcoreAbis=arm64-v8a
+            # hostCore would build the library restored above again. A failure's message and trace are in this
+            # step's log (testLogging in app/build.gradle.kts).
+            - name: Unit tests
+              id: tests
+              working-directory: apps/android
+              run: ./gradlew :app:testDebugUnitTest -x :app:hostCore -PtestForks=3 --continue
+            - name: How many tests ran
+              if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+              run: |
+                  set -o pipefail
+                  grep -ho '<testsuite [^>]*' apps/android/app/build/test-results/*/*.xml | tr ' ' '\n' | tr -d '"' |
+                      awk -F= '{ n[$1] += $2 } END { printf "%d tests: %d failed, %d skipped\n", n["tests"], n["failures"] + n["errors"], n["skipped"]; exit n["tests"] == 0 }' |
+                      tee -a "$GITHUB_STEP_SUMMARY"
+            - name: Save Gradle's downloads
+              if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+              uses: actions/cache/save@v6
+              with:
+                  path: |
+                      ~/.gradle/caches/modules-2
+                      ~/.gradle/wrapper
+                      ~/.m2/repository/org/robolectric
+                  key: ${{ steps.gradle.outputs.cache-primary-key }}
 
     # The relay's image, on its own: a relay change never waits on the web suites, and a web
     # change never rebuilds the relay. Pull requests that touch it build it without publishing (a
@@ -1100,6 +1230,7 @@ jobs:
                 build,
                 rust,
                 kit,
+                android,
                 push-image,
                 e2e,
                 e2e-families,

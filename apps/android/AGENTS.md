@@ -857,7 +857,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 
 ### Tools on a device
 
-The unit tests use the host JVM's networking. `src/androidTest/.../ToolCutoffTest.kt` runs the cut-offs on Android's own: a run's end cutting off a trickling range and a trickling address request, and a padding drain's deadline cutting off a trickling range. CI runs no instrumented tests; run it by hand after changing `RangeCall`, `Cutoff`, `PaddingDrains` or `DriveApi.range`/`versionUrl`.
+The unit tests use the host JVM's networking. `src/androidTest/.../ToolCutoffTest.kt` runs the cut-offs on Android's own: a run's end cutting off a trickling range and a trickling address request, and a padding drain's deadline cutting off a trickling range. CI compiles the instrumented tests but runs none; run it by hand after changing `RangeCall`, `Cutoff`, `PaddingDrains` or `DriveApi.range`/`versionUrl`.
 
 - Boot an emulator of your own, headless and read-only, so nothing it installs is kept and nobody else's emulator is touched:
     - `$ANDROID_HOME/emulator/emulator -avd Pixel_9_API_36 -port 5560 -read-only -no-window -no-audio -no-boot-anim -no-snapshot &`
@@ -1124,6 +1124,7 @@ Rules that hold wherever you are:
     - So a handler assertion never passes silently.
     - A hook drops a connection unanswered by throwing an `IOException`, which is not counted.
 - Run the unit tests on JDK 21 (see [Build and run](#build-and-run)).
+- CI runs them on Linux (`Android` in `.github/workflows/ci.yml`), with the debug build and the device tests' compile, on every pull request that can change the outcome. A failure's message and trace are in the job's log. A new fixture folder outside `apps/android` goes in `touches_android` there.
 - Upload worker tests: see [Testing uploads](#testing-uploads).
 
 ## Gotchas
