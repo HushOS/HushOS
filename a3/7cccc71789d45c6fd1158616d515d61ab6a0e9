@@ -1,0 +1,69 @@
+apps/web/src/components/auth/email-step.tsx
+  s_4677cab5ae2f49::t_a705a630d8baa3 3,17,158-160,332-340,346-354,382,388,393-394,397-399,401-402
+apps/web/src/components/families/create-family-dialog.tsx
+  s_4677cab5ae2f49::t_0c0743910591b1 58-59,136-137,223
+apps/web/src/components/families/no-family.tsx
+  s_4677cab5ae2f49::t_a9214b55973665 1,53,67-71
+apps/web/src/lib/api/billing-responses.server.ts
+  s_4677cab5ae2f49::t_7cee21d09d3431 75-81
+apps/web/src/lib/api/billing-responses.test.ts
+  s_4677cab5ae2f49::t_c46c857aa5489d 344,355
+apps/web/src/lib/auth/signup-intent.test.ts
+  s_4677cab5ae2f49::t_2d1dc93792cf40 54-64
+apps/web/src/lib/auth/signup-intent.ts
+  s_4677cab5ae2f49::t_422fd16174c0b4 6-7,21
+apps/web/src/lib/billing/billing-api.ts
+  s_4677cab5ae2f49::t_461f0c5ffc7ae2 22-23
+apps/web/src/lib/families/family-signup.test.ts
+  s_4677cab5ae2f49::t_75c8ecef8ad861 140-148,191,294,308,320
+apps/web/src/lib/families/family-signup.ts
+  s_4677cab5ae2f49::t_88d23b5edee27f 2,112,127-128,140-147,193
+apps/web/src/routes/_authenticated/app/_drive/family/index.tsx
+  s_4677cab5ae2f49::t_a4fa7a20a9d258 25,34,41-46,67,114
+apps/web/src/routes/register/index.tsx
+  s_4677cab5ae2f49::t_d50cb4344e1ad8 12,18
+apps/web/src/routes/register/route.tsx
+  s_4677cab5ae2f49::t_76e064c1f5b08c 9,15-21
+packages/auth/src/protocol.ts
+  s_4677cab5ae2f49::t_5da8355e0fc67c 10-11,13-19
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_0c3e25b7d69d58 219-226
+packages/billing/src/api.ts
+  s_4677cab5ae2f49::t_3a14806abf3725 214-215,344,351
+packages/billing/src/protocol.ts
+  s_4677cab5ae2f49::t_9ffa26ff4ef0ae 35-47
+packages/billing/src/server.test.ts
+  s_4677cab5ae2f49::t_d0963150edd8d6 2,8,2351,2438,2446,2509,2555-2592,2598
+packages/billing/src/server.ts
+  s_4677cab5ae2f49::t_af3df2f1e0e899 39-45,182,187,190-193
+packages/db/drizzle/20261222033313_signup_intent_people/migration.sql
+  s_4677cab5ae2f49::t_9d6608568d37f4 1
+packages/db/drizzle/20261222033313_signup_intent_people/snapshot.json
+  s_4677cab5ae2f49::t_66d778e578f4f0 1-47
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_a32e445e0b9704 189
+packages/db/src/billing.ts
+  s_4677cab5ae2f49::t_b35114a5b2495c 391-395
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_bcf4cedfe75282 14
+packages/db/src/schema/auth.ts
+  s_4677cab5ae2f49::t_c7c3ff3bf35420 23-29
+packages/db/src/schema/billing.ts
+  s_4677cab5ae2f49::t_2b312471fa3746 93-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a37cccc71789d45c6fd1158616d515d61ab6a0e9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
