@@ -1,0 +1,19 @@
+crates/hushos-core/src/primitives/signature_batch.rs
+  s_94780b930b87d7::t_831953235e8049 78-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "007dd47d9ea0f1a27a048d9827681aa3db6f8292",
+  "prompts": {},
+  "sessions": {
+    "s_94780b930b87d7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad6ef8de9a643d255",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
