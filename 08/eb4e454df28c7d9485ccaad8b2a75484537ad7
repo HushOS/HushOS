@@ -1,0 +1,33 @@
+packages/crypto/src/drive/look.test.ts
+  s_4677cab5ae2f49::t_ebf16c41b5c5e5 44-66
+packages/crypto/src/drive/look.ts
+  s_4677cab5ae2f49::t_e9e007c6ba7ccf 86-87,221,235,345
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_5849675e4a9f1b 1101-1102,1153-1154,3070,3120,3685
+packages/drive/src/client.family-pending.test.ts
+  s_4677cab5ae2f49::t_efdfc1b787e136 446,541
+packages/drive/src/client.family-shares.test.ts
+  s_4677cab5ae2f49::t_20e9a6dfa6053f 393,576
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_3b132b5f64061a 31,1192-1251
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_9c799ab8c67dac 5071-5074,5081-5083,5089-5090,5093-5094,5125,5149-5150,5480,5524-5525,5530,5532,5617
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_7a5a721062381d 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "08eb4e454df28c7d9485ccaad8b2a75484537ad7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
