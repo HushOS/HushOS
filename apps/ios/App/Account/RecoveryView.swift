@@ -18,6 +18,7 @@ struct RecoveryView: View {
     @State private var pending = false
     @State private var error = ""
     @State private var resent = false
+    @State private var check: Task<Void, Never>?
 
     enum Step: Equatable {
         case email, inbox(String), checking, linkFailed(String), kit(RecoveryEnrollment), done(AppModel.NewWords)
@@ -62,22 +63,32 @@ struct RecoveryView: View {
         }
         .interactiveDismissDisabled()
         .onAppear { if email.isEmpty { email = model.recoveryEmail.isEmpty ? model.lastEmail : model.recoveryEmail } }
-        .task(id: model.recoveryLink) { await openLink() }
+        .onChange(of: model.recoveryLink, initial: true) { openLink() }
+        .onDisappear { if !model.recovering { check?.cancel() } }
     }
 
-    /* The emailed link arrived (or opened the app): trade its token for the enrollment. */
-    private func openLink() async {
+    /*
+     * The emailed link arrived (or opened the app): trade its token for the enrollment. In a task of its own, not the
+     * view's: taking the place of an open sign-up, this screen goes and comes back once, which would end the view's
+     * task with the link spent and nothing left to say so. A newer link ends it, and leaving the reset does (Cancel, or
+     * a sign-up link in its place): both take the link away.
+     */
+    private func openLink() {
         // A screen the model has started over from (`recoveryRun`) is on its way out: the one-use link is the new screen's to spend.
-        guard run == model.recoveryRun, let token = model.recoveryLink else { return }
+        guard run == model.recoveryRun, let token = model.recoveryLink else { check?.cancel(); return }
         step = .checking
-        // Cleared only once the check is done: clearing it first changes the task's id, which
-        // cancels this task and its request mid-flight.
-        defer { if model.recoveryLink == token { model.recoveryLink = nil } }
-        do {
-            step = .kit(try await Auth.verifyRecoveryLink(origin: model.origin, token: token))
-        } catch is CancellationError {
-        } catch {
-            step = .linkFailed(ErrorWords.say(error, otherwise: "Please try again.") ?? "Please try again.")
+        check?.cancel()
+        check = Task {
+            let next: Step
+            do {
+                next = .kit(try await Auth.verifyRecoveryLink(origin: model.origin, token: token))
+            } catch {
+                next = .linkFailed(ErrorWords.say(error, otherwise: "Please try again.") ?? "Please try again.")
+            }
+            guard !Task.isCancelled, run == model.recoveryRun, model.recoveryLink == token else { return }
+            // Cleared only now: the same link opened again meanwhile is the one being checked, and works once.
+            step = next
+            model.recoveryLink = nil
         }
     }
 
@@ -126,10 +137,10 @@ struct RecoveryView: View {
     private func inbox(_ address: String) -> some View {
         Form {
             Section {} header: {
-                Text("We sent a link to \(Text(address).fontWeight(.semibold)). It works once, for 30 minutes.")
+                Text("We sent a link to \(Text(address: address).fontWeight(.semibold)). It works once, for 30 minutes.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
-            if resent { Section { Text("New link sent to \(address).").foregroundStyle(Alpine.success).alpineRow() } }
+            if resent { Section { Text("New link sent to \(Text(address: address)).").foregroundStyle(Alpine.success).alpineRow() } }
             if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
             Section {
                 Button(action: send) { Text(pending ? "Sending…" : "Send a new link").frame(maxWidth: .infinity) }
@@ -158,8 +169,8 @@ struct RecoveryView: View {
         let expired = why.range(of: "expired|invalid|used|not valid|no longer", options: [.regularExpression, .caseInsensitive]) != nil
         return Form {
             Section {} header: {
-                Text(otherFlow ? "It’s for creating an account. Open the newest email, or send a new link."
-                     : expired ? "Links work once, for 30 minutes. Open the newest email, or send a new link." : why)
+                Text(otherFlow ? "It creates an account. Open the newest email, or send a new one."
+                     : expired ? "Links work once, for 30 minutes." : why)
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             Section {
@@ -221,7 +232,7 @@ private struct RecoverKitStep: View {
         Form {
             if source == nil {
                 Section {} header: {
-                    Text("Your email is confirmed.")
+                    Text("Your recovery kit first, then a new password.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
                 if notKit {
@@ -231,6 +242,8 @@ private struct RecoverKitStep: View {
                     choice("qrcode.viewfinder", "Scan your kit") { scanning = true }
                     choice("doc.text", "Choose the kit file", "hushos-recovery-kit.txt") { choosingFile = true }
                     choice("character.cursor.ibeam", "Type the 24 words") { source = .typed; notKit = false }
+                } footer: {
+                    Text("It’s read on this phone and never uploaded.")
                 }
             } else {
                 if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() }.id("error") }
@@ -488,7 +501,7 @@ private struct NewPhraseStep: View {
                 // Nothing could say whether the reset was made (its reply was lost): the words are shown, and the old ones kept.
                 Text(!account.certain ? StepWords.resetUncertain
                     : held ? StepWords.newPhraseAfterReset
-                    : "Your old phrase no longer works. Save these 24 words before you leave this page.")
+                    : "Your old phrase no longer resets your password. Save these 24 words now, then destroy your old kit.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             PhraseSections(check: check) { words in

@@ -1,5 +1,7 @@
 package com.hushos.app.data.account
 
+import com.hushos.app.data.platform.Problems
+
 /*
  * What sign-up checks before anything is sent, in the web's words (apps/web/src/lib/platform/form.ts and
  * the register page). The password rule matters most: OPAQUE means the server never sees the
@@ -18,8 +20,6 @@ object SignupRules {
         return if (address.length > EMAIL_MAX || !EMAIL.matches(address)) "Enter an email address like name@example.com." else null
     }
 
-    fun agreed(agreed: Boolean): String? = if (agreed) null else "Agree to the terms to carry on."
-
     fun name(value: String): String? {
         val name = value.trim()
         return when {
@@ -34,8 +34,6 @@ object SignupRules {
         value.length > PASSWORD_MAX -> "Use no more than $PASSWORD_MAX characters."
         else -> null
     }
-
-    fun confirm(password: String, confirm: String): String? = if (password != confirm) "The passwords don’t match." else null
 }
 
 /* How hard a password would be to guess, as it is typed: the web's and the iPhone's words (StrengthHint, PasswordHint). */
@@ -54,6 +52,19 @@ data class PasswordStrength(val score: Int, val label: String, val hint: String)
                 kinds >= 2 -> PasswordStrength(2, "Good", "Add another word")
                 else -> PasswordStrength(1, "Weak", "Easy to guess. Add a word.")
             }
+        }
+    }
+}
+
+/* What a refused code asks of the page: another one (`linkOnly` false), or the link, the only thing that will do from here. */
+class SignupCodeRefusal(val said: String, val linkOnly: Boolean) : Exception(said) {
+    companion object {
+        /* Null for anything else: a request that did not get through. */
+        fun of(status: Int, code: String, message: String): SignupCodeRefusal? = when (code) {
+            "code-wrong", "code-over" -> SignupCodeRefusal(message.ifEmpty { Problems.SERVER }, linkOnly = false)
+            "code-limited", "code-unavailable" -> SignupCodeRefusal(message.ifEmpty { Problems.SERVER }, linkOnly = true)
+            // A server from before codes has no such route.
+            else -> if (status == 404) SignupCodeRefusal("Codes don’t work right now. Open the link in the email instead.", linkOnly = true) else null
         }
     }
 }

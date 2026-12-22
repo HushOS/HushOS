@@ -1088,29 +1088,18 @@ public enum TwoStep {
     }
 
     /* Changing the step proves the password again: an OPAQUE exchange bound to this session (`two-step/reauth`). */
-    private static func passwordProof(_ password: String) async throws -> [String: Any] {
-        let login = try opaqueStartLogin(password: password)
-        let started = try await Auth.call("/api/auth/two-step/reauth", method: "POST", body: ["startLoginRequest": login.request])
-        guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
-            throw AuthError.message("Unexpected reply from HushOS.")
-        }
-        guard let finish = try opaqueFinishLogin(password: password, state: login.state, loginResponse: loginResponse) else {
-            throw AuthError.message("That password isn’t right. Check it and try again.")
-        }
-        return ["attemptToken": attemptToken, "finishLoginRequest": finish.request]
-    }
-
-    static func change(_ password: String, _ twoStep: StepAnswer?) async throws -> [String: Any] {
-        var body = try await passwordProof(password)
+    static func change(_ password: String, _ twoStep: StepAnswer?) async throws -> (body: [String: Any], session: SharedKeychain.Session) {
+        var (body, session) = try await TypedPassword.proof(password, from: "/api/auth/two-step/reauth", wrong: "That password isn’t right. Check it and try again.")
         if let twoStep { body["twoStep"] = try twoStep.json() }
-        return body
+        return (body, session)
     }
 
     /* A pending authenticator app, good for ten minutes: the key to type and the address to open. `twoStep` once the step is on (replacing the app). */
     public static func startAuthenticator(password: String, twoStep: StepAnswer? = nil) async throws -> TotpEnrolment {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let reply = try await Auth.call("/api/auth/two-step/totp", method: "POST", body: try await change(password, twoStep), whole: true, lost: StepWords.lostSetup)
+        let (body, asked) = try await change(password, twoStep)
+        let reply = try await Auth.call("/api/auth/two-step/totp", method: "POST", body: body, as: asked, whole: true, lost: StepWords.lostSetup)
         guard let app = enrolment(reply) else { throw StepError.lost(StepWords.lostSetup) }
         return app
     }
@@ -1193,7 +1182,8 @@ public enum TwoStep {
     public static func removeMethod(_ id: String, password: String, twoStep: StepAnswer?) async throws -> Bool {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let reply = try await Auth.call("/api/auth/two-step/methods/\(id)", method: "DELETE", body: try await change(password, twoStep), whole: true, lost: StepWords.lostTurnedOff)
+        let (body, asked) = try await change(password, twoStep)
+        let reply = try await Auth.call("/api/auth/two-step/methods/\(id)", method: "DELETE", body: body, as: asked, whole: true, lost: StepWords.lostTurnedOff)
         guard let on = removed(reply) else { throw StepError.lost(StepWords.lostTurnedOff) }
         return on
     }
@@ -1205,7 +1195,8 @@ public enum TwoStep {
     public static func startKey(password: String, twoStep: StepAnswer? = nil) async throws -> KeyCreation {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let reply = try await Auth.request("/api/auth/two-step/keys/options", method: "POST", body: try await change(password, twoStep))
+        let (body, asked) = try await change(password, twoStep)
+        let reply = try await Auth.request("/api/auth/two-step/keys/options", method: "POST", body: body, as: asked)
         switch keyOptionsReplyRead(status: UInt16(clamping: reply.status), body: reply.text) {
         case .options(let creation): return creation
         case .refused, .lost: throw Auth.refusal(reply, whole: true, lost: StepWords.lostSetup) ?? StepError.lost(StepWords.lostSetup)
@@ -1289,7 +1280,8 @@ public enum TwoStep {
     public static func newBackupCodes(password: String, twoStep: StepAnswer?) async throws -> [String] {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
-        let reply = try await Auth.call("/api/auth/two-step/backup-codes", method: "POST", body: try await change(password, twoStep), whole: true, lost: StepWords.lostNewCodes)
+        let (body, asked) = try await change(password, twoStep)
+        let reply = try await Auth.call("/api/auth/two-step/backup-codes", method: "POST", body: body, as: asked, whole: true, lost: StepWords.lostNewCodes)
         guard let made = codes(reply) else { throw StepError.lost(StepWords.lostNewCodes) }
         return made
     }

@@ -1,7 +1,7 @@
 import Foundation
 import HushOSCore
 
-/* A verified sign-up link: the address it confirmed, and the enrollment the server wants back. */
+/* A verified sign-up, by code or by link: the address it confirmed, and the enrollment the server wants back. */
 public struct SignupEnrollment: Sendable, Equatable {
     public let email: String
     let origin: String
@@ -9,20 +9,31 @@ public struct SignupEnrollment: Sendable, Equatable {
 }
 
 /*
- * Sign-up, as the web's /register: the server emails a link; the link proves the address and
+ * Sign-up, as the web's /register: the server emails a code and a link; either proves the address and
  * leaves an enrollment token (kept in memory only); the password registers with OPAQUE; every
  * key is made on this phone by the core (`accountCreate`) and only sealed halves and public keys
  * are sent. The caller then signs in with the password, as the web does, and reads the phrase back.
  */
 extension Auth {
-    public static func requestSignupEmail(origin: String, email: String) async throws {
+    /* Returns the code's handle, which the server wants back with the code; nil when the email has a link only (codes paused, or an older server). */
+    static func requestSignupEmail(origin: String, email: String) async throws -> String? {
         // `app`: the link comes back as /register/complete?app=1, the only sign-up link this app claims (apple-app-site-association).
-        _ = try await recoveryRequest(origin, "/api/auth/register/email", body: ["email": email, "app": true])
+        try await recoveryRequest(origin, "/api/auth/register/email", body: ["email": email, "app": true, "code": true]).body["handle"] as? String
+    }
+
+    /* The emailed code, traded for the enrollment. A refusal the page acts on is thrown as `SignupCodeRefusal`. */
+    static func verifySignupCode(origin: String, email: String, handle: String, code: String) async throws -> SignupEnrollment {
+        let reply = try await enrollmentReply(origin, "/api/auth/register/code", body: ["email": email, "handle": handle, "code": code])
+        if let refusal = SignupCodeRefusal(status: reply.status, body: reply.body), !(200 ..< 300).contains(reply.status) { throw refusal }
+        return try signupEnrollment(try reply.answered(), origin: origin)
     }
 
     /* The emailed link's token, traded for the enrollment; a link meant for a reset says so. */
-    public static func verifySignupLink(origin: String, token: String) async throws -> SignupEnrollment {
-        let reply = try await recoveryRequest(origin, "/api/auth/register/verify", body: ["token": token])
+    static func verifySignupLink(origin: String, token: String) async throws -> SignupEnrollment {
+        try signupEnrollment(try await recoveryRequest(origin, "/api/auth/register/verify", body: ["token": token]), origin: origin)
+    }
+
+    private static func signupEnrollment(_ reply: (body: [String: Any], setCookie: String?), origin: String) throws -> SignupEnrollment {
         let enrollment = reply.body["enrollment"] as? [String: Any]
         guard enrollment?["purpose"] as? String == "register" else {
             throw AuthError.message("This link belongs to a different account flow. Request a new link.")
@@ -83,8 +94,6 @@ public enum SignupRules {
         return address.utf16.count > 254 || !shaped ? "Enter an email address like name@example.com." : nil
     }
 
-    public static func agreed(_ agreed: Bool) -> String? { agreed ? nil : "Agree to the terms to carry on." }
-
     public static func name(_ value: String) -> String? {
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty { return "Enter your name." }
@@ -95,11 +104,6 @@ public enum SignupRules {
         let length = value.utf16.count
         if length < passwordMin { return "Use at least \(passwordMin) characters." }
         return length > passwordMax ? "Use no more than \(passwordMax) characters." : nil
-    }
-
-    public static func confirm(_ password: String, _ confirm: String) -> String? {
-        // Swift's == treats differently composed text as equal, as OPAQUE does after it normalises (NFC).
-        password == confirm ? nil : "The passwords don’t match."
     }
 }
 

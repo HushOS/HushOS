@@ -14,3 +14,4 @@ pub(crate) mod opaque;
 pub(crate) mod recovery;
 pub(crate) mod signup;
 pub(crate) mod two_step;
+pub(crate) mod typed_password;

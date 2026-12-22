@@ -143,6 +143,8 @@ class TypedPhraseTest {
         assertEquals(emptyList<String>(), phrase.completions(5, list))
         assertEquals(emptyList<String>(), phrase.completions(6, list))
         assertEquals(emptyList<String>(), phrase.completions(null, list))
+        // A word whole already is not offered as itself, only the longer ones that start with it.
+        assertEquals(listOf("action", "actor", "actress"), TypedPhrase("legal act").completions(9, list))
         // Between commas too: the words round it stay.
         val commas = TypedPhrase("winn,thank,year")
         assertEquals(listOf("winner"), commas.completions(4, list))

@@ -2,7 +2,7 @@ import HushOSKit
 import SwiftUI
 
 /*
- * Sign in (DESIGN.md): "Welcome back" with the gear beside it, the server named under it
+ * Sign in (DESIGN.md): the mark and "Sign in to HushOS", the gear in the bar, the server named under it
  * only when it isn't HushOS's own, one message above the fields when the server says
  * no, and a line under them when one is empty. The gear opens Self-hosting › Server address;
  * Forgot opens the reset in the app (RecoveryView); Create an account runs sign-up in the app
@@ -20,6 +20,7 @@ struct SignInView: View {
     @State private var fieldError: Field?
     @State private var showingServer = false
     @FocusState private var focus: Field?
+    @Environment(\.dynamicTypeSize) private var size
     /* The password is a UIKit field, which SwiftUI's focus can't reach: its focus is kept here. */
     @State private var passwordFocused = false
 
@@ -28,9 +29,8 @@ struct SignInView: View {
     var body: some View {
         NavigationStack {
             form
-                // The system bar: the large title with the gear beside it, as every screen carries its actions.
-                .navigationTitle("Welcome back")
-                .toolbarTitleDisplayMode(.inlineLarge)
+                // The system bar carries the gear alone: the title is in the page, under the mark.
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { showingServer = true } label: { HeaderIcon(symbol: "gearshape") }
@@ -56,6 +56,13 @@ struct SignInView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Alpine.Space.s6) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Image("BrandMark").resizable().frame(width: 60, height: 60)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)).accessibilityHidden(true)
+                        Text("Sign in to HushOS").font(Theme.Text.titleLarge).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
+                    }
+                    .padding(.horizontal, Alpine.Space.s1)
+
                     if let host = model.selfHostedName {
                         Text("Signing in to \(Text(host).foregroundStyle(Alpine.ink).fontWeight(.semibold))").font(.body).foregroundStyle(Alpine.inkMuted)
                             .padding(.horizontal, Alpine.Space.s1)
@@ -118,7 +125,7 @@ struct SignInView: View {
                                     Button {
                                         showPassword.toggle()
                                     } label: {
-                                        Image(systemName: showPassword ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted).frame(width: 36, height: 36)
+                                        Image(systemName: showPassword ? "eye.slash" : "eye").foregroundStyle(Alpine.inkMuted).frame(minWidth: 36, minHeight: 36)
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(showPassword ? "Hide password" : "Show password")
@@ -135,30 +142,26 @@ struct SignInView: View {
                         }
                     }
 
-                    // Sign-up runs here in the app, against the server above (SignupView); nothing on the way names plans or prices.
-                    HStack(spacing: Alpine.Space.s1) {
-                        Text("New to HushOS?").foregroundStyle(Alpine.inkMuted)
-                        Button("Create an account") { model.startSignup() }
-                            .fontWeight(.semibold).foregroundStyle(Alpine.primary).frame(minHeight: Theme.control)
+                    VStack(spacing: Alpine.Space.s3) {
+                        Button(action: submit) {
+                            Text(pending ? "Signing in…" : "Sign in").frame(maxWidth: .infinity, minHeight: 52)
+                        }
+                        .buttonStyle(PrimaryCapsuleStyle())
+                        .disabled(pending)
+                        // Sign-up runs here in the app, against the server above (SignupView); nothing on the way names plans or prices.
+                        Button { model.startSignup() } label: { Text("Create an account").frame(maxWidth: .infinity, minHeight: 52) }
+                            .buttonStyle(SecondaryCapsuleStyle())
+                        Button("Forgot your password?") { model.startRecovery(email: email) }
+                            .font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(minHeight: Theme.control)
                     }
-                    .font(Theme.Text.callout)
-                    .padding(.horizontal, Alpine.Space.s4)
+                    // Pinned under the form, they would take a sixth of the screen at these sizes.
+                    if size.isAccessibilitySize { PolicyLinks().frame(maxWidth: .infinity) }
                 }
-                .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s2)
+                .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s2).padding(.bottom, Alpine.Space.s4)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            VStack(spacing: Alpine.Space.s2) {
-                Button(action: submit) {
-                    Text(pending ? "Signing in…" : "Sign in").font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
-                }
-                .buttonStyle(PrimaryCapsuleStyle())
-                .disabled(pending)
-                Button("Forgot your password?") { model.startRecovery(email: email) }
-                    .font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(minHeight: Theme.control)
-                PolicyLinks()
-            }
-            .padding(.horizontal, Alpine.Space.s4).padding(.top, Alpine.Space.s3).padding(.bottom, Alpine.Space.s4)
+            if !size.isAccessibilitySize { PolicyLinks().padding(.bottom, Alpine.Space.s2) }
         }
         .background(Alpine.ground.ignoresSafeArea())
         .onAppear { if email.isEmpty { email = model.lastEmail } }
@@ -170,11 +173,14 @@ struct SignInView: View {
     }
 
     private func fieldRow(_ label: String, error: Bool, @ViewBuilder field: () -> some View) -> some View {
-        HStack(spacing: Alpine.Space.s3) {
-            Text(label).foregroundStyle(error ? Alpine.danger : Alpine.ink).frame(width: 84, alignment: .leading)
+        let large = size.isAccessibilitySize
+        // Over its field when the text is too large to stand beside it.
+        let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: Alpine.Space.s3))
+        return row {
+            Text(label).foregroundStyle(error ? Alpine.danger : Alpine.ink).frame(width: large ? nil : 84, alignment: .leading)
             field().foregroundStyle(Alpine.ink)
         }
-        .padding(.horizontal, Alpine.Space.s4)
+        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, large ? Alpine.Space.s2 : 0)
         .frame(minHeight: 52)
     }
 

@@ -11,8 +11,10 @@ public enum SignInBy: Sendable {
     /* The app, after a change asked under this session. */
     case change(SharedKeychain.Session)
 
-    /* Tests: a phone in place of this one. */
-    @TaskLocal static var here: @Sendable (SharedKeychain.Session) -> Bool = { AccountWipe.stillHere($0) }
+    /* Tests: a phone in place of this one, or the session it stands for. */
+    @TaskLocal static var here: @Sendable (SharedKeychain.Session) -> Bool = { session in
+        Auth.testSession.map { $0.tag == session.tag } ?? AccountWipe.stillHere(session)
+    }
 
     /* Whether it may still go on. Read what it would send first, then ask: what was read is then this session's. */
     var stands: Bool {

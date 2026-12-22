@@ -143,7 +143,7 @@ class DriveViewModelTest {
         }
     }
 
-    private fun rotated() = com.hushos.app.data.account.Auth.RotatedKeys("new words", org.json.JSONObject().put("wrappingSalt", "salt").put("recoveryVersion", 2), 2, true, null)
+    private fun rotated() = com.hushos.app.data.account.Auth.RotatedKeys("new words", org.json.JSONObject().put("wrappingSalt", "salt").put("recoveryVersion", 2), 2, true, null, "a password here")
     private fun signInsAsked() = synchronized(server.requests) { server.requests.filter { "auth/login" in it } }
     private fun settle() = repeat(30) { main(); Thread.sleep(20) }
 
@@ -164,7 +164,7 @@ class DriveViewModelTest {
         val (asked, user) = Shared.session(app)!! to model.state.value.user!!
         model.signOut()
         eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
-        model.rotated(rotated(), asked, stillOpen = false, user, "a password here", model.foreground.stay)
+        model.rotated(rotated(), asked, stillOpen = false, user, model.foreground.stay)
         assertEquals("new words", model.heldWords?.kit?.phrase)
         assertEquals("the password is kept", null, model.heldWords?.password)
         model.heldWordsSaved()
@@ -172,7 +172,7 @@ class DriveViewModelTest {
         assertEquals(null to Gate.SIGNED_OUT, model.heldWords to model.state.value.gate)
         assertEquals("signed in again", emptyList<String>(), signInsAsked())
 
-        model.rotated(rotated(), asked, stillOpen = false, user, "a password here", model.foreground.stay)
+        model.rotated(rotated(), asked, stillOpen = false, user, model.foreground.stay)
         signedInAgain(asked)
         model.resumed()
         eventually("the picker's session opens") { model.state.value.gate == Gate.SIGNED_IN }
@@ -201,7 +201,7 @@ class DriveViewModelTest {
             assertNotEquals(what, asked.token, Shared.session(app)?.token)
             assertEquals("$what: the app signed in over it", emptyList<String>(), signInsAsked())
         }
-        model.rotated(rotated(), first, stillOpen = true, user, "a password here", model.foreground.stay)
+        model.rotated(rotated(), first, stillOpen = true, user, model.foreground.stay)
         assertEquals("a password here", model.heldWords?.password)
         val again = signedInAgain(first)
         stays("a rotation", first) { model.heldWordsSaved() }
@@ -843,7 +843,7 @@ class DriveViewModelTest {
                 repeat(20) { main(); Thread.sleep(20) }
                 assertEquals("nothing said before the answer", null, next.state.value.notice)
                 release.countDown()
-                until(next, "decided") { next.state.value.notice != null || next.signup?.step == DriveViewModel.SignupStep.LINK_FAILED }
+                until(next, "decided") { next.state.value.notice != null || next.signup?.step is com.hushos.app.ui.account.SignupFlow.Step.LinkFailed }
                 check(next, server.requests.drop(asked).any { it.contains("auth/register/verify") })
             } finally {
                 release.countDown()

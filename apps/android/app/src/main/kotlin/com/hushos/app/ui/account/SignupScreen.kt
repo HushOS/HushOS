@@ -1,8 +1,23 @@
 package com.hushos.app.ui.account
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,20 +28,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.retain.retain
@@ -34,13 +51,46 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
@@ -52,147 +102,268 @@ import com.hushos.app.ui.openWebPage
 import com.hushos.app.ui.privacyUrl
 import com.hushos.app.ui.termsUrl
 import com.hushos.tokens.AlpineSpace
+import kotlin.math.PI
+import kotlin.math.sin
 
 /*
- * Create an account, in the app: the web's /register steps and words. The email and the terms,
- * "Check your inbox", the emailed link (which opens the app), then a name and a password. The
- * recovery kit comes next, signed in (PhraseScreen), and Drive opens once it is checked. No plans,
- * prices or codes anywhere here: those stay on the web.
+ * Create an account, in the app, with the web's steps and words (apps/web routes/register): the email, the code it
+ * brings (or its link, which opens here), then a name and a password. The rules are SignupFlow's. Signed in, the
+ * recovery kit comes next (FirstKitScreen), and Drive opens once it is kept. No plans, prices or invite codes anywhere
+ * here: those stay on the web.
  */
 @Composable
 fun SignupScreen(model: DriveViewModel, state: DriveState) {
     val flow = model.signup ?: return
     BackHandler(onBack = model::signupBack)
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        DestinationBar("", onBack = if (flow.step == DriveViewModel.SignupStep.CHECKING) null else model::signupBack)
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),
-            verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4),
-        ) {
-            when (flow.step) {
-                DriveViewModel.SignupStep.EMAIL -> SignupEmail(model, state, flow)
-                DriveViewModel.SignupStep.SENT -> SignupSent(model, flow)
-                DriveViewModel.SignupStep.CHECKING -> {
-                    FlowHeading("Checking your link…", null)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("This only takes a moment.", Modifier.padding(start = AlpineSpace.S3), color = Alpine.colors.inkMuted)
+    // Kept over the steps: back from the code, the address is there to be put right.
+    var email by rememberSaveable { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().background(Alpine.colors.ground).safeDrawingPadding().imePadding()) {
+        DestinationBar("", onBack = if (flow.step == SignupFlow.Step.OpeningLink || flow.creating) null else model::signupBack)
+        // A page slides in from the side it lies on: ahead from the right, back from the left.
+        AnimatedContent(
+            flow.step, contentKey = { it::class }, label = "sign-up",
+            transitionSpec = {
+                val ahead = if (place(targetState) < place(initialState)) -1 else 1
+                if (place(targetState) == place(initialState)) fadeIn(tween(200)) togetherWith fadeOut(tween(200))
+                else (slideInHorizontally(tween(320)) { it * ahead } + fadeIn(tween(200))) togetherWith (slideOutHorizontally(tween(320)) { -it * ahead } + fadeOut(tween(200)))
+            },
+        ) { step ->
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),
+                verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4),
+            ) {
+                when (step) {
+                    SignupFlow.Step.Email -> SignupEmail(model, state, flow, email) { email = it }
+                    SignupFlow.Step.Code -> SignupCode(model, flow)
+                    SignupFlow.Step.Inbox -> SignupInbox(model, flow)
+                    SignupFlow.Step.OpeningLink -> {
+                        FlowHeading("Checking your link…", null)
+                        CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "Checking your link"; liveRegion = LiveRegionMode.Polite }, strokeWidth = 2.dp)
                     }
+                    is SignupFlow.Step.LinkFailed -> {
+                        val problem = SignupLinkProblem.of(step.why)
+                        SignupHeader(2, problem.title, AnnotatedString(problem.detail))
+                        Button(onClick = { flow.leave() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send a new link") }
+                    }
+                    is SignupFlow.Step.Details -> key(flow.form) { SignupDetails(model, flow, step.enrollment) }
+                    SignupFlow.Step.Created -> {
+                        SignupHeader(null, "Your account is ready", AnnotatedString("Sign in with your new password. You’ll save your recovery kit next."))
+                        Button(onClick = model::leaveSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Sign in") }
+                    }
+                    SignupFlow.Step.Kit -> {}
                 }
-                DriveViewModel.SignupStep.LINK_FAILED -> SignupLinkFailed(model, flow)
-                DriveViewModel.SignupStep.DETAILS -> SignupDetails(model, flow)
-                DriveViewModel.SignupStep.CREATED -> {
-                    FlowHeading("Your account is ready", "Sign in with your new password to carry on. You’ll save your recovery kit next.")
-                    Button(onClick = model::leaveSignup, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Sign in") }
-                }
-                DriveViewModel.SignupStep.PHRASE -> {}
             }
         }
     }
 }
 
+private fun place(step: SignupFlow.Step): Int = when (step) {
+    SignupFlow.Step.Email -> 0
+    SignupFlow.Step.Code, SignupFlow.Step.Inbox, SignupFlow.Step.OpeningLink, is SignupFlow.Step.LinkFailed -> 1
+    is SignupFlow.Step.Details -> 2
+    SignupFlow.Step.Created, SignupFlow.Step.Kit -> 3
+}
+
 private fun hostOf(origin: String) = runCatching { java.net.URI(origin).host }.getOrNull() ?: origin.substringAfter("://")
 
+/* The page's name and its line, under where the sign-up stands of its four steps (none for a kit shown at a later sign-in). */
 @Composable
-private fun SignupEmail(model: DriveViewModel, state: DriveState, flow: DriveViewModel.SignupFlow) {
+internal fun SignupHeader(step: Int?, title: String, text: AnnotatedString?) {
+    val alpine = Alpine.colors
+    Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2), modifier = Modifier.padding(top = AlpineSpace.S1)) {
+        if (step != null) Row(
+            Modifier.fillMaxWidth().padding(bottom = AlpineSpace.S3).clearAndSetSemantics { contentDescription = "Step $step of 4" },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (part in 1..4) Box(Modifier.weight(1f).height(4.dp).background(if (part <= step) alpine.primary else alpine.ink.copy(alpha = 0.14f), CircleShape))
+        }
+        Text(title, style = MaterialTheme.typography.headlineLarge, color = alpine.ink, modifier = Modifier.semantics { heading() })
+        text?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted) }
+    }
+}
+
+/* `address` in ink among the muted words. */
+@Composable
+private fun naming(before: String, address: String, after: String = "") = buildAnnotatedString {
+    append(before)
+    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Alpine.colors.ink)) { append(address) }
+    append(after)
+}
+
+/* What went wrong or just happened, over the page; read out when it appears. */
+@Composable
+private fun Said(text: String, danger: Boolean = true) {
+    if (text.isNotEmpty()) Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { FlowNote(text, danger) }
+}
+
+/* Said of the page itself, neither a failure nor a success. */
+@Composable
+private fun Remark(text: String) {
+    if (text.isNotEmpty()) Text(text, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.ink,
+        modifier = Modifier.fillMaxWidth().background(Alpine.colors.surface, RoundedCornerShape(10.dp)).padding(AlpineSpace.S3).semantics { liveRegion = LiveRegionMode.Polite })
+}
+
+// 1. The email
+
+@Composable
+private fun ColumnScope.SignupEmail(model: DriveViewModel, state: DriveState, flow: SignupFlow, email: String, onEmail: (String) -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
-    var email by rememberSaveable { mutableStateOf(flow.email) }
-    var agreed by rememberSaveable { mutableStateOf(false) }
     var tried by rememberSaveable { mutableStateOf(false) }
-    val emailError = SignupRules.email(email)
-    val agreeError = SignupRules.agreed(agreed)
-    val custom = state.origin.trimEnd('/') != defaultOrigin().trimEnd('/')
-    FlowHeading("Create your account", "We’ll email you a link to confirm it’s you.")
-    if (custom) Text("On ${hostOf(state.origin)}", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
-    flow.error?.let { FlowNote(it) }
+    val pending = flow.doing == SignupFlow.Doing.SENDING
+    val problem = SignupRules.email(email).takeIf { tried }
+    fun send() {
+        tried = true
+        if (!pending && SignupRules.email(email) == null) model.sendSignupEmail(email)
+    }
+    val on = if (state.origin.trimEnd('/') != defaultOrigin().trimEnd('/')) "\nOn ${hostOf(state.origin)}" else ""
+    SignupHeader(1, "Create your account", AnnotatedString("We’ll email you a code.$on"))
+    Said(flow.failed)
     OutlinedTextField(
-        email, { email = it }, label = { Text("Email") }, placeholder = { Text("name@example.com") }, singleLine = true, enabled = !flow.pending,
-        isError = tried && emailError != null, supportingText = if (tried && emailError != null) ({ Text(emailError) }) else null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done, autoCorrectEnabled = false),
-        modifier = Modifier.fillMaxWidth(),
+        // Fixed while its email is on the way: the next page names the address sent to.
+        email, onEmail, label = { Text("Email") }, placeholder = { Text("name@example.com") }, singleLine = true, enabled = !pending,
+        isError = problem != null, supportingText = problem?.let { { Text(it) } },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Go, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onGo = { send() }),
+        modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.EmailAddress },
     )
-    // The web's consent row: the row agrees, the two names open the server's own pages (the app=1 pages, which link to
-    // nothing that sells). One row, not the sentence and then the same two names again.
-    val linkStyle = androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = alpine.primary, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))
-    val agreement = androidx.compose.ui.text.buildAnnotatedString {
-        append("I agree to the ")
-        withLink(androidx.compose.ui.text.LinkAnnotation.Url(termsUrl(state.origin), linkStyle) { openWebPage(context, termsUrl(state.origin)) }) { append("Terms of Service") }
-        append(" and ")
-        withLink(androidx.compose.ui.text.LinkAnnotation.Url(privacyUrl(state.origin), linkStyle) { openWebPage(context, privacyUrl(state.origin)) }) { append("Privacy Policy") }
-    }
-    Column {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = agreed, enabled = !flow.pending, role = Role.Checkbox) { agreed = it },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(checked = agreed, onCheckedChange = null, enabled = !flow.pending)
-            Text(agreement, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = AlpineSpace.S3))
-        }
-        if (tried && agreeError != null) Text(agreeError, style = MaterialTheme.typography.bodySmall, color = alpine.danger, modifier = Modifier.padding(start = 48.dp))
-    }
-    Button(
-        onClick = { tried = true; if (emailError == null && agreeError == null) model.sendSignupEmail(email) },
-        enabled = !flow.pending, modifier = Modifier.fillMaxWidth().height(48.dp),
-    ) { Text(if (flow.pending) "Sending…" else "Send link") }
-    TextButton(onClick = model::leaveSignup, enabled = !flow.pending) { Text("Already have an account? Sign in") }
+    Button(onClick = ::send, enabled = !pending, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (pending) "Sending…" else "Continue") }
+    // The two names open the server's own pages (the app=1 pages, which link to nothing that sells).
+    val link = TextLinkStyles(SpanStyle(color = alpine.primary, textDecoration = TextDecoration.Underline))
+    Text(
+        buildAnnotatedString {
+            append("By continuing you agree to the ")
+            withLink(LinkAnnotation.Url(termsUrl(state.origin), link) { openWebPage(context, termsUrl(state.origin)) }) { append("Terms") }
+            append(" and ")
+            withLink(LinkAnnotation.Url(privacyUrl(state.origin), link) { openWebPage(context, privacyUrl(state.origin)) }) { append("Privacy Policy") }
+            append(".")
+        },
+        style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+    )
+    TextButton(onClick = model::leaveSignup, enabled = !pending, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Already have an account? Sign in") }
 }
 
+// 2. The code, or the link
+
 @Composable
-private fun SignupSent(model: DriveViewModel, flow: DriveViewModel.SignupFlow) {
-    FlowHeading("Check your inbox", "We sent a link to ${flow.email}. Open it to carry on. It works once, for 30 minutes.")
-    if (flow.resent) FlowNote("New link sent to ${flow.email}.", danger = false)
-    flow.error?.let { FlowNote(it) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        // Not while a link is on its way: its answer would take the flow back to the inbox from the new address.
-        TextButton(onClick = model::signupEmailAgain, enabled = !flow.pending) { Text("Use another email") }
-        TextButton(enabled = !flow.pending, onClick = { model.sendSignupEmail(flow.email, again = true) }) { Text(if (flow.pending) "Sending…" else "Send a new link") }
-    }
-    Text("Not there? Check your spam folder. The link opens HushOS on this phone, or the web anywhere else.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
+private fun SignupCode(model: DriveViewModel, flow: SignupFlow) {
+    SignupHeader(2, "Enter the code", naming("We sent it to ", flow.address, ". The link in that email works too."))
+    if (flow.resent) Said("New code sent to ${flow.address}.", danger = false)
+    Said(flow.failed)
+    CodeField(flow, onType = model::typeSignupCode, onGo = { model.checkSignupCode() })
+    if (flow.wrong.isNotEmpty()) Text(flow.wrong, color = Alpine.colors.danger, style = MaterialTheme.typography.bodyMedium)
+    if (flow.failed.isNotEmpty() && flow.code.length == SignupFlow.DIGITS)
+        Button(onClick = { model.checkSignupCode() }, enabled = flow.doing == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Try again") }
+    EmailAgain(model, flow, "Send a new code")
 }
 
-/* The web's words for a link that can't be used: another flow's, expired or used, or something else. */
+/* Another email, or another address; under the code and under the inbox. */
 @Composable
-private fun SignupLinkFailed(model: DriveViewModel, flow: DriveViewModel.SignupFlow) {
-    val error = flow.error.orEmpty()
-    val otherFlow = error.contains("different account flow")
-    val expired = Regex("expired|invalid|used|not valid|no longer", RegexOption.IGNORE_CASE).containsMatchIn(error)
-    FlowHeading(
-        when { otherFlow -> "This link is for something else"; expired -> "This link has expired"; else -> "This link didn’t work" },
-        when {
-            otherFlow -> "It resets a password rather than creating an account. Open the newest email, or ask for a new link here."
-            expired -> "Links work once, for 30 minutes. Send yourself a new one and open the newest email."
-            else -> error
+private fun EmailAgain(model: DriveViewModel, flow: SignupFlow, send: String) {
+    // Side by side, one under the other when the text is too large for that.
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextButton(enabled = flow.doing == null, onClick = { model.sendSignupEmailAgain() }) { Text(if (flow.doing == SignupFlow.Doing.SENDING) "Sending…" else send) }
+        TextButton(onClick = { flow.leave() }) { Text("Use another email") }
+    }
+    Text("Not there? Check your spam folder.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
+}
+
+/*
+ * Six cells over one field: the keyboard offers the code, a paste keeps its digits, and TalkBack meets a single field.
+ * The field's own text is see-through, never left out, or none of that would reach it.
+ */
+@Composable
+private fun CodeField(flow: SignupFlow, onType: (String) -> Unit, onGo: () -> Unit) {
+    val alpine = Alpine.colors
+    val haptics = LocalHapticFeedback.current
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val checking = flow.doing == SignupFlow.Doing.CHECKING
+    // Side to side and back, once a refusal; only for those said while this page is up.
+    val shake = remember { Animatable(0f) }
+    var shaken by remember { mutableStateOf(flow.refusals) }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(flow.refusals) {
+        if (flow.refusals == shaken) return@LaunchedEffect
+        shaken = flow.refusals
+        haptics.performHapticFeedback(HapticFeedbackType.Reject)
+        shake.snapTo(0f)
+        shake.animateTo(1f, tween(360, easing = LinearEasing))
+    }
+    LaunchedEffect(flow.right) { if (flow.right) haptics.performHapticFeedback(HapticFeedbackType.Confirm) }
+    val settled by animateFloatAsState(if (flow.right) 1.04f else 1f, tween(260), label = "right")
+    BasicTextField(
+        // The cursor is always after the last digit: the cells show no other place for it.
+        TextFieldValue(flow.code, TextRange(flow.code.length)), { onType(it.text) },
+        textStyle = TextStyle(color = Color.Transparent), cursorBrush = SolidColor(Color.Transparent), singleLine = true,
+        // Digits, but no password: the number keyboard that offers a code, not the one that hides what is typed.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { onGo() }),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused }
+            .graphicsLayer { translationX = (sin(shake.value * PI * 6) * 8).toFloat() * density }
+            .semantics {
+                contentType = ContentType.SmsOtpCode
+                contentDescription = "Code from the email"
+                if (checking) stateDescription = "Checking the code"
+                if (flow.wrong.isNotEmpty()) error(flow.wrong)
+                liveRegion = LiveRegionMode.Polite
+            },
+        decorationBox = { inner ->
+            Box {
+                Row(Modifier.fillMaxWidth().alpha(if (checking && !flow.right) 0.6f else 1f).clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                    for (at in 0 until SignupFlow.DIGITS) {
+                        val next = focused && !checking && at == flow.code.length.coerceAtMost(SignupFlow.DIGITS - 1)
+                        val edge = when { flow.right -> alpine.success; flow.wrong.isNotEmpty() -> alpine.danger; next -> alpine.primary; else -> alpine.field }
+                        Box(
+                            Modifier.weight(1f).heightIn(min = 58.dp).scale(settled).background(alpine.surface, RoundedCornerShape(8.dp))
+                                .border(if (next || flow.right) 2.dp else 1.dp, edge, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(flow.code.getOrNull(at)?.toString().orEmpty(), color = if (flow.right) alpine.success else alpine.ink, maxLines = 1, textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                }
+                Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterStart) { inner() }
+            }
         },
     )
-    Button(onClick = model::signupEmailAgain, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Send a new link") }
 }
 
-/* Name and password, as the web's "Set up your account". The password is retained in memory through a rotation, never in saved state. */
+/* Only the link will do: the server sent no code, or the code was given up on. */
 @Composable
-private fun SignupDetails(model: DriveViewModel, flow: DriveViewModel.SignupFlow) {
+private fun SignupInbox(model: DriveViewModel, flow: SignupFlow) {
+    SignupHeader(2, "Check your inbox", naming("We sent a link to ", flow.address, ". Open it to carry on."))
+    Remark(flow.note)
+    if (flow.resent) Said("New link sent to ${flow.address}.", danger = false)
+    Said(flow.failed)
+    EmailAgain(model, flow, "Send a new link")
+}
+
+// 3. The name and password
+
+/* The password is retained in memory through a rotation, never in saved state. Typed once: Show is written out beside it, as on the web. */
+@Composable
+private fun SignupDetails(model: DriveViewModel, flow: SignupFlow, enrollment: Auth.SignupEnrollment) {
     var name by rememberSaveable { mutableStateOf("") }
     var password by retain { mutableStateOf("") }
-    var confirm by retain { mutableStateOf("") }
     var tried by remember { mutableStateOf(false) }
     val nameError = SignupRules.name(name)
     val passwordError = SignupRules.password(password)
-    val confirmError = SignupRules.confirm(password, confirm)
     SecureWindow()
-    FlowHeading("Set up your account", "Your email is confirmed: ${flow.email}")
-    flow.error?.let { FlowNote(it) }
+    fun submit() {
+        tried = true
+        if (nameError == null && passwordError == null && !flow.creating) model.createAccount(name.trim(), password)
+    }
+    SignupHeader(3, "Your name and password", naming("Your email is confirmed: ", enrollment.email))
+    Remark(flow.note)
+    Said(flow.refused)
     OutlinedTextField(
-        name, { name = it }, label = { Text("Name") }, singleLine = true, enabled = !flow.pending,
+        name, { name = it }, label = { Text("Name") }, singleLine = true, enabled = !flow.creating,
         isError = tried && nameError != null, supportingText = { Text(if (tried && nameError != null) nameError else "Shown to people you share with.") },
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
         modifier = Modifier.fillMaxWidth(),
     )
-    PasswordField(password, { password = it }, "Password", enabled = !flow.pending,
-        error = if (tried) passwordError else null, hint = if (!tried || passwordError == null) "At least 12 characters. A few unrelated words work well." else null)
-    PasswordField(confirm, { confirm = it }, "Confirm password", enabled = !flow.pending,
-        error = if (tried || (confirm.isNotEmpty() && confirm.length >= password.length)) confirmError else null)
-    Button(enabled = !flow.pending, modifier = Modifier.fillMaxWidth().height(48.dp), onClick = {
-        tried = true
-        if (nameError == null && passwordError == null && confirmError == null) model.createAccount(name.trim(), password)
-    }) { Text(if (flow.pending) "Creating your account…" else "Create account") }
+    PasswordField(password, { password = it }, "Password", enabled = !flow.creating, says = true,
+        error = if (tried) passwordError else null, onGo = ::submit, note = { StrengthNote(password) })
+    Button(enabled = !flow.creating, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = ::submit) { Text(if (flow.creating) "Creating your account…" else "Create account") }
 }

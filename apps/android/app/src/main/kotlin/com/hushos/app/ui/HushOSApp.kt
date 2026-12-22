@@ -47,10 +47,12 @@ import com.hushos.app.ui.account.AccountDeletedScreen
 import com.hushos.app.ui.account.AccountScreen
 import com.hushos.app.ui.account.ApprovalSheet
 import com.hushos.app.ui.account.AskForNotifications
+import com.hushos.app.ui.account.FirstKitScreen
 import com.hushos.app.ui.account.FreshWordsScreen
 import com.hushos.app.ui.account.PhraseScreen
 import com.hushos.app.ui.account.RecoverScreen
 import com.hushos.app.ui.account.SignInScreen
+import com.hushos.app.ui.account.SignupFlow
 import com.hushos.app.ui.account.SignupScreen
 import com.hushos.app.ui.drive.FilesScreen
 import com.hushos.app.ui.drive.DriveState
@@ -161,12 +163,11 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         if (flow.step != DriveViewModel.RecoveryStep.NEW_PHRASE) { Noticed(model, state) { FormColumn { RecoverScreen(model, state) } }; return }
         if (state.gate == Gate.SIGNED_IN) { Noticed(model, state) { FormColumn { PhraseScreen(model, fresh = true) { model.leaveRecovery() } } }; return }
     }
-    // Sign-up, signed out until the account exists; then its recovery kit, with no way into Drive but checking it.
+    // Sign-up, signed out until the account exists; then its recovery kit, with no way into Drive but keeping it.
     model.signup?.let { flow ->
-        if (flow.step != DriveViewModel.SignupStep.PHRASE) { Noticed(model, state) { SignupScreen(model, state) }; return }
+        if (flow.step != SignupFlow.Step.Kit) { Noticed(model, state) { SignupScreen(model, state) }; return }
         if (state.gate == Gate.SIGNED_IN) {
-            BackHandler {}
-            Noticed(model, state) { PhraseScreen(model, fresh = true, firstKit = true) { model.leaveSignup(); model.openRequest("home") } }
+            Noticed(model, state) { FirstKitScreen(model, signingUp = true) { model.leaveSignup(); model.openRequest("home") } }
             return
         }
     }
@@ -271,8 +272,7 @@ private fun WordsWaiting(model: DriveViewModel) {
         if (unsaved == false) com.hushos.app.data.account.RecoveryWords.settled()
     }
     if (!asked || unsaved == false) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }; return }
-    BackHandler {}
-    PhraseScreen(model, fresh = true, firstKit = true) { com.hushos.app.data.account.RecoveryWords.settled() }
+    FirstKitScreen(model, signingUp = false) { com.hushos.app.data.account.RecoveryWords.settled() }
 }
 
 private enum class Tab(val label: String) { HOME("Home"), FILES("Files"), SHARED("Shared"), ACCOUNT("Account") }

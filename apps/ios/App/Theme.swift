@@ -285,6 +285,7 @@ struct PrimaryCapsuleStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.body.weight(.semibold))
+                .multilineTextAlignment(.center)
                 .foregroundStyle(enabled ? Alpine.onPrimary : Alpine.inkMuted)
                 .padding(.horizontal, 20)
                 .frame(minHeight: Theme.control)
@@ -298,6 +299,7 @@ struct SecondaryCapsuleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
             .foregroundStyle(Alpine.ink)
             .padding(.horizontal, 20)
             .frame(minHeight: Theme.control)

@@ -357,6 +357,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_password_opens_the_account_the_web_cut_it_for_and_the_one_that_took_it_whole() {
+        use crate::password_as_box_held;
+        // The cut falls between a letter and its accent, so what the box held is not the start of the NFC form.
+        let typed = "a".repeat(127) + "e\u{301} and the rest of a long passphrase";
+        let held = password_as_box_held(typed.clone()).expect("over the box");
+        let mut web = Server::new();
+        let registered = web.register(&held);
+        assert!(web.login(&typed).is_none(), "as typed, it is another password");
+        assert_eq!(web.login(&held).expect("as the box held it").0.export_key, registered.export_key);
+        let mut phone = Server::new();
+        phone.register(&typed);
+        assert!(phone.login(&typed).is_some());
+        assert!(phone.login(&held).is_none());
+    }
+
+    #[test]
     fn a_password_typed_composed_opens_an_account_registered_decomposed() {
         // "café" as e + combining acute, then as the single é: one password after NFC, as on the web.
         let mut server = Server::new();

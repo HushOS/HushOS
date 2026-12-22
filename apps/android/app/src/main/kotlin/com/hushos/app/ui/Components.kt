@@ -367,8 +367,9 @@ fun DestinationBar(
         navigationIcon = { onBack?.let { IconButton(onClick = it) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } } },
         actions = actions,
         scrollBehavior = scrollBehavior,
-        // A tab's large title sits about 10dp under the status bar, not centred in a 64dp toolbar.
-        expandedHeight = if (onBack == null) 52.dp else androidx.compose.material3.TopAppBarDefaults.TopAppBarExpandedHeight,
+        // A tab's large title sits about 10dp under the status bar, not centred in a 64dp toolbar. A bar with no title keeps
+        // the toolbar's height with or without Back, so the page under it doesn't move when Back goes away.
+        expandedHeight = if (onBack == null && title.isNotEmpty()) 52.dp else androidx.compose.material3.TopAppBarDefaults.TopAppBarExpandedHeight,
         // Scrolling (or pulling to refresh) must not tint the bar: the screen stays one colour.
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = alpine.ground, scrolledContainerColor = alpine.ground),
     )
@@ -453,8 +454,9 @@ fun rememberSavedItem(model: DriveViewModel): androidx.compose.runtime.MutableSt
  * Save to HushOS in it: saving HushOS's own file back into HushOS is never what's meant, and a
  * recovery kit must never land in the drive it unlocks.
  */
-fun shareChooser(context: android.content.Context, send: android.content.Intent, title: String): android.content.Intent =
-    android.content.Intent.createChooser(send, title)
+/* `picked` is told once an app is picked in it. */
+fun shareChooser(context: android.content.Context, send: android.content.Intent, title: String, picked: android.content.IntentSender? = null): android.content.Intent =
+    android.content.Intent.createChooser(send, title, picked)
         .putExtra(android.content.Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(context, com.hushos.app.ShareActivity::class.java)))
 
 /*

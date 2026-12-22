@@ -16,14 +16,13 @@ import com.hushos.core.deviceEmailHash
 import com.hushos.core.deviceRemember
 import com.hushos.core.deviceSessionSign
 import com.hushos.core.deviceSigningCreate
-import com.hushos.core.opaqueFinishLogin
 import com.hushos.core.opaqueFinishRegistration
-import com.hushos.core.opaqueStartLogin
 import com.hushos.core.opaqueStartRegistration
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.Normalizer
 import java.util.UUID
 
 data class SessionUser(val id: String, val name: String, val email: String, val credentialVersion: ULong) {
@@ -343,7 +342,7 @@ object Auth {
         val parsed = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
         var token: String? = null
         var enrollment: String? = null
-        for (header in connection.headerFields["Set-Cookie"].orEmpty()) {
+        for (header in connection.headerFields.filterKeys { it.equals("Set-Cookie", ignoreCase = true) }.values.flatten()) {
             val pair = header.split(";")[0].trim()
             if (pair.startsWith("hushos-session=") || pair.startsWith("__Host-hushos-session=")) token = pair.substringAfter("=").ifEmpty { null }
             if (pair.startsWith("hushos-enrollment=") || pair.startsWith("__Host-hushos-enrollment=")) enrollment = pair.substringAfter("=").ifEmpty { null }
@@ -398,7 +397,7 @@ object Auth {
         if (made.sent !is Reset.Sent.Refused) {
             sent(made.userId)
             // Nothing after the reset's request may throw but an answered refusal: the new phrase may be the account's.
-            proved = runCatching { Reset.prove { proveReset(context, origin, enrollment.email, password, made, SignInBy.Person, keepsSession = false) } }.getOrDefault(Reset.Proved.Unknown)
+            proved = runCatching { Reset.prove { proveReset(context, origin, enrollment.email, made, SignInBy.Person, keepsSession = false) } }.getOrDefault(Reset.Proved.Unknown)
         }
         return when (val settled = Reset.settle(made.sent, proved)) {
             is Reset.Settled.Refused -> throw AuthFailure(Reset.refusal(settled.said, StepWords.NOT_RESET))
@@ -410,10 +409,11 @@ object Auth {
      * A change that replaces the recovery phrase (a reset, a rotation), once its last request has gone out: the new
      * phrase, what that request answered, and the two salts this change generated (the account envelope's and the
      * recovery key's), which a later reply carries only if the change was made. `memory`: what this phone remembers
-     * once it is known to have been made (a rotation's new root).
+     * once it is known to have been made (a rotation's new root). `password`: the one the account has after it, which
+     * the sign-in that follows uses: a rotation's is what opened the account (TypedPassword), not always what was typed.
      */
     internal class ResetMade(val userId: String, val phrase: String, val recovery: JSONObject, val sent: Reset.Sent, val envelopeSalt: String, val recoverySalt: String,
-        val memory: com.hushos.core.DeviceMemory? = null)
+        val password: String, val memory: com.hushos.core.DeviceMemory? = null)
 
     /* The reset itself, up to and including `recover/finish`, and what that answered. Anything before it that fails is thrown: nothing was changed. */
     internal fun resetNow(origin: String, enrollment: RecoveryEnrollment, phrase: String, password: String): ResetMade {
@@ -451,7 +451,7 @@ object Auth {
         } catch (error: Exception) {
             Reset.Sent.Unknown
         }
-        return ResetMade(userId, next.phrase, kit, sent, sealed.wrappingSalt, next.envelope.wrappingSalt)
+        return ResetMade(userId, next.phrase, kit, sent, sealed.wrappingSalt, next.envelope.wrappingSalt, password)
     }
 
     /*
@@ -470,10 +470,10 @@ object Auth {
      *
      * A rotation's (`keepsSession`) is the app's own sign-in, by the session the rotation was asked under.
      */
-    private fun proveReset(context: Context, origin: String, email: String, password: String, made: ResetMade, by: SignInBy, keepsSession: Boolean): Reset.Proved = SessionGuard.signingIn {
+    private fun proveReset(context: Context, origin: String, email: String, made: ResetMade, by: SignInBy, keepsSession: Boolean): Reset.Proved = SessionGuard.signingIn {
         proved(
             probe = {
-                when (val met = passwordHalf(context, origin, email, password, by)) {
+                when (val met = passwordHalf(context, origin, email, made.password, by)) {
                     is Met.Step -> Probe.Step(met.pending)
                     is Met.Session -> Probe.Session(
                         met.reply.body.optJSONObject("envelope")?.optString("wrappingSalt")?.ifEmpty { null },
@@ -540,24 +540,39 @@ object Auth {
     }
 
     /*
-     * Sign-up, as the web's /register: the server emails a link; the link proves the address and
+     * Sign-up, as the web's /register: the server emails a code and a link; either proves the address and
      * leaves an enrollment token (kept in memory only); the password registers with OPAQUE; every
      * key is made here by the core (account_create) and only sealed halves and public keys are
      * sent. The caller then signs in with the password, as the web does, and reads the phrase back.
      */
-    fun requestSignupEmail(origin: String, email: String): String =
+    /* Returns the code's handle, which the server wants back with the code; null when the email has a link only (codes paused, or an older server). */
+    fun requestSignupEmail(origin: String, email: String): String? =
         // `app`: the link comes back as /register/complete?app=1, as iOS needs it (its apple-app-site-association claims only that).
-        post(origin, "/api/auth/register/email", JSONObject().put("email", email).put("app", true)).body.optString("message")
+        post(origin, "/api/auth/register/email", JSONObject().put("email", email).put("app", true).put("code", true)).body.optString("handle").ifEmpty { null }
 
-    /* A sign-up link's enrollment: the address it confirmed and the token the next steps need. */
+    /* The emailed code, traded for the enrollment. A refusal the page acts on is thrown as `SignupCodeRefusal`. */
+    fun verifySignupCode(origin: String, email: String, handle: String, code: String): SignupEnrollment {
+        val reply = send(origin, "/api/auth/register/code", JSONObject().put("email", email).put("handle", handle).put("code", code))
+        if (reply.status !in 200..299) {
+            val said = reply.body.optString("message")
+            throw SignupCodeRefusal.of(reply.status, reply.body.optString("code"), said) ?: AuthFailure(Problems.signIn(reply.status, said))
+        }
+        return signupEnrollment(origin, reply.body, reply.enrollment)
+    }
+
+    /* A verified sign-up, by code or by link: the address it confirmed and the token the next steps need. */
     /* `origin`: the server that issued it, the only one its token is ever sent to (a server changed since never sees it). */
     data class SignupEnrollment(val email: String, val token: String, val origin: String)
 
     fun verifySignupLink(origin: String, verifyToken: String): SignupEnrollment {
         val reply = post(origin, "/api/auth/register/verify", JSONObject().put("token", verifyToken))
-        val enrollment = reply.body.optJSONObject("enrollment") ?: throw AuthFailure("This link didn’t work.")
+        return signupEnrollment(origin, reply.body, reply.enrollment)
+    }
+
+    private fun signupEnrollment(origin: String, body: JSONObject, token: String?): SignupEnrollment {
+        val enrollment = body.optJSONObject("enrollment") ?: throw AuthFailure(Problems.SERVER)
         if (enrollment.optString("purpose") != "register") throw AuthFailure("This link belongs to a different account flow. Request a new link.")
-        return SignupEnrollment(enrollment.getString("email"), reply.enrollment ?: throw AuthFailure("This link didn’t work."), origin)
+        return SignupEnrollment(enrollment.getString("email"), token ?: throw AuthFailure(Problems.SERVER), origin)
     }
 
     /*
@@ -623,14 +638,14 @@ object Auth {
     }
 
     private fun passwordHalf(context: Context, origin: String, email: String, password: String, by: SignInBy): Met {
-        by.require(context)
-        val start = opaqueStartLogin(password)
-        val heard = post(origin, "/api/auth/login/start", JSONObject().put("email", email).put("startLoginRequest", start.request))
-        val started = heard.body
-        val attemptToken = started.optString("attemptToken").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
-        val loginResponse = started.optString("loginResponse").ifEmpty { throw AuthFailure("Something went wrong. Try again in a moment.") }
-        val finish = opaqueFinishLogin(password, start.state, loginResponse) ?: throw WrongPassword()
-        return finishHalf(context, origin, email, heard.text, attemptToken, finish.request, finish.exportKey, by)
+        lateinit var heard: Reply
+        val opened = TypedPassword.open(password, null, ::WrongPassword) { _, request ->
+            by.require(context)
+            heard = post(origin, "/api/auth/login/start", JSONObject().put("email", email).put("startLoginRequest", request))
+            if (listOf("attemptToken", "loginResponse").any { heard.body.optString(it).isEmpty() }) throw AuthFailure("Something went wrong. Try again in a moment.")
+            heard.body
+        }
+        return finishHalf(context, origin, email, heard.text, opened.attemptToken, opened.finish.request, opened.finish.exportKey, by)
     }
 
     /*
@@ -910,13 +925,10 @@ object Auth {
      * Removing devices proves the password again (OPAQUE in the core, bound to this session), so a
      * session alone cannot sign the other devices out and have them clear what they kept.
      */
-    private fun passwordProof(session: Shared.Session, password: String): JSONObject {
-        val login = opaqueStartLogin(password)
-        val started = callAt(session, "/api/auth/devices/reauth", JSONObject().put("startLoginRequest", login.request))
-        val finish = opaqueFinishLogin(password, login.state, started.getString("loginResponse"))
-            ?: throw AuthFailure("That password isn’t right. Check it and try again.")
-        return JSONObject().put("attemptToken", started.getString("attemptToken")).put("finishLoginRequest", finish.request)
-    }
+    private fun passwordProof(session: Shared.Session, password: String): JSONObject =
+        TypedPassword.open(password, session, { AuthFailure("That password isn’t right. Check it and try again.") }) { _, request ->
+            callAt(session, "/api/auth/devices/reauth", JSONObject().put("startLoginRequest", request))
+        }.proof()
 
     /*
      * Returns when `password` is that of `session`'s account; a wrong one throws. Finished with the server, which counts an exchange
@@ -1212,9 +1224,10 @@ object Auth {
      * carries. `user`: who the sign-in after the rotation signed in, or null when no session came of it
      * (the words are then shown from memory, and the sign-in follows them). `certain` is false when the
      * rotation's reply was lost and no later reply showed a version either way: the words are shown,
-     * and kept beside the old ones.
+     * and kept beside the old ones. `password`: as it opened the account, which a long one typed may not
+     * be; the sign-in that follows the words uses it.
      */
-    class RotatedKeys(val phrase: String, val recovery: JSONObject, val recoveryVersion: Long, val certain: Boolean, val user: SessionUser?)
+    class RotatedKeys(val phrase: String, val recovery: JSONObject, val recoveryVersion: Long, val certain: Boolean, val user: SessionUser?, val password: String)
 
     /*
      * Rotates the master key, as the web's "Rotate keys" does: a fresh account
@@ -1244,7 +1257,7 @@ object Auth {
         // From here nothing may throw but an answered refusal: the phrase is the account's, or may be.
         // (An answered refusal changed nothing: the session is still this one, and nothing is tried with the password.)
         val proved = if (made.sent is Reset.Sent.Refused) Reset.Proved.Unknown
-            else runCatching { Reset.prove { proveReset(context, session.origin, email, password, made, by, keepsSession = true) } }.getOrDefault(Reset.Proved.Unknown)
+            else runCatching { Reset.prove { proveReset(context, session.origin, email, made, by, keepsSession = true) } }.getOrDefault(Reset.Proved.Unknown)
         // Never over what the phone remembers of an account signed in since.
         return rotated(made, Reset.settle(made.sent, proved)) { rememberDevice(context, session, it) }
     }
@@ -1265,19 +1278,22 @@ object Auth {
         is Reset.Settled.Refused -> throw AuthFailure(Reset.refusal(settled.said, StepWords.NOT_ROTATED))
         is Reset.Settled.Show -> {
             if (settled.certain && settled.user == null) made.memory?.let { memory -> runCatching { remember(memory) } }
-            RotatedKeys(made.phrase, made.recovery, made.recovery.optLong("recoveryVersion"), settled.certain, settled.user)
+            RotatedKeys(made.phrase, made.recovery, made.recovery.optLong("recoveryVersion"), settled.certain, settled.user, made.password)
         }
     }
 
     /* The rotation itself, up to and including `security/finish`, under the session named and in its turn. A refusal is thrown: nothing changed. */
     internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit = {}): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep, goes) }
 
-    private fun rotateKeysNow(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit): ResetMade {
-        val login = opaqueStartLogin(password)
-        val registration = opaqueStartRegistration(password)
-        val challenge = callAt(session, "/api/auth/security/start", JSONObject().put("action", "master-key")
-            .put("startLoginRequest", login.request).put("registrationRequest", registration.request))
-        val finish = opaqueFinishLogin(password, login.state, challenge.getString("loginResponse")) ?: throw AuthFailure("The password is not right.")
+    private fun rotateKeysNow(session: Shared.Session, typed: String, twoStep: StepAnswer?, goes: () -> Unit): ResetMade {
+        // The password goes on under the new key as it opened the old one, so each try registers the one it proves.
+        lateinit var registration: com.hushos.core.RegistrationStart
+        val opened = TypedPassword.open(typed, session, { AuthFailure("The password is not right.") }) { password, request ->
+            registration = opaqueStartRegistration(password)
+            callAt(session, "/api/auth/security/start", JSONObject().put("action", "master-key")
+                .put("startLoginRequest", request).put("registrationRequest", registration.request))
+        }
+        val (password, challenge, finish) = Triple(opened.password, opened.challenge, opened.finish)
         val userId = challenge.getString("userId")
         val old = envelope(challenge.getJSONObject("envelope"))
         val oldRoot = accountUnlock(userId, finish.exportKey, old)
@@ -1313,7 +1329,7 @@ object Auth {
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it. Only an
         // answered refusal says nothing changed; anything else is kept for the caller to settle.
         val reply = try { requestAt(session, "/api/auth/security/finish", body) } catch (error: Exception) { null }
-        return ResetMade(userId, recovery.phrase, kit, finishSent(reply), sealed.wrappingSalt, recovery.envelope.wrappingSalt, memory)
+        return ResetMade(userId, recovery.phrase, kit, finishSent(reply), sealed.wrappingSalt, recovery.envelope.wrappingSalt, password, memory)
     }
 
     /*
@@ -1402,11 +1418,16 @@ object Auth {
         passwordTurn { changePasswordNow(session, current, new, twoStep) }
 
     private fun changePasswordNow(session: Shared.Session, current: String, new: String, twoStep: StepAnswer?): com.hushos.core.DeviceMemory {
-        val login = opaqueStartLogin(current)
         val registration = opaqueStartRegistration(new)
-        val challenge = callAt(session, "/api/auth/security/start", JSONObject().put("action", "password")
-            .put("startLoginRequest", login.request).put("registrationRequest", registration.request))
-        val finish = opaqueFinishLogin(current, login.state, challenge.getString("loginResponse")) ?: throw AuthFailure("The current password is not right.")
+        val opened = TypedPassword.open(current, session, { AuthFailure("The current password is not right.") }) { _, request ->
+            callAt(session, "/api/auth/security/start", JSONObject().put("action", "password")
+                .put("startLoginRequest", request).put("registrationRequest", registration.request))
+        }
+        // Against the one that opened the account, which may be the typed one cut: no change, so nothing is sent and no device signed out.
+        if (Normalizer.normalize(new, Normalizer.Form.NFC) == Normalizer.normalize(opened.password, Normalizer.Form.NFC)) {
+            throw AuthFailure("Choose a password you haven’t used here.")
+        }
+        val (challenge, finish) = opened.challenge to opened.finish
         val userId = challenge.getString("userId")
         val old = envelope(challenge.getJSONObject("envelope"))
         val accountKey = accountUnlock(userId, finish.exportKey, old)
@@ -1433,10 +1454,10 @@ object Auth {
 
     /* Under the session named, in its turn: the server's part of deleting the account. */
     internal fun deleteAccountAt(session: Shared.Session, password: String, twoStep: StepAnswer?) = passwordTurn {
-        val login = opaqueStartLogin(password)
-        val started = callAt(session, "/api/auth/delete/start", JSONObject().put("startLoginRequest", login.request))
-        val finish = opaqueFinishLogin(password, login.state, started.getString("loginResponse")) ?: throw AuthFailure("The password is not right.")
-        callAt(session, "/api/auth/delete/finish", JSONObject().put("attemptToken", started.getString("attemptToken")).put("finishLoginRequest", finish.request)
+        val opened = TypedPassword.open(password, session, { AuthFailure("The password is not right.") }) { _, request ->
+            callAt(session, "/api/auth/delete/start", JSONObject().put("startLoginRequest", request))
+        }
+        callAt(session, "/api/auth/delete/finish", opened.proof()
             .apply { twoStep?.let { put("twoStep", it.json()) } }, whole = true, lost = StepWords.LOST_DELETED).let { done(it, StepWords.LOST_DELETED) }
     }
 

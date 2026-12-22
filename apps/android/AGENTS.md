@@ -483,19 +483,30 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 
 ### Sign-up in the app
 
-- "Create an account" on the sign-in screen runs the web's /register in the app (`ui/account/SignupScreen.kt`, `DriveViewModel.SignupFlow`):
-    1. email and the terms;
-    2. the emailed link (`/register/complete#verify=`, `AppLink.Register`, in the manifest's path filters and the web's app-links paths);
+- "Create an account" on the sign-in screen runs the web's /register in the app (`ui/account/SignupScreen.kt`, `ui/account/SignupFlow.kt`):
+    1. email; continuing agrees to the terms, named under the button;
+    2. the emailed code, or the emailed link (`/register/complete#verify=`, `AppLink.Register`, in the manifest's path filters and the web's app-links paths);
     3. name and password (`SignupRules`, the web's lengths in UTF-16 units);
     4. `Auth.register`: OPAQUE in the core, every key made by `account_create` (the account key never leaves Rust), `POST /api/auth/register/finish`;
-    5. a normal sign-in.
+    5. a normal sign-in, then the recovery kit (`FirstKitScreen`).
+- `SignupFlow` holds the steps' rules, the iPhone's twin; the screen only draws it. Change both with their tests, `SignupFlowTest`.
+    - One request at a time. An answer counts only for the visit that asked: the person may have gone on to another address.
+    - Digits typed while a new code is on its way wait for it and then go by themselves. A refused new code leaves the old one good.
+    - The name and password start again when a link confirms another address (`SignupFlow.form`), and stay for the same one: a password typed for one address never makes the account of another.
+    - The code's handle is in memory only. It is gone once the code is used or given up on, and when sign-up is left. If the app is stopped before the code is typed, the emailed link still finishes the sign-up.
+    - A link that arrives during a request waits for it. One that fails never takes away the code page or the name and password.
+- Every password typed for an account that exists goes through `TypedPassword`: sign-in, Change password, Rotate account key, Delete account, Devices and two-step.
+    - The web cut passwords at 128 UTF-16 units until December 2026, so a longer one that is wrong as typed is tried once more, cut the same way (`passwordAsBoxHeld`, in the core).
+    - Only a wrong password gets the second try: a limit, a lost connection or a second step says nothing about the password.
+    - Use `Opened.password` for the rest of the step, never what was typed.
 - `SignupRules` is the only password check: the server never sees the password.
-- No plans, prices or codes on the way.
+- No plans, prices or invite codes on the way.
 - A file picker's sign-in screen sends sign-up to the app's own screen (`MainActivity.SIGN_UP`), where the link opens.
 - The words come before Drive.
     - `RecoveryWords.begun(userId)` is set once the account exists, before any session.
-    - `HushOSApp` shows the kit (`PhraseScreen(firstKit = true)`, read back from the account) whenever the signed-in account is the marker's.
-    - It does so until the three-word check confirms it, or the server says it was confirmed elsewhere (`WordsWaiting`).
+    - `HushOSApp` shows the kit (`FirstKitScreen`, read back from the account) whenever the signed-in account is the marker's.
+    - It does so until the phrase is recorded as saved, or the server says it was elsewhere (`WordsWaiting`). Continue after an app was picked in the share sheet records it, and so does the three-word check.
+    - Android says only that an app was picked, never what it did with the kit.
     - A recovery's new words use the same marker, so an app stopped on them shows them again too.
 - A sign-up link opened while signed in is not used: a notice says to sign out first, and the link stays good.
     - It waits for the server to answer for the stored session (`sessionPending`): one that has ended uses the link. Test: `aSignUpLinkWaitsForTheSessionCheck`.
@@ -508,6 +519,9 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - `Foreground` counts the times the app left the screen (`MainActivity`; a rotation is not leaving). The check and words made just now each take its `stay` as they begin (before the request, for new words) and count only while it `stands`. Never ask at the end whether the app is in front.
     - Leaving ends all of it: the words, an answer under way, a typed password. Coming back asks. One leaving while the phone's check is up is allowed for: some phones ask for the passcode on a page of its own, which takes the app off the screen.
     - Words made just now are shown at once, once (`DriveViewModel.phraseMade`, `HeldWords.asked`).
+    - On the first kit's page, Continue needs no check once an app took the kit: it shows nothing, and that app has just covered this one. The page keeps the kit's version and session for it (`KitTaken`), never the words.
+        - Only a named app that isn't HushOS counts (`KitPicked`): the share sheet reports its own Copy and Edit too.
+        - The kit's file goes with its page (`KitFileWithPage`), not with a rotation or a fold: the app picked may not have read it yet.
     - Words only in memory (`HeldWords`) are shown on a phone that can't check: they are nowhere else.
 - A new page of words uses `PhraseGate` and `PhraseAsk`.
 - It guards what is on screen, not the key: the phone still holds what opens the words. Say no more than that anywhere.

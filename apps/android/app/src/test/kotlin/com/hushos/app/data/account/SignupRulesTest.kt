@@ -31,13 +31,6 @@ class SignupRulesTest {
     }
 
     @Test
-    fun theConfirmationMustMatchExactly() {
-        assertNull(SignupRules.confirm("correct horse battery", "correct horse battery"))
-        assertEquals("The passwords don’t match.", SignupRules.confirm("correct horse battery", "correct horse battery "))
-        assertNotNull(SignupRules.confirm("correct horse battery", "Correct horse battery"))
-    }
-
-    @Test
     fun aNameIsTrimmedAndBetweenOneAndOneHundredCharacters() {
         assertNotNull(SignupRules.name("   "))
         assertNull(SignupRules.name(" Maya "))
@@ -52,11 +45,5 @@ class SignupRulesTest {
         assertNotNull(SignupRules.email("maya@example"))
         assertNotNull(SignupRules.email("ma ya@example.com"))
         assertNotNull(SignupRules.email("a@" + "b".repeat(250) + ".com"))
-    }
-
-    @Test
-    fun theTermsMustBeAgreedTo() {
-        assertNotNull(SignupRules.agreed(false))
-        assertNull(SignupRules.agreed(true))
     }
 }

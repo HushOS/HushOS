@@ -88,6 +88,13 @@ async function ask(email = NEW, { client = CLIENT, server = auth as Server, app 
 }
 type Asked = Awaited<ReturnType<typeof ask>>;
 
+/* Asks until the code is none of `taken`: two random codes are now and then the same one. */
+async function askUnlike(taken: Asked[], ...input: Parameters<typeof ask>) {
+    let asked = await ask(...input);
+    while (taken.some(({ code }) => code === asked.code)) asked = await ask(...input);
+    return asked;
+}
+
 /* What typing `code` answers: "ok", or the refusal's code. */
 async function type(
     asked: Pick<Asked, 'email' | 'handle'>,
@@ -181,8 +188,8 @@ describe('the code', () => {
 
     test('fits only the handle it was made with, and a handle only its address', async () => {
         const first = await ask();
-        const second = await ask();
-        const other = await ask(MAYA);
+        const second = await askUnlike([first]);
+        const other = await askUnlike([second], MAYA);
         expect(await type(first, second.code!)).toBe('code-wrong');
         expect(await type(second, other.code!)).toBe('code-wrong');
         expect(await type({ email: MAYA, handle: first.handle }, first.code!)).toBe(
@@ -193,7 +200,7 @@ describe('the code', () => {
 
     test('after Send a new code, the old code is wrong and the old link still works', async () => {
         const old = await ask();
-        const fresh = await ask();
+        const fresh = await askUnlike([old]);
         // The page keeps the newest handle only.
         expect(await type(fresh, old.code!)).toBe('code-wrong');
         expect(await type(fresh, fresh.code!)).toBe('ok');
@@ -298,8 +305,8 @@ describe('a phone app that can take a code', () => {
 
     test('its handle opens no other address’s code, nor another email’s for this one', async () => {
         const phone = await ask(NEW, { app: true });
-        const web = await ask();
-        const maya = await ask(MAYA, { app: true });
+        const web = await askUnlike([phone]);
+        const maya = await askUnlike([phone], MAYA, { app: true });
         expect(await type({ email: MAYA, handle: phone.handle }, maya.code!)).toBe(
             'code-unavailable',
         );
