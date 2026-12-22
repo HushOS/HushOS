@@ -14,14 +14,31 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
 
     If the first line isn't this release's version (the file is still the last release's), TestFlight and Google Play say "Fixes and small improvements." and the run warns; the App Store submission stops until `-f whats-new="…"` gives a text.
 
-2. **Merge the release pull request** (`chore(main): release X.Y.Z`). release-please tags `vX.Y.Z` and publishes the GitHub release. CONTRIBUTING.md, "Releasing", has the details.
-3. **Android, by workflow.** `android-release.yml` builds the bundle, puts it on internal testing with its What's New, and attaches the APK. Check it on a phone, then promote:
+2. **Check the two suites no deploy waits for** on the commit being released, `main`'s newest: the release pull request adds only the version. HushOSKit has a run for the last commit that touched it, and WebKit is started by hand:
+
+    ```sh
+    gh run list --workflow kit.yml --branch main --limit 5
+    gh workflow run webkit.yml
+    ```
+
+    Both must be green, with their Mac jobs run and not skipped, and no `failed on main` issue open. If no Mac came, the same suites on your own Mac, at that commit, stand in:
+
+    ```sh
+    apps/ios/scripts/build-core.sh macos
+    (cd apps/ios/Packages/HushOSKit && SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=3 swift test)
+    bun run macos:build
+    bunx playwright install webkit   # once
+    bun run e2e -- --project=webkit
+    ```
+
+3. **Merge the release pull request** (`chore(main): release X.Y.Z`). release-please tags `vX.Y.Z` and publishes the GitHub release. CONTRIBUTING.md, "Releasing", has the details.
+4. **Android, by workflow.** `android-release.yml` builds the bundle, puts it on internal testing with its What's New, and attaches the APK. Check it on a phone, then promote:
 
     ```sh
     gh workflow run android-release.yml --ref vX.Y.Z -f action=promote
     ```
 
-4. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight) and attaches the unsigned IPA to the GitHub release. A second run then writes the build's What to Test once Apple has processed it. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
+5. **iPhone, by workflow.** `ios-release.yml` runs on GitHub's `xcode-27` runner: it uploads the build to App Store Connect (TestFlight) and attaches the unsigned IPA to the GitHub release. A second run then writes the build's What to Test once Apple has processed it. If a job fails for want of Xcode (a new major version the runner lacks), do that job on a Mac from the tag:
 
     ```sh
     git checkout vX.Y.Z
@@ -31,7 +48,7 @@ Both apps are live: the Android app on Google Play since October 2026, and the i
 
     After an upload from a Mac, or if the run for the note failed, write the note: `gh workflow run ios-release.yml --ref vX.Y.Z -f action=testflight-note`.
 
-5. **Submit the iPhone build for review** once it has processed in TestFlight:
+6. **Submit the iPhone build for review** once it has processed in TestFlight:
 
     ```sh
     gh workflow run ios-release.yml --ref vX.Y.Z -f action=submit

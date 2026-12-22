@@ -1,0 +1,343 @@
+{
+    "noMac": {
+        "run": 51097078772,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157781990376,
+                    "name": "Changed paths",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-22T15:33:09Z",
+                    "runner_name": "GitHub Actions 1000043329",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            },
+            {
+                "job": {
+                    "id": 157782239273,
+                    "name": "HushOSKit on macOS",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T15:33:21Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "The job was not acquired by Runner of type hosted even after multiple attempts"
+                ]
+            }
+        ]
+    },
+    "noMacAndRealFailure": {
+        "run": 51079662882,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157721679113,
+                    "name": "Changed paths",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-22T14:19:21Z",
+                    "runner_name": "GitHub Actions 1000042868",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            },
+            {
+                "job": {
+                    "id": 157723841068,
+                    "name": "HushOSKit on macOS",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T14:19:33Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "The job was not acquired by Runner of type hosted even after multiple attempts"
+                ]
+            },
+            {
+                "job": {
+                    "id": 157723841112,
+                    "name": "Android",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "started_at": "2026-12-22T14:24:52Z",
+                    "runner_name": "GitHub Actions 1000042894",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            }
+        ]
+    },
+    "beganAndFailed": {
+        "run": 50988422065,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157412910823,
+                    "name": "Changed paths",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-22T06:17:07Z",
+                    "runner_name": "GitHub Actions 1000040352",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            },
+            {
+                "job": {
+                    "id": 157414030416,
+                    "name": "HushOSKit on macOS",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "started_at": "2026-12-22T06:20:50Z",
+                    "runner_name": "GitHub Actions 1000040381",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            }
+        ]
+    },
+    "replacedByPush": {
+        "run": 51098203672,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157785993691,
+                    "name": "HushOSKit on macOS",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T15:38:02Z",
+                    "runner_name": null,
+                    "steps": []
+                },
+                "annotations": []
+            }
+        ]
+    },
+    "webkitNoMac": {
+        "run": 50978390585,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157380315939,
+                    "name": "Build (macOS, for WebKit)",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-22T05:41:45Z",
+                    "runner_name": "GitHub Actions 1000040153",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            },
+            {
+                "job": {
+                    "id": 157396619519,
+                    "name": "Browser tests (webkit 2/5, macOS)",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T05:42:35Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "The job was not acquired by Runner of type hosted even after multiple attempts",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+                ]
+            },
+            {
+                "job": {
+                    "id": 157396619537,
+                    "name": "Browser tests (webkit 3/5, macOS)",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-22T06:59:38Z",
+                    "runner_name": "GitHub Actions 1000040640",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            },
+            {
+                "job": {
+                    "id": 157396619544,
+                    "name": "Browser tests (webkit 4/5, macOS)",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-22T06:24:56Z",
+                    "runner_name": "GitHub Actions 1000040399",
+                    "steps": [
+                        {
+                            "name": "Set up job",
+                            "conclusion": "success"
+                        },
+                        {
+                            "name": "Run actions/checkout@v7",
+                            "conclusion": "success"
+                        }
+                    ]
+                },
+                "annotations": []
+            },
+            {
+                "job": {
+                    "id": 157396619562,
+                    "name": "Browser tests (webkit 1/5, macOS)",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T05:42:35Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "The job was not acquired by Runner of type hosted even after multiple attempts",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+                ]
+            },
+            {
+                "job": {
+                    "id": 157396619584,
+                    "name": "Browser tests (webkit 5/5, macOS)",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T05:42:35Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "The job was not acquired by Runner of type hosted even after multiple attempts",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+                ]
+            }
+        ]
+    },
+    "webkitStoppedByHand": {
+        "run": 50986968697,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157408189188,
+                    "name": "Build (macOS, for WebKit)",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T06:06:02Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "The run was canceled by @TheBinaryGuy.",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+                ]
+            },
+            {
+                "job": {
+                    "id": 157425118818,
+                    "name": "Browser tests (webkit ${{ matrix.shard }}/5, macOS)",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T06:38:29Z",
+                    "runner_name": null,
+                    "steps": []
+                },
+                "annotations": []
+            }
+        ]
+    },
+    "webkitReplacedByPush": {
+        "run": 51098203651,
+        "attempt": 1,
+        "jobs": [
+            {
+                "job": {
+                    "id": 157785962981,
+                    "name": "Build (macOS, for WebKit)",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "started_at": "2026-12-22T15:38:00Z",
+                    "runner_name": "",
+                    "steps": []
+                },
+                "annotations": [
+                    "Canceling since a higher priority waiting request for WebKit-pr-786 exists",
+                    "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+                ]
+            }
+        ]
+    }
+}

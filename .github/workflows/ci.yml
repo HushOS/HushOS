@@ -3,9 +3,10 @@ name: CI
 on:
     push:
         branches: [main]
-    # `labeled` so that adding `full-ci` to a pull request runs the jobs it unlocks.
+    # Not `labeled`: a pull request opened with a label had two runs, and any label restarted the
+    # one in progress. The first job reads the labels, and full-ci.yml starts the run again when
+    # `full-ci` comes after that.
     pull_request:
-        types: [opened, synchronize, reopened, labeled]
 
 permissions:
     contents: read
@@ -16,10 +17,9 @@ env:
 # A pull request's runs share one group per pull request, so a new push cancels the run it
 # supersedes. Every other run (each push to main) has a group of its own commit: a group holds one
 # running and one pending run, and a newer run replaces the pending one, so a shared main group
-# dropped every push that arrived while another ran. Not `github.ref`: a pull request event on a
-# merged pull request (release-please labels its release pull request after the merge) has no
-# merge ref, runs with `refs/heads/main`, and cancelled the release commit's own run. Deploys and
-# `latest` keep their order through their own groups (`latest` and `deploy` below).
+# dropped every push that arrived while another ran. What a newer push does make unnecessary, its
+# own run stops by name ("Stop the older runs this one covers" below). Deploys and `latest` keep
+# their order through their own groups (`latest` and `deploy` below).
 concurrency:
     group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -28,19 +28,15 @@ jobs:
     # What a pull request touches, so the jobs it cannot affect stay skipped (and `CI ok` still
     # passes): `app` the unit tests, the build and check's database and spec steps (lint, format
     # and typecheck always run), `browser` the browser suites, `rust` the core's tests, `relay`
-    # the push relay's image. Browser
-    # implies app, since the suites test the build. Anything unlisted, or a diff that cannot be
-    # read, runs everything. A push to main classifies nothing: its diff is only against the
+    # the push relay's image, `android` the Android app's job. HushOSKit's, on a Mac, has a
+    # workflow of its own (kit.yml). Browser implies app, since the suites test the build.
+    # Anything unlisted, or a diff that cannot be read, runs everything. A push to main classifies nothing: its diff is only against the
     # previous push, so a docs-only commit after a failed or cancelled one would otherwise deploy
     # code no suite passed. It runs every suite except one a pull request run already passed on
     # the same tree merged onto the same parent: the same files, so the same result (CI ok
     # records it, and "Suites this tree already passed" below reads it). A suite the pull
     # request's paths left out still runs here, so a pattern above that misses a dependency is
     # still caught before a deploy.
-    # A pull request event can arrive after the merge: release-please labels its release pull
-    # request once the release exists. That run would test main's commit again, so this job,
-    # check and build skip on a closed pull request, everything after them skips with them, and
-    # `CI ok` passes.
     # The release pull request is main's code with the version written into its copies, and it
     # is rebuilt after every merge: a copy whose only change is the version counts as nothing to
     # test (scripts/version-only.sh), and check's `Versions agree` reads it. Any other change to
@@ -48,63 +44,86 @@ jobs:
     # runs everything before anything deploys.
     changes:
         name: Changed paths
-        if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
         runs-on: ubuntu-latest
         permissions:
             contents: read
-            # The pull request runs' records, below.
-            actions: read
+            # `full-ci`, below.
+            pull-requests: read
+            # The pull request runs' records, and stopping main's older runs, below.
+            actions: write
         outputs:
+            full: ${{ steps.labels.outputs.full }}
             app: ${{ steps.paths.outputs.app }}
             browser: ${{ steps.paths.outputs.browser }}
             rust: ${{ steps.paths.outputs.rust }}
             relay: ${{ steps.paths.outputs.relay }}
-            kit: ${{ steps.paths.outputs.kit }}
             android: ${{ steps.paths.outputs.android }}
             # On a push to main: the suites a pull request run passed on this tree, which this run skips.
             reused_app: ${{ steps.reuse.outputs.app }}
             reused_browser: ${{ steps.reuse.outputs.browser }}
             reused_rust: ${{ steps.reuse.outputs.rust }}
-            reused_kit: ${{ steps.reuse.outputs.kit }}
         steps:
             # A pull request checks out its merge commit: the first parent is the base.
             - uses: actions/checkout@v7
               with:
                   fetch-depth: 2
+            # Not the event's labels: they are the ones from the moment it was sent, and those a pull
+            # request is opened with are set a second or two later. So no sooner than 20 seconds after
+            # it was opened, which full-ci.yml counts on (LABELS_READ_AFTER in scripts/ci-runs.ts).
+            # Labels that can't be read count as `full-ci`: that costs a run, never a skipped suite.
+            - name: Labels as they are now
+              id: labels
+              if: github.event_name == 'pull_request'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR: ${{ github.event.pull_request.number }}
+                  OPENED: ${{ github.event.pull_request.created_at }}
+              run: |
+                  wait=$(($(date -d "$OPENED" +%s) + 20 - $(date +%s)))
+                  if [ "$wait" -gt 0 ]; then
+                      sleep "$wait"
+                  fi
+                  full=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels?per_page=100" --jq 'any(.[]; .name == "full-ci")') || full=true
+                  echo "full=$full" | tee -a "$GITHUB_OUTPUT"
+            # A push to main contains every commit before it, so an older run that hasn't begun to move
+            # `latest` has nothing left to give but its place in the queue: `latest` skips a commit older
+            # than the one it names in any case. Never stopped: a release's own run (release.yml takes
+            # the version's images from it), a run at or past `latest`, and the oldest when nothing has
+            # deployed for an hour, so that a stream of merges can't hold production back. If this run
+            # then fails, nothing deploys until it is run again or fixed. `base` is the last commit whose
+            # run was not stopped, by this step or by hand: what landed since is this run's to test.
+            - uses: oven-sh/setup-bun@v2
+              if: github.event_name == 'push'
+              continue-on-error: true
+              with:
+                  bun-version: 1.4.5
+            - name: Stop the older runs this one covers
+              id: supersede
+              if: github.event_name == 'push'
+              continue-on-error: true
+              timeout-minutes: 3
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bun scripts/ci-runs.ts supersede
             - name: Classify the changed files
               id: paths
               env:
                   EVENT: ${{ github.event_name }}
-                  FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-                  BEFORE: ${{ github.event.before }}
+                  FULL: ${{ steps.labels.outputs.full }}
+                  COVERED: ${{ steps.supersede.outputs.base }}
               run: |
-                  # Whether any file named on the input can change how HushOSKit does on a Mac: the kit, the
-                  # crates it is built on, and the fixtures its tests read from elsewhere (Checkout.file).
-                  touches_kit() {
-                      local file
-                      while IFS= read -r file; do
-                          if scripts/version-only.sh HEAD^1 HEAD "$file"; then
-                              continue
-                          fi
-                          case "$file" in
-                              # First: some of the fixtures are Markdown.
-                              apps/ios/Packages/*/Tests/*) return 0 ;;
-                              crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
-                              apps/ios/Packages/* | apps/ios/scripts/build-core.sh | .github/actions/ios-toolchain/*) return 0 ;;
-                              # The Mac app, and what it is made of outside its folder.
-                              apps/macos/* | apps/ios/Files/* | apps/ios/Privacy/* | packages/tokens/generated/Alpine.swift) return 0 ;;
-                              # The Xcode the job runs with; a release changes the version beside it.
-                              apps/ios/project.yml)
-                                  if ! cmp -s <(git show "HEAD^1:$file" | grep xcodeVersion) <(git show "HEAD:$file" | grep xcodeVersion); then
-                                      return 0
-                                  fi
-                                  ;;
-                              crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | .github/workflows/ci.yml) return 0 ;;
-                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
-                          esac
-                      done
-                      return 1
-                  }
+                  # What the change is compared with: the parent, or on main the last commit whose run was
+                  # not stopped. Empty when that is not known.
+                  base=HEAD^1
+                  if [ "$EVENT" = push ]; then
+                      base=$COVERED
+                      if [ -n "$base" ] && ! git cat-file -e "$base^{commit}" 2> /dev/null; then
+                          git fetch --quiet --depth=60 origin "$GITHUB_SHA" || base=''
+                      fi
+                      if ! git merge-base --is-ancestor "${base:-none}" HEAD 2> /dev/null; then
+                          base=''
+                      fi
+                  fi
                   # The app's Gradle file at a commit, with a valid version's number masked.
                   gradle_unversioned() {
                       git show "$1:apps/android/app/build.gradle.kts" |
@@ -115,14 +134,14 @@ jobs:
                   touches_android() {
                       local file
                       while IFS= read -r file; do
-                          if scripts/version-only.sh HEAD^1 HEAD "$file"; then
+                          if scripts/version-only.sh "$base" HEAD "$file"; then
                               continue
                           fi
                           case "$file" in
                               crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
                               # A release changes the version's number in it, and nothing else.
                               apps/android/app/build.gradle.kts)
-                                  if ! cmp -s <(gradle_unversioned HEAD^1) <(gradle_unversioned HEAD); then
+                                  if ! cmp -s <(gradle_unversioned "$base") <(gradle_unversioned HEAD); then
                                       return 0
                                   fi
                                   ;;
@@ -147,21 +166,16 @@ jobs:
                       echo "browser=true" >> "$GITHUB_OUTPUT"
                       echo "rust=true" >> "$GITHUB_OUTPUT"
                       echo "relay=true" >> "$GITHUB_OUTPUT"
-                      # A pull request, and a push of one commit (one landing): what it changed is known, no
-                      # deploy waits for the kit or the Android app, and runners are few, Macs above all. So
-                      # `full-ci` runs these two only where the change can reach them. Any other push runs both.
-                      kit=true
+                      # What changed is known for a pull request, and on main when the last run that wasn't
+                      # stopped is. No deploy waits for the Android app, and machines are few, so `full-ci`
+                      # and main run it only where the change can reach it.
                       android=true
-                      if [ "$EVENT" = pull_request ] || { [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; }; then
-                          landed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
-                          if [ -n "$landed" ] && ! touches_kit <<< "$landed"; then
-                              kit=false
-                          fi
+                      if [ -n "$base" ]; then
+                          landed=$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)
                           if [ -n "$landed" ] && ! touches_android <<< "$landed"; then
                               android=false
                           fi
                       fi
-                      echo "kit=$kit" >> "$GITHUB_OUTPUT"
                       echo "android=$android" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
@@ -169,7 +183,6 @@ jobs:
                   browser=false
                   rust=false
                   relay=false
-                  kit=false
                   android=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
                   # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
@@ -193,13 +206,15 @@ jobs:
                           # app, so check and build still compile it; no browser suite reads
                           # its words, and it changes no header or script.
                           apps/web/src/content/*.mdx) app=true ;;
-                          # The phone apps: native code the web build never reads. HushOSKit and
-                          # Android have jobs below, and their own workflows ship them.
+                          # The phone apps: native code the web build never reads. Android has a job
+                          # below and HushOSKit a workflow, and their own workflows ship them.
                           apps/ios/* | apps/android/* | apps/macos/*) ;;
                           # Releases: what builds, signs and publishes the store apps, images and
                           # notes. The browser suites run none of it, and the release runs it.
                           .github/workflows/release.yml | .github/workflows/android-release.yml | .github/workflows/ios-release.yml) ;;
                           .github/actions/android-toolchain/* | .github/actions/ios-toolchain/*) ;;
+                          # HushOSKit's own workflow, which runs when it changes.
+                          .github/workflows/kit.yml) ;;
                           scripts/build-number.sh | scripts/release-notes-section.sh | scripts/release-images-notes.sh | scripts/release-wizard.sh) ;;
                           *) app=true browser=true ;;
                       esac
@@ -217,9 +232,6 @@ jobs:
                           crates/*/Cargo.toml) rust=true relay=true ;;
                       esac
                   done <<< "$files"
-                  if touches_kit <<< "$files"; then
-                      kit=true
-                  fi
                   if touches_android <<< "$files"; then
                       android=true
                   fi
@@ -227,9 +239,8 @@ jobs:
                   echo "browser=$browser" >> "$GITHUB_OUTPUT"
                   echo "rust=$rust" >> "$GITHUB_OUTPUT"
                   echo "relay=$relay" >> "$GITHUB_OUTPUT"
-                  echo "kit=$kit" >> "$GITHUB_OUTPUT"
                   echo "android=$android" >> "$GITHUB_OUTPUT"
-                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay, HushOSKit on a Mac: $kit, Android: $android"
+                  echo "unit tests and build: $app, browser suites: $browser, Rust core tests: $rust, relay image: $relay, Android: $android"
             # A squash merge of a pull request that was up to date when its run passed lands the
             # tree that run tested (refs/pull/N/merge) on the parent it was merged onto.
             - name: Suites this tree already passed
@@ -268,7 +279,7 @@ jobs:
                       miss "The record of run $run could not be downloaded"
                   unzip -p "$RUNNER_TEMP/passed.zip" passed > "$RUNNER_TEMP/passed" ||
                       miss "The record of run $run could not be read"
-                  for suite in app browser rust kit; do
+                  for suite in app browser rust; do
                       if grep -qx "$suite=true" "$RUNNER_TEMP/passed"; then
                           echo "$suite=true" >> "$GITHUB_OUTPUT"
                       fi
@@ -278,7 +289,6 @@ jobs:
     check:
         name: Check and migrate
         needs: changes
-        if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
         runs-on: ubuntu-latest
         services:
             postgres:
@@ -305,6 +315,8 @@ jobs:
               timeout-minutes: 5
             - name: Lint, format, and typecheck
               run: bun run check
+            - name: Test the rules CI's runs go by
+              run: bun test ./scripts/
             # Loads every browser spec without a server or a browser: an import Bun can't resolve
             # or a spec that throws at load fails here, not in each browser job with no test run.
             - name: Browser specs load
@@ -484,47 +496,6 @@ jobs:
             - run: cargo test -p hushos-push --locked
             - run: cargo fmt -p hushos-push --check
             - run: cargo clippy -p hushos-push --all-targets --locked -- -D warnings
-
-    # HushOSKit, the Swift the iPhone app and the coming Mac app share, compiled and tested on a Mac
-    # (docs/client-design.md, step 2). The iPhone's own run of the suite, in a simulator, stays by
-    # hand. Only the Mac's slice of the Rust crates is built. Mac runners are few, so only for what
-    # can change the outcome.
-    kit:
-        name: HushOSKit on macOS
-        needs: changes
-        if: needs.changes.outputs.kit == 'true' && needs.changes.outputs.reused_kit != 'true'
-        runs-on: xcode-27
-        timeout-minutes: 45
-        steps:
-            - uses: actions/checkout@v7
-            - uses: ./.github/actions/ios-toolchain
-              id: toolchain
-              with:
-                  xcode-only: true
-            - name: Fail without the project's Xcode
-              if: steps.toolchain.outputs.ready != 'true'
-              run: |
-                  echo "::error title=HushOSKit not tested::This runner lacks the Xcode apps/ios/project.yml names."
-                  exit 1
-            - uses: Swatinem/rust-cache@v2
-              with:
-                  key: macos-release
-            - name: Build the Rust crates for macOS
-              run: apps/ios/scripts/build-core.sh macos
-            - name: Test HushOSKit
-              working-directory: apps/ios/Packages/HushOSKit
-              # Three at once (apps/ios/AGENTS.md, Testing): the system's photo decoder holds the thread of
-              # every test that waits on it, and a runner has few.
-              env:
-                  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 3
-              run: swift test
-            # The Mac app itself, unsigned: nobody's certificate is here, and Finder isn't asked to load it.
-            - name: Compile the Mac app
-              run: |
-                  command -v xcodegen > /dev/null || brew install --quiet xcodegen
-                  cd apps/macos
-                  xcodegen generate --quiet
-                  xcodebuild -project HushOSMac.xcodeproj -scheme HushOS -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath DerivedData -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
 
     # The Android app: the debug build, and the unit tests, which load the Rust core built for this machine
     # (`hostCore` in apps/android/app/build.gradle.kts). No emulator, signing key or secret, so a fork's pull
@@ -873,7 +844,7 @@ jobs:
     images:
         name: Image ${{ matrix.image }}
         needs: changes
-        if: needs.changes.outputs.app == 'true' && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+        if: needs.changes.outputs.app == 'true' && (github.event_name == 'push' || needs.changes.outputs.full == 'true')
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -1223,8 +1194,9 @@ jobs:
 
     # The one check branch protection needs: it fails when any job above failed or was
     # cancelled, and passes when the rest passed or were skipped by their own conditions
-    # (docs-only changes, Rust untouched, images not asked for). A job skipped
-    # because one it needs failed always comes with that failure here.
+    # (docs-only changes, Rust untouched, images not asked for). A job skipped because one it
+    # needs failed always comes with that failure here. No job here needs a Mac, which may never
+    # come (kit.yml, webkit.yml).
     ci-ok:
         name: CI ok
         if: always()
@@ -1235,7 +1207,6 @@ jobs:
                 test,
                 build,
                 rust,
-                kit,
                 android,
                 push-image,
                 e2e,
@@ -1269,13 +1240,12 @@ jobs:
                   APP: ${{ needs.changes.outputs.app }}
                   BROWSER: ${{ needs.changes.outputs.browser }}
                   RUST: ${{ needs.changes.outputs.rust }}
-                  KIT: ${{ needs.changes.outputs.kit }}
               run: |
                   commit=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA")
                   tree=$(jq -r .tree.sha <<< "$commit")
                   parent=$(jq -r '.parents[0].sha' <<< "$commit")
                   [[ "$tree" =~ ^[0-9a-f]{40}$ && "$parent" =~ ^[0-9a-f]{40}$ ]]
-                  printf 'app=%s\nbrowser=%s\nrust=%s\nkit=%s\n' "$APP" "$BROWSER" "$RUST" "$KIT" > "$RUNNER_TEMP/passed"
+                  printf 'app=%s\nbrowser=%s\nrust=%s\n' "$APP" "$BROWSER" "$RUST" > "$RUNNER_TEMP/passed"
                   echo "name=ci-passed-$tree-$parent" >> "$GITHUB_OUTPUT"
             - uses: actions/upload-artifact@v7
               if: steps.record.outcome == 'success'
