@@ -31,7 +31,7 @@ export function Faq({
         >
             {items.map(({ q, a }) => (
                 <AccordionItem key={q} value={q} className="border-b border-rule">
-                    <AccordionTrigger className="min-h-[60px] gap-6 py-3 text-left text-[17px] font-bold text-balance hover:no-underline sm:min-h-[68px] sm:py-4 sm:text-lg">
+                    <AccordionTrigger className="min-h-[60px] items-center gap-6 py-3 text-left text-[17px] font-bold text-balance hover:no-underline sm:min-h-[68px] sm:py-4 sm:text-lg">
                         {q}
                     </AccordionTrigger>
                     <AccordionContent

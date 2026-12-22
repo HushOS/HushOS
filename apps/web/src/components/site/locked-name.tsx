@@ -198,7 +198,7 @@ export function LockedName() {
                           : 'Let us try to open it'}
                 </Button>
                 {/* Room for the longest answer, so nothing below moves when it comes. */}
-                <div className="min-h-[10.5em] text-pretty tabular-nums sm:min-h-[3.4em] sm:self-center lg:min-h-[3em]">
+                <div className="min-h-[10.5em] text-pretty tabular-nums sm:min-h-[3.4em] sm:pt-2 lg:min-h-[3em]">
                     <p aria-hidden={attempt.state === 'guessing' || undefined}>
                         {attempt.state === 'idle' &&
                             'We don’t have the key. We can guess, though. Press and watch.'}

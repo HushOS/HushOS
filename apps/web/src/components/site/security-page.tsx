@@ -173,7 +173,7 @@ export function SecurityPage() {
             <SiteHeader />
             <main className="flex-1 text-[17px] leading-[1.6]">
                 <div className={cn(container, 'pt-12 sm:pt-16')}>
-                    <H1 className="text-[43px] lg:text-[72px]">
+                    <H1 className="text-[43px] leading-[1.02] lg:text-[72px] lg:leading-[1.02]">
                         What we can see, and what we can’t.
                     </H1>
                     <p className="mt-5 max-w-[34em] text-lg leading-normal text-pretty text-muted-foreground sm:text-[21px]">
