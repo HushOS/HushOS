@@ -67,7 +67,7 @@ async function share(who: Person, file: string, to: Person) {
     if (await go.isVisible()) await go.click();
     await expect(shared).toBeVisible({ timeout: 90_000 });
     // Listed: a share the list didn't take says so.
-    await expect(who.page.getByText(/list of shares didn’t update/)).toHaveCount(0);
+    await expect(who.page.getByText(/may end by itself later/)).toHaveCount(0);
     await who.page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
 }

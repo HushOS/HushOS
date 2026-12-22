@@ -2401,7 +2401,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const add = maya.page.getByRole('dialog', { name: 'Add places' });
         const change = maya.page.getByRole('dialog', { name: 'Change plan' });
-        const bankStep = 'Your bank wants you to confirm';
+        const bankStep = 'Confirm this payment with your bank';
 
         // A raise of one (8 to 9), held; then paid in another tab, the summary read on refocus.
         const raise = await heldByBank('units', live({ units: 9, paidUnits: 8 }));
@@ -2480,7 +2480,7 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const add = maya.page.getByRole('dialog', { name: 'Add places' });
         const change = maya.page.getByRole('dialog', { name: 'Change plan' });
-        const bankStep = 'Your bank wants you to confirm';
+        const bankStep = 'Confirm this payment with your bank';
 
         // Polar refused the raise with PaymentActionRequired: the summary is as it was.
         const raise = await heldByBank('units', live());
@@ -4236,10 +4236,9 @@ test.describe
             timeout: 60_000,
         });
         await expect(
-            ben.page.getByText(
-                'You’re in Aalto family. To join Strand family, leave yours first, from its page.',
-                { exact: false },
-            ),
+            ben.page.getByText('You’re in Aalto family. Leave it first to join Strand family.', {
+                exact: false,
+            }),
         ).toBeVisible();
         await expect(ben.page.getByRole('button', { name: 'Join', exact: true })).toBeDisabled();
         // Nothing about storage for someone who can't join yet.
