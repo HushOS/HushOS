@@ -18,6 +18,13 @@ export const getReleaseServerFn = createServerFn().handler((): string | null => 
     return release && RELEASE.test(release) ? release : null;
 });
 
+/*
+ * One of the page's own files didn't load: a deploy took it away, or the connection failed. The
+ * root's error page shows a Reload button for it. After a deploy the tab also reloads by itself,
+ * under the same rule as any stale page.
+ */
+export class MissingFile extends Error {}
+
 let served: string | null = null;
 let stale = false;
 const listeners = new Set<() => void>();

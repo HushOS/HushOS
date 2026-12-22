@@ -1,26 +1,25 @@
-import { lazyRouteComponent } from '@tanstack/react-router';
-import type { ComponentType, ReactNode } from 'react';
+import type { ComponentType } from 'react';
 import type { Heading } from '@/components/site/legal-layout';
 import { postSlug } from '@/lib/site/content';
 
-type PostModule = { default: ComponentType; headings: Heading[] };
+type PostBody = { default: ComponentType; headings: Heading[] };
 
 /*
- * The compiled posts, keyed by slug, each a chunk of its own: a post's page downloads that post and
- * the parts it uses. They load as the router loads a route's component, so a chunk that a deploy
- * took away reloads the page here too. `children` gets the post's text and headings.
+ * The compiled posts, by slug, each a chunk of its own: a post's page downloads that post and the
+ * parts it uses. Loaded before the page draws, and kept. Not the router's lazy component: that
+ * reloads the tab by itself when a chunk is gone, open drive or not (see MissingFile).
  */
-const modules = import.meta.glob<PostModule>('../../content/blog/*.mdx');
-
-export const postBodies = Object.fromEntries(
-    Object.entries(modules).map(([path, load]) => [
+const modules = new Map(
+    Object.entries(import.meta.glob<PostBody>('../../content/blog/*.mdx')).map(([path, load]) => [
         postSlug(path),
-        lazyRouteComponent(async () => {
-            const post = await load();
-            return {
-                default: ({ children }: { children: (post: PostModule) => ReactNode }) =>
-                    children(post),
-            };
-        }),
+        load,
     ]),
 );
+const loaded = new Map<string, PostBody>();
+
+export async function loadPost(slug: string) {
+    const load = modules.get(slug);
+    if (load && !loaded.has(slug)) loaded.set(slug, await load());
+}
+
+export const loadedPost = (slug: string) => loaded.get(slug);

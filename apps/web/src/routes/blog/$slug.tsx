@@ -6,14 +6,15 @@ import { Mdx, mdxComponents } from '@/components/site/mdx';
 import type { MDXComponents } from 'mdx/types';
 import type { ComponentProps, ReactNode } from 'react';
 import { formatDate } from '@/lib/site/dates';
-import { postBodies } from '@/lib/site/post-bodies';
+import { MissingFile } from '@/lib/platform/release';
+import { loadedPost } from '@/lib/site/post-bodies';
 import { cardUrl, pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { breadcrumbs, day, jsonLd, organization } from '@/lib/site/structured-data';
 
 /* What the loader and head need is imported on demand: their own code is in every page's bundle. */
 async function loadBody(slug: string) {
-    const { postBodies: bodies } = await import('@/lib/site/post-bodies');
-    await bodies[slug]?.preload?.();
+    const { loadPost } = await import('@/lib/site/post-bodies');
+    await loadPost(slug);
 }
 
 /*
@@ -24,7 +25,8 @@ async function loadBody(slug: string) {
 const bodyLinks = createIsomorphicFn()
     .server(async (slug: string) => (await import('@/lib/site/post-assets')).postAssets[slug] ?? [])
     .client(async (slug: string) => {
-        await loadBody(slug);
+        // The page says so itself when the article is missing.
+        await loadBody(slug).catch(() => {});
         return [];
     });
 
@@ -33,7 +35,9 @@ export const Route = createFileRoute('/blog/$slug')({
         const [{ posts }] = await Promise.all([
             import('@/lib/site/content'),
             loadBody(params.slug),
-        ]);
+        ]).catch((cause: unknown) => {
+            throw new MissingFile('A post did not load.', { cause });
+        });
         const post = posts.find((entry) => entry.slug === params.slug);
         if (!post) throw notFound();
         return { origin: publicOrigin(), slug: post.slug, meta: post.meta };
@@ -127,35 +131,26 @@ const postComponents: MDXComponents = {
 
 function PostPage() {
     const { slug, meta } = Route.useLoaderData();
-    const Post = postBodies[slug];
-    if (!Post) return null;
+    const post = loadedPost(slug);
+    if (!post) throw new MissingFile('A post did not load.');
     return (
-        <Post>
-            {({ default: Content, headings }) => (
-                <ReadingPage
-                    identity="blog"
-                    meta={
-                        <span className="id-meta">
-                            {formatDate(meta.date)} · {meta.author}
-                        </span>
-                    }
-                    title={meta.title}
-                    summary={meta.description}
-                    headings={headings}
-                    banner={
-                        <div className="cover-wipe">
-                            <Cover
-                                word={meta.cover ?? 'HUSH'}
-                                tone={meta.tone}
-                                seed={slug}
-                                rows={16}
-                            />
-                        </div>
-                    }
-                >
-                    <Mdx document={Content} components={postComponents} />
-                </ReadingPage>
-            )}
-        </Post>
+        <ReadingPage
+            identity="blog"
+            meta={
+                <span className="id-meta">
+                    {formatDate(meta.date)} · {meta.author}
+                </span>
+            }
+            title={meta.title}
+            summary={meta.description}
+            headings={post.headings}
+            banner={
+                <div className="cover-wipe">
+                    <Cover word={meta.cover ?? 'HUSH'} tone={meta.tone} seed={slug} rows={16} />
+                </div>
+            }
+        >
+            <Mdx document={post.default} components={postComponents} />
+        </ReadingPage>
     );
 }
