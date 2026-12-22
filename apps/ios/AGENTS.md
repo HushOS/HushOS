@@ -906,6 +906,19 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - The person sees one thing: "Restored after Carol’s change" on the item's row and in Info (`RestoredMarks`, `state/restored.json`: ids and times), until the row that says so is opened or the Info that does is closed, for 30 days. A folder reached another way keeps it (`rowsOnScreen`). Not for new keys alone, nor inside a folder that says it. With no key put back, it is said once the key change has made the item whole. A family folder this phone no longer has takes its marks with it.
 - Tests: `KeptTests`, `KeptFamilyTests`, against `KeptShelf`, which keeps by the server's rules.
 
+### What a key change's batch replaced
+
+What a batch from somebody who doesn't manage the family replaced in a family folder, which the server keeps until a manager's device has compared it (`Vault+Replaced.swift`; docs/drive-design.md, "What a member's batch replaced"). The comparison is the core's (`AreaLedger.judgeReplaced`), by `crates/hushos-core/fixtures/replaced-cases.md`.
+
+- The feed's `replaced` says there is something. The pass runs after the one over what moves and renames left (`settleKept`), from the same places, and never in the Files extension.
+- The same is confirmed. What isn't goes back in an ordinary key change started with `repair`, and is compared once more: that second look confirms it, not the change.
+- Each pass: 10 pages, 25 key changes, 256 MB of stored files, one file at a time and the smallest item first. **Files are read on Wi-Fi only**, and not in Low Data Mode (`filesCost`). An item that needs none is settled on any network.
+- One item is put right three times here, then left. A time nobody answered, or another key change ran, isn't one of them.
+- What it could do nothing about is in `state/replaced-looks.json` (`KeptLooks`) at its change number, and not asked about again until that, or what this phone can open (`replacedReach`), has changed.
+- In a manager's own key change, `compareFirst` tries this before a look, reading no file. A page this phone can't compare holds the change up for nothing.
+- The person sees "Restored after Carol’s change", as above. For what was the same, nothing.
+- Tests: `ReplacedFamilyTests`, against `ReplacedShelf`, which keeps by the server's rules.
+
 ### What doesn't open in a key change
 
 A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`; docs/drive-design.md, "Items that don't open in a key change"). What to ask, and what follows, is the core's (`WalkLooks`), for both phones and both kinds of walk.

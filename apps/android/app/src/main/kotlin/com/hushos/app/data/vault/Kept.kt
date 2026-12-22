@@ -49,8 +49,11 @@ import org.json.JSONObject
 /* An item this device put right: whose change it was when one person's alone, and null when it names several, or nobody. */
 data class RestoredItem(val workspaceId: String, val nodeId: String, val by: String?)
 
-/* What the last answer of a drive's feed said: whether anything is kept, and the drive's change number then. */
-internal data class KeptSaid(val kept: Boolean, val head: Int)
+/*
+ * What the last answer of a drive's feed said: whether anything is kept, whether a key change replaced something in it that is
+ * still to be compared (Replaced.kt), and the drive's change number then.
+ */
+internal data class KeptSaid(val kept: Boolean, val head: Int, val replaced: Boolean = false)
 
 /* Where the next pass over a drive's kept items goes on (`after`), and whether the ones since its first page moved anything. */
 internal class KeptWalk(val head: Int, var after: String? = null, var moved: Boolean = false) {
@@ -79,14 +82,27 @@ internal class KeptPage(private val text: String, private val json: JSONObject, 
     private fun rows(list: String) = json.getJSONArray(list).let { rows -> (0 until rows.length()).map(rows::getJSONObject) }.map { Item(NodeView.from(it.getJSONObject("node")), it) }
     val items: List<Item> by lazy { rows("items") }
     private val above: List<Item> by lazy { rows("above") }
-    private val byId: Map<String, NodeView> by lazy { (above + items).associate { it.node.id.lowercase() to it.node } }
+    private val places: KeptPlaces by lazy { KeptPlaces((above + items).map { it.node }) }
     val top: String? by lazy { (above + items).firstOrNull { it.node.parentId == null }?.node?.id }
     val nextCursor: String? = if (json.isNull("nextCursor")) null else json.getString("nextCursor")
     /* The page of one item alone, out of this one; null when the server left something out of it. */
     fun of(id: String): String? = keptItemPage(text, id)
+    fun stamp(id: String): ULong = places.stamp(id)
+
+    /* Whether a key change went by it, since nothing opened its key. */
+    fun isFrozen(id: String): Boolean = places.path(id).firstOrNull()?.frozen == true
+
+    /* A folder above it is. */
+    fun inFrozen(id: String): Boolean = places.path(id).drop(1).any { it.frozen }
+    override fun close() = judged.close()
+}
+
+/* Where a page's items are. */
+internal class KeptPlaces(rows: List<NodeView>) {
+    private val byId = rows.associateBy { it.id.lowercase() }
 
     /* An item and the folders above it on the page, itself first. */
-    private fun path(id: String): List<NodeView> {
+    fun path(id: String): List<NodeView> {
         val path = LinkedHashMap<String, NodeView>()
         var at: String? = id.lowercase()
         while (at != null && at !in path) {
@@ -99,13 +115,6 @@ internal class KeptPage(private val text: String, private val json: JSONObject, 
 
     /* The newest change number among an item and the folders above it. */
     fun stamp(id: String): ULong = path(id).maxOfOrNull { (it.changeSeq ?: 0).toULong() } ?: 0uL
-
-    /* Whether a key change went by it, since nothing opened its key. */
-    fun isFrozen(id: String): Boolean = path(id).firstOrNull()?.frozen == true
-
-    /* A folder above it is. */
-    fun inFrozen(id: String): Boolean = path(id).drop(1).any { it.frozen }
-    override fun close() = judged.close()
 }
 
 /*
@@ -127,12 +136,21 @@ internal class KeptLooks(private val file: java.io.File, private val now: () -> 
         if (!next.renameTo(file)) next.delete()
     }
 
-    /* Whether a drive whose change number is `head` is to be looked at. A clock set back never makes a rest longer than it is. */
-    fun due(workspaceId: String, head: Int): Boolean = synchronized(LOCK) {
+    /*
+     * Whether a drive whose change number is `head` is to be looked at. A clock set back never makes a rest longer than it is.
+     * `reach`: what this phone can open now, for what key changes replaced: with another than before, what was left says nothing.
+     */
+    fun due(workspaceId: String, head: Int, reach: String? = null): Boolean = synchronized(LOCK) {
         val drive = read().optJSONObject(workspaceId.lowercase()) ?: return true
         val rest = drive.optLong("until") - now()
         if (rest in 1..LONG_REST) return false
-        return drive.optInt("head", -1) != head || left(drive).values.any { it.getLong("until") <= now() }
+        return drive.optInt("head", -1) != head || left(drive).values.any { it.getLong("until") <= now() } || (reach != null && reach != drive.optString("reach"))
+    }
+
+    /* What this phone can open now: with another than before, everything left is looked at again. */
+    fun reaches(workspaceId: String, reach: String) {
+        if (synchronized(LOCK) { read().optJSONObject(workspaceId.lowercase())?.optString("reach") } == reach) return
+        change(workspaceId) { it.put("reach", reach); it.remove("left"); it.remove("head") }
     }
 
     /* A look went through all there is: the drive's change number is kept only when it could do nothing. */
@@ -147,9 +165,16 @@ internal class KeptLooks(private val file: java.io.File, private val now: () -> 
     fun again(workspaceId: String) = change(workspaceId) { it.put("retry", true); it.remove("head") }
 
     /* `stamp`: the newest change number among the item and the folders above it, so a folder put right frees it at once. */
-    fun leave(workspaceId: String, id: String, stamp: ULong, time: Long) = change(workspaceId) { drive ->
-        val left = left(drive) + (id.lowercase() to JSONObject().put("changeSeq", stamp.toLong()).put("until", now() + time))
-        drive.put("left", JSONObject(if (left.size > MOST) left - left.minBy { it.value.getLong("until") }.key else left))
+    fun leave(workspaceId: String, id: String, stamp: ULong, time: Long) = leave(workspaceId, mapOf(id to stamp), time)
+
+    /* `time`: without one, for as long as they are as they are. */
+    fun leave(workspaceId: String, items: Map<String, ULong>, time: Long? = null) {
+        if (items.isEmpty()) return
+        change(workspaceId) { drive ->
+            val until = if (time == null) Long.MAX_VALUE else now() + time
+            val left = left(drive) + items.map { (id, stamp) -> id.lowercase() to JSONObject().put("changeSeq", stamp.toLong()).put("until", until) }
+            drive.put("left", JSONObject(left.entries.sortedByDescending { it.value.getLong("until") }.take(MOST).associate { it.key to it.value }))
+        }
     }
 
     /* The items left as they are now, by id, with the change number each had. */
@@ -160,6 +185,8 @@ internal class KeptLooks(private val file: java.io.File, private val now: () -> 
     companion object {
         private val LOCK = Any()
         const val FILE = "kept-looks.json"
+        /* The same for what key changes replaced (Replaced.kt). */
+        const val REPLACED_FILE = "replaced-looks.json"
         private const val MINUTE = 60_000L
         /* After a look that changed something, and after one that didn't. */
         const val REST = MINUTE / 2
@@ -191,20 +218,23 @@ internal class KeptPassing(cause: Throwable) : Exception(cause)
 /* An item that changes as it is looked at is looked at again this often, then left for the next pass. */
 private const val KEPT_TRIES = 3
 
-internal fun Vault.heardKept(workspaceId: String, kept: Boolean?, head: Int?) {
-    if (head == null) keptSaid.remove(workspaceId.lowercase()) else keptSaid[workspaceId.lowercase()] = KeptSaid(kept == true, head)
+internal fun Vault.heardKept(workspaceId: String, kept: Boolean?, head: Int?, replaced: Boolean? = null) {
+    if (head == null) keptSaid.remove(workspaceId.lowercase()) else keptSaid[workspaceId.lowercase()] = KeptSaid(kept == true, head, replaced == true)
 }
+
+private fun Vault.keptDue(ws: String, said: KeptSaid): Boolean =
+    said.kept && (ws == workspaceId.lowercase() || isFamilyWorkspace(ws)) && (keptWalks.containsKey(ws) || keptLooks.due(ws, said.head))
 
 /* The drives whose feed said something is kept, and that this device hasn't looked through as they are now: its own first. */
 fun Vault.keptToCheck(): List<String> {
     if (closed) return emptyList()
     val own = workspaceId.lowercase()
-    val looks = keptLooks
-    return keptSaid.filter { (id, said) -> said.kept && (id == own || isFamilyWorkspace(id)) && (keptWalks.containsKey(id) || looks.due(id, said.head)) }.keys.sortedWith(compareBy({ it != own }, { it }))
+    return keptSaid.filter { (id, said) -> keptDue(id, said) || replacedDue(id, said) }.keys.sortedWith(compareBy({ it != own }, { it }))
 }
 
 /*
- * One pass over what is kept in a drive; whether it changed anything. `restored` hears of each item put right, as soon as
+ * One pass over what is kept in a drive, and then over what key changes replaced in a family folder (Replaced.kt): an item has
+ * its own key back first. Whether it changed anything. `restored` hears of each item put right, as soon as
  * its key or its name is back.
  *
  * Nothing is held while a page is read and judged: the turns syncs and writes share are taken for one item's move and
@@ -213,8 +243,17 @@ fun Vault.keptToCheck(): List<String> {
  */
 fun Vault.checkKept(workspaceId: String, restored: (RestoredItem) -> Unit): Boolean {
     val ws = workspaceId.lowercase()
-    val said = keptSaid[ws]?.takeIf { it.kept } ?: return false
+    val said = keptSaid[ws] ?: return false
     if (!keptRunning.add(ws)) return false
+    try {
+        val moved = keptDue(ws, said) && settleKept(ws, said, restored)
+        return checkReplaced(ws, restored) || moved
+    } finally {
+        keptRunning.remove(ws)
+    }
+}
+
+private fun Vault.settleKept(ws: String, said: KeptSaid, restored: (RestoredItem) -> Unit): Boolean {
     val pass = keptWalks[ws] ?: KeptWalk(said.head)
     val looks = keptLooks
     try {
@@ -249,18 +288,16 @@ fun Vault.checkKept(workspaceId: String, restored: (RestoredItem) -> Unit): Bool
         if (error is NotAuthenticated) throw error
         // No longer this device's to look at, or a server without it: nothing until its feed says so again. No answer, or too
         // many questions (429): the next sync goes on from the page this one was at.
-        if (notServed(error)) { keptWalks.remove(ws); keptSaid.remove(ws) } else keptWalks[ws] = pass
-    } finally {
-        keptRunning.remove(ws)
+        if (notServed(error)) { keptWalks.remove(ws); keptSaid.computeIfPresent(ws) { _, now -> now.copy(kept = false) } } else keptWalks[ws] = pass
     }
     return pass.moved
 }
 
 /* Not this account's to read (a family's member), or a server that doesn't keep anything. */
-private fun notServed(error: Exception) = error is NotFound || (error is ApiError && error.status in listOf(403, 404, 501))
+internal fun notServed(error: Exception) = error is NotFound || (error is ApiError && error.status in listOf(403, 404, 501))
 
 /* Nothing is written down for an account that left the phone meanwhile. */
-private fun Vault.whileOpen(write: () -> Unit) = synchronized(familyCopiesLock) { if (!closed) runCatching(write) }
+internal fun Vault.whileOpen(write: () -> Unit) = synchronized(familyCopiesLock) { if (!closed) runCatching(write) }
 
 /* What a page's verdicts ask for, done: false when the pass has put as many right as it may. */
 private fun Vault.settle(page: KeptPage, ws: String, pass: KeptWalk, budget: KeptBudget, restored: (RestoredItem) -> Unit): Boolean {
@@ -395,7 +432,7 @@ private fun Vault.setAside(id: String, stamp: ULong, error: Exception, ws: Strin
 }
 
 /* No connection, the session over, or too many questions. A server error or a reply that doesn't read may be one item's alone. */
-private fun endsPass(error: Exception) = error is NotAuthenticated || error is Unreachable || error is NotCaughtUp || error is java.io.IOException ||
+internal fun endsPass(error: Exception) = error is NotAuthenticated || error is Unreachable || error is NotCaughtUp || error is java.io.IOException ||
     (error is ApiError && error.status == 429)
 
 /* A page of what is kept, read and judged with nothing held: opening everything on it can take a second, and an item by itself ten. */

@@ -696,7 +696,9 @@ extension Vault {
                              // One no version can be is another derivation (the link ends), never none, which reads as the current one.
                              kdfVersion: link.kdfVersion.map { UInt32(exactly: $0) ?? .max }, record: link.record?.signed)
             },
-            metadataUnopened: node.metadataUnopened == true
+            metadataUnopened: node.metadataUnopened == true,
+            // By which the core knows the row it was to put something back of.
+            changeSeq: node.changeSeq.flatMap { UInt64(exactly: $0) }
         )
     }
 
@@ -722,6 +724,7 @@ extension Vault {
                                           "signature": version.record.signature.map { base64urlEncode(bytes: $0) } ?? NSNull(),
                                           "rekey": rekey(version.record.rekey)]
                 if version.record.dropOrigin { out["dropOrigin"] = true }
+                if version.fromReplaced { out["fromReplaced"] = true }
                 return out
             },
             // What the walk carried (a family folder's verified, listed shares and links); the rest end with the old key.
@@ -736,6 +739,7 @@ extension Vault {
         ]
         if metadata.dropOrigin { sealed["metadataDropOrigin"] = true }
         if let kept = rotated.metadataFromKept { sealed["metadataFromKept"] = kept }
+        if let replaced = rotated.metadataFromReplaced { sealed["metadataFromReplaced"] = replaced }
         if rotated.hold { sealed["hold"] = true }
         if let again { sealed["againAt"] = again }
         if let before = rotated.prevKeyEnvelope { sealed["prevKeyEnvelope"] = base64urlEncode(bytes: before) }

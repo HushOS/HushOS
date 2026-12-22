@@ -209,9 +209,13 @@ data class TrashListing(val items: List<TrashEntry>, val nextCursor: String?)
 data class NodeChange(val kind: String, val changeSeq: Int, val node: NodeView?, val nodeId: String?)
 /*
  * `kept`: something a move or a rename replaced waits for this account's device (vault/Kept.kt); from a server that keeps it, to a
- * drive's owner or a family's manager. `head`: the drive's change number now.
+ * drive's owner or a family's manager. `replaced`: something a member's batch of a key change replaced waits to be compared
+ * (vault/Replaced.kt); to a family's manager alone. `head`: the drive's change number now.
  */
-data class ChangeFeed(val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean, val kept: Boolean? = null, val head: Int? = null)
+data class ChangeFeed(
+    val changes: List<NodeChange>, val resync: Boolean, val nextCursor: Int, val hasMore: Boolean, val kept: Boolean? = null, val head: Int? = null,
+    val replaced: Boolean? = null,
+)
 data class PartUrl(val partNumber: Int, val url: String)
 /* `expiresAt`: when the server lets the reservation go (epoch ms), as begin's answer says, if it does. */
 data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null)
@@ -460,7 +464,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             ChangeFeed(it.getJSONArray("changes").objects().map { c ->
                 NodeChange(c.getString("kind"), c.getInt("changeSeq"), c.optJSONObject("node")?.let(NodeView::from), c.optString("nodeId").takeIf { s -> s.isNotEmpty() })
             }, it.optBoolean("resync"), it.getInt("nextCursor"), it.getBoolean("hasMore"),
-                if (it.isNull("kept")) null else it.getBoolean("kept"), if (it.isNull("head")) null else it.getInt("head"))
+                if (it.isNull("kept")) null else it.getBoolean("kept"), if (it.isNull("head")) null else it.getInt("head"),
+                if (it.isNull("replaced")) null else it.getBoolean("replaced"))
         }
 
     /* A page of what moves and renames replaced, or with `item` that one alone, as the server sent it: the core reads it whole. */
@@ -472,6 +477,20 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val sent = JSONArray()
         for ((id, changeSeq) in items) sent.put(JSONObject().put("id", id).put("changeSeq", changeSeq.toLong()).put("everyKeptKeyIsThePresentOne", true))
         return write(workspaceId, "/workspaces/$workspaceId/kept/confirm", JSONObject().put("items", sent)).getJSONArray("results").objects()
+            .map { it.getString("id") to if (it.getString("status") == "confirmed") null else it.optString("reason") }
+    }
+
+    /* A page of what members' batches of key changes replaced in a family folder, as the server sent it. */
+    fun replaced(workspaceId: String, after: String?): String = answer(open("/workspaces/$workspaceId/replaced" + q("after" to after), "GET"))
+
+    /* The same of these items alone, at most two hundred; a key change that runs asks so too. It changes nothing, so no write's gate is in its way. */
+    fun replaced(workspaceId: String, items: List<String>): String =
+        send("/workspaces/$workspaceId/replaced/look", JSONObject().put("items", JSONArray(items))).toString()
+
+    /* Compared at these change numbers, and nothing of the items is lost: the server drops what it kept. Each with why it was refused, or null. */
+    fun confirmReplaced(workspaceId: String, items: List<com.hushos.core.ItemAt>): List<Pair<String, String?>> {
+        val sent = JSONArray(items.map { JSONObject().put("id", it.id).put("changeSeq", it.changeSeq.toLong()) })
+        return write(workspaceId, "/workspaces/$workspaceId/replaced/confirm", JSONObject().put("items", sent)).getJSONArray("results").objects()
             .map { it.getString("id") to if (it.getString("status") == "confirmed") null else it.optString("reason") }
     }
 
@@ -558,9 +577,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
         shares to links
     }
 
-    /* A rotation of `nodeId` started (or the one running resumed): the node it runs from, when the server says, and its target. */
-    fun startRotationRun(workspaceId: String, nodeId: String, frozen: Boolean = false): Pair<String?, ULong> =
-        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId).apply { if (frozen) put("frozen", true) }).getJSONObject("rotation").let {
+    /*
+     * A rotation of `nodeId` started (or the one running resumed): the node it runs from, when the server says, and its target.
+     * `repair`: to put back what a key change replaced (vault/Replaced.kt), a family manager's alone.
+     */
+    fun startRotationRun(workspaceId: String, nodeId: String, frozen: Boolean = false, repair: Boolean = false): Pair<String?, ULong> =
+        write(workspaceId, "/nodes/$nodeId/rotation", JSONObject().put("workspaceId", workspaceId).apply {
+            if (frozen) put("frozen", true)
+            if (repair) put("repair", true)
+        }).getJSONObject("rotation").let {
             it.optString("nodeId").ifEmpty { null } to it.getLong("targetEpoch").toULong()
         }
 

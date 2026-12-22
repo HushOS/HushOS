@@ -242,6 +242,17 @@ public actor Vault {
     var keptLooks: KeptLooks { keptLooksStore ?? KeptLooks(session: copySession) }
     /* A test's own place for them. */
     var keptLooksStore: KeptLooks?
+    /* What key changes replaced in family folders (Vault+Replaced): how far the passes are, and how often each item was put right here. */
+    var replacedWalks: [String: ReplacedWalk] = [:]
+    var replacedTries: [NodeRef: Int] = [:]
+    var replacedLooks: KeptLooks {
+        var looks = keptLooks
+        looks.file = "replaced-looks.json"
+        return looks
+    }
+    /* Folders where only files are left to ask, at the change number of each: not over a connection that costs the person. */
+    var replacedCostly: [String: Int] = [:]
+    var filesCost: @Sendable () -> Bool = { NetworkWatch.shared.metered }
     /* How long a key change rests when the server has answered too many questions about what is kept. */
     var keptRest: Duration = .seconds(10)
     /* What builds over a built catalogue found different, until a sync returns it (Vault+Catalogue `takeOwed`). */

@@ -82,6 +82,7 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
     while (true) {
         val ask = look.walk.ask() ?: break
         checkStop()
+        if (compareFirst(look, checkStop)) continue
         val (rows, step) = try { askLook(ask, look.walk, ws) } catch (error: Exception) {
             if (cannotLook(error)) { look.walk.refuse(); break }
             if (error is ApiError && error.status == 429) { lookRest(LOOK_REST_MS); continue }
@@ -96,10 +97,7 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
             val source = item.named(name.version)
             look.walk.checked(name.id, if (family) familyPrior(FamilySync.metadataRecord(source), ws) else namePrior(source))
         }
-        if (step.again.isNotEmpty()) {
-            look.walk.givenAgain(step.again, api.allocateEpochs(ws, step.again.size))
-            look.extra.addAll(api.rotationItems(ws, look.rootId, step.again))
-        }
+        if (step.again.isNotEmpty()) giveAgain(step.again, look)
         if (step.freeze.isNotEmpty()) {
             val results = setAside(step.freeze, look.rootId, ws)
             if (results.any { it.done && it.id.equals(look.rootId, ignoreCase = true) }) look.ownAside = true
@@ -107,6 +105,12 @@ internal fun Vault.takeLooks(look: WalkLook, checkStop: () -> Unit = {}): Boolea
         }
     }
     return look.walk.settle()
+}
+
+/* Another key for each of these, at a fresh epoch: they are no work, so asked for by themselves. */
+internal fun Vault.giveAgain(ids: List<String>, look: WalkLook) {
+    look.walk.givenAgain(ids, api.allocateEpochs(look.workspaceId, ids.size))
+    look.extra.addAll(api.rotationItems(look.workspaceId, look.rootId, ids))
 }
 
 private fun Vault.setAside(items: List<ItemAt>, root: String, ws: String): List<SetAsideResult> =
@@ -143,7 +147,7 @@ internal fun Vault.lastTry(look: WalkLook, checkStop: () -> Unit): Boolean {
 }
 
 /* Each row after the folder it is in. */
-private fun topsFirst(rows: List<NodeView>): List<NodeView> {
+internal fun topsFirst(rows: List<NodeView>): List<NodeView> {
     val byId = rows.associateBy { it.id }
     fun depth(row: NodeView): Int {
         var (at, depth) = row.parentId to 0

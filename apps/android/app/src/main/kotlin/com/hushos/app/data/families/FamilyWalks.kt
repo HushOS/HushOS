@@ -567,6 +567,8 @@ internal fun rotating(entry: RotationWorkNode, under: ULong, ws: String, whole: 
         if (whole) entry.shares.mapNotNull(::rotatingShare) else emptyList(),
         if (whole) entry.links.map(::rotatingLink) else emptyList(),
         metadataUnopened = node.metadataUnopened,
+        // By which the core knows the row it was to put something back of.
+        changeSeq = node.changeSeq?.toULong(),
     )
 }
 
@@ -628,13 +630,17 @@ private fun wire(node: NodeView, rotated: RotatedNode, under: ULong, again: ULon
         .put("metadataSignature", metadata.signature?.let(::base64urlEncode) ?: JSONObject.NULL).put("metadataRekey", rekey(metadata) ?: JSONObject.NULL)
     if (metadata.dropOrigin) records.put("metadataDropOrigin", true)
     rotated.metadataFromKept?.let { records.put("metadataFromKept", it.toLong()) }
+    rotated.metadataFromReplaced?.let { records.put("metadataFromReplaced", it.toLong()) }
     if (rotated.hold) records.put("hold", true)
     again?.let { records.put("againAt", it.toLong()) }
     rotated.prevKeyEnvelope?.let { records.put("prevKeyEnvelope", base64urlEncode(it)) }
     records.put("versions", JSONArray(rotated.versions.map { version ->
         JSONObject().put("id", version.versionId).put("contentKeyEnvelope", sealed(version.record))
             .put("signature", version.record.signature?.let(::base64urlEncode) ?: JSONObject.NULL).put("rekey", rekey(version.record) ?: JSONObject.NULL)
-            .apply { if (version.record.dropOrigin) put("dropOrigin", true) }
+            .apply {
+                if (version.record.dropOrigin) put("dropOrigin", true)
+                if (version.fromReplaced) put("fromReplaced", true)
+            }
     }))
     // The shares and links carried, sealed again under the fresh key; a link whose secret no longer opens, to end. What
     // the core left out ends when the node moves to its new key.

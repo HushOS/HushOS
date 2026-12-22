@@ -1,0 +1,323 @@
+import Foundation
+import HushOSCore
+import Testing
+@testable import HushOSKit
+
+/*
+ * What the server keeps of a family folder's items when someone else's batch of a key change replaced it, until a manager's
+ * phone has compared it (packages/db/src/rotations.ts): the row as it was, for each of these, and who sent the batch.
+ */
+final class ReplacedShelf: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [String: (was: NodeView, by: String)] = [:]
+    private var said: [(path: String, sent: [String: Any])] = []
+
+    func keep(_ was: NodeView, by: String) { lock.withLock { if rows[was.id] == nil { rows[was.id] = (was, by) } } }
+    func was(_ id: String) -> NodeView? { lock.withLock { rows[id]?.was } }
+    var isEmpty: Bool { lock.withLock { rows.isEmpty } }
+    func note(_ path: String, _ sent: [String: Any] = [:]) { lock.withLock { said.append((path, sent)) } }
+    func asked(_ path: String) -> [[String: Any]] { lock.withLock { said.filter { $0.path == path }.map(\.sent) } }
+
+    private func json(_ value: some Encodable) -> Any { (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(value))) ?? NSNull() }
+    private func person(_ signer: Signer?) -> Any { signer.map { ["id": $0.id] } ?? NSNull() }
+
+    func page(of tree: [String: NodeView], items: [String]? = nil) -> [String: Any] {
+        lock.withLock {
+            let ids = rows.keys.filter { tree[$0] != nil && items?.contains($0) ?? true }.sorted()
+            var above: [String: NodeView] = [:]
+            for id in ids { for folder in KeptShelf.ancestors(of: id, in: tree) where !ids.contains(folder.id) { above[folder.id] = folder } }
+            func view(_ node: NodeView) -> [String: Any] { ["node": (try? KeptShelf.row(node)) ?? [:], "needsNewKeys": false, "keys": [Any](), "names": [Any]()] }
+            let sent = ids.map { id -> [String: Any] in
+                let (now, (was, by)) = (tree[id]!, rows[id]!)
+                func part(_ version: String?, _ envelope: String, _ signer: Signer?, _ signature: String?, _ rekey: RekeyView?) -> [String: Any] {
+                    ["metadataVersion": version == nil ? was.metadataVersion as Any : NSNull(), "versionId": version ?? NSNull(), "keyEpoch": was.keyEpoch,
+                     "envelope": envelope, "signer": person(signer), "signature": signature ?? NSNull(), "rekey": rekey.map(json) ?? NSNull(), "replacedBy": [["id": by]]]
+                }
+                var item = view(now)
+                item["versions"] = [now.currentVersion].compactMap(\.self).map { version -> [String: Any] in
+                    ["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
+                     "plaintextSize": NSNull(), "contentNonce": version.contentNonce, "signer": person(version.signer), "signature": version.signature ?? NSNull(),
+                     "rekey": version.rekey.map(json) ?? NSNull()]
+                }
+                let versions = [was.currentVersion].compactMap(\.self).map { part($0.id, $0.contentKeyEnvelope, $0.signer, $0.signature, $0.rekey) }
+                item["replaced"] = ["keys": [["keyEpoch": was.keyEpoch, "keyEnvelope": was.keyEnvelope, "parentId": was.parentId ?? "", "parentKeyEpoch": was.parentKeyEpoch]],
+                                    "parts": [part(nil, was.metadataEnvelope, was.metadataSigner, was.metadataSignature, was.metadataRekey)] + versions]
+                return item
+            }
+            return ["items": sent, "above": above.values.map(view), "steps": [Any](), "replacedSteps": [Any](), "grants": [Any](), "cut": false, "nextCursor": NSNull()]
+        }
+    }
+
+    func confirm(_ items: [[String: Any]], of tree: [String: NodeView]) -> [String: Any] {
+        lock.withLock {
+            ["results": items.map { item -> [String: Any] in
+                let id = item["id"] as? String ?? ""
+                guard rows[id] != nil, (item["changeSeq"] as? NSNumber)?.intValue == tree[id]?.changeSeq else { return ["id": id, "status": "refused", "reason": "stale"] }
+                rows[id] = nil
+                return ["id": id, "status": "confirmed"]
+            }]
+        }
+    }
+}
+
+/*
+ * A family manager's phone and what someone else's batch of a key change replaced (Vault+Replaced), with the real core: compared,
+ * confirmed where it is the same, and put back in a key change where it isn't.
+ */
+extension OnFakeDrive {
+    @Suite struct ReplacedFamilyTests {
+        final class Switch<T: Sendable>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var held: T
+            init(_ value: T) { held = value }
+            var value: T { get { lock.withLock { held } } set { lock.withLock { held = newValue } } }
+        }
+
+        struct Bench {
+            let kept: KeptFamilyTests
+            let family: FamilyFixture
+            let server: FamilyServer
+            let phone: FamilyFixture.Phone
+            let shelf: ReplacedShelf
+            let deep: NodeView
+            /* Every answer but a page's is this one, for the paths that end so. */
+            let refusing = Switch<[String: Int]>([:])
+            /* Another key change runs. */
+            let busy = Switch(false)
+            /* Run as each key change here ends. */
+            let afterChange = Switch<(@Sendable () -> Void)?>(nil)
+        }
+
+        func bench() async throws -> Bench {
+            let kept = KeptFamilyTests()
+            let under = try await kept.bench()
+            let b = Bench(kept: kept, family: under.family, server: under.server, phone: under.phone, shelf: ReplacedShelf(), deep: under.deep)
+            let (server, shelf, ws, route) = (b.server, b.shelf, b.family.workspaceId, b.server.keptRoute)
+            let (refusing, busy, changes) = (b.refusing, b.busy, Switch(0))
+            server.rotations.replaced = shelf
+            await b.phone.vault.fetches(at: false)
+            server.keptRoute = { [unowned server] method, rest, sent, query in
+                if let path = rest.last, let status = refusing.value[path] {
+                    shelf.note(path, sent)
+                    return (status, ["message": "Not now."])
+                }
+                switch (method, rest) {
+                case ("GET", ["workspaces", ws, "replaced"]):
+                    shelf.note("page")
+                    return (200, server.lock.withLock { shelf.page(of: server.tree) })
+                case ("POST", ["workspaces", ws, "replaced", "look"]):
+                    shelf.note("look", sent)
+                    return (200, server.lock.withLock { shelf.page(of: server.tree, items: sent["items"] as? [String]) })
+                case ("POST", ["workspaces", ws, "replaced", "confirm"]):
+                    shelf.note("confirm", sent)
+                    return (200, server.lock.withLock { shelf.confirm(sent["items"] as? [[String: Any]] ?? [], of: server.tree) })
+                case ("GET", let rest) where rest.count == 3 && rest[0] == "versions":
+                    shelf.note("file")
+                    return nil
+                case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation":
+                    if busy.value { return (409, ["code": "rotating", "message": "Keys are being rotated for this folder."]) }
+                    shelf.note("change", sent)
+                    changes.value += 1
+                    return server.lock.withLock {
+                        let run = RotationStub.Run(id: "back-\(changes.value)", workspaceId: ws, target: UInt64(200 + 100 * changes.value), applied: [], frozen: false)
+                        server.rotations.runs[rest[1]] = run
+                        return (200, ["rotation": ["nodeId": rest[1], "targetEpoch": run.target]])
+                    }
+                default: return route?(method, rest, sent, query)
+                }
+            }
+            return b
+        }
+
+        /*
+         * Another member's device gave `id` new keys in a key change that has ended, and what it had is kept. Its name comes out as
+         * `name`, and its file's key as `contentKey`: as they were, without either.
+         */
+        func batch(_ b: Bench, _ id: String, name: String? = nil, contentKey: Data? = nil) throws {
+            try b.server.lock.withLock {
+                let old = try #require(b.server.tree[id])
+                let (before, fresh) = (try #require(b.server.keyOf(id)), try randomBytes(length: 32))
+                let (parent, epoch) = (try #require(old.parentId), old.keyEpoch + 1)
+                b.shelf.keep(old, by: b.family.creator.userId)
+                b.server.rotations.previousKeys["\(id)@\(old.keyEpoch)"] = before
+                let names = MetadataContext(workspaceId: old.workspaceId, nodeId: id, metadataVersion: old.metadataVersion)
+                var metadata = try metadataOpen(ctx: names, nodeKey: before, envelope: base64urlDecode(value: old.metadataEnvelope))
+                metadata.name = name ?? metadata.name
+                let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: old.workspaceId, nodeId: id, parentId: parent, parentKeyEpoch: old.parentKeyEpoch, keyEpoch: epoch),
+                                           parentKey: try #require(b.server.keyOf(parent)), nodeKey: fresh)
+                let sealed = try metadataSeal(ctx: names, nodeKey: fresh, metadata: metadata)
+                try b.server.change(id) { row in
+                    (row["keyEnvelope"], row["keyEpoch"]) = (base64urlEncode(bytes: wrapped), epoch)
+                    (row["metadataEnvelope"], row["metadataSignature"], row["metadataSigner"]) = (base64urlEncode(bytes: sealed), NSNull(), NSNull())
+                    row["metadataRekey"] = NSNull()
+                    guard let version = old.currentVersion, var current = row["currentVersion"] as? [String: Any] else { return }
+                    let at = VersionContext(workspaceId: old.workspaceId, nodeId: id, versionId: version.id, objectId: version.objectId)
+                    let held = try versionOpen(ctx: at, suite: version.contentSuite, nodeKey: before, envelope: base64urlDecode(value: version.contentKeyEnvelope), rowSize: nil)
+                    let again = try versionSeal(ctx: at, nodeKey: fresh, contentKey: contentKey ?? held.key, plaintextSize: held.plaintextSize, thumbnailBytes: held.thumbnailBytes)
+                    (current["contentKeyEnvelope"], current["signature"], current["signer"]) = (base64urlEncode(bytes: again.envelope), NSNull(), NSNull())
+                    row["currentVersion"] = current
+                }
+            }
+        }
+
+        /* One look after a sync that said what the server's feed says now. */
+        @discardableResult
+        func look(_ b: Bench, after seconds: TimeInterval = KeptLooks.longRest) async -> [RestoredItem] {
+            b.kept.clock.pass(seconds)
+            let restored = KeptTests.Restored()
+            let vault = b.phone.vault
+            await vault.heard(kept: false, replaced: !b.shelf.isEmpty, head: b.server.lock.withLock { b.server.rotations.seq }, of: b.family.workspaceId)
+            for ws in await vault.keptToCheck() { await vault.checkKept(in: ws, walk: { _ in .nothing }) { restored.add($0) } }
+            return restored.all
+        }
+
+        /*
+         * A name that isn't the one its writer sealed goes back, in a key change that says it puts something back, and is said to
+         * have been restored after the change of whoever replaced it. Fails if the present name is taken for the item's, or the
+         * record isn't said to come from the kept one: the server would keep the writer of the wrong one beside it.
+         */
+        @Test func aNameThatIsNotItsWritersGoesBack() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try batch(b, b.deep.id, name: "Theirs.txt")
+            #expect(b.server.name(of: b.deep.id) == "Theirs.txt")
+            #expect(await look(b) == [RestoredItem(ref: b.deep.ref, by: b.family.creator.userId)])
+            #expect(b.server.name(of: b.deep.id) == "Packing.txt" && b.shelf.isEmpty)
+            #expect(b.shelf.asked("change").map { $0["repair"] as? Bool } == [true])
+            let row = try #require(b.server.node(b.deep.id))
+            #expect(row.metadataRekey?.origin.signer?.id == b.family.creator.userId && row.metadataVersion == b.deep.metadataVersion)
+            guard case .accepted = await b.phone.sync.sync(b.family.summary) else { Issue.record("not accepted"); return }
+            #expect(await b.phone.sync.verdict(of: row, groupId: b.family.groupId).mark == nil)
+            #expect(await look(b).isEmpty && b.shelf.asked("change").count == 1)
+        }
+
+        /* A batch that sealed everything as it was: confirmed, with no change of keys and nothing said. */
+        @Test func whatIsTheSameIsConfirmedAndNothingElse() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            for id in [b.deep.id, b.family.photo.id] { try batch(b, id) }
+            #expect(await look(b).isEmpty && b.shelf.isEmpty)
+            #expect(b.shelf.asked("change").isEmpty && b.shelf.asked("file").isEmpty)
+        }
+
+        /*
+         * Two keys for one file, both of which open: the stored file says which is its own. Not over a connection that costs the
+         * person, and as soon as it doesn't. Fails if a signature decides, if a phone on cellular reads the store, or if it isn't
+         * looked at again off it though nothing in the folder changed.
+         */
+        @Test func theStoredFileSaysWhichKeyIsItsOwn() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let photo = b.family.photo.id
+            try batch(b, photo, contentKey: try randomBytes(length: 32))
+            await b.phone.vault.fetches(at: true)
+            #expect(await look(b).isEmpty && b.shelf.asked("file").isEmpty && !b.shelf.isEmpty)
+            let pages = b.shelf.asked("page").count
+            #expect(await look(b).isEmpty && b.shelf.asked("page").count == pages)
+            await b.phone.vault.fetches(at: false)
+            #expect(await look(b).map(\.ref) == [b.family.photo.ref])
+            #expect(b.shelf.isEmpty && b.shelf.asked("file").count == 1)
+            for folder in [b.family.rootId, b.family.docs.id] { _ = try await b.phone.vault.listChildren(of: folder, in: b.family.workspaceId) }
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent("replaced-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            try await b.phone.vault.download(photo, ref: b.family.photo.ref, to: copy)
+            #expect(try Data(contentsOf: copy) == b.family.photoBytes)
+        }
+
+        /* A store that can't be reached decides nothing, and the item is looked at again: neither key is taken for the file's. */
+        @Test func aFileOutOfReachDecidesNothing() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try batch(b, b.family.photo.id, contentKey: try randomBytes(length: 32))
+            b.refusing.value = ["url": 503]
+            #expect(await look(b).isEmpty && !b.shelf.isEmpty)
+            #expect(b.shelf.asked("change").isEmpty && b.shelf.asked("confirm").isEmpty)
+            b.refusing.value = [:]
+            #expect(await look(b).count == 1 && b.shelf.isEmpty)
+        }
+
+        /*
+         * An item replaced again after every change here is left as it is after three; times nobody answered, or that found another key
+         * change running, are none of them. Fails if an outage uses them up, or if the phone goes on for good.
+         */
+        @Test func anItemReplacedAgainAndAgainIsLeftAfterThree() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try batch(b, b.deep.id, name: "Theirs.txt")
+            b.busy.value = true
+            for _ in 0 ..< 4 { await look(b) }
+            b.busy.value = false
+            b.refusing.value = ["rotation": 503]
+            for _ in 0 ..< 4 { await look(b) }
+            b.refusing.value = [:]
+            for time in 1 ... 5 {
+                let restored = await look(b)
+                #expect(restored.count == (time > 3 ? 0 : 1), "\(time)")
+                if time < 4 { try batch(b, b.deep.id, name: "Theirs \(time).txt") }
+            }
+            #expect(b.shelf.asked("change").count == 3 && !b.shelf.isEmpty)
+        }
+
+        /*
+         * What nothing could be done about isn't asked for again while the folder and what this phone can open are the same. Fails if
+         * every sync judges the folder's page once more, for good.
+         */
+        @Test func whatIsLeftIsNotLookedAtAgainAsItWas() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            // The stored file is gone, so neither key is its own.
+            try batch(b, b.family.photo.id, contentKey: try randomBytes(length: 32))
+            let object = b.server.lock.withLock { b.server.objects.removeValue(forKey: b.family.photo.currentVersion!.id) }
+            #expect(await look(b).isEmpty && b.shelf.asked("page").count == 1)
+            #expect(await look(b).isEmpty && b.shelf.asked("page").count == 1)
+            #expect(object != nil && !b.shelf.isEmpty)
+            // With more this phone can open, or another member list, it is.
+            let looks = await b.phone.vault.replacedLooks
+            looks.reaches(b.family.workspaceId, "another")
+            _ = await look(b)
+            #expect(b.shelf.asked("page").count == 2 && b.shelf.asked("file").count == 2)
+        }
+
+        /* Not this account's to see: the phone asks once and waits for its feed. */
+        @Test func aMemberWhoManagesNothingAsksForNothingMore() async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            try batch(b, b.deep.id, name: "Theirs.txt")
+            b.refusing.value = ["replaced": 403]
+            await look(b)
+            #expect(await b.phone.vault.keptToCheck().isEmpty)
+            #expect(b.shelf.asked("replaced").count == 1)
+        }
+
+        /*
+         * The family's keys change, and a file in it has a key from another member's batch that opens for nobody. The manager's phone
+         * walks the change, and the file's own key goes back in it; a member's phone, told nothing, goes by it. Fails if the file is
+         * set aside, or if a walk that may not compare stops there.
+         */
+        @Test(arguments: [true, false]) func aKeyThatOpensForNobodyGoesBackInTheChangeThatMeetsIt(manager: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, id) = (b.server, b.deep.id)
+            try batch(b, id)
+            let dead = base64urlEncode(bytes: try randomBytes(length: 72))
+            server.lock.withLock { server.change(id) { $0["keyEnvelope"] = dead } }
+            try server.replaceKeys(target: 100)
+            if !manager { b.refusing.value = ["look": 403] }
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            let walked = try? await b.phone.sync.walk(b.family.groupId, target)
+            #expect(server.lock.withLock { server.rotations.freezes.isEmpty })
+            #expect(server.node(b.family.docs.id)?.keyEpoch == 100)
+            if manager {
+                #expect(walked == .walked() && server.name(of: id) == "Packing.txt" && server.node(id)?.keyEpoch == 100)
+            } else {
+                #expect(server.node(id)?.keyEnvelope == dead && b.shelf.asked("look").count == 2)
+            }
+            #expect(b.phone.vault.areaLedger.rotateDropAll(workspaceId: b.family.workspaceId) == 0)
+        }
+    }
+}
+
+extension Vault {
+    /* Whether what is fetched costs the person. */
+    func fetches(at cost: Bool) { filesCost = { cost } }
+}

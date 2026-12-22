@@ -101,6 +101,7 @@ extension Vault {
     func takeLooks(_ look: inout WalkLook) async throws -> Bool {
         let (ws, root) = (look.workspaceId, look.rootId)
         while let ask = look.walk.ask() {
+            if try await compareFirst(&look) { continue }
             let (rows, step): (LookRows, LookStep)
             do {
                 let walk = look.walk
@@ -122,11 +123,7 @@ extension Vault {
                       let kept = item.names.first(where: { $0.metadataVersion == name.version && $0.keyEpoch == item.node.keyEpoch }) else { continue }
                 look.walk.checked(id: name.id, prior: try await priorMetadata(of: item.node.named(kept), family: isFamilyWorkspace(ws)))
             }
-            if !step.again.isEmpty {
-                let from = try await api.allocateEpochs(workspaceId: ws, count: step.again.count).from
-                look.walk.givenAgain(ids: step.again, from: UInt64(from))
-                look.extra += try await api.rotationItems(workspaceId: ws, nodeId: root, items: step.again)
-            }
+            if !step.again.isEmpty { try await giveAgain(step.again, &look) }
             if !step.freeze.isEmpty {
                 let results = try await setAside(step.freeze, of: root, in: ws)
                 look.ownAside = look.ownAside || results.contains { $0.done && $0.id.lowercased() == root }
@@ -134,6 +131,13 @@ extension Vault {
             }
         }
         return look.walk.settle()
+    }
+
+    /* Another key for each of these, at a fresh epoch: they are no work, so asked for by themselves. */
+    func giveAgain(_ ids: [String], _ look: inout WalkLook) async throws {
+        let from = try await api.allocateEpochs(workspaceId: look.workspaceId, count: ids.count).from
+        look.walk.givenAgain(ids: ids, from: UInt64(from))
+        look.extra += try await api.rotationItems(workspaceId: look.workspaceId, nodeId: look.rootId, items: ids)
     }
 
     private func setAside(_ items: [ItemAt], of root: String, in ws: String) async throws -> [SetAsideResult] {

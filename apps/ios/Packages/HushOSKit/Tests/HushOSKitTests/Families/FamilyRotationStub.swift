@@ -74,6 +74,8 @@ final class RotationStub: @unchecked Sendable {
     var workShares: [String: [[String: Any]]] = [:]
     /* An item as it was before a batch of a member who doesn't manage the family: the server keeps the name it replaced. */
     var namesBefore: [String: NodeView] = [:]
+    /* What other members' batches replaced, which a manager's phone may put back. */
+    var replaced: ReplacedShelf?
     /* Runs as each page of work is asked for (counted from 1), before it is answered. */
     var beforeWork: (@Sendable (Int) -> Void)?
     var workRequests = 0
@@ -466,7 +468,8 @@ extension FamilyServer {
                     if let envelope = rotated["metadataEnvelope"] as? String {
                         if let sent = rotated["metadataRekey"] as? [String: Any] {
                             // Given a key again: sealed from the name the member's batch replaced, so its origin is that one's.
-                            let named = again == nil ? node : rotations.namesBefore[id] ?? node
+                            let named = rotated["metadataFromReplaced"] is NSNumber ? rotations.replaced?.was(id) ?? node
+                                : again == nil ? node : rotations.namesBefore[id] ?? node
                             json["metadataRekey"] = origin(named.metadataRekey, envelope: named.metadataEnvelope, signer: named.metadataSigner?.id,
                                                            signature: named.metadataSignature, sent: sent)
                         } else {
@@ -490,8 +493,8 @@ extension FamilyServer {
                         }
                         current["unopened"] = nil
                         if let rekey = sentVersion["rekey"] as? [String: Any] {
-                            current["rekey"] = origin(version.rekey, envelope: version.contentKeyEnvelope, signer: version.signer?.id,
-                                                      signature: version.signature, sent: rekey)
+                            let from = sentVersion["fromReplaced"] as? Bool == true ? rotations.replaced?.was(id)?.currentVersion ?? version : version
+                            current["rekey"] = origin(from.rekey, envelope: from.contentKeyEnvelope, signer: from.signer?.id, signature: from.signature, sent: rekey)
                         } else {
                             current["rekey"] = NSNull()
                         }
