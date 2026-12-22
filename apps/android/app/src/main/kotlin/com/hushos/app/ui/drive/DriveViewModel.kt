@@ -636,8 +636,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // So did the requests it was asked to approve: this session's are read afresh.
         approvals.clear()
         approvals.load()
-        val (cleared, checkedVersion) = ownChange.signedIn(user.id, state.value.origin)
-        ownChange = cleared
         showingOwnWords = false
         contactStep = null
         // A session saved before the email was kept learns it now, so the Files app can name the account.
@@ -662,6 +660,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
         vault = (opened ?: Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
+        val theirs = vault?.api?.session
+        val (cleared, checkedVersion) = ownChange.signedIn(theirs)
+        ownChange = cleared
         userConfirmed = true
         filesAppChanged()
         refreshOffline()
@@ -678,7 +679,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
-        val theirs = vault?.api?.session
         if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }
         // Notifications this account turned on here: the token again, in case Google replaced it.
         viewModelScope.launch(Dispatchers.IO) {

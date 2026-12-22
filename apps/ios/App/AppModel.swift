@@ -296,7 +296,7 @@ final class AppModel {
         guard openDrive(as: user) else { return false }
         // Words checked with no session to say so (a rotation's, a reset's): recorded now, if they were this sign-in's.
         // Best effort: unrecorded, they are only asked about again. The server refuses any version but the current one.
-        if let version = ownChange.signedIn(userId: user.id, origin: origin), let session = vault?.api.session {
+        if let session = vault?.api.session, let version = ownChange.signedIn(under: session) {
             Task { try? await Auth.confirmRecovery(recoveryVersion: version, as: session) }
         }
         // The session this sign-in stored, unless Files stored another since: `confirmed` keeps to this server's account.

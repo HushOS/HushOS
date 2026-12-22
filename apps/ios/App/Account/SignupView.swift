@@ -322,6 +322,8 @@ struct FirstKitView: View {
     @State private var check: PhraseCheck<OwnPhrase>?
     @State private var saved = false
     @State private var checking: OwnPhrase?
+    /* The vault the words were asked of. */
+    @State private var askedOf: Vault?
 
     var body: some View {
         NavigationStack {
@@ -363,7 +365,10 @@ struct FirstKitView: View {
     }
 
     private func prepare() async {
+        check?.retire()
         check = nil
+        // The words being picked back were the last session's, and can't be recorded under it any more.
+        if model.vault !== askedOf { (askedOf, checking, saved) = (model.vault, nil, false) }
         let model = model
         // One vault for all of it: another account's sign-in from Files makes a check of its own.
         guard let vault = model.vault else { return }

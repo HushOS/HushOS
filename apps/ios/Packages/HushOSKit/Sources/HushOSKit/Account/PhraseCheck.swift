@@ -186,17 +186,19 @@ extension PhraseCheck where Words == OwnPhrase {
      * For words this phone has just made for `owner` and still holds, asked for in `stay`. `onlyHere`: no session came of
      * them, or nothing says they are the account's, so a phone that can't check shows them.
      *
-     * Otherwise they are the account's, and shown only while the vault in use is `owner`'s. Once it isn't (another account
-     * signed in through the Files app, or the session ended), `gone` says so, with the session that ended if one did: the
-     * account can be asked for them again, and a screen with no other way out must not stay.
+     * Otherwise they are the account's, and shown only while the vault in use and the session stored are `owner`'s: the
+     * app follows a sign-in from the Files app a moment after it. Once they aren't, or that session ended, `gone` says so,
+     * with the session that ended if one did: the account can be asked for them again, and a screen with no other way out
+     * must not stay.
      */
     public static func made(_ phrase: String, version: UInt64, of owner: AccountOwner, in stay: Foreground.Stay, onlyHere: Bool,
                             foreground: Foreground = .shared,
                             system: @escaping @MainActor () async -> ScreenLockAnswer = { await ScreenLock.ask(PhraseAskWords.ask) },
+                            signedIn: @escaping @MainActor () -> SharedKeychain.Session? = { SharedKeychain.sessionInUse },
                             vault: @escaping @MainActor () -> Vault?,
                             gone: @escaping @MainActor (SharedKeychain.Session?) -> Void) -> PhraseCheck {
         func theirs() throws -> Vault {
-            guard let vault = vault(), AccountOwner(vault.api.session) == owner else {
+            guard let vault = vault(), AccountOwner(vault.api.session) == owner, signedIn().map(AccountOwner.init) == owner else {
                 gone(nil)
                 throw AuthError.message("You’re signed in to another account.")
             }

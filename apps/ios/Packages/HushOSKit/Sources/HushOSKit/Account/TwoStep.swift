@@ -104,9 +104,12 @@ public struct OwnChange: Sendable, Equatable {
     public mutating func wordsChecked(_ words: CheckedWords?) { wordsHeld = false; signingIn = true; checked = words }
     /* That sign-in answered, whatever it said. */
     public mutating func settled() { signingIn = false }
-    /* Signed in, by this road or another: nothing is held, and the check is recorded if the words were this sign-in's. */
-    public mutating func signedIn(userId: String, origin: String) -> UInt64? {
-        let version = checked?.confirms(userId: userId, origin: origin)
+    /*
+     * Signed in, by this road or another: nothing is held, and the check is recorded if the words were this sign-in's.
+     * `session`: the one it is recorded under, whoever the sign-in answered for: Files can have stored another since.
+     */
+    public mutating func signedIn(under session: SharedKeychain.Session) -> UInt64? {
+        let version = checked?.confirms(userId: session.userId, origin: session.origin)
         self = OwnChange()
         return version
     }

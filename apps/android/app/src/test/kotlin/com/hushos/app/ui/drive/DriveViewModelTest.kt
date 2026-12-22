@@ -211,6 +211,32 @@ class DriveViewModelTest {
     }
 
     /*
+     * Words checked with no session are recorded at the sign-in after them. A file picker stores someone else's session just
+     * as that sign-in lands, and the drive opens on it. Fails if the check goes by who signed in rather than by the session
+     * it is recorded under: the other account's words, which nobody saved, would count as saved.
+     */
+    @Test
+    fun wordsCheckedWithNoSessionAreRecordedOnlyUnderTheirOwnAccounts() {
+        val app = RuntimeEnvironment.getApplication()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        server.extraRoutes = { method, segments, _, body ->
+            if (method == "POST" && segments == listOf("auth", "recovery-key", "confirm")) { saved.add(body.getLong("recoveryVersion")); 200 to org.json.JSONObject().put("success", true) } else null
+        }
+        val mine = Shared.session(app)!!
+        fun signInAfterWords(version: Long, stored: Shared.Session) {
+            DriveViewModel::class.java.getDeclaredField("ownChange").apply { isAccessible = true }
+                .set(model, com.hushos.app.data.account.OwnChange().begin().hold().wordsChecked(com.hushos.app.data.account.CheckedWords(mine.userId, mine.origin, version)))
+            Shared.writeSession(app, stored)
+            DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(mine.userId, "", "", 0uL))
+            repeat(20) { main(); Thread.sleep(20) }
+        }
+        signInAfterWords(4, mine.copy(userId = java.util.UUID.randomUUID().toString()))
+        signInAfterWords(5, mine)
+        eventually("recorded") { 5L in saved }
+        assertEquals("recorded for whoever the picker signed in", listOf(5L), saved.toList())
+    }
+
+    /*
      * Move is open for a search hit when another device renames it, so the search finds it no more: the picker keeps the file
      * it was opened for, under its new name. When it goes to the Trash there is nothing left to move, and the picker closes.
      * Fails if the picker follows the list behind it, which crashes it on an empty one.

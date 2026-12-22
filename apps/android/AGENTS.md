@@ -272,7 +272,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
     - After a held reset the app leaves the session it showed (another account's is signed out) and opens sign-in with the recovered address filled (`DriveState.signInEmail`).
     - After held words, `Auth.signInHolding` answers a step that names their recovery key with them; any other step is the person's.
 - `OwnChange` is what mutes "You’ve been signed out" for this phone's own rotation, password change or reset: raised before the request (`begin`), dropped on failure, held while the words are up and the sign-in after is out. `signedIn` clears it.
-    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one.
+    - `CheckedWords` (account, server, the phrase's own `recoveryVersion`) is what a check made without a session records at the next sign-in, and only for a matching one: judged by the session it is recorded under, never by whom the sign-in answered for, since a file picker can store another meanwhile.
 - `TwoStep.confirmAuthenticator` takes only the server's two answers (`TwoStep.confirmed`): `{ backupCodes }` turned the step on, `{ replaced: true }` replaced the app, or added one beside keys (`AppSetup`). Anything else with a 200, `{}` included, is a lost reply: the page says it can't tell whether the app was added, and the settings are read again.
 - A lost change says what is unknown, in the web's sentence (`StepWords.lost`).
 - The other replies are read the same way, by the web's readers: `Auth.done` (`{ success: true }`), `TwoStep.enrolment`, `TwoStep.removed`, `TwoStep.codes`. Turning the step on without codes in the reply is lost too.

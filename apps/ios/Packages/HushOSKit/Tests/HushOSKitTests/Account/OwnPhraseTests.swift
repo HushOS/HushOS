@@ -67,16 +67,33 @@ extension OnFakeDrive {
             defer { done() }
             let owner = AccountOwner(userId: mine, origin: "https://words.test")
             var open: Vault? = await vault(mine)
+            var stored = open?.api.session
             var gone: [SharedKeychain.Session?] = []
             func made(_ answer: ScreenLockAnswer = .passed, onlyHere: Bool = false) -> PhraseCheck<OwnPhrase> {
-                .made("the new words", version: 5, of: owner, in: front.stay, onlyHere: onlyHere, foreground: front, system: { answer }, vault: { open }, gone: { gone.append($0) })
+                .made("the new words", version: 5, of: owner, in: front.stay, onlyHere: onlyHere, foreground: front, system: { answer }, signedIn: { stored }, vault: { open }, gone: { gone.append($0) })
             }
             let theirs = made()
             theirs.present()
             try await until("shown") { shown(theirs) != nil }
             #expect(shown(theirs)?.session == open?.api.session)
+            // The Files app has stored another account's session, and the app hasn't followed it yet.
+            stored = await vault(other).api.session
+            let early = made()
+            early.present()
+            try await until("answered") { failed(early) || shown(early) != nil }
+            #expect(shown(early) == nil, "shown to whoever signed in through the Files app")
+            #expect(gone == [nil])
+            // Their own is stored again, and the app is still on the other one.
+            (stored, open) = (open?.api.session, await vault(other))
+            gone = []
+            let between = made()
+            between.present()
+            try await until("answered") { failed(between) || shown(between) != nil }
+            #expect(shown(between) == nil, "shown while the app was on another account")
+            #expect(gone == [nil])
             // Another account is the one open: at once, and after the app was away, on its phone's own say-so.
-            open = await vault(other)
+            stored = open?.api.session
+            gone = []
             let late = made()
             late.present()
             try await until("answered") { failed(late) || shown(late) != nil }
@@ -107,7 +124,7 @@ extension OnFakeDrive {
             let vault = await vault(mine)
             var gone: [SharedKeychain.Session?] = []
             let check = PhraseCheck<OwnPhrase>.made("the new words", version: 5, of: AccountOwner(vault.api.session), in: front.stay, onlyHere: false,
-                                                    foreground: front, system: { .unavailable }, vault: { vault }, gone: { gone.append($0) })
+                                                    foreground: front, system: { .unavailable }, signedIn: { vault.api.session }, vault: { vault }, gone: { gone.append($0) })
             check.ask()
             try await until("the password was asked for") { if case .password = check.state { true } else { false } }
             server.status = 500

@@ -1204,12 +1204,14 @@ object Auth {
 
     private fun rotateKeysFor(context: Context, session: Shared.Session, email: String, password: String, twoStep: StepAnswer?): RotatedKeys {
         if (!stillSignedIn(Shared.session(context), session)) throw AuthFailure(SIGNED_OUT_MEANWHILE)
-        val made = rotateKeysAt(session, password, twoStep)
+        // Asked again before the request that makes it: another account can sign in from a file picker while the challenge is out.
+        val made = rotateKeysAt(session, password, twoStep) { if (!stillSignedIn(Shared.session(context), session)) throw AuthFailure(SIGNED_OUT_MEANWHILE) }
         // From here nothing may throw but an answered refusal: the phrase is the account's, or may be.
         // (An answered refusal changed nothing: the session is still this one, and nothing is tried with the password.)
         val proved = if (made.sent is Reset.Sent.Refused) Reset.Proved.Unknown
             else runCatching { Reset.prove { proveReset(context, session.origin, email, password, made, keepsSession = true) } }.getOrDefault(Reset.Proved.Unknown)
-        return rotated(made, Reset.settle(made.sent, proved)) { Shared.writeDevice(context, it) }
+        // Never over what the phone remembers of an account signed in since.
+        return rotated(made, Reset.settle(made.sent, proved)) { if (stillSignedIn(Shared.session(context), session)) Shared.writeDevice(context, it) }
     }
 
     /* Said when a change waited its turn while this phone was signed out (and maybe into another account). */
@@ -1233,9 +1235,9 @@ object Auth {
     }
 
     /* The rotation itself, up to and including `security/finish`, under the session named and in its turn. A refusal is thrown: nothing changed. */
-    internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep) }
+    internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit = {}): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep, goes) }
 
-    private fun rotateKeysNow(session: Shared.Session, password: String, twoStep: StepAnswer?): ResetMade {
+    private fun rotateKeysNow(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit): ResetMade {
         val login = opaqueStartLogin(password)
         val registration = opaqueStartRegistration(password)
         val challenge = callAt(session, "/api/auth/security/start", JSONObject().put("action", "master-key")
@@ -1272,6 +1274,7 @@ object Auth {
             .put("recovery", kit).put("identity", json(identity)).put("workspaces", workspaces)
             .put("identityHistory", history).apply { settingsKey?.let { put("settingsKey", json(it)) } }
             .apply { twoStep?.let { put("twoStep", it.json()) } }
+        goes()
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it. Only an
         // answered refusal says nothing changed; anything else is kept for the caller to settle.
         val reply = try { requestAt(session, "/api/auth/security/finish", body) } catch (error: Exception) { null }

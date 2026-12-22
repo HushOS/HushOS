@@ -617,6 +617,8 @@ extension Auth {
         let phrase = recovery.phrase
         let kit = json(recovery.envelope)
         let memory = try? deviceRemember(userId: userId, accountKey: newRoot, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
+        // Another account signed in on this phone while the challenge was out: nothing of this one's is changed any more.
+        guard AccountOwner(try session()) == AccountOwner(asked) else { throw AuthError.message(StepWords.signedOutMeanwhile) }
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it.
         let sent = try finishSent(try? await request("/api/auth/security/finish", method: "POST", body: body, as: asked))
         let proved: Reset.Proved
@@ -626,9 +628,21 @@ extension Auth {
                                  envelopeSalt: sealed.wrappingSalt, recoverySalt: recovery.envelope.wrappingSalt, keepsSession: true)
             }
         }
-        return try rotated(owner: AccountOwner(userId: userId, origin: asked.origin), email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
-                           settled: Reset.settle(sent: sent, proved: proved)) { memory in
-            try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+        let owner = AccountOwner(userId: userId, origin: asked.origin)
+        return try await rotated(owner: owner, email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, memory: memory,
+                                 settled: Reset.settle(sent: sent, proved: proved)) { memory in
+            try await whileSignedIn(owner) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
+        }
+    }
+
+    /*
+     * `write` in one step with a look at who is signed in, under the lock sign-ins and wipes take (`SessionLock`): not made
+     * once another account has signed in through the Files app, whose own it would replace, or after this one's wipe.
+     */
+    static func whileSignedIn(_ owner: AccountOwner, patience: Duration = .seconds(15), signedIn: () -> SignedInAnswer = { AccountOwner.signedInAnswer },
+                              write: () throws -> Void) async throws {
+        _ = try await SessionLock.hold(patience: patience) { _ in
+            if signedIn() == .account(owner) { try write() }
         }
     }
 
@@ -661,12 +675,12 @@ extension Auth {
      * the new phrase, which is returned whatever `remember` does.
      */
     static func rotated(owner: AccountOwner, email: String, phrase: String, recovery: [String: Any], recoveryVersion: UInt64, memory: DeviceMemory?, settled: Reset.Settled,
-                        remember: (DeviceMemory) throws -> Void) throws -> RotatedKeys {
+                        remember: (DeviceMemory) async throws -> Void) async throws -> RotatedKeys {
         switch settled {
         case .refused(let said):
             throw AuthError.message(Reset.refusal(said, notMade: StepWords.notRotated))
         case .show(let user, let certain):
-            if certain, user == nil, let memory { try? remember(memory) }
+            if certain, user == nil, let memory { try? await remember(memory) }
             return RotatedKeys(owner: owner, email: email, phrase: phrase, recovery: recovery, recoveryVersion: recoveryVersion, certain: certain, user: user)
         }
     }
