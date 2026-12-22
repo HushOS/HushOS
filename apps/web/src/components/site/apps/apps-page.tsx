@@ -35,7 +35,7 @@ const does = [
     },
     {
         title: 'Your family',
-        text: 'The family folders sit beside your own. Invite people, let them in and change what they can do from the phone.',
+        text: 'The family folders sit beside your own. Invite people and let them in from the phone.',
     },
     {
         title: 'Files kept on the phone',
@@ -47,7 +47,7 @@ const does = [
     },
     {
         title: 'Save to HushOS',
-        text: 'Send a photo or a file from another app straight into a folder.',
+        text: 'Send a photo or a file from any other app straight into a folder.',
     },
     { title: 'Take photo and Scan document', text: 'Both are under the + button.' },
     {
@@ -63,7 +63,7 @@ const does = [
 
 const kept = [
     'No analytics, no advertising and no tracking in either app.',
-    'Files are locked on the phone before they upload, and unlocked on it when you open them.',
+    'Files are locked on the phone before they upload, and unlocked on the phone when you open them.',
     'Signing out removes everything of yours from the phone.',
     'Your files and lists stay out of the phone’s backups.',
     'The apps have no lock of their own. Your phone’s passcode is the lock.',
