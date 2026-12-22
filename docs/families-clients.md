@@ -61,6 +61,8 @@ A key change carried through a folder, node by node, with the core's `rotate_nod
 - No batch holds a node beside its parent. The server judges each node on its own, so another device could win the parent while this one wins the child, sealed under a key nobody kept.
 - A batch holds the folder's key lock from its first fresh key until each is committed or dropped, and every write that derives a key takes the same lock. Otherwise a write could be sealed under a pending key the server then refuses.
 - Only what the server applied is committed (`rotate_commit`); the rest is dropped (`rotate_drop`).
+- A page of the work that took no new keys is passed, never asked for again from the start: what can't be re-keyed comes first in the work for good, and would hide everything after it.
+- A node the ledger refuses is tried with every key it and its folder have had, when the server kept any and this account manages the family (`rotate_node_with_kept`), before it is called broken.
 - A parent in or under a trashed folder is found through the folder's change feed from its start, with no page cap. The children route refuses those.
 - A background pass is bound to its session and stops only between batches, never with a batch's keys pending.
 

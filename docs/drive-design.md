@@ -796,6 +796,15 @@ In a family folder, anyone who manages the family counts as the owner here, in t
 - **Interrupted anywhere,** the next device finishes it: every step is told from what the server still keeps, and a running key change is resumed as any is.
 - **What people see:** nothing for a confirm, or for new keys alone. An item that got its key or name back says “Restored after Carol’s change” under its name and in its Info, “Restored after a change by someone else” when the keys name several people or nobody this person can name, and “Restored after a change” when it was an app of their own. Only the outermost says so. It goes once the item is opened from a row that says it, or its Info closes, or after 30 days. It stays on the device that did the repair, and goes with a family folder that device no longer has.
 
+**On the phones** (`Vault+Kept.swift`, `data/vault/Kept.kt`; the rules above, and the same words):
+
+- They look after a sync that reached the server, last of all. The Files extension and Android's provider don't, nor does the Mac app, which shares the iPhone's code and only names the change number in its writes.
+- One pass reads at most twelve pages and puts 20 items right. The next look is half a minute later, or a quarter of an hour after one that changed nothing.
+- An error on one item leaves that item, by id and change number, for some hours; the rest goes on. Each item gets one try from the first page to the last, over as many looks as that takes, so 20 that are refused each time never keep the ones behind them waiting.
+- **Before a key change ends a link, it reads what is kept of that link's item**, whatever the feed's `kept` said last: the server ends for good a link that is sent as one that can't be sealed again. What doesn't open otherwise is tried with the first 25 pages of the drive's kept items, and past those with the item's own page and its folder's. What wasn't read isn't taken for gone.
+- **A change isn't begun over a file with a version that is marked as unopened, or that no key of the file opens.** The page of kept items doesn't say so, and the phone asks for the versions first.
+- They can't yet carry what doesn't open through a key change, nor set an item aside or give it its keys afterwards ("Items that don't open in a key change", below). Until they can, such an item waits for the web: a lost key goes back, no change is begun for it, and one that runs stays open.
+
 **Why a confirm loses nothing.** Nobody but the owner replaces a key without its being kept. So if the item ever had another key at this epoch, that key is among the kept ones, and the device finds it different from the present one and doesn't confirm. A kept envelope that opens for nobody doesn't stand in the way: no device ever got a key from it, so nothing can be sealed under one. Garbage over a key that a phone remembers doesn't hide that key either, since the garbage replaced it and it was kept then. So whatever anyone sealed under the item's key, before the confirm or after it, opens with the present one. An envelope is garbage only once it was tried under every key its folder has in the path: if the folder's key itself can't be opened, the device doesn't know, and doesn't confirm.
 
 **One exception, in families.** An ended family share owes its item new keys, and a member who doesn't manage the family may run that key change. It drops the kept rows of what it re-keys, names at once and keys as it finishes, though no manager has looked at them. That member can delete the item forever as well, so nothing is added against it.
@@ -1492,7 +1501,12 @@ Which shares and links a rotation seals again is not the server's to say.
 - A link the ledger holds is ended, not sealed again, when it can't be carried into the new epoch. Rotation work sends each link's `kdfVersion`, and every client (web, iOS, Android) reports such a link `unsealable` and the server revokes it:
     - its row names an older derivation;
     - it has no sealed secret;
-    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry;
+    - its sealed secret no longer opens (an older derivation or a damaged row), which ends the link instead of failing the rotation on every retry. In the browser the owner's device, or a family manager's, first looks at the item for the keys kept for it: the item may be healthy and its link still be under a key someone swapped in and took out again;
+        - One of several items that stopped before the last of its keys is looked at again by itself. A look that isn't answered ends no link: the change waits.
+        - Such a look is for the link alone. The item opens, so nothing the look says of the item freezes it or keeps it from its new keys.
+        - The link still ends where the look is refused, as it is to a family member who isn't a manager. Kept back, the item would leave this change and every later one of the drive waiting for a manager.
+        - It still ends if the look by itself stopped at its own limit (20,000 rows or 200,000 tries) before the key was found.
+        - It still ends if the kept key is under an older family key this device doesn't have.
     - it is a password link sealed before the password key was kept, which can't be sealed again without the password.
 - A key change never ends a link of a kind the device doesn't know (`rotations.ts`, `knownLinkRoles`). A device may name the kinds it knows: `linkRoles` on the request for work (route 29 of the groups API too) and in each rotated node. One that names none, as no app does yet, is taken to know view links only.
     - Any other link is left out of its work, and its batch neither seals nor ends it.
@@ -1551,7 +1565,7 @@ The owner (a manager, in a family) is told what to do, once for each set of item
 
 ### Items that don't open in a key change
 
-Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones follow. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
+Designed 2026-12-20 after two reviews; built on the server and the web 2026-12-21 (`packages/crypto/src/drive/look.ts` with `look-cases.json`, `packages/db/src/kept-repair.ts` `lookAt`, `rotations.ts` `freezeNodes`, the walk in `packages/drive/src/client.ts`, `apps/web/src/components/drive/frozen-line.tsx`). The phones follow: until then they keep to what is marked and set aside, and leave the rest to the web. It replaces section 4 of [owed-key-changes-design.md](owed-key-changes-design.md).
 
 One item that doesn't open keeps its key change open for good: the next change in the drive is refused, and so are moves out of the folder. An editor can plant one on purpose. One rule ends that.
 

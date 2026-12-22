@@ -170,12 +170,13 @@ fun NodeRow(
     val who = shownWho(model, state, item, note)
     val time = if (away) "Not on this phone" else note ?: listOfNotNull(whenText(if (recent) item.recentMillis ?: item.changedMillis else item.modifiedMillis), item.size?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }
     val keepProblem = keepProblemOf(model, state, item, note)
+    val restored = if (note == null || note.startsWith("In ")) model.restoredLine(item, state) else null
     val showingInfo = LocalInfoShown.current == (item.node.workspaceId to item.id)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .background(if (selected || showingInfo) alpine.tint else Color.Transparent)
             .semantics { this.selected = selected }
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(onClick = { if (restored != null && !selecting) model.sawRestored(item); onClick() }, onLongClick = onLongClick)
             .padding(start = AlpineSpace.S4, end = if (onMore != null && !selecting) AlpineSpace.S1 else AlpineSpace.S4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -188,7 +189,8 @@ fun NodeRow(
             // A long name gets a second line at large font sizes before it is cut; one line at the usual size.
             val nameLines = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) 2 else 1
             Text(item.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = nameLines, overflow = TextOverflow.Ellipsis)
-            ItemLine(model, state, item, who, time, keepProblem, maxLines = 3, color = if (noteIsProblem) alpine.danger else alpine.inkMuted)
+            ItemLine(model, state, item, who, time, keepProblem, maxLines = 3, color = if (noteIsProblem) alpine.danger else alpine.inkMuted,
+                restored = restored)
         }
         when {
             working -> CircularProgressIndicator(modifier = Modifier.padding(horizontal = 13.dp).size(22.dp), strokeWidth = 2.5.dp)
@@ -295,7 +297,9 @@ fun keepProblemOf(model: DriveViewModel, state: DriveState, item: Opened, note: 
  * A record this account can't verify the writer of starts the line with the small Unverified mark.
  */
 @Composable
-fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCanOpen?, time: String?, keepProblem: String?, maxLines: Int, color: Color) {
+fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCanOpen?, time: String?, keepProblem: String?, maxLines: Int, color: Color,
+             /* Put right here after someone's move or rename: said first, whole, on as many lines as that takes. */
+             restored: String? = null) {
     val alpine = Alpine.colors
     val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(who?.label(), time).joinToString(" · ")
     val kept = model.keptMark(item, state)
@@ -304,11 +308,12 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     // Up to three of its tags as dots after the line, as iOS and the web mark them.
     val tags = state.tagsOf(item)
     val unverified = !opening && model.marked(item, state)
-    if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified) return
+    if (line.isEmpty() && !kept && keepProblem == null && tags.isEmpty() && !unverified && restored == null) return
     val text = androidx.compose.ui.text.buildAnnotatedString {
         val whole = { part: String -> part.replace(' ', '\u00A0').replace('\u202F', '\u00A0') }
         val parts = { part: String -> part.split(" · ").joinToString(" · ") { whole(it) } }
         if (opening) append(line) else {
+            if (restored != null) { append(restored); if (line.isNotEmpty() || kept) append(" · ") }
             if (linked) { appendInlineContent("link", "\u200B"); append("\u00A0") }
             who?.label()?.let { append(whole(it)); if (time != null || kept) append(" · ") }
             if (kept) { appendInlineContent("phone", "Kept on this phone, "); append("\u00A0") }
@@ -323,7 +328,7 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (unverified) UnverifiedMark(model, state, item)
         if (text.isNotEmpty()) Text(
-            text, style = MaterialTheme.typography.bodyMedium, maxLines = maxLines, overflow = TextOverflow.Ellipsis, color = color,
+            text, style = MaterialTheme.typography.bodyMedium, maxLines = if (restored != null) maxOf(maxLines, 4) else maxLines, overflow = TextOverflow.Ellipsis, color = color,
             inlineContent = mapOf("link" to subtitleGlyph(Icons.Outlined.Link, alpine.primary), "phone" to subtitleGlyph(Icons.Outlined.Smartphone, alpine.inkMuted)),
             modifier = Modifier.weight(1f, fill = false),
         )

@@ -218,14 +218,25 @@ async function offerCard(key: string): Promise<{ card: Card; cacheKey: string } 
     if (!key.startsWith('go-')) return null;
     const landing = await getAffiliateOffer(key.slice(3));
     if (!landing) return null;
+    const label = shorten(`HushOS · ${landing.terms ? 'Offer · ' : ''}${landing.name}`, 60);
+    const look = { label, ground: '#f4f7e4' };
+    if (!landing.terms)
+        return {
+            cacheKey: `go:${landing.code}::${landing.name}`,
+            card: {
+                ...look,
+                title: 'Private storage,\nsimple to use.',
+                description: `Through ${landing.name}.`,
+                art: { word: 'HUSH', tone: 'lime' },
+            },
+        };
     const amount = discountAmount(landing.terms);
     return {
         cacheKey: `go:${landing.code}:${amount}:${describeDiscount(landing.terms)}:${landing.name}`,
         card: {
             title: `${amount} off\nHushOS.`,
             description: `${describeDiscount(landing.terms)}. Private storage, simple to use.`,
-            label: shorten(`HushOS · Offer · ${landing.name}`, 60),
-            ground: '#f4f7e4',
+            ...look,
             art: { word: ticketWord(landing.terms), tone: 'lime' },
         },
     };

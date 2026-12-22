@@ -452,6 +452,18 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Replace and delete is offered where an earlier version may be deleted here (`imageSharingIn`: `FolderCapabilities.change`, a writable family folder included); elsewhere the question has Save as a new file and Cancel. Not yet: pinch to zoom; the purge lists the file's versions again before each delete; a lossless WebP whose VP8L chunk sits past 1 MiB of metadata saves lossy.
 - Tests: `ImageMarkingTest` on the JVM (what a finger does to the list, what is typed and kept), `ui/ColourPickerTest` (colours to the picker's knobs and back), `ImageEditingTest` on the JVM (the save decision, the question's shared rows, the fixture's names, kinds, animation, Replace and delete against a stand-in that keeps versions and refuses a stale delete, stopped saves), `ui/viewers/ImageSharingTest` (where Replace and delete is offered), `foreign/ImageEditSaveTest` (the whole session over FakeDrive: a folder moved elsewhere, a close or an end while the server is asked, Save on top asking again), `FamilyCopyVersionsTest` (`whileCurrent` through the vault in a family folder) and `ImageEditDeviceTest` on a device (every `pixels` case of e2e/fixtures/images/edit/edit.json, a mark past a flip and the layers round one, photo.jpg and photo.heic keep only Display P3 when asked, every `details.json` photo keeps exactly its EXIF and no earlier picture, quadrants.jpg baked upright), and `ImageGestureDeviceTest` (`markGestures`: a gesture the screen is taken from, which Compose ends with every finger up and already consumed, leaves nothing): `ANDROID_SERIAL=<serial> ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.hushos.app.ImageEditDeviceTest`. The device tests read `e2e/fixtures/images` as their assets (`convert/…`, `edit/…`).
 
+### Forgot your password
+
+- `ui/account/RecoverScreen.kt`, `DriveViewModel.RecoveryFlow`, `Auth.recover`: email, the emailed link, the kit (scanned, its file, or its words typed), a new password typed once with Show, the new words.
+- The words are read by the core (`recoveryPhraseRead`: the list and the phrase's checksum) through `TypedPhrase` (`data/account/RecoveryKitText.kt`), which has the sentences too, the same as the iPhone's.
+    - A word that isn't on the list is named and underlined, but not while the cursor is in it and a longer word starts with it.
+    - The count is of recovery words, and green only when all 24 can be a phrase. A phrase the checksum refuses is refused here: the core would refuse it after the request.
+    - Capitals, accents, spacing, commas and the kit's numbers are forgiven, in the reading and in the core's use of the phrase alike.
+- A kit whose words can't be a phrase opens in the word box with them filled in, so the wrong one can be put right.
+    - A kit file is known by its own marks (`RecoveryKitText.lineFromKit`), not by its words: one with a damaged word is still a kit. Another file is refused.
+- The word box offers paste and select all only (`staysHere`), and asks the keyboard not to learn (`NoKeyboardLearning`).
+- Reset password always answers: the reason is beside its box, scrolled to and announced. It hides the keyboard but never clears the focus: a second Enter on a real keyboard would then press Back and lose the words.
+
 ### Sign-up in the app
 
 - "Create an account" on the sign-in screen runs the web's /register in the app (`ui/account/SignupScreen.kt`, `DriveViewModel.SignupFlow`):
@@ -596,6 +608,8 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - Why: the server judges each node on its own. Another device can win the parent while this one wins the child, sealed under a key nobody kept.
 - A page of work that took no new keys is passed, as on the iPhone (`WorkCursor`): what doesn't open, or can't be tried yet, comes first in the work for good, and starting over there would hide everything after it. Four rounds of the whole work with nothing applied end the walk (`RotationStuck`).
     - Test: `DamagedItemTest`.
+    - The family's walk uses the same cursor: a page the server refuses whole hides nothing after it (`FamilyWalksTest`).
+- Nothing is called broken before every key it and its folder have had was tried (`KeptSpares`, the core's `KeptKeys`), in both walks. What the server kept is read once for a change, when the first thing in it doesn't open, outside its locks (`KeptWanted` leaves them). Which pages count as everything, and how many are asked for at once, is as on the iPhone (`KeptSpares`). What a change did before it left its locks is counted on (`KeptSpares.done`, `leftOut`).
 - A batch goes in parts of at most 4 MiB, each node whole (`rotationParts`), in both walks. Each part is settled as it lands.
     - Test: `RotationPartsTest`.
 - A parent another device re-keyed is read from the server (`adoptServedKey`) before its children are wrapped under it.
@@ -603,7 +617,23 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - `Vault.rewrap` wraps a key only after it opened its own row's name record (`opensUnder`; the ledger does as much in a family folder): a key change running on this phone holds new keys beside rows it hasn't sent. `adopt` never files a write's answer under a key that doesn't open it.
     - A `stale` move is listed again and wrapped once more; a restore is said, and the Trash read again.
     - Test: `MovesTest`.
+- **Every move, restore to the top folder and rename names the change number of the row its key came from** (`Vault.seen`), only when that row's own envelope opens to the key held. A swapped key has the epoch of the one it replaced, so a number read beside a key opened earlier could have the server drop the only copy of the right one. Not sure, it names none, and what it replaces is kept.
+    - A new version's name goes only under the key its file's row has when the completion is answered (`finishLanded`): after a lost answer that can be another one than the upload began with.
 - Test: `RotationRaceTest`. FakeDrive judges each node; `rekeyedElsewhere` and `beforeRotationSend` stand in for the other device.
+
+### Kept keys and names
+
+What someone else's move or rename replaced, which the server keeps for the owner's device, or a family manager's (`data/vault/Kept.kt`; docs/drive-design.md, "Envelopes kept after a move or a rename"). What to make of a page is the core's (`judge_kept`), by `crates/hushos-core/fixtures/kept-cases.md`. The rules are the iPhone's (apps/ios/AGENTS.md, "Kept keys and names").
+
+- The feed's `kept` says there is something (`keptSaid`). `DriveViewModel.settleKept` looks after each sync that reached the server, last of all. The Files provider doesn't.
+- A page is read and judged with no lock held. The server's text goes to the core as it came.
+- A repair's key change is owed (`PendingRotations`) from before the move goes.
+- What needs a key change this app can't make waits, by the iPhone's rules: an item set aside (`NodeView.frozen`, `KeptPage.isFrozen`), one where no name opens (`carries`), and in any key change one marked as unopened (`RotationWorkNode.marked`).
+- An error on one item is that item's (`setAside`), and the pass goes on. What was left, and when the next look may be, is in `KeptLooks`.
+- The budget of a pass, the confirm's errors, the judge's refusals and when the line is said are the iPhone's (apps/ios/AGENTS.md, "Kept keys and names"): `KeptBudget`, `KeptPassing`, `KeptPage.stamp`.
+- "Restored after Carol’s change" is on the item's row and in Info (`RestoredMarks`), until that row is opened or that Info closed, for 30 days.
+- A 409 `owner-first` is said in the server's words (`Problems`). Every other 409 has the app's own.
+- Tests: `KeptTest`, `KeptFamilyTest`, `RestoredMarksTest`, against `KeptShelf`, which keeps by the server's rules.
 
 ## Identity and trust
 

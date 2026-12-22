@@ -1,17 +1,12 @@
 import { createFileRoute, getRouteApi } from '@tanstack/react-router';
 import { EmailStep } from '@/components/auth/email-step';
 import type { LinkInvite } from '@/components/auth/invite-code';
-import { isInviteCode } from '@/lib/auth/invite-code';
 import { getSignupInviteServerFn } from '@/lib/billing/growth';
 
 const layout = getRouteApi('/register');
 
 export const Route = createFileRoute('/register/')({
-    // Checked again: the router hands a page the address's own value where the layout left one out.
-    loaderDeps: ({ search }) => ({
-        code: isInviteCode(search.ref) ? search.ref : undefined,
-        plan: search.plan,
-    }),
+    loaderDeps: ({ search }) => ({ code: search.ref, plan: search.plan }),
     // Coming back to the page asks again, rather than showing what was so when it was left.
     gcTime: 0,
     // Whose invite it is, before the page is drawn. A lookup that fails never keeps anyone out.

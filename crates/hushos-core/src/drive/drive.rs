@@ -661,6 +661,121 @@ pub fn metadata_open(ctx: MetadataContext, node_key: Vec<u8>, envelope: Vec<u8>)
     Ok(metadata)
 }
 
+/* What became of a name opened for `judge_kept`, as `openMetadata`'s errors tell kept.ts. */
+pub(crate) enum MetadataRead {
+    Opened(NodeMetadata),
+    /*
+     * Sealed under another key, or bytes that are no name: of a length this suite never has, not UTF-8,
+     * not a JSON object, a key said twice, no valid name.
+     */
+    Unopened,
+    /* Refused for anything else, such as a later app's attributes. */
+    Unread,
+}
+
+/*
+ * A name as the web reads it, for a verdict both twins have to give alike: a `mime`, `size` or `modified`
+ * that is none is left out, where `metadata_open` refuses the record.
+ */
+pub(crate) fn metadata_read(ctx: &MetadataContext, node_key: &[u8], envelope: &[u8]) -> MetadataRead {
+    let fits = envelope.len() > NONCE_BYTES + TAG_BYTES
+        && envelope.len() <= NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES;
+    let Some(aad) = metadata_context(ctx).ok().filter(|_| fits) else { return MetadataRead::Unopened };
+    let Ok(plaintext) = open(node_key, envelope, &aad) else { return MetadataRead::Unopened };
+    words_read(&plaintext)
+}
+
+fn words_read(words: &[u8]) -> MetadataRead {
+    use serde_json::Value;
+    let Ok(text) = std::str::from_utf8(words) else { return MetadataRead::Unopened };
+    if ambiguous_json(text) {
+        return MetadataRead::Unopened;
+    }
+    let Ok(Value::Object(mut said)) = serde_json::from_str::<Value>(text) else {
+        return MetadataRead::Unopened;
+    };
+    let mut attributes = HashMap::new();
+    match said.remove("attributes") {
+        None => {}
+        Some(Value::Object(entries)) => {
+            for (key, value) in entries {
+                let Value::String(value) = value else { return MetadataRead::Unread };
+                attributes.insert(key, value);
+            }
+        }
+        Some(_) => return MetadataRead::Unread,
+    }
+    if attributes_refusal(&attributes).is_some() {
+        return MetadataRead::Unread;
+    }
+    let mut text = |name: &str| match said.remove(name) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    };
+    let (name, mime, modified) = (text("name"), text("mime"), text("modified"));
+    let Some(name) = name.and_then(|name| check_name(name).ok()) else { return MetadataRead::Unopened };
+    // As JSON.parse has numbers: 12, 12.0 and 1.2e1 are one.
+    let size = said.get("size").and_then(Value::as_f64);
+    let size = size.filter(|size| size.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER as f64).contains(size));
+    MetadataRead::Opened(NodeMetadata {
+        name,
+        mime,
+        size: size.map(|size| size as u64),
+        modified,
+        attributes,
+    })
+}
+
+const NAME_DAMAGED: &str = "This item could not be opened. It may be damaged.";
+
+/// A name's sealed bytes as they are, for a key change, which seals them again
+/// ([`metadata_words_seal`]) under the item's new key without rewriting them:
+/// what a later app wrote in them stays, and a name the judge of kept keys and
+/// the web can read never stops a change because [`metadata_open`], which
+/// shows names, refuses a field of it. Refused when they are no name.
+///
+/// ```
+/// use hushos_core::{metadata_open, metadata_seal, metadata_words_open, metadata_words_seal, random_bytes, MetadataContext, NodeMetadata};
+/// let (old, fresh) = (random_bytes(32)?, random_bytes(32)?);
+/// let ctx = MetadataContext {
+///     workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+///     node_id: "22222222-2222-4222-8222-222222222222".into(), metadata_version: 1,
+/// };
+/// let metadata = NodeMetadata { name: "Plans".into(), mime: None, size: None, modified: None, attributes: Default::default() };
+/// let sealed = metadata_seal(ctx.clone(), old.clone(), metadata.clone())?;
+/// let words = metadata_words_open(ctx.clone(), old, sealed)?;
+/// let again = metadata_words_seal(ctx.clone(), fresh.clone(), words)?;
+/// assert_eq!(metadata_open(ctx, fresh, again)?, metadata);
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn metadata_words_open(
+    ctx: MetadataContext,
+    node_key: Vec<u8>,
+    envelope: Vec<u8>,
+) -> CoreResult<Vec<u8>> {
+    expect_len("nodeKey", &node_key, KEY_BYTES)?;
+    if envelope.len() > NONCE_BYTES + METADATA_MAX_BYTES + TAG_BYTES {
+        return Err(CoreError::Sealed("This encrypted envelope is damaged.".into()));
+    }
+    let words = open(&node_key, &envelope, &metadata_context(&ctx)?)?;
+    match words_read(&words) {
+        MetadataRead::Unopened => Err(CoreError::Sealed(NAME_DAMAGED.into())),
+        MetadataRead::Opened(_) | MetadataRead::Unread => Ok(words),
+    }
+}
+
+/// Bytes [`metadata_words_open`] gave, sealed again as they are. Anything that
+/// is no name is refused.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn metadata_words_seal(ctx: MetadataContext, node_key: Vec<u8>, words: Vec<u8>) -> CoreResult<Vec<u8>> {
+    expect_len("nodeKey", &node_key, KEY_BYTES)?;
+    if words.len() > METADATA_MAX_BYTES || matches!(words_read(&words), MetadataRead::Unopened) {
+        return Err(input(NAME_DAMAGED));
+    }
+    seal(&node_key, &words, &metadata_context(&ctx)?)
+}
+
 // ---------------------------------------------------------------------------
 // Workspace documents: the tags registry and the like, sealed under the
 // workspace key so a share's recipient, who holds node keys only, learns nothing.
@@ -2017,6 +2132,35 @@ mod tests {
         r#"{"name":"P\ud83d\ude00","attributes":{"colour":"\ud83d\ude00"},"x":"\ud83d\ude00"}"#,
     ];
 
+    /*
+     * A key change seals a name again byte for byte, whatever of it this version can't show: a type that is none, a field or
+     * an attribute of a later app's. Refused, the change would never end. What the web takes for no name is none here either.
+     */
+    #[test]
+    fn a_key_change_takes_every_name_the_web_reads_and_leaves_it_as_it_was() {
+        let (old, fresh) = (random(32), random(32));
+        for text in [
+            r#"{"name":"P"}      "#,
+            r#"{"name":"P","mime":5,"size":"big"}"#,
+            r#"{"name":"P","attributes":{"colour":1}}"#,
+            r#"{"name":"P","later":{"x":[1]}}"#,
+        ] {
+            let sealed = sealed_as(text, &old);
+            let words = metadata_words_open(metadata_ctx(), old.clone(), sealed.clone()).unwrap();
+            assert_eq!(words, text.as_bytes());
+            let again = metadata_words_seal(metadata_ctx(), fresh.clone(), words).unwrap();
+            assert_eq!(metadata_words_open(metadata_ctx(), fresh.clone(), again).unwrap(), text.as_bytes());
+            assert!(metadata_words_open(metadata_ctx(), fresh.clone(), sealed).is_err());
+        }
+        for text in DOUBLED.into_iter().chain([r#"[1]"#, r#"{"mime":"text/plain"}"#, r#"{"name":"a/b"}"#]) {
+            assert!(
+                metadata_words_open(metadata_ctx(), old.clone(), sealed_as(text, &old)).is_err(),
+                "{text}"
+            );
+            assert!(metadata_words_seal(metadata_ctx(), old.clone(), text.into()).is_err(), "{text}");
+        }
+    }
+
     #[test]
     fn metadata_open_refuses_what_the_twins_would_read_differently() {
         let key = random(32);
@@ -2048,6 +2192,38 @@ mod tests {
         for (text, opens) in [(nested(64), true), (nested(65), false), (wide, true)] {
             let opened = metadata_open(metadata_ctx(), key.clone(), sealed_as(&text, &key));
             assert_eq!(opened.is_ok(), opens, "{text}");
+        }
+    }
+
+    /*
+     * What judge_kept makes of a name, as kept.ts does: a later app's record is there and never written over, bytes that
+     * are no name are as good as under another key, and a field the web leaves out doesn't hide the name.
+     */
+    #[test]
+    fn a_name_is_told_from_one_that_cant_be_read_and_from_none() {
+        let key = random(32);
+        let read = |text: &str| metadata_read(&metadata_ctx(), &key, &sealed_as(text, &key));
+        for text in [r#"{"name":"P","mime":5}"#, r#"{"name":"P","size":-1,"modified":{},"later":[1]}"#] {
+            let MetadataRead::Opened(read) = read(text) else { panic!("{text}") };
+            assert_eq!((read.name.as_str(), read.mime, read.size, read.modified), ("P", None, None, None));
+        }
+        assert!(
+            matches!(read(r#"{"name":"P","size":12.0}"#), MetadataRead::Opened(read) if read.size == Some(12))
+        );
+        for text in [
+            r#"{"name":"P","attributes":{"Later":"x"}}"#,
+            r#"{"name":"P","attributes":{"c":1}}"#,
+            r#"{"attributes":[]}"#,
+        ] {
+            assert!(matches!(read(text), MetadataRead::Unread), "{text}");
+        }
+        for text in [r#"{"name":"a/b"}"#, r#"{"mime":"x"}"#, "[]", "P", r#"{"name":"P","x":1,"x":2}"#] {
+            assert!(matches!(read(text), MetadataRead::Unopened), "{text}");
+        }
+        let other = metadata_read(&metadata_ctx(), &random(32), &sealed_as(r#"{"name":"P"}"#, &key));
+        assert!(matches!(other, MetadataRead::Unopened));
+        for length in [0, 40, 4137] {
+            assert!(matches!(metadata_read(&metadata_ctx(), &key, &vec![7; length]), MetadataRead::Unopened));
         }
     }
 

@@ -11,6 +11,15 @@ export const newPasswordValue = z
     .string()
     .min(PASSWORD_MIN_LENGTH, `Use at least ${PASSWORD_MIN_LENGTH} characters.`)
     .max(PASSWORD_MAX_LENGTH, `Use no more than ${PASSWORD_MAX_LENGTH} characters.`);
+
+/*
+ * What a new password's length breaks, or ''. The boxes for a new password carry no `maxLength`:
+ * the browser would cut a longer one without a word, and what a password manager saved would not
+ * be the account's password.
+ */
+export const newPasswordError = (password: string) =>
+    newPasswordValue.safeParse(password).error?.issues[0]?.message ?? '';
+
 /*
  * An error said as what to do. The server's own words are kept where they are
  * already plain; the few that are not are said again here.

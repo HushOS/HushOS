@@ -60,7 +60,7 @@ struct RecoveryView: View {
             }
         }
         .interactiveDismissDisabled()
-        .onAppear { if email.isEmpty { email = model.lastEmail } }
+        .onAppear { if email.isEmpty { email = model.recoveryEmail.isEmpty ? model.lastEmail : model.recoveryEmail } }
         .task(id: model.recoveryLink) { await openLink() }
     }
 
@@ -83,7 +83,7 @@ struct RecoveryView: View {
     private var emailStep: some View {
         Form {
             Section {} header: {
-                Text("You’ll need your recovery kit, or the 24 words on it. We’ll email you a link to start.")
+                Text("You’ll need your recovery kit or its 24 words.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
@@ -125,7 +125,7 @@ struct RecoveryView: View {
     private func inbox(_ address: String) -> some View {
         Form {
             Section {} header: {
-                Text("We sent a link to \(Text(address).fontWeight(.semibold)). Open it to reset your password. It works once, for 30 minutes.")
+                Text("We sent a link to \(Text(address).fontWeight(.semibold)). It works once, for 30 minutes.")
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             if resent { Section { Text("New link sent to \(address).").foregroundStyle(Alpine.success).alpineRow() } }
@@ -138,7 +138,7 @@ struct RecoveryView: View {
                     .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
                     .frame(maxWidth: .infinity).listRowBackground(Color.clear)
             } footer: {
-                Text("Not there? Check your spam folder. The link opens HushOS on this phone, or the web anywhere else.")
+                Text("Not there? Check your spam folder.")
             }
         }
         .alpineGrouped()
@@ -146,13 +146,10 @@ struct RecoveryView: View {
     }
 
     private var checking: some View {
-        VStack(spacing: Alpine.Space.s3) {
-            ProgressView()
-            Text("This only takes a moment.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Alpine.ground)
-        .navigationTitle("Checking your link…")
+        ProgressView()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Alpine.ground)
+            .navigationTitle("Checking your link…")
     }
 
     private func linkFailed(_ why: String) -> some View {
@@ -160,8 +157,8 @@ struct RecoveryView: View {
         let expired = why.range(of: "expired|invalid|used|not valid|no longer", options: [.regularExpression, .caseInsensitive]) != nil
         return Form {
             Section {} header: {
-                Text(otherFlow ? "It creates an account rather than resetting a password. Open the newest email, or ask for a new link here."
-                     : expired ? "Links work once, for 30 minutes. Send yourself a new one and open the newest email." : why)
+                Text(otherFlow ? "It’s for creating an account. Open the newest email, or send a new link."
+                     : expired ? "Links work once, for 30 minutes. Open the newest email, or send a new link." : why)
                     .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
             }
             Section {
@@ -191,30 +188,30 @@ private struct RecoverKitStep: View {
     @State private var notKit = false
     @State private var choosingFile = false
     @State private var scanning = false
+    /* Where in the words someone is typing; nil while nobody is. */
+    @State private var cursor: Int?
     @State private var password = ""
-    @State private var confirm = ""
+    // Reset password was pressed: at all, and with the words as they are now (typing more clears it).
     @State private var tried = false
+    @State private var triedWords = false
     @State private var pending = false
     @State private var error = ""
     // Where a failed submit scrolls, so the reason isn't left above the keyboard, out of sight.
     @State private var reveal: String?
 
-    private var typedWords: [String] { Recovery.typedWords(typed) }
-    private var phrase: [String] { source == .typed ? typedWords : words }
-
-    private var typedProblem: String? {
-        guard source == .typed, typedWords.count != Recovery.words else { return nil }
-        let count = typedWords.count
-        return "\(count < Recovery.words ? "\(Recovery.words - count) \(Recovery.words - count == 1 ? "word" : "words") missing." : "Too many words.") Type all \(Recovery.words), in order, with spaces between them."
+    private var phraseProblem: String? {
+        let phrase = TypedPhrase(typed)
+        return phrase.problem(typingAt: cursor) ?? (triedWords ? phrase.refusal : nil)
     }
 
-    private var passwordProblem: String? { password.count < 12 ? "Use at least 12 characters." : nil }
-    private var confirmProblem: String? { confirm == password ? nil : "The passwords don’t match." }
+    private var passwordProblem: String? {
+        password.isEmpty ? "Type a new password. At least \(SignupRules.passwordMin) characters." : SignupRules.password(password)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in form.onChange(of: reveal) {
             guard let reveal else { return }
-            withAnimation { proxy.scrollTo(reveal, anchor: .top) }
+            withAnimation { proxy.scrollTo(reveal, anchor: .center) }
             self.reveal = nil
         } }
     }
@@ -223,23 +220,18 @@ private struct RecoverKitStep: View {
         Form {
             if source == nil {
                 Section {} header: {
-                    Text("Your email is confirmed. Your kit shows the account is yours; then you choose a new password.")
+                    Text("Your email is confirmed.")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                 }
                 if notKit {
                     Section { Text("That isn’t a HushOS recovery kit. Choose hushos-recovery-kit.txt, or type the words.").foregroundStyle(Alpine.danger).alpineRow() }
                 }
                 Section {
-                    choice("qrcode.viewfinder", "Scan your kit", "Point the camera at the printed kit.") { scanning = true }
+                    choice("qrcode.viewfinder", "Scan your kit") { scanning = true }
                     choice("doc.text", "Choose the kit file", "hushos-recovery-kit.txt") { choosingFile = true }
-                    choice("character.cursor.ibeam", "Type the 24 words", "For a kit written by hand.") { source = .typed; notKit = false }
-                } footer: {
-                    Text("It’s read on this phone and never uploaded.")
+                    choice("character.cursor.ibeam", "Type the 24 words") { source = .typed; notKit = false }
                 }
             } else {
-                Section {} header: {
-                    Text("Resetting gives you a new recovery phrase; you’ll save it next.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
-                }
                 if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() }.id("error") }
                 if case let .kit(name) = source {
                     Section {
@@ -252,12 +244,11 @@ private struct RecoverKitStep: View {
                     typing
                 }
                 Section {
-                    PasswordField(label: "New password", text: $password, content: .newPassword).alpineRow()
-                    PasswordField(label: "Confirm new password", text: $confirm, content: .newPassword).alpineRow()
+                    PasswordField(label: "New password", text: $password, content: .newPassword, once: true, wrong: tried && passwordProblem != nil, submit: submit)
+                        .disabled(pending).alpineRow().listRowSeparator(.hidden, edges: .bottom)
+                    if tried, let passwordProblem { reason(passwordProblem).id("password") }
                 } footer: {
-                    if tried, let passwordProblem { Text(passwordProblem).foregroundStyle(Alpine.danger) }
-                    else if tried || confirm.count >= password.count, !confirm.isEmpty, let confirmProblem { Text(confirmProblem).foregroundStyle(Alpine.danger) }
-                    else { PasswordHint(password).text }
+                    if !tried || passwordProblem == nil { PasswordHint(password).text }
                 }
                 Section {
                     Button(action: submit) { Text(pending ? "Resetting…" : "Reset password").frame(maxWidth: .infinity) }
@@ -275,57 +266,65 @@ private struct RecoverKitStep: View {
         .sheet(isPresented: $scanning) {
             KitScanner { found in
                 scanning = false
-                words = found
-                notKit = false
-                error = ""
-                source = .kit("your kit’s code")
+                use(found.joined(separator: " "), from: "your kit’s code")
             }
         }
     }
 
     private var typing: some View {
-        Section {
-            PhraseEntry(text: $typed)
+        let phrase = TypedPhrase(typed)
+        return Section {
+            PhraseEntry(text: $typed, cursor: $cursor, wrong: phrase.wrong(typingAt: cursor))
                 .frame(minHeight: 110)
-                .onChange(of: typed) { error = "" }
-                .disabled(pending).alpineRow()
-            // The word being typed, completed from the BIP-39 list.
-            let last = typed.last.map { !$0.isWhitespace } == true ? (typedWords.last ?? "") : ""
-            let options = Recovery.completions(last)
-            if !options.isEmpty, options != [last] {
+                .onChange(of: typed) { error = ""; triedWords = false }
+                .disabled(pending).alpineRow().listRowSeparator(phraseProblem == nil ? .automatic : .hidden, edges: .bottom)
+            if let phraseProblem { reason(phraseProblem).id("phrase") }
+            // The word at the cursor, completed from the BIP-39 list.
+            let options = phrase.completions(at: cursor)
+            if !options.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Alpine.Space.s2) {
                         ForEach(options, id: \.self) { word in
-                            Button(word) { complete(with: word) }
+                            Button(word) { (typed, cursor) = phrase.completed(with: word, at: cursor) }
                                 .font(.callout.monospaced().weight(.semibold)).foregroundStyle(Alpine.onTint)
-                                .padding(.horizontal, 12).frame(height: 32).background(Alpine.tint, in: Capsule()).buttonStyle(.plain)
+                                .padding(.horizontal, 12).frame(minHeight: 32).background(Alpine.tint, in: Capsule()).buttonStyle(.plain)
                         }
                     }
                 }
                 .alpineRow()
             }
-            Button("Use your recovery kit instead") { source = nil }.foregroundStyle(Alpine.primary).alpineRow()
         } header: {
             HStack {
                 FieldLabel("Recovery phrase")
                 Spacer()
-                Text("\(typedWords.count) of \(Recovery.words) words").font(Theme.Text.footnote.monospacedDigit())
-                    .foregroundStyle(typedWords.count == Recovery.words ? Alpine.success : Alpine.inkMuted)
+                Text("\(phrase.known) of \(Recovery.words) words").font(Theme.Text.footnote.monospacedDigit())
+                    .foregroundStyle(phrase.valid ? Alpine.success : Alpine.inkMuted)
             }
             .textCase(nil)
         } footer: {
-            if tried, let typedProblem { Text(typedProblem).foregroundStyle(Alpine.danger) } else { Text("All \(Recovery.words) words, in order.") }
+            Button("Use your recovery kit instead") { source = nil }
+                .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.plain)
         }
-        .id("phrase")
+        // Said as it appears, for someone who can't see it under the box.
+        .onChange(of: phrase.problem(typingAt: cursor)) { _, problem in if let problem { AccessibilityNotification.Announcement(problem).post() } }
     }
 
-    private func choice(_ symbol: String, _ title: String, _ detail: String, action: @escaping () -> Void) -> some View {
+    /* What is wrong with the box above it, in a row of its own: a list can't scroll to a line in a section's footer, only to its section. */
+    private func reason(_ problem: String) -> some View {
+        Text(problem).font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
+            // Right under its box: a row is 44pt high at least, and a list would centre this one in it.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .listRowInsets(EdgeInsets(top: 0, leading: Alpine.Space.s4, bottom: Alpine.Space.s3, trailing: Alpine.Space.s4))
+            .listRowSeparator(.hidden, edges: .top).alpineRow()
+    }
+
+    private func choice(_ symbol: String, _ title: String, _ detail: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: Alpine.Space.s3) {
                 SettingsGlyph(symbol: symbol)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).foregroundStyle(Alpine.ink)
-                    Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    if let detail { Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
@@ -335,10 +334,21 @@ private struct RecoverKitStep: View {
         .buttonStyle(.plain).itemRow()
     }
 
-    private func complete(with word: String) {
-        var parts = typed.split(whereSeparator: \.isWhitespace).map(String.init)
-        if !parts.isEmpty { parts.removeLast() }
-        typed = (parts + [word]).joined(separator: " ") + " "
+    /*
+     * Words read from a kit: used as they are when they can be a phrase. A kit changed by hand or damaged opens in the
+     * word box instead, where the word that is wrong is named and can be put right.
+     */
+    private func use(_ text: String, from name: String) {
+        notKit = false
+        error = ""
+        let phrase = TypedPhrase(text)
+        if phrase.valid {
+            words = phrase.words.map { $0.lowercased() }
+            source = .kit(name)
+        } else {
+            typed = text
+            source = .typed
+        }
     }
 
     /* A kit is a few kilobytes; anything much larger isn't one. */
@@ -346,21 +356,23 @@ private struct RecoverKitStep: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size < 64 * 1024, let data = try? Data(contentsOf: url), let found = Recovery.phrase(fromKit: String(decoding: data, as: UTF8.self)) else {
+        guard size < 64 * 1024, let data = try? Data(contentsOf: url), let line = Recovery.line(fromKit: String(decoding: data, as: UTF8.self)) else {
             notKit = true
             return
         }
-        notKit = false
-        error = ""
-        words = found
-        source = .kit(url.lastPathComponent)
+        use(line, from: url.lastPathComponent)
     }
 
+    /* Always answers: the reset, or what is missing, beside its box, brought into view and said aloud. */
     private func submit() {
+        guard !pending else { return }
         tried = true
+        triedWords = true
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        if typedProblem != nil { reveal = "phrase"; return }
-        guard passwordProblem == nil, confirmProblem == nil, phrase.count == Recovery.words else { return }
+        let typedPhrase = source == .typed ? TypedPhrase(typed) : nil
+        if let refusal = typedPhrase?.refusal { return point(at: "phrase", refusal) }
+        if let passwordProblem { return point(at: "password", passwordProblem) }
+        let phrase = typedPhrase?.words ?? words
         pending = true
         error = ""
         Task {
@@ -373,6 +385,12 @@ private struct RecoverKitStep: View {
                 pending = false
             }
         }
+    }
+
+    private func point(at place: String, _ problem: String) {
+        reveal = place
+        // After the keyboard's own words as it goes, which would cut it short.
+        Task { try? await Task.sleep(for: .milliseconds(400)); AccessibilityNotification.Announcement(problem).post() }
     }
 }
 
@@ -501,11 +519,16 @@ private struct NewPhraseStep: View {
  */
 struct PhraseEntry: UIViewRepresentable {
     @Binding var text: String
+    /* Where the cursor is, in UTF-16 units, while someone is typing here; nil once they've left. */
+    var cursor: Binding<Int?> = .constant(nil)
+    /* The words to underline as wrong. */
+    var wrong: [NSRange] = []
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = PhraseTextView()
         view.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
         view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(Alpine.ink)
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
@@ -521,6 +544,8 @@ struct PhraseEntry: UIViewRepresentable {
         view.writingToolsBehavior = .none
         view.allowedWritingToolsResultOptions = []
         view.dataDetectorTypes = []
+        // Nor can the words be dragged into another app.
+        view.textDragInteraction?.isEnabled = false
         view.accessibilityLabel = "Recovery phrase"
         view.delegate = context.coordinator
         view.text = text
@@ -528,15 +553,70 @@ struct PhraseEntry: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        if view.text != text { view.text = text }
+        let coordinator = context.coordinator
+        coordinator.parent = self
         view.isEditable = context.environment.isEnabled
+        // Never what was typed a moment ago (TypedEcho): it would take the letters typed since away again.
+        if coordinator.echo.writes(text, over: view.text) {
+            coordinator.writing = true
+            view.text = text
+            if let place = cursor.wrappedValue { view.selectedRange = NSRange(location: min(place, text.utf16.count), length: 0) }
+            coordinator.writing = false
+        }
+        if view.text == text { coordinator.underline(wrong, in: view) }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        // As tall as its words, at any text size: no word is scrolled out of sight inside the box.
+        let given = proposal.height.map { $0.isFinite ? $0 : 0 } ?? 0
+        return CGSize(width: width, height: max(given, view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        let text: Binding<String>
-        init(text: Binding<String>) { self.text = text }
-        func textViewDidChange(_ view: UITextView) { text.wrappedValue = view.text }
+        var parent: PhraseEntry
+        var echo = TypedEcho()
+        var writing = false
+        init(_ parent: PhraseEntry) { self.parent = parent }
+
+        func textViewDidChange(_ view: UITextView) {
+            echo.typed(view.text)
+            parent.text = view.text
+            moved(view)
+        }
+
+        func textViewDidChangeSelection(_ view: UITextView) { if !writing { moved(view) } }
+        func textViewDidEndEditing(_ view: UITextView) { if parent.cursor.wrappedValue != nil { parent.cursor.wrappedValue = nil } }
+
+        private func moved(_ view: UITextView) {
+            // A selection is not a word being typed.
+            let place = view.isFirstResponder && view.selectedRange.length == 0 ? view.selectedRange.location : nil
+            if parent.cursor.wrappedValue != place { parent.cursor.wrappedValue = place }
+        }
+
+        /* Only colour and underline change, never the text or the selection; not while a keyboard is composing a letter. */
+        func underline(_ wrong: [NSRange], in view: UITextView) {
+            guard view.markedTextRange == nil else { return }
+            let storage = view.textStorage
+            let whole = NSRange(location: 0, length: storage.length)
+            storage.beginEditing()
+            storage.removeAttribute(.underlineStyle, range: whole)
+            storage.addAttribute(.foregroundColor, value: UIColor(Alpine.ink), range: whole)
+            for range in wrong where NSMaxRange(range) <= storage.length {
+                storage.addAttributes([.foregroundColor: UIColor(Alpine.danger), .underlineStyle: NSUnderlineStyle.single.rawValue], range: range)
+            }
+            storage.endEditing()
+            view.typingAttributes[.foregroundColor] = UIColor(Alpine.ink)
+            view.typingAttributes[.underlineStyle] = nil
+        }
+    }
+}
+
+/* What a shown password's field offers (ShowablePasswordField), for the same reason: paste, select and delete, and no way out for the words. */
+private final class PhraseTextView: UITextView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        PasswordTextField.allowed.contains(action) && super.canPerformAction(action, withSender: sender)
     }
 }

@@ -112,7 +112,7 @@ struct SignInView: View {
                             fieldRow("Password", error: fieldError == .password) {
                                 HStack {
                                     ShowablePasswordField(
-                                        placeholder: "Required", text: $password, shown: showPassword, returnKey: .go,
+                                        label: "Password", placeholder: "Required", text: $password, shown: showPassword, returnKey: .go,
                                         focused: $passwordFocused
                                     ) { submit() }
                                     Button {
@@ -154,7 +154,7 @@ struct SignInView: View {
                 }
                 .buttonStyle(PrimaryCapsuleStyle())
                 .disabled(pending)
-                Button("Forgot your password?") { model.startRecovery() }
+                Button("Forgot your password?") { model.startRecovery(email: email) }
                     .font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(minHeight: Theme.control)
                 PolicyLinks()
             }

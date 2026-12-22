@@ -107,6 +107,10 @@ const MAX_LEN: Record<RunTarget, number> = {
     record_integrity: 32768,
     origin_open: 8192,
     area_ledger: 16384,
+    // A folder's line with a few kept keys; the longer cases (a hundred keys, sixty-four deep) are cut.
+    kept: 32768,
+    // 24 words are about 200 bytes: room for one per line, numbered, and too many.
+    recovery_phrase: 1024,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.

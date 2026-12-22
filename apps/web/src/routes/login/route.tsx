@@ -227,6 +227,7 @@ function LoginPage() {
                     <div className="flex flex-col gap-5">
                         <AuthHead title="Welcome back" />
                         <form
+                            method="post"
                             onSubmit={(event) => {
                                 event.preventDefault();
                                 // Sign in, Unlock and Try again: always as this device.

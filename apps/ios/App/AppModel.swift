@@ -670,11 +670,18 @@ final class AppModel {
     /* The emailed link's token, until the reset screen trades it for the enrollment. */
     var recoveryLink: String?
 
-    func startRecovery() { recovering = true }
+    /* What was typed at sign-in, so it isn't typed twice; in memory only. */
+    private(set) var recoveryEmail = ""
+
+    func startRecovery(email: String = "") {
+        recoveryEmail = email.trimmingCharacters(in: .whitespaces)
+        recovering = true
+    }
 
     func recoveryDone() {
         recovering = false
         recoveryLink = nil
+        recoveryEmail = ""
         // The reset's words are saved (or the reset was left before it began): a link that waited for them opens now.
         resetReleased()
     }

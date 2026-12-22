@@ -211,7 +211,7 @@ describe('turning two-step sign-in on', () => {
         const list = await screen.findByRole('list', { name: 'Backup codes' });
         expect(list).toHaveTextContent(codes[0]!);
         expect(screen.getByRole('alert')).toHaveTextContent(
-            'Your other devices are still signed in',
+            'We couldn’t check whether your other devices were removed. Look under Devices.',
         );
         await person.click(screen.getByRole('button', { name: 'Done' }));
         await waitFor(() =>

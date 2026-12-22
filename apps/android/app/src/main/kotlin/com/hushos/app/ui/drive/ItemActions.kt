@@ -805,6 +805,8 @@ fun InfoPane(model: DriveViewModel, state: DriveState, item: Opened, onShare: ()
 private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onShare: () -> Unit, onTags: () -> Unit) {
     val alpine = Alpine.colors
     LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    // Read here: the line goes when Info does.
+    androidx.compose.runtime.DisposableEffect(item.node.workspaceId, item.id) { onDispose { model.sawRestored(item) } }
     val thumbnail = state.thumbnails[thumbnailKey(item)]
     val bitmap = remember(thumbnail) { thumbnail?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
     val can = capabilitiesOf(model, state, item)
@@ -823,6 +825,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                 UnverifiedMark(model, state, item)
                 // A copy saved from a link: no mark, only who saved it and what that can't say, in plain muted words.
                 val saved = remember(item.node, state.trust) { savedLineOf(item.node, state.trust) }
+                model.restoredLine(item, state)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
                 saved?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
                 // A family folder's item as its family's member list reads it (the web's Info): "Verified by Lindqvist family" when every record verified on its word.
                 familyVerdict?.verifiedBy?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }

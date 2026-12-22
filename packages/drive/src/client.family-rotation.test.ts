@@ -420,6 +420,55 @@ describe('a folder above the change’s own item', () => {
     });
 });
 
+describe('a link made on a device that had a swapped key', () => {
+    /*
+     * She puts another key in the place of the item's and back again. A device of the manager's that
+     * opened the item in between made a link there: its secret opens with nothing but her key, which is
+     * kept, and the item is healthy again.
+     */
+    async function linked(node: NodeView) {
+        const right = await f.keyOf(node.id);
+        const { parentId } = await rowOf(node.id);
+        const under = await f.keyOf(parentId!);
+        await f.theirs.moves(node.id, parentId!, under, generateKey());
+        const { client } = await f.browser(await f.device(), { shares: true });
+        const { children } = await client.listFolder(parentId!);
+        const row = children.find(({ id }) => id === node.id)!;
+        // Listed after her move, whose name for it opens with the right key alone.
+        const { link, secret, token, listed } = await client.createLink(row, {
+            password: null,
+            expiresAt: null,
+        });
+        expect(listed).toBe(true);
+        await f.theirs.moves(node.id, parentId!, under, right);
+        return { id: link.id, url: `https://hushos.test/s/${token}#${secret}` };
+    }
+    /* The addresses of an item's links, as a device that never saw any of it opens them. */
+    async function urls(node: NodeView) {
+        const { client } = await f.browser(await f.device(), { shares: true });
+        const { parentId } = await rowOf(node.id);
+        const { children } = await client.listFolder(parentId!);
+        const row = children.find(({ id }) => id === node.id)!;
+        const links = await client.nodeLinks(row);
+        return Promise.all(links.map((link) => client.linkUrl(row, link, 'https://hushos.test')));
+    }
+
+    test('stands after a key change, on the item and in it', async () => {
+        await f.letsShare();
+        const deep = await f.folder(old, 'Deep');
+        const [first, second] = [await linked(old), await linked(deep)];
+        const target = await start(plans);
+
+        const browser = await f.browser(await f.device(), { shares: true });
+        expect(await walk(browser)).toBeNull();
+        expect(await f.running()).toBeNull();
+        expect(await urls(old)).toEqual([first.url]);
+        expect(await urls(deep)).toEqual([second.url]);
+        for (const each of [plans, old, deep]) expect(await epochOf(each)).toBe(target);
+        expect(await f.reads(plans, old, deep)).toEqual(['Plans', 'Old', 'Deep']);
+    });
+});
+
 describe('a change’s own item in the Trash', () => {
     test.each([
         ['by itself', ['item']],

@@ -393,8 +393,8 @@ private struct CodeEntry: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
-        // A word chosen beneath, or the field cleared for another try.
-        if field.text != typed { field.text = typed }
+        // A word chosen beneath, or the field cleared for another try; never what was typed a moment ago (TypedEcho).
+        if context.coordinator.echo.writes(typed, over: field.text ?? "") { field.text = typed }
         field.accessibilityLabel = label
         field.isEnabled = context.environment.isEnabled
     }
@@ -405,11 +405,13 @@ private struct CodeEntry: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: CodeEntry
+        var echo = TypedEcho()
         init(_ parent: CodeEntry) { self.parent = parent }
 
         @objc func changed(_ field: UITextField) {
             let kept = String((field.text ?? "").prefix(CodeEntry.longest))
             if field.text != kept { field.text = kept }
+            echo.typed(kept)
             guard parent.typed != kept else { return }
             parent.typed = kept
             parent.edited()

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { kitText, phraseFromKit } from './recovery-kit';
+import { isPlainWord, kitText, lineFromKit, phraseFromKit, wordsOf } from './recovery-kit';
 
 /*
  * The kit is how people get back into their account: the file the app writes
@@ -42,5 +42,22 @@ describe('recovery kit', () => {
     test('a kit whose phrase line was edited into something other than words is refused', () => {
         const kit = kitText(account, phrase, recovery).replace('orbit maple', 'orbit m4ple');
         expect(phraseFromKit(kit)).toBeNull();
+    });
+
+    test('a kit with a damaged word gives its line for correction; another file, or no line, does not', () => {
+        const damaged = phrase.replace('maple', 'm4ple');
+        const kit = kitText(account, damaged, recovery);
+        expect(phraseFromKit(kit)).toBeNull();
+        expect(lineFromKit(kit)).toBe(damaged);
+        // As an editor may leave it: a byte-order mark first, Windows line endings.
+        expect(lineFromKit(`\ufeff${kit.replaceAll('\n', '\r\n')}`)).toBe(damaged);
+        expect(lineFromKit(`My notes\n${kit}`)).toBeNull();
+        expect(lineFromKit(kit.replace(damaged, ''))).toBeNull();
+    });
+
+    test('letters written another way are the letters the worker reads; a digit is not one', () => {
+        expect(wordsOf(' ﬁle\u3000ａｐｐｌｅ  Ｃabin ')).toEqual(['file', 'apple', 'cabin']);
+        expect(wordsOf('ﬁle ａｐｐｌｅ').every(isPlainWord)).toBe(true);
+        expect(isPlainWord('m4ple')).toBe(false);
     });
 });

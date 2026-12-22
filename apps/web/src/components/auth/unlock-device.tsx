@@ -103,6 +103,7 @@ export function UnlockDevice({
                     </div>
                 ) : (
                     <form
+                        method="post"
                         onSubmit={(event) => {
                             event.preventDefault();
                             // Sign in, Unlock and Try again: always as this device.
