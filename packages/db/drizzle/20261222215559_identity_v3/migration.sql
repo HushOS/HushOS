@@ -1,7 +1,10 @@
 -- The larger keys of a version 3 identity, and the links that bring an account to them
--- (docs/identity-v3-design.md 1 and 2). Only the length checks change: every row there is passes both
--- the old ones and these, which are the wider. A server from before this migration still writes and reads
--- all it knows; what it can't read, a version 3 identity, no server makes yet.
+-- (docs/identity-v3-design.md 1 and 2). Only the checks change, and a server from before this migration
+-- still writes and reads all it knows; what it can't read, a version 3 identity, no server makes yet.
+-- Two checks ask for more than they did: a consent only between two version 2 identities, and a replaced
+-- identity's new ML-KEM and ML-DSA keys of one set. Every row there is passes both, because the checks
+-- before these hold it to them: version 1 has no new ML-DSA key, version 2 has one of 1952 bytes, and the
+-- new ML-KEM key is always 1184.
 -- Hand-edited: this header and the lock timeout.
 -- Locks: ACCESS EXCLUSIVE on "account_identities" and "account_identity_history" while their rows are read
 -- for the checks, one row an account and one a replaced identity.
