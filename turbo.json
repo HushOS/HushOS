@@ -171,6 +171,12 @@
         },
         // What a package's tests read outside it and the packages it uses. A file missing here is a
         // pass served from the cache after the file changed; CI starts without a cache, so it runs them.
+        "@hushos/auth#test": {
+            "dependsOn": ["transit"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/crates/*/fixtures/**"],
+            "passThroughEnv": ["DATABASE_URL", "TEST_DATABASE_URL"],
+            "outputs": []
+        },
         "@hushos/billing#test": {
             "dependsOn": ["transit"],
             "inputs": [

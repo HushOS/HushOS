@@ -2,16 +2,14 @@ import { client as opaque, ready, server } from '@hushos/crypto/server';
 import { createDeviceKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import {
-    accountKeyContext,
     KEY_STRETCHING,
     OPAQUE_IDENTIFIERS,
     OPAQUE_PROFILE_VERSION,
 } from '@hushos/crypto/protocol';
 import { createRecovery } from '@hushos/crypto/recovery';
+import { sealedAccountKey } from '@hushos/crypto/testing';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import cuts from '../../../crates/hushos-core/fixtures/cut-passwords.json';
-import { encryptKey } from '../../crypto/src/primitives/aead';
-import { encode, wrappingKey } from '../../crypto/src/primitives/keys';
 import type { AuthApi } from './api';
 import { createBrowserCryptoTransport } from './crypto-transport';
 import type { SessionUser } from './protocol';
@@ -84,30 +82,14 @@ async function account(password: string) {
         keyStretching: KEY_STRETCHING,
     });
     const root = crypto.getRandomValues(new Uint8Array(32));
-    const salt = crypto.getRandomValues(new Uint8Array(32));
-    const nonce = crypto.getRandomValues(new Uint8Array(24));
     const { recovery } = await createRecovery(root, USER, 1, 1);
     const held = {
         record: made.registrationRecord,
         recovery,
-        envelope: {
-            envelopeVersion: 1,
-            keyVersion: 1,
-            credentialVersion: 1,
-            wrappingSalt: encode(salt),
-            wrappingNonce: encode(nonce),
-            encryptedKey: encode(
-                await encryptKey(
-                    root,
-                    await wrappingKey(made.exportKey, salt),
-                    nonce,
-                    accountKeyContext(USER, 1, 1),
-                ),
-            ),
-        },
+        envelope: await sealedAccountKey(root, USER, made.exportKey),
     };
     const attempts = new Map<string, string>();
-    const seen = { starts: 0, deleted: false, removed: [] as string[] };
+    const seen = { starts: 0, changed: 0, deleted: false, removed: [] as string[] };
     const begin = ({ startLoginRequest }: { startLoginRequest: string }) => {
         const attemptToken = `attempt-${++seen.starts}`;
         const { loginResponse, serverLoginState } = server.startLogin({
@@ -171,23 +153,25 @@ async function account(password: string) {
             input: { registrationRecord: string } & Pick<typeof held, 'envelope' | 'recovery'>,
         ) => {
             proves(input as never);
+            seen.changed++;
             held.record = input.registrationRecord;
             held.envelope = input.envelope;
             held.recovery = input.recovery ?? held.recovery;
             return { success: true };
         },
     };
+    const cleared: string[] = [];
     const keys = {
         create: async () => ({ id: 'device-key', key: await createDeviceKey() }),
         load: async () => null,
-        clear: async () => {},
+        clear: async () => void cleared.push('device key'),
     };
     const open = (changes: Partial<Record<keyof AuthApi, unknown>> = {}) =>
         createAuthClient(() => createBrowserCryptoTransport(createWorker), keys, {
             ...api,
             ...changes,
         } as unknown as AuthApi);
-    return { open, seen, begin };
+    return { open, seen, begin, cleared };
 }
 
 describe('a password over 128 characters', () => {
@@ -234,14 +218,16 @@ describe('a password over 128 characters', () => {
             refusal('Unable to sign in. Check your email and password.', 401),
         ],
     ])('%s is not a reason to try again', async (_name, refused) => {
-        const { open } = await account(HELD);
+        // Made whole, so that its first try is the one the server is asked to finish.
+        const { open, seen } = await account(LONG);
         for (const route of ['loginStart', 'loginFinish'] as const) {
             const asked = vi.fn(() => Promise.reject(refused));
-            const typed = route === 'loginStart' ? LONG : HELD;
-            await expect(open({ [route]: asked }).login(EMAIL, typed)).rejects.toThrow(
+            seen.starts = 0;
+            await expect(open({ [route]: asked }).login(EMAIL, LONG)).rejects.toThrow(
                 refused.message,
             );
             expect(asked).toHaveBeenCalledTimes(1);
+            expect(seen.starts).toBe(route === 'loginStart' ? 0 : 1);
         }
     });
 
@@ -281,6 +267,67 @@ describe('a password over 128 characters', () => {
         expect(seen.deleted).toBe(true);
     });
 
+    /* The server counts a start that is never finished as a guess, and warns the owner at the sixth. */
+    test('confirmed again, it takes one try, until this browser is locked', async () => {
+        const { open, seen } = await account(HELD);
+        const client = open();
+        const tries = async (confirm: () => Promise<unknown>) => {
+            const before = seen.starts;
+            await confirm();
+            return seen.starts - before;
+        };
+        // Signed in with the cut one, which says nothing about a longer one typed later.
+        await client.login(EMAIL, HELD);
+        const remove = () => client.removeDevice('other', LONG);
+        expect(await tries(remove)).toBe(2);
+        expect(await tries(remove)).toBe(1);
+        // The sign-in that found it out counts as well, but nothing outlives the lock before it.
+        await client.lock();
+        expect(await tries(() => client.login(EMAIL, LONG))).toBe(2);
+        expect(await tries(remove)).toBe(1);
+        expect(await tries(() => client.changeSecurity(user, 'recovery-key', LONG))).toBe(2);
+        expect(await tries(remove)).toBe(2);
+        expect(await tries(() => client.deleteAccount(LONG))).toBe(1);
+    });
+
+    test('locked and opened again without the password, it is not taken for cut any more', async () => {
+        const { open, seen } = await account(HELD);
+        const client = open();
+        await client.login(EMAIL, LONG);
+        client.resync();
+        // As the saved device key opens it (`restore`): the password may have changed since.
+        client.store.setState({ unlockedUserId: USER });
+        seen.starts = 0;
+        await client.removeDevice('other', LONG);
+        expect(seen.starts).toBe(2);
+    });
+
+    test('a wrong one stays wrong on an account known to be cut', async () => {
+        const { open, seen } = await account(HELD);
+        const client = open();
+        await client.login(EMAIL, LONG);
+        seen.starts = 0;
+        await expect(client.removeDevice('other', 'w'.repeat(200))).rejects.toThrow(
+            'That password isn’t right.',
+        );
+        // The whole of it as well: what is remembered only says which to try first.
+        expect(seen.starts).toBe(2);
+        expect(seen.removed).toEqual([]);
+        expect(client.store.getState().unlockedUserId).toBe(USER);
+    });
+
+    test('changed to its own cut form is no change: nothing is sent, and no device signed out', async () => {
+        const { open, seen, cleared } = await account(HELD);
+        const client = open();
+        await client.login(EMAIL, LONG);
+        await expect(client.changeSecurity(user, 'password', LONG, HELD)).rejects.toThrow(
+            'Choose a password you haven’t used here.',
+        );
+        expect(seen.changed).toBe(0);
+        expect(cleared).toEqual([]);
+        expect(await open().login(EMAIL, LONG)).toEqual(user);
+    });
+
     test('changes to a new password that opens the same account', async () => {
         const { open, seen } = await account(HELD);
         const client = open();
@@ -291,8 +338,8 @@ describe('a password over 128 characters', () => {
             signedIn: true,
             uncertain: false,
         });
-        // Two for the change and one for the sign-in after it, with the new password.
-        expect(seen.starts).toBe(3);
+        // One for the change, the sign-in having found out which; one for the sign-in after it.
+        expect(seen.starts).toBe(2);
         const later = open();
         expect(await later.login(EMAIL, next)).toEqual(user);
         expect(later.store.getState().unlockedUserId).toBe(USER);

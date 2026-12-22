@@ -21,17 +21,22 @@ export function asBoxesHeld(password: string) {
 /*
  * Runs `exchange` (a start, the server's answer, a finish) with the password that opens the account,
  * and says which that was: everything after it in the same step uses `opened`, never what was typed.
+ *
+ * `heldFirst`, for an account already known to open with the cut one: each try that goes nowhere
+ * counts with the server as a guess, so an owner who confirms often would be warned about themselves.
  */
 export async function withTypedPassword<T>(
     typed: string,
     exchange: (password: string) => Promise<T>,
+    heldFirst = false,
 ): Promise<{ opened: string; result: T }> {
+    if (typed.length <= BOX_LENGTH) return { opened: typed, result: await exchange(typed) };
+    const held = asBoxesHeld(typed);
+    const [first, second] = heldFirst ? [held, typed] : [typed, held];
     try {
-        return { opened: typed, result: await exchange(typed) };
+        return { opened: first, result: await exchange(first) };
     } catch (error) {
-        const wrong = (error as { wrongPassword?: unknown } | null)?.wrongPassword === true;
-        if (!wrong || typed.length <= BOX_LENGTH) throw error;
-        const held = asBoxesHeld(typed);
-        return { opened: held, result: await exchange(held) };
+        if ((error as { wrongPassword?: unknown } | null)?.wrongPassword !== true) throw error;
+        return { opened: second, result: await exchange(second) };
     }
 }
