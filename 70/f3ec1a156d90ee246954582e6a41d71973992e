@@ -1,0 +1,19 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Links.kt
+  s_27e85216102db4::t_6bec58801ead8b 83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "70f3ec1a156d90ee246954582e6a41d71973992e",
+  "prompts": {},
+  "sessions": {
+    "s_27e85216102db4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ba1-5318-7d40-830f-0df636a411e4",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
