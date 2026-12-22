@@ -25,6 +25,16 @@ export function url(name: string) {
     return found;
 }
 
+/* Whether a screenshot is there in both themes and at every scale. */
+export const hasShot = (name: string) =>
+    ['', '-dark'].every((theme) =>
+        ['', '@1.5x', '@1x'].every((scale) => `${name}${theme}${scale}.png` in files),
+    );
+
+/* A picture's three scales as a srcset; `width` is the 2x file's. */
+export const shotSrcSet = (variant: string, width: number) =>
+    `${url(`${variant}@1x`)} ${Math.round(width / 2)}w, ${url(`${variant}@1.5x`)} ${Math.round((width * 3) / 4)}w, ${url(variant)} ${width}w`;
+
 /* The reading column: the default for a picture inside a page of text. */
 const READING_COLUMN = '(min-width: 48rem) 42rem, 100vw';
 
@@ -57,8 +67,7 @@ export function Shot({
     // picture more height than a wide one where two stand side by side at matched heights.
     const image = `block rounded-xs shadow-sheet ring-1 ring-rule ${imageClassName}`;
     const { theme } = useTheme();
-    const srcSet = (variant: string) =>
-        `${url(`${variant}@1x`)} ${Math.round(width / 2)}w, ${url(`${variant}@1.5x`)} ${Math.round((width * 3) / 4)}w, ${url(variant)} ${width}w`;
+    const srcSet = (variant: string) => shotSrcSet(variant, width);
     const picture = (variant: string, extra: string) => (
         <img
             src={url(variant)}

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
+    costLine,
     familyCost,
-    familyNote,
     fitAnswer,
     HEADROOM,
     keptWithin,
@@ -135,35 +135,25 @@ describe('family prices', () => {
         expect(familyCost({ ...monthly, includedMembers: 6 }, 8)).toBe(2300);
     });
 
-    test('the note says the total and the per-member price from the plan, at its interval', () => {
-        expect(familyNote(monthly, 4)).toBe('$20 a month, 4 included.');
-        expect(familyNote(monthly, 8)).toBe(
-            '$26 a month for 8 people: 4 included, then $1.50 a month each.',
+    test('the price says the whole and each person’s part, at its interval', () => {
+        const month = (amount: number, currency = 'usd') =>
+            ({ amount, currency, interval: 'month' }) as const;
+        const year = (amount: number, currency = 'usd') =>
+            ({ amount, currency, interval: 'year' }) as const;
+        expect(costLine(month(500), 1)).toBe('$5 a month.');
+        expect(costLine(year(4800), 1)).toBe('$48 a year. That’s $4 a month.');
+        // A year that doesn't split into whole months never shows a month with cents in it.
+        expect(costLine(year(5000), 1)).toBe('$50 a year.');
+        expect(costLine(month(familyCost(monthly, 8)), 8)).toBe(
+            '$26 a month for 8 people. That’s $3.25 a month each.',
         );
-        expect(
-            familyNote(
-                {
-                    base: 19200,
-                    perMember: 1500,
-                    currency: 'usd',
-                    includedMembers: 4,
-                    interval: 'year',
-                },
-                5,
-            ),
-        ).toBe('$207 a year for 5 people: 4 included, then $15 a year each.');
-        expect(
-            familyNote(
-                {
-                    base: 59900,
-                    perMember: 7900,
-                    currency: 'inr',
-                    includedMembers: 3,
-                    interval: 'month',
-                },
-                3,
-            ),
-        ).toBe('₹599 a month, 3 included.');
+        // A year's share is a month's, not the year's; a rounded one says so.
+        expect(costLine(year(15600), 8)).toBe(
+            '$156 a year for 8 people. That’s about $1.63 a month each.',
+        );
+        expect(costLine(year(390000, 'inr'), 2)).toBe(
+            '₹3,900 a year for 2 people. That’s ₹162.50 a month each.',
+        );
     });
 });
 

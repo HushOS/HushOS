@@ -313,6 +313,32 @@ export type ReferralLanding = {
     freeBytes: string;
 };
 
+/*
+ * What a code at sign-up stands for: a friend's invite, or an offer in the words of its /go page.
+ * `code` is the one to keep, whichever of a creator's code and slug was given.
+ */
+export type SignupInvite =
+    | {
+          kind: 'friend';
+          code: string;
+          inviter: string;
+          /* What the new account gets; '0' where the server gives nothing. */
+          bonusBytes: string;
+          /* Whether the inviter gets it too: not once they have earned all they can. */
+          both: boolean;
+      }
+    | {
+          kind: 'offer';
+          code: string;
+          name: string;
+          /* Null where checkout would take nothing off: the code still counts for the creator. */
+          terms: DiscountTerms | null;
+          /* False when it is for other plans than the one picked, and `terms` is null for that. */
+          coversPlan: boolean;
+      };
+/* `busy`: it can't be told now, as this address asked too often or the provider didn't answer. */
+export type SignupInviteAnswer = SignupInvite | 'unknown' | 'busy';
+
 export interface GrowthApi {
     referrals(): Promise<ReferralSummary>;
     /* Keeps an offer's code for the signed-in person's next checkout. */

@@ -1,10 +1,13 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-import { AppLinksPage } from '@/components/site/app-links-page';
+import { PhoneAppsPage } from '@/components/site/apps/apps-page';
 import { formatSpace } from '@/lib/platform/format';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { jsonLd, mobileApplication, organization } from '@/lib/site/structured-data';
 
-/* The page for both phone apps (AppLinksPage): both badges, for the visitor to tap, and the one search should find for the apps; it never redirects. Only where this server names a listing. */
+/*
+ * The page for both phone apps (PhoneAppsPage), the one search should find for them; it never
+ * redirects. Only where this server names a listing.
+ */
 export const Route = createFileRoute('/apps')({
     beforeLoad: ({ context }) => {
         if (!context.appStoreUrl && !context.playStoreUrl) throw notFound();
@@ -39,5 +42,10 @@ export const Route = createFileRoute('/apps')({
             ],
         };
     },
-    component: () => <AppLinksPage only={null} />,
+    component: AppsPage,
 });
+
+function AppsPage() {
+    const { origin } = Route.useLoaderData();
+    return <PhoneAppsPage origin={origin} />;
+}

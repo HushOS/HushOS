@@ -189,6 +189,8 @@ const polar = {
     cutFailures: 0,
     /* Runs once as Polar takes the next cut: an admission landing mid-flight. */
     beforeCut: null as (() => Promise<void>) | null,
+    /* Discounts cannot be read (a token without discounts:read, an outage). */
+    discountsFail: false,
     /* Orders cannot be read (a token without orders:read, an outage). */
     ordersFail: false,
     /* Runs once as Polar takes the next product change: an admission landing mid-flight. */
@@ -796,6 +798,7 @@ const fakeClient = {
         // Polar's search matches name or code loosely; the caller must pick the exact code.
         async list(query: { query?: string | null }) {
             polar.calls.push(`discounts.list:${query.query}`);
+            if (polar.discountsFail) throw new Error('Polar is down');
             const needle = (query.query ?? '').toUpperCase();
             return {
                 items: polar.discounts
@@ -1237,6 +1240,7 @@ beforeEach(async () => {
     polar.customers.clear();
     polar.subscriptions.clear();
     polar.discounts = [];
+    polar.discountsFail = false;
     polar.checkouts = [];
     polar.sessions = [];
     polar.raiseRefusal = null;
@@ -2723,6 +2727,18 @@ describe('affiliates', () => {
         });
     });
 
+    test('the name of a creator’s page, typed as the code at sign-up, credits the creator', async () => {
+        const affiliate = await creator();
+        const invite = await growth.getSignupInvite('Creator', '192.0.2.1');
+        expect(invite).toMatchObject({ kind: 'offer', name: 'Creator', code: 'CREATOR25' });
+        const joiner = await createTestAccount();
+        await growth.attributeNewAccount(joiner.userId, (invite as { code: string }).code);
+        const { rows } = await rawSql(
+            `select affiliate_id from referrals where referred_user_id = '${joiner.userId}'`,
+        );
+        expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
+    });
+
     test('a handle another affiliate already uses, as slug or code, is refused', async () => {
         await creator();
         const other = await growth.createAffiliate({
@@ -3519,6 +3535,45 @@ describe('offers made at Polar', () => {
         expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: 'disc_solo10' });
     });
 
+    test('sign-up promises an offer only where the plan picked gets it at checkout', async () => {
+        polar.discounts.push({
+            code: 'SOLO10',
+            basis_points: 1000,
+            duration: 'once',
+            name: 'Solo',
+            products: [{ id: PRO }],
+        });
+        const terms = { type: 'percentage', percentOff: 10, duration: 'once' };
+        const said = (plan?: string) => growth.getSignupInvite('solo10', '192.0.2.1', plan);
+        expect(await said(PRO)).toMatchObject({ name: 'Solo', coversPlan: true, terms });
+        expect(await said()).toMatchObject({ name: 'Solo', coversPlan: true, terms });
+        // The code goes along all the same: it may be used for another plan later.
+        expect(await said(PRO_FAMILY)).toEqual({
+            kind: 'offer',
+            code: 'SOLO10',
+            name: 'Solo',
+            coversPlan: false,
+            terms: null,
+        });
+    });
+
+    test('while Polar doesn’t answer, a code at sign-up isn’t called unknown, and counts once it does', async () => {
+        polar.discounts.push({ code: 'LATE10', basis_points: 1000, duration: 'once' });
+        polar.discountsFail = true;
+        expect(await growth.getSignupInvite('LATE10', '192.0.2.1')).toBe('busy');
+        // The offer page and the checkout go without, as before.
+        expect(await growth.getOfferLanding('LATE10', '192.0.2.1')).toBeNull();
+        const fan = await createTestAccount();
+        await growthRepository.rememberCoupon(fan.userId, 'LATE10');
+        await billing.startCheckout({ id: fan.userId, name: 'Fan', email: fan.email }, PRO);
+        expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+        polar.discountsFail = false;
+        expect(await growth.getSignupInvite('LATE10', '192.0.2.1')).toMatchObject({
+            code: 'LATE10',
+        });
+        expect(await growth.getSignupInvite('NOSUCH10', '192.0.2.1')).toBe('unknown');
+    });
+
     test('a code the operator made at Polar has a page and rides to checkout without an affiliate', async () => {
         polar.discounts.push({
             code: 'LAUNCH20',
@@ -3749,6 +3804,29 @@ describe('referrals', () => {
         ).rows as { user_id: string | null; commission_amount: number }[];
         expect(earning).toEqual({ user_id: null, commission_amount: 400 });
         expect((await growth.getReferralSummary(inviterB.userId)).paid).toMatchObject({ count: 0 });
+    });
+
+    test('sign-up says “both” exactly while the inviter gets the bonus too', async () => {
+        const quotaOf = async (userId: string) =>
+            BigInt((await authRepository.getStorageAllowance(userId))!.quotaBytes);
+        const inviter = await createTestAccount();
+        const { code } = await growth.getReferralSummary(inviter.userId);
+        const said: boolean[] = [];
+        // 5 GB is the most sign-ups earn, a GB each: the sixth friend is the first past it.
+        for (let friend = 0; friend < 6; friend++) {
+            const invite = await growth.getSignupInvite(code, '192.0.2.1');
+            if (typeof invite === 'string' || invite.kind !== 'friend')
+                throw new Error('No invite.');
+            const joiner = await createTestAccount();
+            const before = await quotaOf(inviter.userId);
+            const own = await quotaOf(joiner.userId);
+            await growth.attributeNewAccount(joiner.userId, code);
+            const bonus = BigInt(invite.bonusBytes);
+            expect(await quotaOf(joiner.userId)).toBe(own + bonus);
+            expect(await quotaOf(inviter.userId)).toBe(before + (invite.both ? bonus : 0n));
+            said.push(invite.both);
+        }
+        expect(said).toEqual([true, true, true, true, true, false]);
     });
 
     test('an invite gives both people storage, and a code that resolves to nobody gives nothing', async () => {

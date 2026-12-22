@@ -4146,7 +4146,10 @@ test.describe.serial('creating a family from Plans: while the checkout opens, an
         const answer = await holdCheckout(page);
         // Into Plans within the app, so Back stays in it.
         await page.goto('/app/settings/profile');
-        await page.getByRole('link', { name: 'Plan and storage' }).first().click();
+        // Clicked before the page is live, the link loads a new document, and Back would too.
+        const plansLink = page.getByRole('link', { name: 'Plan and storage' }).first();
+        await hydrated(plansLink);
+        await plansLink.click();
         await expect(page).toHaveURL(/\/app\/settings\/storage$/);
         await page
             .locator('[data-family-plans]')
