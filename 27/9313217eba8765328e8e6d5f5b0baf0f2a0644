@@ -1,0 +1,61 @@
+apps/web/src/components/account/account-two-step.test.tsx
+  s_4677cab5ae2f49::t_6b86fce945a7bf 9-10,42-47,55-57,138,144,150,169,205-207,213-214,281,727-790,829-833,844-845
+apps/web/src/components/account/account-two-step.tsx
+  s_4677cab5ae2f49::t_9f861dc9325364 961-963,967-968,971-973,993,998,1000,1104-1113,1121-1122,1132-1136,1138,1154-1161,1164,1176,1428-1429,1432-1433,1444,1639-1646,1650
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_7efc692bc31dbe 452-459,462,493-494,517
+apps/web/src/lib/api/auth-responses.test.ts
+  s_4677cab5ae2f49::t_f78d6c7d204275 731,792-795
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_f6a9a51ad135f0 485-490,495,515,590
+apps/web/src/lib/api/two-step-device.db.test.ts
+  s_4677cab5ae2f49::t_5bedb15241b090 232,236,252-257,261-268,271-280
+apps/web/src/lib/api/two-step-passkeys.db.test.ts
+  s_4677cab5ae2f49::t_91848c32d6c279 771-852,967-987
+apps/web/src/lib/auth/auth-api.ts
+  s_4677cab5ae2f49::t_737b8318b8cb9c 62-67
+docs/devices-design.md
+  s_4677cab5ae2f49::t_6b0cd1ecc895b3 440
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_ab045ebb2c74c6 324,444,471
+e2e/two-step.spec.ts
+  s_4677cab5ae2f49::t_582303553770a8 499-519
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_e786f2463f3856 380-384,398,411
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_e3983711758293 1644-1649,1703,1720,1834,1841
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_099b949291d108 678-679
+packages/auth/src/device-step.ts
+  s_4677cab5ae2f49::t_7ddbcd1e8768cd 3,472,474-477
+packages/auth/src/login-reply.ts
+  s_4677cab5ae2f49::t_bb595c5c2fad7b 180-194,197,201,203-206,300,305-306
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_4ee1a5436e2e3f 33-39,251-270,1215-1216,1222,1257,1288-1293,1431-1436,1483,1518-1523,2083,2104,2135-2140
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_8983f2722556c6 798-840
+packages/db/src/two-step.approvals.test.ts
+  s_4677cab5ae2f49::t_557c28d1f301f3 482
+packages/db/src/two-step.approvals.ts
+  s_4677cab5ae2f49::t_0d27f8cb8a3bd9 3,1110,1130-1131,1144,1209-1214,1289
+packages/db/src/two-step.test.ts
+  s_4677cab5ae2f49::t_abc87ff47aaff7 321,408-413,562,2218
+packages/db/src/two-step.ts
+  s_4677cab5ae2f49::t_1fa1df14ddc4ef 15,370,389-391,401,429-434,493,759,773,784,814-819,872-877
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "279313217eba8765328e8e6d5f5b0baf0f2a0644",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

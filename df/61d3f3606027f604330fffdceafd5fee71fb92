@@ -1,0 +1,27 @@
+apps/web/src/components/account/account-two-step.tsx
+  s_4677cab5ae2f49::t_541b63e12dc429 1104-1113,1121-1122,1128-1138,1462-1467
+apps/web/src/lib/api/two-step-passkeys.db.test.ts
+  s_4677cab5ae2f49::t_be094244f0f434 937-957
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_7a3c33f65e3b57 193
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_80828df2b75793 1294-1298,1304
+packages/db/src/two-step.core.ts
+  s_4677cab5ae2f49::t_bc1647f8f2ff11 439-440
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "df61d3f3606027f604330fffdceafd5fee71fb92",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

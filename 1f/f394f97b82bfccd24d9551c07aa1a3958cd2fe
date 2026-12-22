@@ -1,0 +1,63 @@
+apps/web/src/components/account/account-two-step.test.tsx
+  s_4677cab5ae2f49::t_9efecfba4f3052 44-46,86,126,136,146,159,192,197,224,659,677-697,704-737,738-739,781
+  s_27e85216102db4::t_34080e8f055eae 698-703
+apps/web/src/components/account/account-two-step.tsx
+  s_4677cab5ae2f49::t_500b8d4f8c081d 958,961,994,1021,1028,1117-1119,1124,1127,1221,1296,1363,1393-1395,1440-1441,1447,1489-1493,1541,1602-1604,1648,1653,1706,1821,1900,1905,1911-1914,1941-1946,1963-1965
+  s_27e85216102db4::t_a4ecedceaa5b36 155-158,1915-1919
+apps/web/src/components/auth/device-ask.tsx
+  s_4677cab5ae2f49::t_75b4c885a6b486 122-123,149
+apps/web/src/components/auth/sign-in-step.tsx
+  s_4677cab5ae2f49::t_d9841c99a0d692 215-216,220
+apps/web/src/components/auth/unlock-device.test.tsx
+  s_4677cab5ae2f49::t_5939abcd69f165 198-216
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_939f99eeb99dea 33,549
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_f0bacd06880926 951-955
+apps/web/src/lib/api/two-step-passkeys.db.test.ts
+  s_4677cab5ae2f49::t_b82c27b6873c3b 853-916
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_c0764023d95c15 193,444
+e2e/two-step-device.spec.ts
+  s_4677cab5ae2f49::t_8c90b7b4f97852 152
+e2e/two-step.spec.ts
+  s_4677cab5ae2f49::t_c6398829d1772e 113
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_aa521744fef4be 381-385
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_e966759dbec721 1649-1658,1666
+packages/auth/src/device-step.test.ts
+  s_4677cab5ae2f49::t_221f9e3af00c17 169-199
+packages/auth/src/device-step.ts
+  s_4677cab5ae2f49::t_d6f3403e93a532 141-143,148-152,155-192
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_3e06323d49b925 66
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_d29b39ce8a00b2 1264-1265,1270,1288,1294-1299
+packages/db/src/two-step.ts
+  s_4677cab5ae2f49::t_6bf70c1b7acb01 499-500,513-515,521,533-538
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1ff394f97b82bfccd24d9551c07aa1a3958cd2fe",
+  "prompts": {},
+  "sessions": {
+    "s_27e85216102db4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ba1-5318-7d40-830f-0df636a411e4",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
