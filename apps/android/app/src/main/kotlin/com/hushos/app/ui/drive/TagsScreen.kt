@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -148,7 +149,7 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
                 for ((place, words) in failed) item(key = "failed:${place.workspace}") {
                     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S1, top = AlpineSpace.S2, bottom = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("${place.name} couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
+                            Text(if (place.workspace == null) "Your tags couldn’t be opened" else "The tags in ${place.name} couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
                             words?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
                         }
                         TextButton(onClick = { model.refreshTags() }) { Text("Try again") }
@@ -165,7 +166,9 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     if (creating) {
         val writable = places.filter { it.writable && registryOf(it) != null }
         // My files unless the family's tags are what is on screen; the sheet says which, and who sees it.
-        NewTagSheet(model, writable, writable.firstOrNull { whose == 2 && it.workspace != null } ?: places.first(), ::registryOf) { creating = false }
+        NewTagSheet(model, writable, writable.firstOrNull { whose == 2 && it.workspace != null } ?: places.first(), ::registryOf,
+            // A tag added to a place the filter hides would seem lost, so the filter goes back to All.
+            adding = { place -> if (shown.none { it.workspace == place.workspace }) whose = 0 }) { creating = false }
     }
 }
 
@@ -192,26 +195,28 @@ private fun TagRow(model: DriveViewModel, state: DriveState, placed: PlacedTag, 
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { TagDot(placed.tag.colour, 14.dp) }
         Column(Modifier.weight(1f).padding(horizontal = AlpineSpace.S4, vertical = 6.dp)) {
-            Text(placed.tag.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            where?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            // Whole at the largest text sizes: cut short, two tags can read the same.
+            val lines = if (LocalDensity.current.fontScale >= 1.5f) Int.MAX_VALUE else 1
+            Text(placed.tag.name, style = MaterialTheme.typography.bodyLarge, maxLines = lines, overflow = TextOverflow.Ellipsis)
+            where?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = lines, overflow = TextOverflow.Ellipsis) }
         }
         // Said in full to TalkBack; the bare number is enough beside the name.
         Text("${placed.count}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
             modifier = Modifier.semantics { contentDescription = items(placed.count) }.padding(end = if (placed.place.writable) 0.dp else AlpineSpace.S3))
-        if (placed.place.writable) TagMenu(model, state, placed)
+        if (placed.place.writable) TagMenu(model, state, placed, where)
     }
 }
 
-/* A tag's ⋮ and what it asks: Rename, Colour, Remove tag. Only where this phone may write its list. */
+/* A tag's ⋮ and what it asks: Rename, Colour, Remove tag. Only where this phone may write its list. `where` is its place, read aloud where tags of several are listed. */
 @Composable
-private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag) {
+private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag, where: String? = null) {
     val alpine = Alpine.colors
     val (place, tag) = placed
     var menu by remember { mutableStateOf(false) }
     var asked by rememberSaveable { mutableStateOf<Asked?>(null) }
     val done = { asked = null }
     Box {
-        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for ${tag.name}", tint = alpine.inkMuted) }
+        IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for ${listOfNotNull(tag.name, where).joinToString()}", tint = alpine.inkMuted) }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
             DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; asked = Asked.RENAME })
             DropdownMenuItem(text = { Text("Colour") }, onClick = { menu = false; asked = Asked.COLOUR })
@@ -238,7 +243,10 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag)
         Asked.REMOVE -> AlertDialog(
             onDismissRequest = done,
             title = { Text("Remove “${tag.name}”?") },
-            text = { Text("It comes off ${items(placed.count)} and leaves ${if (place.workspace == null) "your list" else "the family’s list"}.") },
+            text = {
+                val list = if (place.workspace == null) "your list" else "the family’s list"
+                Text(if (placed.count == 0) "It leaves $list." else "It comes off ${items(placed.count)} and leaves $list.")
+            },
             confirmButton = { TextButton(onClick = { done(); model.editTags(place.workspace) { it.remove(tag.id) } }) { Text("Remove tag", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = done) { Text("Cancel") } },
         )
@@ -262,7 +270,7 @@ private fun nameProblem(typed: String, others: List<Tag>): String? {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: TagsPlace, registryOf: (TagsPlace) -> TagRegistry?, dismiss: () -> Unit) {
+private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: TagsPlace, registryOf: (TagsPlace) -> TagRegistry?, adding: (TagsPlace) -> Unit, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     var name by rememberSaveable { mutableStateOf("") }
     var chosen by rememberSaveable { mutableStateOf(first.workspace) }
@@ -274,7 +282,7 @@ private fun NewTagSheet(model: DriveViewModel, places: List<TagsPlace>, first: T
     val problem = nameProblem(name, list?.tags.orEmpty())
     val suggested = TagRegistry.OFFERED[(list?.tags?.size ?: 0) % TagRegistry.OFFERED.size]
     val ready = place != null && list != null && name.isNotBlank() && problem == null
-    val add = { if (ready) { val typed = name; val picked = colour ?: suggested; dismiss(); model.editTags(chosen) { it.add(typed, picked) } } }
+    val add = { if (ready) { val typed = name; val picked = colour ?: suggested; dismiss(); place?.let(adding); model.editTags(chosen) { it.add(typed, picked) } } }
     Sheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             Text("New tag", style = MaterialTheme.typography.titleLarge)

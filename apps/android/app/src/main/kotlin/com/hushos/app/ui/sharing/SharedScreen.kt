@@ -485,8 +485,10 @@ private fun OutgoingRow(model: DriveViewModel, state: DriveState, row: Outgoing,
     ) {
         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { if (item != null) Mark(item, bitmap) else Icon(Icons.Outlined.Link, null, tint = alpine.inkMuted) }
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp)) {
-            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AccessText(sharedWith(row.shares, row.links, day = ::longDate), linked = row.links.any { opensStill(it) }, maxLines = 2)
+            val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f
+            Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
+            // Never cut short at the largest text sizes: this is who can see it.
+            AccessText(sharedWith(row.shares, row.links, day = ::longDate), linked = row.links.any { opensStill(it) }, maxLines = if (large) Int.MAX_VALUE else 2)
         }
         if (item != null) IconButton(onClick = onMore) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
     }

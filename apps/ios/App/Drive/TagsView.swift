@@ -9,6 +9,8 @@ private struct PlacedTag: Identifiable, Hashable {
     var id: String { "\(place.id)/\(tag.id)" }
 
     var items: String { count == 1 ? "1 item" : "\(count) items" }
+    /* Read aloud when tags of several places are listed together, where one name may be there twice. */
+    var spoken: String { "\(tag.name), \(place.title)" }
 }
 
 /* What is asked about one tag: a colour of its own, or whether it goes. */
@@ -31,6 +33,7 @@ private enum TagAsk: Identifiable {
  */
 struct TagsView: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     var browse = true
     @State private var whose = Whose.all
     @State private var creating = false
@@ -76,7 +79,7 @@ struct TagsView: View {
                 Section {
                     ForEach(broken) { place in
                         HStack {
-                            Text("\(place.title) couldn’t be opened").foregroundStyle(Alpine.ink)
+                            Text(place.workspace == nil ? "Your tags couldn’t be opened" : "The tags in \(place.title) couldn’t be opened").foregroundStyle(Alpine.ink)
                             Spacer(minLength: Alpine.Space.s2)
                             Button("Try again") { Task { await load() } }.foregroundStyle(Alpine.primary)
                         }
@@ -103,7 +106,11 @@ struct TagsView: View {
         }
         .sheet(isPresented: $creating) {
             // My files unless the family's tags are what is on screen; the sheet says which, and who sees it.
-            NewTagSheet(first: whose == .family ? shown.first(where: \.writable) : nil).environment(store)
+            // A tag added to a place the filter hides would seem lost, so the filter goes back to All.
+            NewTagSheet(first: whose == .family ? shown.first(where: \.writable) : nil) { place in
+                if !shown.contains(where: { $0.id == place.id }) { whose = .all }
+            }
+            .environment(store)
         }
         .tagAsks($asked, store: store)
         .refreshable { await load() }
@@ -132,10 +139,10 @@ struct TagsView: View {
             }
             if placed.place.writable {
                 Menu { TagMenu(placed: placed, asked: $asked) } label: {
-                    Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "ellipsis").foregroundStyle(Alpine.inkMuted).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("More for \(placed.tag.name)")
+                .accessibilityLabel("More for \(several ? placed.spoken : placed.tag.name)")
             }
         }
         .itemRow()
@@ -152,8 +159,9 @@ struct TagsView: View {
         HStack(spacing: Alpine.Space.s3) {
             TagDot(tag: placed.tag, size: 14).frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(placed.tag.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1)
-                if several { Text(placed.place.title).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
+                // Whole at the largest text sizes: cut short, two tags can read the same.
+                Text(placed.tag.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                if several { Text(placed.place.title).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(typeSize.isAccessibilitySize ? nil : 1) }
             }
             Spacer(minLength: Alpine.Space.s2)
             // Said in full to VoiceOver; the bare number is enough beside the name.
@@ -219,7 +227,8 @@ private extension View {
             Button("Cancel", role: .cancel) {}
             Button("Remove tag", role: .destructive) { Task { await store.editTags(in: placed.place.workspace) { list in list.remove(placed.tag.id) } } }
         } message: { placed in
-            Text("It comes off \(placed.items) and leaves \(placed.place.workspace == nil ? "your list" : "the family’s list").")
+            let list = placed.place.workspace == nil ? "your list" : "the family’s list"
+            Text(placed.count == 0 ? "It leaves \(list)." : "It comes off \(placed.items) and leaves \(list).")
         }
     }
 }
@@ -267,14 +276,17 @@ private struct NewTagSheet: View {
     @Environment(\.dismiss) private var dismiss
     /* The place shown first (nil: My files). */
     let first: DriveStore.TagPlace?
+    /* The place a tag is being added to. */
+    let adding: (DriveStore.TagPlace) -> Void
     @State private var name = ""
     /* The place chosen, by id. */
     @State private var chosen: String
     @State private var colour: String?
     @FocusState private var typing: Bool
 
-    init(first: DriveStore.TagPlace?) {
+    init(first: DriveStore.TagPlace?, adding: @escaping (DriveStore.TagPlace) -> Void) {
         self.first = first
+        self.adding = adding
         _chosen = State(initialValue: first?.id ?? "mine")
     }
 
@@ -324,6 +336,7 @@ private struct NewTagSheet: View {
                         guard let place else { return }
                         let name = name
                         dismiss()
+                        adding(place)
                         Task { await store.editTags(in: place.workspace) { list in _ = try list.add(name: name, colour: picked) } }
                     }
                     .disabled(place == nil || problem != nil || name.trimmingCharacters(in: .whitespaces).isEmpty)

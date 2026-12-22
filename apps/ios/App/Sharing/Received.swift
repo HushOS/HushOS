@@ -13,6 +13,7 @@ import UIKit
 struct SharedView: View {
     @Environment(DriveStore.self) private var store
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var byMe = false
     @State private var mine: [SharedByMe] = []
     @State private var mineLoaded = false
@@ -313,8 +314,9 @@ struct SharedView: View {
                 HStack(spacing: Alpine.Space.s3) {
                     if let item = row.item { FileMark(item: item) } else { Image(systemName: "questionmark.folder").frame(width: Theme.mark) }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(1)
-                        AccessText.line(row.sharedWith(day: day), link: row.linked).font(Theme.Text.footnote).lineLimit(2)
+                        Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        // Never cut short at the largest text sizes: this is who can see it.
+                        AccessText.line(row.sharedWith(day: day), link: row.linked).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     }
                     Spacer(minLength: 0)
                     if ending { Underway(turningOff ? "Turning off" : "Stopping") }
