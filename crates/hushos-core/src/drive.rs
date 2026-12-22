@@ -12,5 +12,7 @@ pub(crate) mod look;
 pub(crate) mod made;
 pub(crate) mod photo;
 pub(crate) mod reports;
+pub(crate) mod reports_v3;
 pub(crate) mod shares;
+pub(crate) mod shares_v3;
 pub(crate) mod walk_looks;

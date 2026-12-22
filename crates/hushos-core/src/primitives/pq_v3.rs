@@ -39,7 +39,6 @@ pub(crate) fn kem_1024_public_key(seed: &[u8]) -> CoreResult<Vec<u8>> {
  * A fresh shared secret for the holder of `public_key`, and the ciphertext that
  * carries it. A key whose coefficients aren't reduced (FIPS 203 7.2) is refused.
  */
-#[cfg_attr(not(test), expect(dead_code, reason = "share suite 5 is the first to seal with it"))]
 pub(crate) fn kem_1024_encapsulate(public_key: &[u8]) -> CoreResult<(Vec<u8>, Zeroizing<[u8; 32]>)> {
     let invalid = || input("Invalid identity key.");
     let key = ml_kem_1024::EncapsulationKey::new(&Array::try_from(public_key).map_err(|_| invalid())?)
@@ -55,7 +54,6 @@ pub(crate) fn kem_1024_encapsulate(public_key: &[u8]) -> CoreResult<(Vec<u8>, Ze
 }
 
 /* The shared secret behind a ciphertext. A tampered one gives another secret, never an error. */
-#[cfg_attr(not(test), expect(dead_code, reason = "share suite 5 is the first to open with it"))]
 pub(crate) fn kem_1024_decapsulate(seed: &[u8], ciphertext: &[u8]) -> CoreResult<Zeroizing<[u8; 32]>> {
     let ciphertext: ml_kem_1024::Ciphertext =
         Array::try_from(ciphertext).map_err(|_| input("kem ciphertext"))?;
