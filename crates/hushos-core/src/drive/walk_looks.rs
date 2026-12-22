@@ -109,6 +109,8 @@ struct State {
     giving: HashMap<String, bool>,
     sure: HashSet<String>,
     again: HashMap<String, AgainAt>,
+    /* Each item that was to be given another key and wasn't, at the change number it had: not tried so twice. */
+    not_given: HashMap<String, u64>,
 }
 
 /// The looks of one walk ([module docs](self)). A new walk begins with a new one.
@@ -250,6 +252,15 @@ impl WalkLooks {
                     continue;
                 }
             };
+            // At the target already, and moved with noise since it was made: a family's change carries no key
+            // but one its folder's present key leads to (NOT_CARRIED), so it gets another from the kept one.
+            let kept = family
+                && item.node.key_epoch >= self.target_epoch
+                && item.keys.iter().any(|key| key.key_epoch == item.node.key_epoch);
+            if (again || kept) && state.not_given.get(&id) == Some(&verdict.change_seq) {
+                state.undecided.push(id);
+                continue;
+            }
             state.moved = true;
             let put_back = match name {
                 LookName::Kept { version } => item
@@ -271,11 +282,6 @@ impl WalkLooks {
                 CarriedParts { put_back, name: name == LookName::Carried, versions: carried, hold: partial };
             let looked = LookedParts { parts, keys: look.keys() };
             state.decided.insert(id.clone(), Decided { change_seq: verdict.change_seq, looked });
-            // At the target already, and moved with noise since it was made: a family's change carries no key
-            // but one its folder's present key leads to (NOT_CARRIED), so it gets another from the kept one.
-            let kept = family
-                && item.node.key_epoch >= self.target_epoch
-                && item.keys.iter().any(|key| key.key_epoch == item.node.key_epoch);
             if again || kept {
                 state.giving.insert(id.clone(), again);
                 step.again.push(id);
@@ -406,6 +412,24 @@ impl WalkLooks {
     /// The fresh epoch an item given a dead key takes another at.
     pub fn again(&self, id: String) -> Option<AgainAt> {
         self.lock().again.get(&id).copied()
+    }
+
+    /// These were to be given another key ([`LookStep::again`]), sent or not, and
+    /// the server took none: someone else's change, say. They are no work, so
+    /// nothing would come back to them: each is looked at once more, and given
+    /// one again only if it changed since.
+    pub fn not_given(&self, items: Vec<ItemAt>) {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        for ItemAt { id, change_seq } in items {
+            state.again.remove(&id);
+            state.decided.remove(&id);
+            state.looked_at.remove(&id);
+            state.not_given.insert(id.clone(), change_seq);
+            if !state.refused && !state.asking.contains(&id) && !state.in_flight.contains(&id) {
+                state.asking.push(id);
+            }
+        }
     }
 
     /// The server took these.

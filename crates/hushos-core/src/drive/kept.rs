@@ -13,7 +13,8 @@
 
 use crate::drive::drive::{
     metadata_read, metadata_words_open, node_open_checked, node_wrap_checked, previous_root_key_open,
-    version_open, ContentKey, MetadataContext, MetadataRead, NodeKeyContext, NodeMetadata, VersionContext,
+    version_open, version_rekey_with, ContentKey, MetadataContext, MetadataRead, NodeKeyContext,
+    NodeMetadata, VersionContext,
 };
 use crate::drive::links::{link_secret_open, LinkContext, LinkSecret};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes, KEY_BYTES};
@@ -1134,6 +1135,23 @@ impl KeptKeys {
         })
     }
 
+    /// A version's envelope sealed again under `new_key`, from any key its file
+    /// had at `key_epoch`, as [`crate::version_rekey`] does it: whatever decrypts,
+    /// which is what a look says opens.
+    pub fn rekey_version(
+        &self,
+        ctx: VersionContext,
+        key_epoch: u64,
+        suite: u32,
+        new_key: Vec<u8>,
+        envelope: Vec<u8>,
+    ) -> CoreResult<Vec<u8>> {
+        let new_key = Zeroizing::new(new_key);
+        self.had(&ctx.node_id, key_epoch)
+            .find_map(|key| version_rekey_with(&ctx, suite, key, &new_key, &envelope).ok())
+            .ok_or_else(|| input(NOTHING_OPENS))
+    }
+
     /// A link's secret under any key its item had at the context's epoch.
     pub fn open_link_secret(&self, ctx: LinkContext, envelope: Vec<u8>) -> CoreResult<LinkSecret> {
         self.with_each(&ctx.node_id, ctx.key_epoch, |key| {
@@ -1261,7 +1279,11 @@ mod tests {
                 kept.open_version(version.clone(), 1, 3, envelope.clone(), None).unwrap().key,
                 content
             );
-            assert!(kept.open_version(version.clone(), 2, 3, envelope, None).is_err());
+            assert!(kept.open_version(version.clone(), 2, 3, envelope.clone(), None).is_err());
+            let fresh = random(32);
+            let sealed = kept.rekey_version(version.clone(), 1, 3, fresh.clone(), envelope.clone()).unwrap();
+            assert_eq!(version_open(version.clone(), 3, fresh.clone(), sealed, None).unwrap().key, content);
+            assert!(kept.rekey_version(version.clone(), 2, 3, fresh, envelope).is_err());
             let child = NodeKeyContext {
                 workspace_id: WORKSPACE.into(),
                 node_id: id(3),

@@ -28,7 +28,7 @@ pub fn list(value: &Value) -> impl Iterator<Item = &Value> {
 pub fn page(case: &Value) -> String {
     let mut page = case["page"].clone();
     // Anything else in their place goes to the judge as it is, which refuses it.
-    for item in page["items"].as_array_mut().into_iter().flatten() {
+    for item in page.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
         let Some(node) = item.get_mut("node").and_then(Value::as_object_mut) else { continue };
         node.remove("metadataRekey");
         if let Some(origin) = node.remove("origin").filter(|origin| !origin.is_null()) {

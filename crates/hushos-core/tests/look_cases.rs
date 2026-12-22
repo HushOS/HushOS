@@ -22,6 +22,12 @@ fn every_case_has_the_verdict_stated_for_it() {
         // What the next look leaves out: only a folder there is a key for, or it would look like one the page
         // has nothing of.
         assert!(folders.iter().all(|(.., keys)| *keys > 0), "{}", case["name"]);
+        if let Some(led) = case["folders"].as_array() {
+            let folders = folders
+                .iter()
+                .map(|(id, epoch, whole, _)| json!({ "nodeId": id, "keyEpoch": epoch, "whole": whole }));
+            assert_eq!(folders.collect::<Vec<_>>(), *led, "{}", case["name"]);
+        }
     }
 }
 

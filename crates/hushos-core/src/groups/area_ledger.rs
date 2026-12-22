@@ -1281,10 +1281,10 @@ impl State {
                             .filter(|key| whole(key))
                     });
                     relabeled = opened.is_some();
-                    Some(opened.ok_or(refusal)?)
+                    Some(opened.ok_or_else(|| lost_key(refusal))?)
                 }
             }
-            (Err(refusal), _) => return Err(refusal),
+            (Err(refusal), _) => return Err(lost_key(refusal)),
         };
         // Already at the target, only wrapped under an unrotated parent: the same key, re-wrapped.
         if node.key_epoch >= target_epoch {
@@ -1420,6 +1420,18 @@ fn record_node(statement: &RecordStatement) -> (&str, &str) {
     match statement {
         RecordStatement::Metadata { statement } => (&statement.workspace_id, &statement.node_id),
         RecordStatement::Version { statement } => (&statement.workspace_id, &statement.node_id),
+    }
+}
+
+/*
+ * A walk's node whose folder is open here, with no key at the epoch the node names: a batch wrapped it
+ * under one its folder has lost since. Trying again changes nothing, as for one that doesn't open, so
+ * it is refused as that, and a look decides (docs/drive-design.md, "The look").
+ */
+fn lost_key(refusal: CoreError) -> CoreError {
+    match refusal {
+        CoreError::Input(words) if words == OLDER_FOLDER_KEY => CoreError::Sealed(words),
+        other => other,
     }
 }
 
@@ -4863,6 +4875,37 @@ mod tests {
         assert_eq!(node_open_checked(&named, &root_key(1), &before).unwrap(), key(1));
         assert_eq!(ledger.rotate_commit(AREA.into(), vec![node(FILE)]), 1);
         assert_eq!(ledger.node_key(AREA.into(), node(FILE)).unwrap().epoch, 2);
+    }
+
+    /*
+     * A member's batch wrapped an item under a key of its folder's that a holder's has since replaced: no later try
+     * opens it. Refused as anything but one that doesn't open, no look is asked for and the change stays open for good.
+     */
+    #[test]
+    fn a_node_under_a_key_its_folder_has_lost_is_said_not_to_open() {
+        let f = family();
+        let ledger = f.ledger(1);
+        let holder = file_node(&f, &key(1), 5, 2, None);
+        list(&ledger, &holder);
+        let child = RotatingNode {
+            node_id: node(9),
+            parent_id: node(FILE),
+            parent_key_epoch: 5,
+            wrapped_parent_key_epoch: 3,
+            key_envelope: wrap(&node(9), &node(FILE), 3, 1, &key(6), &key(2)),
+            ..file_node(&f, &key(2), 1, 2, None)
+        };
+        let walker = f.people[0].keys.clone();
+        let page = ledger.judge_kept(AREA.into(), kept_page(&f, &holder, &[]), None).unwrap();
+        for refused in [
+            ledger.rotate_node(AREA.into(), child.clone(), 5, f.seed(1)).map(|_| ()),
+            ledger.rotate_node_with_kept(AREA.into(), child.clone(), 5, walker, None, page).map(|_| ()),
+        ] {
+            assert_eq!(refused, Err(CoreError::Sealed(OLDER_FOLDER_KEY.into())));
+        }
+        // Its folder not open here is another matter: that one may open by a listing.
+        let apart = f.ledger(1).rotate_node(AREA.into(), child, 5, f.seed(1)).map(|_| ());
+        assert_eq!(apart, Err(refused(OPEN_PARENT)));
     }
 
     #[test]

@@ -249,8 +249,13 @@ impl<'a> Looking<'a> {
         self.kept.had(node_id, key_epoch).cloned().collect()
     }
 
+    /*
+     * What was found of a folder on an earlier look still counts. But what is kept for one comes again once
+     * something at or above it changed, so one that is on this page is no more whole than what was tried here.
+     */
     fn whole_at(&self, at: &At) -> bool {
         self.before.get(at).copied().unwrap_or(self.whole)
+            && (self.whole || !self.nodes.contains_key(at.0.as_str()))
     }
 
     /* The folder, at an epoch, each of the item's own wraps names; none for one under the workspace. */
@@ -582,9 +587,7 @@ pub(crate) fn judge_look_in(
             node_id: path.known.node_id.clone(),
             key_epoch: path.known.key_epoch,
             keys: path.known.keys.clone(),
-            // What is kept for a folder comes again once something at or above it changed, so it is no more
-            // whole than this page; what was found before still counts.
-            whole: path.known.whole && !(page.cut && nodes.contains_key(path.known.node_id.as_str())),
+            whole: path.known.whole,
         })
         .collect();
     let (look, folders) = look_at(workspace_id, workspace_keys, family, &known, &page, &beside, tries)?;

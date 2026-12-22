@@ -154,6 +154,33 @@ fn an_item_at_the_target_that_only_a_kept_key_opens_is_given_another() {
     assert!(below.answer().again.is_empty());
 }
 
+/*
+ * Such an item is no work, so nothing else in the change comes back to it: left at that, what is in it stays under
+ * a key nobody has. Looked at for ever as it was, the change would never end.
+ */
+#[test]
+fn one_the_server_didn_t_take_is_looked_at_again_and_given_another_only_once_it_changed() {
+    let mut walk = walk("the same, with what its writers sealed kept beside it", None, 1);
+    walk.asked();
+    walk.looks.given_again(walk.answer().again, 41);
+    assert!(walk.looks.settle());
+    walk.looks.not_given(vec![ItemAt { id: walk.id.clone(), change_seq: walk.seq }]);
+    assert_eq!(walk.looks.again(walk.id.clone()), None);
+    assert!(walk.looks.parts(walk.id.clone(), walk.seq).is_none());
+    assert_eq!(walk.asked(), [walk.id.clone()]);
+    assert_eq!(walk.answer(), LookStep::default(), "as it was, it would be refused again");
+    assert!(!walk.looks.settle(), "and the walk goes on past it");
+    assert!(!walk.looks.failed(walk.id.clone(), Some(walk.seq)));
+
+    walk.page["items"][0]["node"]["changeSeq"] = json!(walk.seq + 1);
+    assert!(walk.looks.failed(walk.id.clone(), Some(walk.seq + 1)));
+    walk.asked();
+    let step = walk.answer();
+    assert_eq!(step.again, [walk.id.clone()]);
+    walk.looks.given_again(step.again, 42);
+    assert_eq!(walk.looks.again(walk.id.clone()), Some(AgainAt { epoch: 42, before: true }));
+}
+
 #[test]
 fn what_the_server_left_out_is_asked_for_again_and_a_lost_answer_too() {
     let mut walk = walk(NOBODYS, None, 9);
