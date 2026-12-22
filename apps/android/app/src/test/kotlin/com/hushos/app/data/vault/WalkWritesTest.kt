@@ -13,6 +13,7 @@ import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.deviceRemember
 import com.hushos.core.linkSecretOpen
+import com.hushos.core.nodeOpen
 import com.hushos.core.nodeWrap
 import com.hushos.core.randomBytes
 import com.hushos.core.shareOpen
@@ -20,6 +21,7 @@ import com.hushos.core.versionOpen
 import com.hushos.core.versionSeal
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -258,6 +260,26 @@ class WalkWritesTest {
         assertEquals(listOf("lost.txt", "plan.md"), listOf(lost, planId).map { server.record(it).name })
         assertEquals(listOf(target, target), listOf(lost, planId).map { server.node(it).parentKeyEpoch })
         assertEquals(target, server.node(planId).keyEpoch)
+    }
+
+    /*
+     * The same file, and what the server keeps as its envelope from before: one a device that goes on with the change can open
+     * with the folder's old key, as the label says. Fails if the mislabelled one is kept, which opens for nobody once the change is on.
+     */
+    @Test
+    fun itsEnvelopeFromBeforeIsPutRightToo() {
+        var folderKey: ByteArray? = null
+        server.beforeRotationSend = { if (folderKey == null) folderKey = server.keyOf(plansId) }
+        val old = stoppedAfterTheFolder()
+        val key = server.keyOf(planId)
+        plant(planId, old)
+        var before: Triple<String, Long, Long>? = null
+        server.extraRoutes = { _, path, _, _ -> if (path.last() == "work") server.node(planId).previous?.let { before = it }; null }
+        vault.listChildren(server.root)
+        vault.rotate(vault.item(plansId)!!)
+        val (envelope, epoch, under) = before!!
+        assertEquals(old, under)
+        assertArrayEquals(key, nodeOpen(NodeKeyContext(server.workspace, planId, plansId, under.toULong(), epoch.toULong()), folderKey!!, base64urlDecode(envelope)))
     }
 
     /*

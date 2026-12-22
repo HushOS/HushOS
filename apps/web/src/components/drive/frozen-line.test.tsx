@@ -12,7 +12,7 @@ import { FrozenNote } from '@/components/drive/frozen-line';
  * The drive client is a stand-in that records what it was asked.
  */
 const asked = vi.hoisted(() => [] as string[]);
-const look = vi.hoisted(() => ({ nowhere: false, outcome: 'shut' as string }));
+const look = vi.hoisted(() => ({ nowhere: false, outcome: 'shut' as string, deleted: 'deleted' }));
 const toasts = vi.hoisted(() => [] as string[]);
 vi.mock('@/components/ui/toast', () => ({
     toast: { add: (said: { title: string }) => toasts.push(said.title) },
@@ -27,8 +27,10 @@ vi.mock('@/lib/drive/drive', () => ({
             asked.push('try');
             return look.outcome;
         },
-        trash: async () => asked.push('trash'),
-        purge: async () => asked.push('purge'),
+        deleteShut: async () => {
+            asked.push('delete');
+            return look.deleted;
+        },
     }),
 }));
 window.matchMedia ??= () =>
@@ -61,6 +63,7 @@ beforeEach(() => {
     toasts.length = 0;
     look.nowhere = false;
     look.outcome = 'shut';
+    look.deleted = 'deleted';
 });
 
 test('is said where it doesn’t open here, to whoever may put it right', () => {
@@ -87,7 +90,19 @@ test('offers Delete forever only where this device found nothing opens it, and a
     await userEvent.click(screen.getByRole('button', { name: 'Delete forever' }));
     expect(asked).toEqual([]);
     await userEvent.click(await screen.findByRole('button', { name: 'Delete forever' }));
-    await vi.waitFor(() => expect(asked).toEqual(['trash', 'purge']));
+    await vi.waitFor(() => expect(asked).toEqual(['delete']));
+    expect(toasts).toEqual(['Deleted forever']);
+});
+test.each([
+    ['opens', 'It opens again'],
+    ['in-trash', 'It opens again. It’s in the Trash.'],
+])('never says it deleted one that opens again (%s)', async (outcome, said) => {
+    look.nowhere = true;
+    look.deleted = outcome;
+    shown(node());
+    await userEvent.click(screen.getByRole('button', { name: 'Delete forever' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete forever' }));
+    await vi.waitFor(() => expect(toasts).toEqual([said]));
 });
 test('Try again says what became of it', async () => {
     shown(node());

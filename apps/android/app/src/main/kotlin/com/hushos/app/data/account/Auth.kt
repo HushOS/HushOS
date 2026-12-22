@@ -887,6 +887,12 @@ object Auth {
         return JSONObject().put("attemptToken", started.getString("attemptToken")).put("finishLoginRequest", finish.request)
     }
 
+    /*
+     * Returns when `password` is that of `session`'s account; a wrong one throws. The exchange proves it on this phone (the core opens
+     * the server's reply only with the right password), so nothing is finished or changed there.
+     */
+    fun checkPassword(session: Shared.Session, password: String) { passwordTurn { passwordProof(session, password) } }
+
     /* Signs another device out at once; the server refuses this phone (sign out instead). */
     fun removeDevice(context: Context, id: String, password: String) {
         val session = sessionOf(context)
@@ -1114,13 +1120,13 @@ object Auth {
         return out
     }
 
-    private fun recoveryEnvelope(json: JSONObject) = com.hushos.core.RecoveryEnvelope(
+    internal fun recoveryEnvelope(json: JSONObject) = com.hushos.core.RecoveryEnvelope(
         json.getInt("version").toUInt(), json.getLong("keyVersion").toULong(), json.getLong("recoveryVersion").toULong(),
         json.getString("wrappingSalt"), json.getString("wrappingNonce"), json.getString("encryptedKey"),
         json.getString("backupNonce"), json.getString("encryptedRecoveryKey"), json.getString("publicKey"),
     )
 
-    private fun json(recovery: com.hushos.core.RecoveryEnvelope): JSONObject = JSONObject()
+    internal fun json(recovery: com.hushos.core.RecoveryEnvelope): JSONObject = JSONObject()
         .put("version", recovery.version.toInt()).put("keyVersion", recovery.keyVersion.toLong()).put("recoveryVersion", recovery.recoveryVersion.toLong())
         .put("wrappingSalt", recovery.wrappingSalt).put("wrappingNonce", recovery.wrappingNonce).put("encryptedKey", recovery.encryptedKey)
         .put("backupNonce", recovery.backupNonce).put("encryptedRecoveryKey", recovery.encryptedRecoveryKey).put("publicKey", recovery.publicKey)
@@ -1164,10 +1170,6 @@ object Auth {
 
     private fun json(key: com.hushos.core.SettingsKeyEnvelope): JSONObject = JSONObject().put("nonce", key.nonce).put("ciphertext", key.ciphertext)
 
-    /* The recovery key envelope the server keeps. */
-    fun recoveryKey(context: Context): com.hushos.core.RecoveryEnvelope =
-        recoveryEnvelope(call(context, "/api/auth/recovery-key").optJSONObject("recovery") ?: throw NoRecoveryKey())
-
     /*
      * The new recovery phrase, with the recovery key as the server now holds it: what the kit file
      * carries. `user`: who the sign-in after the rotation signed in, or null when no session came of it
@@ -1201,12 +1203,14 @@ object Auth {
 
     private fun rotateKeysFor(context: Context, session: Shared.Session, email: String, password: String, twoStep: StepAnswer?): RotatedKeys {
         if (!stillSignedIn(Shared.session(context), session)) throw AuthFailure(SIGNED_OUT_MEANWHILE)
-        val made = rotateKeysAt(session, password, twoStep)
+        // Asked again before the request that makes it: another account can sign in from a file picker while the challenge is out.
+        val made = rotateKeysAt(session, password, twoStep) { if (!stillSignedIn(Shared.session(context), session)) throw AuthFailure(SIGNED_OUT_MEANWHILE) }
         // From here nothing may throw but an answered refusal: the phrase is the account's, or may be.
         // (An answered refusal changed nothing: the session is still this one, and nothing is tried with the password.)
         val proved = if (made.sent is Reset.Sent.Refused) Reset.Proved.Unknown
             else runCatching { Reset.prove { proveReset(context, session.origin, email, password, made, keepsSession = true) } }.getOrDefault(Reset.Proved.Unknown)
-        return rotated(made, Reset.settle(made.sent, proved)) { Shared.writeDevice(context, it) }
+        // Never over what the phone remembers of an account signed in since.
+        return rotated(made, Reset.settle(made.sent, proved)) { if (stillSignedIn(Shared.session(context), session)) Shared.writeDevice(context, it) }
     }
 
     /* Said when a change waited its turn while this phone was signed out (and maybe into another account). */
@@ -1230,9 +1234,9 @@ object Auth {
     }
 
     /* The rotation itself, up to and including `security/finish`, under the session named and in its turn. A refusal is thrown: nothing changed. */
-    internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep) }
+    internal fun rotateKeysAt(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit = {}): ResetMade = passwordTurn { rotateKeysNow(session, password, twoStep, goes) }
 
-    private fun rotateKeysNow(session: Shared.Session, password: String, twoStep: StepAnswer?): ResetMade {
+    private fun rotateKeysNow(session: Shared.Session, password: String, twoStep: StepAnswer?, goes: () -> Unit): ResetMade {
         val login = opaqueStartLogin(password)
         val registration = opaqueStartRegistration(password)
         val challenge = callAt(session, "/api/auth/security/start", JSONObject().put("action", "master-key")
@@ -1269,6 +1273,7 @@ object Auth {
             .put("recovery", kit).put("identity", json(identity)).put("workspaces", workspaces)
             .put("identityHistory", history).apply { settingsKey?.let { put("settingsKey", json(it)) } }
             .apply { twoStep?.let { put("twoStep", it.json()) } }
+        goes()
         // From here the new phrase may be the account's only one: a reply that never arrives must not cost it. Only an
         // answered refusal says nothing changed; anything else is kept for the caller to settle.
         val reply = try { requestAt(session, "/api/auth/security/finish", body) } catch (error: Exception) { null }
@@ -1318,13 +1323,18 @@ object Auth {
             ?: throw AuthFailure("HushOS returned no account.")
 
     /* The recovery key as the server keeps it (for the kit file) and whether its phrase was confirmed as saved. */
-    fun recoveryBackup(context: Context): Pair<JSONObject, Boolean> = call(context, "/api/auth/recovery-key").let {
+    fun recoveryBackup(context: Context): Pair<JSONObject, Boolean> = recoveryBackup(sessionOf(context))
+    internal fun recoveryBackup(session: Shared.Session): Pair<JSONObject, Boolean> = callAt(session, "/api/auth/recovery-key").let {
         (it.optJSONObject("recovery") ?: throw NoRecoveryKey()) to it.optBoolean("confirmed")
     }
 
-    /* Marks the phrase as saved, as the web does after its check; the server refuses an older phrase's version. */
-    fun confirmRecovery(context: Context, recoveryVersion: Long) {
-        call(context, "/api/auth/recovery-key/confirm", JSONObject().put("recoveryVersion", recoveryVersion))
+    /*
+     * Marks the phrase as saved, as the web does after its check; the server refuses an older phrase's version. Under the
+     * session of the account the words are of, never whichever is stored by now: that one's phrase, often of the same
+     * version, would count as saved when nobody saved it.
+     */
+    fun confirmRecovery(session: Shared.Session, recoveryVersion: Long) {
+        callAt(session, "/api/auth/recovery-key/confirm", JSONObject().put("recoveryVersion", recoveryVersion))
     }
 
     /* `as`: the session to ask as (a view model's own vault's), not whichever is stored by then. */

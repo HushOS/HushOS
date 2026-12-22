@@ -95,8 +95,11 @@ data class OwnChange(val underWay: Boolean = false, val wordsHeld: Boolean = fal
     fun wordsChecked(words: CheckedWords?) = copy(wordsHeld = false, signingIn = true, checked = words)
     /* That sign-in answered, whatever it said. */
     fun settled() = copy(signingIn = false)
-    /* Signed in, by this road or another: nothing is held, and the check is recorded if the words were this sign-in's. */
-    fun signedIn(userId: String, origin: String): Pair<OwnChange, Long?> = OwnChange() to checked?.confirms(userId, origin)
+    /*
+     * Signed in, by this road or another: nothing is held, and the check is recorded if the words were this sign-in's.
+     * `session`: the one it is recorded under, whoever the sign-in answered for: a file picker can have stored another since.
+     */
+    fun signedIn(session: com.hushos.app.data.drive.Shared.Session?): Pair<OwnChange, Long?> = OwnChange() to session?.let { checked?.confirms(it.userId, it.origin) }
 }
 
 /*

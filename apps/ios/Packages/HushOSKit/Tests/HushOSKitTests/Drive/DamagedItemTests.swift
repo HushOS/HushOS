@@ -520,7 +520,7 @@ extension OnFakeDrive {
         try await vault.restore(row)
         feed.show(server.f, at: 10)
         _ = try await vault.sync()
-        #expect(try await vault.contents(of: server.a).unreadable == [row])
+        #expect(try await vault.contents(of: server.a).unreadable.map(\.id) == [row.id])
         #expect(sent.paths == ["nodes/\(server.f)/trash", "nodes/\(server.f)/restore"])
         #expect(sent.bodies.allSatisfy { $0 == ["workspaceId": server.workspace] })
     }

@@ -228,7 +228,13 @@ export async function family() {
         const requests: { what: string; ids: string[] }[] = [];
         /* Asked as each batch goes out: throw to stop the walk there. */
         const hooks = {
-            beforeBatch: (_ids: string[]): void => {},
+            beforeBatch: (_ids: string[]): void | Promise<void> => {},
+            /* Asked before the work is, and before items are set aside. */
+            beforeWork: async () => {},
+            beforeLook: async () => {},
+            beforeFreeze: async (_ids: string[]) => {},
+            /* What the worker answered, as the client is to see it. */
+            answered: (_operation: keyof CryptoRequests, answer: unknown): unknown => answer,
             /* False for one who may walk a key change and be shown nothing kept, as a member is. */
             holder: true,
         };
@@ -246,8 +252,10 @@ export async function family() {
                 asked('children', [id], server.listChildren(by, ws, id, after)),
             startRotation: (_ws: string, id: string, options?: { frozen?: boolean }) =>
                 asked('start', [id], server.startRotation(by, ws, id, options?.frozen === true)),
-            rotationWork: (_ws: string, id: string, after?: string | null) =>
-                asked('work', [id], server.rotationWork(by, ws, id, after)),
+            rotationWork: async (_ws: string, id: string, after?: string | null) => {
+                await hooks.beforeWork();
+                return asked('work', [id], server.rotationWork(by, ws, id, after));
+            },
             confirmKept: (_ws: string, items: Parameters<typeof server.confirmKept>[2]) =>
                 asked('confirm', [], server.confirmKept(by, ws, items)),
             move: (_ws: string, id: string, input: Parameters<typeof server.moveNode>[3]) =>
@@ -257,16 +265,20 @@ export async function family() {
             trashListing: () => asked('trash', [], server.listTrash(by, ws)),
             kept: (_ws: string, ask: { after?: string; item?: string }) =>
                 asked('kept', [], server.kept(by, ws, ask)),
-            lookAt: (_ws: string, ask: { items: string[]; had: server.HadPathWire[] }) =>
-                hooks.holder
-                    ? asked('look', ask.items, server.lookAt(by, ws, ask))
-                    : Promise.reject(new DriveApiError('Not yours.', 'forbidden', 403)),
-            freezeNodes: (_ws: string, id: string, nodes: { id: string; changeSeq: number }[]) =>
-                asked(
-                    'freeze',
-                    nodes.map((node) => node.id),
-                    server.freezeNodes(by, ws, id, nodes),
-                ),
+            lookAt: async (_ws: string, ask: { items: string[]; had: server.HadPathWire[] }) => {
+                await hooks.beforeLook();
+                if (!hooks.holder) throw new DriveApiError('Not yours.', 'forbidden', 403);
+                return asked('look', ask.items, server.lookAt(by, ws, ask));
+            },
+            freezeNodes: async (
+                _ws: string,
+                id: string,
+                nodes: { id: string; changeSeq: number }[],
+            ) => {
+                const ids = nodes.map((node) => node.id);
+                await hooks.beforeFreeze(ids);
+                return asked('freeze', ids, server.freezeNodes(by, ws, id, nodes));
+            },
             rotationItems: (_ws: string, id: string, items: string[]) =>
                 asked('items', items, server.rotationItems(by, ws, id, items)),
             allocateEpochs: (_ws: string, count: number) =>
@@ -284,14 +296,17 @@ export async function family() {
             ) => asked('put', [], server.putWorkspaceDocument(by, ws, kind, input)),
             rotateNodes: async (_ws: string, id: string, nodes: server.RotatedNodeWire[]) => {
                 const ids = nodes.map((node) => node.id);
-                hooks.beforeBatch(ids);
+                await hooks.beforeBatch(ids);
                 return asked('rotate', ids, server.rotateNodes(by, ws, id, nodes));
             },
         } as unknown as DriveApi;
         /* What the worker answered for each item it could not re-key, in order. */
         const failed: { id: string; error: string; unopened?: string }[] = [];
         const rpc = (async (operation: string, input: never) => {
-            const answer = await call(operation as keyof CryptoRequests, input);
+            const answer = await hooks.answered(
+                operation as keyof CryptoRequests,
+                await call(operation as keyof CryptoRequests, input),
+            );
             if (operation === 'driveRotateNodes')
                 for (const node of (answer as CryptoResults['driveRotateNodes']).nodes)
                     if (node.error !== undefined) failed.push(node);
@@ -316,7 +331,7 @@ export async function family() {
             }),
         });
         await client.open(by);
-        return { client, requests, failed, hooks };
+        return { client, requests, failed, hooks, api };
     }
     /* The key change that runs in the folder, if any. */
     async function running(): Promise<RotationView | null> {
@@ -367,10 +382,12 @@ export async function family() {
                 key,
                 under,
                 shares = [],
+                links = [],
             }: {
                 key?: Uint8Array;
                 under?: Uint8Array;
                 shares?: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer }[];
+                links?: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
             } = {},
         ) {
             const rotation = (await driveRepository.activeRotation(db, ws))!;
@@ -397,7 +414,7 @@ export async function family() {
                                 : garbageName(),
                             versions: [],
                             shares,
-                            links: [],
+                            links,
                             unsealableLinks: [],
                         },
                     },

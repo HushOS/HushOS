@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn every_length_seals_to_the_bytes_libsodium_makes() {
         use sha2::{Digest as _, Sha256};
-        let file: Vec<u8> = (0..8usize << 20).map(|i| (i * 31 >> 3) as u8).collect();
+        let file: Vec<u8> = (0..8usize << 20).map(|i| ((i * 31) >> 3) as u8).collect();
         let mut all = Sha256::new();
         for length in (0..=1100).chain([file.len()]) {
             let plain = &file[..length];

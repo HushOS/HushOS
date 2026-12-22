@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The phone's own check (fingerprint, face or PIN) before the recovery phrase is shown. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Scanning a recovery kit's code, asked for only when Scan your kit is chosen. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />

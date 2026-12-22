@@ -2533,6 +2533,54 @@ final class DriveStore {
         }
     }
 
+    /* The items being tried again now. */
+    private(set) var tryingAgain: Set<NodeRef> = []
+
+    /* Whether an item a key change went by is this person's to put right: in their own drive, or in a family they manage. */
+    func mayPutRight(_ item: UnreadableItem) -> Bool {
+        let workspace = item.id.workspaceId.lowercased()
+        if let group = familyAreaGroups[workspace] { return manages(group) }
+        return workspace == myWorkspace?.lowercased()
+    }
+
+    /* Try again: a look first, and new keys if it opens now (Vault+Looks). */
+    func tryAgain(_ item: UnreadableItem, in folder: String) async {
+        guard tryingAgain.insert(item.id).inserted else { return }
+        defer { tryingAgain.remove(item.id) }
+        let asked = vault
+        do {
+            let outcome = try await asked.tryAgain(item) { @MainActor root in asked === self.vault ? await self.changeKeys(of: root, asked: false) : .nothing }
+            guard asked === vault else { return }
+            switch outcome {
+            case .opened: notify("It opens again")
+            case .busy: notify("HushOS is busy with this drive. Try again in a moment.")
+            case .shut, .unsure: notify("It still doesn’t open")
+            }
+        } catch {
+            guard asked === vault else { return }
+            if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t try again. " + why) }
+        }
+        await settle([folder])
+    }
+
+    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
+    func deleteForever(_ item: UnreadableItem, in folder: String) async {
+        guard trashingIds.insert(item.id.nodeId).inserted else { return }
+        defer { trashingIds.remove(item.id.nodeId) }
+        do {
+            let outcome = try await vault.deleteForever(item)
+            if outcome != .opens { unreadable[folder]?.removeAll { $0.id == item.id } }
+            switch outcome {
+            case .gone: notify("Deleted forever")
+            case .opens: notify("It opens again")
+            case .inTrash: notify("It opens again. It’s in the Trash.")
+            }
+        } catch {
+            if let why = ErrorWords.say(error, otherwise: "Try again.") { notify("Couldn’t delete it. " + why) }
+        }
+        await settle([folder])
+    }
+
     /* Rows the server agreed are gone: off every folder on screen, Recent and search, without a listing. */
     func dropRows(_ ids: Set<String>) {
         createdFolders.left(ids)

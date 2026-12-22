@@ -682,7 +682,17 @@ pub fn metadata_reseal_sign(
     statement: MetadataStatement,
     metadata_envelope: Vec<u8>,
 ) -> CoreResult<Vec<u8>> {
-    sign_metadata_as(reseal_form(prior)?, &signing_seed, &statement, &metadata_envelope)
+    metadata_reseal_sign_with(&signing_seed, prior, &statement, &metadata_envelope)
+}
+
+/* The same over a borrowed seed. */
+pub(crate) fn metadata_reseal_sign_with(
+    signing_seed: &[u8],
+    prior: Integrity,
+    statement: &MetadataStatement,
+    metadata_envelope: &[u8],
+) -> CoreResult<Vec<u8>> {
+    sign_metadata_as(reseal_form(prior)?, signing_seed, statement, metadata_envelope)
 }
 
 /// How a rotation or a rename signs a content-key envelope it sealed again;

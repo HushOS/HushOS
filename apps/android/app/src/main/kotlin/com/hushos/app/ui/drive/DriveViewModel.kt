@@ -87,7 +87,12 @@ import com.hushos.app.data.drive.tags
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.StorageBreakdown
 import com.hushos.app.data.vault.TrashItem
+import com.hushos.app.data.vault.TriedAgain
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.DeletedForever
+import com.hushos.app.data.vault.deleteForever
+import com.hushos.app.data.vault.opensNowhere
+import com.hushos.app.data.vault.tryAgain
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
@@ -636,8 +641,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // So did the requests it was asked to approve: this session's are read afresh.
         approvals.clear()
         approvals.load()
-        val (cleared, checkedVersion) = ownChange.signedIn(user.id, state.value.origin)
-        ownChange = cleared
         showingOwnWords = false
         contactStep = null
         // A session saved before the email was kept learns it now, so the Files app can name the account.
@@ -662,6 +665,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         keptFamiliesAt = 0L
         // Its start opens from the workspace saved on the phone; the server's is asked for after (loadRoot).
         vault = (opened ?: Vault.fromShared(context))?.also { it.savedWorkspaceFirst = true }
+        val theirs = vault?.api?.session
+        val (cleared, checkedVersion) = ownChange.signedIn(theirs)
+        ownChange = cleared
         userConfirmed = true
         filesAppChanged()
         refreshOffline()
@@ -678,7 +684,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
-        if (checkedVersion != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(context, checkedVersion) } }
+        if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }
         // Notifications this account turned on here: the token again, in case Google replaced it.
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { com.hushos.app.data.PushTokens.refresh(context) }
@@ -2313,6 +2319,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun recover(words: List<String>, password: String) {
         val flow = recovery ?: return
         val enrollment = flow.enrollment ?: return
+        val asked = foreground.stay
         recovery = flow.copy(pending = true, error = null)
         // A session this phone has for the account is ended by the reset: from here its end is this phone's own doing.
         ownChange = ownChange.begin()
@@ -2335,13 +2342,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     val user = recovered.user
                     if (user != null) {
                         recovery = RecoveryFlow(RecoveryStep.NEW_PHRASE, email = enrollment.email, newPhrase = recovered.phrase)
+                        phraseMade = asked
                         signedIn(user)
                     } else {
                         // No session came of it: the words are shown from here, over everything, and the marker stays
                         // until they are checked (stopped before that, the next sign-in shows them first).
                         recovery = null
                         heldWords = HeldWords(RecoveryKit(recovered.phrase, recovered.recovery, confirmed = false), recovered.userId, recovered.email,
-                            password = null, origin = origin, certain = recovered.certain, reset = true)
+                            password = null, origin = origin, certain = recovered.certain, reset = true, asked = asked)
                         ownChange = ownChange.hold()
                     }
                 },
@@ -2504,6 +2512,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val flow = signup ?: return
         val enrollment = flow.enrollment ?: return
         if (flow.pending) return
+        val asked = foreground.stay
         signup = flow.copy(pending = true, error = null)
         creatingAccount.value = true
         viewModelScope.launch {
@@ -2529,7 +2538,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             result.fold(
                 { user ->
                     if (user == null) signup = SignupFlow(SignupStep.CREATED, email = enrollment.email)
-                    else { signup = SignupFlow(SignupStep.PHRASE, email = enrollment.email); signedIn(user) }
+                    else { signup = SignupFlow(SignupStep.PHRASE, email = enrollment.email); phraseMade = asked; signedIn(user) }
                 },
                 {
                     if (!created) signup = signup?.copy(pending = false, error = com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER))
@@ -2857,7 +2866,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun revokeLink(link: LinkView, item: Opened): StopWords.Stop = viewModelScope.async { stopNow(listOf(null to { it.revokeLink(link, item) }), item) }.await()
 
     suspend fun report(item: Opened, category: String, reason: String, email: String?): Boolean? = io { it.report(item, category, reason, email) }
-    suspend fun recoveryPhrase(): String? = io { it.recoveryPhrase() }
     suspend fun contacts(): List<ContactPin>? = io { it.contacts() }
     /* `failure` hears why the words couldn’t be opened, for the sheet to say in place. */
     suspend fun ownFingerprint(failure: ((String) -> Unit)? = null): String? = io(failure) { it.currentOwnFingerprint() }
@@ -3066,6 +3074,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun rotateKeys(password: String, twoStep: com.hushos.app.data.account.StepAnswer? = null, done: (Boolean, Throwable?) -> Unit) = viewModelScope.launch {
         val user = state.value.user ?: return@launch
         val origin = state.value.origin
+        val stay = foreground.stay
         // Before the request, not after its answer: the rotation ends this session, and another request's 401 (the
         // feed's, every ten seconds) can arrive first and would take the app to "You've been signed out".
         ownChange = ownChange.begin()
@@ -3076,12 +3085,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return@launch
         }
         val signedInAs = keys.user
-        if (signedInAs != null) signedIn(signedInAs)
+        if (signedInAs != null) { phraseMade = stay; signedIn(signedInAs) }
         // No session came of it: the words from memory, and the sign-in after them. Or one did, on the account as it
         // was, and nothing confirmed the rotation: the person stays in the app, and the words are shown from memory
         // all the same (the account would only show the old ones), with "keep both".
         if (signedInAs == null || !keys.certain) {
-            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password, origin, keys.certain, reset = false,
+            heldWords = HeldWords(RecoveryKit(keys.phrase, keys.recovery, confirmed = false), user.id, user.email, password, origin, keys.certain, reset = false, asked = stay,
                 keepsSession = signedInAs != null)
             if (signedInAs == null) ownChange = ownChange.hold()
         }
@@ -3095,6 +3104,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * `password`: what the sign-in after a rotation needs; null after a reset, where the person signs in themselves.
      */
     class HeldWords(val kit: RecoveryKit, val userId: String, val email: String, val password: String?, val origin: String, val certain: Boolean, val reset: Boolean,
+        /* When the change that made them was asked for: shown without the phone's check only while the app has stayed in front since. */
+        val asked: com.hushos.app.data.account.Foreground.Stay,
         /* The app is signed in already (a rotation nothing confirmed, on the account as it was): saving the words leads nowhere else. */
         val keepsSession: Boolean = false) {
         /* What checking them records at the next sign-in: this phrase, this account, this server. Nothing when nothing says they are the account's. */
@@ -3252,27 +3263,56 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun recoveryWordsUnsaved(): Boolean? =
         com.hushos.app.data.account.RecoveryWords.answer(withContext(Dispatchers.IO) { runCatching { Auth.recoveryBackup(context).second } })
 
-    /* The phrase, the recovery key for the kit file, and whether the phrase was confirmed as saved. */
-    data class RecoveryKit(val phrase: String, val recovery: org.json.JSONObject, val confirmed: Boolean)
-
-    suspend fun recoveryKit(): RecoveryKit? {
-        val phrase = recoveryPhrase() ?: return null
-        val asked = Shared.session(context)
-        val backup = withContext(Dispatchers.IO) { runCatching { Auth.recoveryBackup(context) } }
-        if (backup.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
-        val (recovery, confirmed) = backup.getOrNull() ?: return null
-        return RecoveryKit(phrase, recovery, confirmed)
+    /*
+     * The phrase, the recovery key for the kit file, whether the phrase was confirmed as saved, and the session it was read
+     * under. Null for words held with no session of theirs: the sign-in that follows records them.
+     */
+    data class RecoveryKit(val phrase: String, val recovery: org.json.JSONObject, val confirmed: Boolean, val session: Shared.Session? = null) {
+        constructor(read: Vault.OwnPhrase) : this(read.phrase, read.recovery, read.confirmed, read.session)
     }
 
-    /* After the check: the server records that this phrase was saved. */
     /*
+     * The check before the account's words are on screen (PhraseCheck), for a screen just opened. `fresh`: a screen for
+     * words this phone made. They are shown without asking only while the app has stayed in front since it was asked to
+     * make them (`phraseMade`), and once: the same words at a later start, or after the app was away, ask.
+     */
+    internal fun phraseCheck(fresh: Boolean): com.hushos.app.data.account.PhraseCheck<RecoveryKit> {
+        val made = phraseMade.takeIf { fresh }
+        phraseMade = null
+        // One vault for the password and the words: another account's sign-in (a file picker's) proves nothing about them.
+        val owner by lazy(LazyThreadSafetyMode.NONE) { vault }
+        return com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = made, system = ::askScreenLock,
+            password = { checkPassword(owner, it) }, read = { pass -> owner?.let { of -> ioOn(of) { it.recoveryPhrase(pass) }?.let(::RecoveryKit) } })
+    }
+
+    /* The same for words only this phone's memory holds (heldWords), with no session left to check a password with. */
+    internal fun phraseCheck(held: HeldWords): com.hushos.app.data.account.PhraseCheck<RecoveryKit> =
+        com.hushos.app.data.account.PhraseCheck(viewModelScope, foreground, madeIn = held.asked, memoryOnly = true, system = ::askScreenLock,
+            password = {}, read = { held.kit })
+
+    private suspend fun askScreenLock() = com.hushos.app.ui.account.ScreenLock.ask(context, com.hushos.app.data.account.PhraseAskWords.ASK)
+
+    /* Throws unless `password` is that of `of`'s account. */
+    private suspend fun checkPassword(of: Vault?, password: String) {
+        val asked = of?.api?.session ?: throw NotAuthenticated()
+        change { Auth.checkPassword(asked, password) }.onFailure { if (it is NotAuthenticated) sessionEnded(asked); throw it }
+    }
+
+    /* The app's time on screen (MainActivity), and in which of them new words were asked for. */
+    internal val foreground = com.hushos.app.data.account.Foreground()
+    private var phraseMade: com.hushos.app.data.account.Foreground.Stay? = null
+
+    /*
+     * After the check: the server records that this phrase was saved, for the account it was read from. Another can have
+     * signed in through a file picker since: neither its phrase nor its session is touched.
+     *
      * True when recorded; false when it couldn't be; null when the session had ended, which goes back to sign-in (the
      * words still marked as waiting, so they come first after it): a kit screen stands in for the drive, so nothing
      * else would notice, and every retry would fail the same way.
      */
     suspend fun confirmRecovery(kit: RecoveryKit): Boolean? {
-        val asked = Shared.session(context)
-        val result = withContext(Dispatchers.IO) { runCatching { Auth.confirmRecovery(context, kit.recovery.getLong("recoveryVersion")) } }
+        val asked = kit.session ?: return false
+        val result = withContext(Dispatchers.IO) { runCatching { Auth.confirmRecovery(asked, kit.recovery.getLong("recoveryVersion")) } }
         if (result.exceptionOrNull() is NotAuthenticated) { sessionEnded(asked); return null }
         return result.isSuccess
     }
@@ -3435,6 +3475,52 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Move to Trash for a row that doesn't open here (Vault.trashUnread), in the words of any other, under the name it shows. */
     fun trashUnread(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
         trashBatch(listOf(Opened(node, com.hushos.core.NodeMetadata(com.hushos.app.data.vault.UNREADABLE_NAME, null, null, null, emptyMap()))), unread = node)
+    }
+
+    /* Whether an item a key change went by is this person's to put right: in their own drive, or in a family they manage. */
+    fun mayPutRight(node: com.hushos.app.data.drive.NodeView): Boolean {
+        val vault = vault ?: return false
+        vault.familyOf(node.workspaceId)?.let { return families.manages(it) }
+        return node.workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)
+    }
+
+    fun opensNowhere(node: com.hushos.app.data.drive.NodeView): Boolean = vault?.opensNowhere(node) == true
+
+    /* The items being tried again now. */
+    private val tryingAgain = HashSet<String>()
+
+    /* Try again, for an item a key change went by: a look first, and new keys if it opens now (vault/Looks.kt). */
+    fun tryAgain(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
+        if (!tryingAgain.add(node.id)) return@launch
+        val asked = vault
+        try {
+            val outcome = io({ why -> notify("Couldn’t try again. $why") }) { it.tryAgain(node) } ?: return@launch
+            if (vault !== asked) return@launch
+            notify(when (outcome) {
+                TriedAgain.OPENED -> "It opens again"
+                TriedAgain.BUSY -> "HushOS is busy with this drive. Try again in a moment."
+                TriedAgain.SHUT, TriedAgain.UNSURE -> "It still doesn’t open"
+            })
+            if (outcome == TriedAgain.OPENED) afterRotation() else settle(setOfNotNull(node.parentId))
+        } finally { tryingAgain.remove(node.id) }
+    }
+
+    /* Deleted forever, once asked: only what a look on this phone found nothing opens. */
+    fun deleteUnreadForever(node: com.hushos.app.data.drive.NodeView) = viewModelScope.launch {
+        if (node.id in state.value.trashing) return@launch
+        val asked = vault
+        _state.update { it.copy(trashing = it.trashing + node.id) }
+        try {
+            val outcome = io({ why -> notify("Couldn’t delete it. $why") }) { it.deleteForever(node) }
+            if (vault !== asked) return@launch
+            when (outcome) {
+                DeletedForever.GONE -> { dropRows(setOf(node.id)); notify("Deleted forever") }
+                DeletedForever.OPENS -> notify("It opens again")
+                DeletedForever.IN_TRASH -> { dropRows(setOf(node.id)); notify("It opens again. It’s in the Trash.") }
+                null -> {}
+            }
+            settle(setOfNotNull(node.parentId))
+        } finally { _state.update { it.copy(trashing = it.trashing - node.id) } }
     }
 
     /*

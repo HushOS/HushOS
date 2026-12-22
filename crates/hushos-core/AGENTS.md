@@ -86,6 +86,8 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 | `primitives/ids.rs`              |                                                                                                                                | Scoped ids                                                                                                                  |
 | `drive/drive.rs`                 | `packages/crypto/src/drive/drive.ts`                                                                                           | Node, metadata and version envelopes, content suites, node keys, origin keys                                                |
 | `drive/kept.rs`                  | `packages/crypto/src/drive/kept.ts`                                                                                            | `judge_kept`: what to do with the keys and names a move or rename replaced, and `KeptKeys`, which wraps and opens with them |
+| `drive/look.rs`                  | `packages/crypto/src/drive/look.ts`                                                                                            | `judge_look`: what is to become of an item a key change couldn't open                                                       |
+| `drive/walk_looks.rs`            | `packages/drive/src/client.ts` (the walk's looks)                                                                              | `WalkLooks`: what one walk of a key change asks to have looked at, and what follows                                         |
 | `drive/batch.rs`                 |                                                                                                                                | `open_batch`: many rows opened across cores, as the per-row functions do                                                    |
 | `drive/photo.rs`                 | `packages/crypto/src/drive/photo.ts` (the format, its key and why)                                                             | The sealed `photo` value: seal, open, refill, and whether it is one's own                                                   |
 | `account/identity.rs`            |                                                                                                                                | Identity envelopes, upgrades, successions                                                                                   |
@@ -192,11 +194,19 @@ Every module with a TypeScript twin is held to it by fixtures in both directions
 - `metadata_words_open` and `metadata_words_seal` are for a key change: the name's bytes as they were sealed, for everything the judge calls opened, a later app's name included. A stricter reader would stop the change at a name the judge had said opens, for good.
 - `RotatedNode.unopened_links` names the links no key tried so far opened the secret of. They are among `unsealable_links` too, which the server ends for good. An app reads what is kept of the item, and tries again with it, before it sends such a node.
 - `AreaLedger::holds_key_of` says whether the key held is the one a row wraps. A swapped key has the epoch of the one it replaced, so the epoch doesn't.
-- `Repair.carries` says the new keys have to take the present name along unopened (rule 9). An app whose key changes can't do that begins none and leaves the item waiting. The web's walk always can, so its twin has no such field.
 - The rules are `fixtures/kept-cases.md`, for both twins. Change neither alone.
 - It walks, never recurses: a page decides how deep it is.
 - A page that names an item twice is refused whole. So is one that doesn't say what stands above, or whether it is whole.
 - After a change to either twin, hold them to each other over 40,000 edited pages (half a minute): `FUZZ_DIFF_RUNS=40000 bun run fuzz:diff -t kept`. CI takes 300 for each target, and 2,000 in its weekly run.
+
+### Items that don't open in a key change (`look.rs`, `walk_looks.rs`)
+
+- The rules are `fixtures/look-cases.md`, for both twins. Change neither alone. `tests/look_cases.rs` runs the shared cases. After a change, hold them to each other as `judge_kept`: `FUZZ_DIFF_RUNS=40000 bun run fuzz:diff -t look`.
+- `sure` is for certain: an app offers Delete forever by it. Anything not understood, not served or cut short is not sure, or waits.
+- `WalkLooks` decides and the apps ask and send. One walk holds one, and no answer from an earlier walk counts in the next.
+- A node re-keyed with parts that go along (`CarriedParts`) sends those without a new envelope, and never a name or version that opened.
+- Still decided in both phones' personal walks, one copy each: docs/drive-design.md, “Still to do: one walk for both phones”.
+- An item given a dead key goes to a fresh epoch, from the key it had before, only in a family folder and only by its manager.
 
 ### Re-keyed records
 

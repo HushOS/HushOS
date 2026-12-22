@@ -1049,22 +1049,24 @@ class RekeyUnfinished(cause: Throwable, val listed: Boolean = true) : Exception(
 /*
  * What re-keying a family folder's item came to: new keys walked through it (the other listed shares and links carried),
  * or left due: its folder's top folder, which only the member list re-keys ("Replace keys", a manager's), another key
- * change running in the folder, after which it is taken up, or its shared items waiting for the folder's list (WalkWaits).
+ * change running in the folder, after which it is taken up, or its shared items waiting for the folder's list (WalkWaits);
+ * or set aside, as nothing opens it.
  */
-enum class Rekey { REKEYED, TOP, BUSY, WAITS }
+enum class Rekey { REKEYED, TOP, BUSY, WAITS, ASIDE }
 
 /*
  * New keys for a family folder's item whose share or link ended (the web's rekeyItem): a Drive key change started at the
  * item (403 `forbidden`: it is the folder's top; 409, or a run from another node: busy), then walked through the item and
  * everything under it as a family walk is, carrying the folder's other listed shares and links (walkFamilyFolder with
- * the family carry). A family write like any other, one walk of the folder at a time.
+ * the family carry). A family write like any other, one walk of the folder at a time. `thawing`: the item was set aside, and opens
+ * after all.
  */
-fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, checkStop: () -> Unit = {}): Rekey {
+fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, thawing: Boolean = false, checkStop: () -> Unit = {}): Rekey {
     val ws = workspaceId.lowercase()
     val (runFrom, target) = try {
         writing {
             if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-            api.startRotationRun(ws, nodeId)
+            api.startRotationRun(ws, nodeId, thawing)
         }
     } catch (refused: ApiError) {
         if (refused.status == 403 && refused.code == "forbidden") return Rekey.TOP
@@ -1077,14 +1079,15 @@ fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, checkStop: () -> 
     val user = api.session.userId
     val store = familyShares
     store.started(user, ws, run)
+    var aside = false
     try {
-        FamilyWalkLocks.hold(ws) { walkFamilyFolder(WalkTarget(ws, null, nodeId, target), checkStop = checkStop) }
+        FamilyWalkLocks.hold(ws) { walkFamilyFolder(WalkTarget(ws, null, nodeId, target), checkStop = checkStop, setAside = { aside = true }) }
     } catch (_: WalkWaits) {
         // Still running, and taken up again as any key change left part way is (the web's rekeyItem).
         return Rekey.WAITS
     }
     store.walked(user, ws, run)
-    return Rekey.REKEYED
+    return if (aside) Rekey.ASIDE else Rekey.REKEYED
 }
 
 /*
@@ -1117,10 +1120,10 @@ fun FamilySync.rekeyDue(summary: GroupSummary, view: FamilyView, checkStop: () -
         if (!manages) continue
         for (nodeId in vault.api.rekeysDue(area.workspaceId)) {
             checkStop()
-            val result = vault.rekeyFamilyItem(area.workspaceId, nodeId, checkStop)
+            val result = vault.rekeyFamilyItem(area.workspaceId, nodeId, checkStop = checkStop)
             out.add(nodeId to result)
             if (result == Rekey.TOP) replaceKeys(summary, area.workspaceId)
-            if (result != Rekey.REKEYED) break
+            if (result == Rekey.TOP || result == Rekey.BUSY) break
         }
     } catch (stuck: Exception) {
         // Its shared items wait for the folder's list: nothing failed, what else is due in the folder comes after it, and the other

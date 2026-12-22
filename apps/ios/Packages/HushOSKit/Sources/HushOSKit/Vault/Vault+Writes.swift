@@ -625,11 +625,13 @@ extension Vault {
      * Move to Trash for a listed row that doesn't open here, and its Undo: by its id, in the workspace it was listed in, and
      * nothing of it read, sealed or wrapped. Like any other, a family folder takes it only while this device may write there.
      */
-    public func trash(_ item: UnreadableItem) async throws {
+    @discardableResult
+    public func trash(_ item: UnreadableItem) async throws -> NodeView {
         try await writing {
             _ = try familyTarget(item.id.workspaceId)
-            _ = try await api.trash(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
+            let now = try await api.trash(nodeId: item.id.nodeId, workspaceId: item.id.workspaceId)
             remove(item.id, as: .trashed)
+            return now
         }
     }
 

@@ -24,6 +24,8 @@ struct RotationsOwed {
         var epoch: UInt64? = nil
         /* Owed by no stop: by an item whose key went back (Vault+Kept). Nothing is said of it. */
         var quiet: Bool? = nil
+        /* Its item was set aside, and opens after all: the change is begun as one for that (`DriveAPI.startRotation`). */
+        var thaws: Bool? = nil
     }
 
     /* What this process knows that the file doesn't: stops it couldn't write, and ones answered or done that it couldn't note. */
@@ -62,8 +64,8 @@ struct RotationsOwed {
     /* Whether every stop among `tokens` outlives this process. */
     func keeps(_ tokens: Set<UUID>) -> Bool { memory.lock.withLock { !memory.unsaved.contains { tokens.contains($0.token) } } }
 
-    func add(_ nodeId: String, in workspaceId: String, quietly: Bool = false) -> UUID {
-        let entry = Entry(workspaceId: workspaceId.lowercased(), nodeId: nodeId.lowercased(), token: UUID(), quiet: quietly ? true : nil)
+    func add(_ nodeId: String, in workspaceId: String, quietly: Bool = false, thawing: Bool = false) -> UUID {
+        let entry = Entry(workspaceId: workspaceId.lowercased(), nodeId: nodeId.lowercased(), token: UUID(), quiet: quietly ? true : nil, thaws: thawing ? true : nil)
         session.whileOpen {
             memory.lock.withLock {
                 memory.unsaved.append(entry)

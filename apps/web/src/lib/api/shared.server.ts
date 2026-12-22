@@ -354,6 +354,14 @@ export const madeBatchSchema = t.Array(
     }),
     { minItems: 1, maxItems: MAX_TRASH_BATCH },
 );
+/*
+ * An item a key change set aside, at the change number the caller found that nothing opens it. One at a
+ * time: a folder named with something in it would take that along, refused or not.
+ */
+export const frozenBatchSchema = t.Array(
+    t.Object({ id: uuidSchema, changeSeq: t.Integer({ minimum: 1 }) }),
+    { minItems: 1, maxItems: 1 },
+);
 /* Items a key change could not re-key, to look at; and the folders whose keys an earlier look gave. */
 export const lookSchema = t.Object({
     items: t.Array(uuidSchema, { minItems: 1, maxItems: MAX_KEPT_CONFIRM }),

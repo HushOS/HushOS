@@ -150,12 +150,15 @@ fun NodeTile(
 
 /* `UnreadableRow` as a tile: no room for ⋮, so its menu is a long press, and an action to accessibility services. */
 @Composable
-fun UnreadableTile(node: NodeView, onMore: (() -> Unit)? = null) {
+fun UnreadableTile(node: NodeView, told: Boolean = false, onMore: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().longPress(onMore).semantics(mergeDescendants = true) {
         if (onMore == null) disabled() else customActions = listOf(CustomAccessibilityAction("Actions") { onMore(); true })
     }) {
         Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(tileShape).background(Alpine.colors.surface), contentAlignment = Alignment.Center) { UnreadableMark(node, 72.dp) }
-        Box(Modifier.padding(top = 6.dp)) { UnreadableName() }
+        Column(Modifier.padding(top = 6.dp)) {
+            UnreadableName()
+            unreadableLine(node, told)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted, maxLines = 1) }
+        }
     }
 }
 

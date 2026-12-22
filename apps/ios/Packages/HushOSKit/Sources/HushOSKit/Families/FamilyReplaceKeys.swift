@@ -85,7 +85,7 @@ extension FamilySync {
             documents.append(ServedDocument(kind: document.kind, version: try document.listVersion, envelope: try base64urlDecode(value: document.envelope)))
         }
         // As a roster rotation re-keys a top folder: under the area key one version on from the one it is under now.
-        var root = Vault.rotating(served, rootId: served.node.id, epoch: target, workspaceId: workspaceId)
+        var root = Vault.rotating(served, under: served.node.parentKeyEpoch, workspaceId: workspaceId)
         root.parentId = workspaceId
         root.wrappedParentKeyEpoch = served.node.parentKeyEpoch
         // Epochs no server counts to are refused, never converted or added to.

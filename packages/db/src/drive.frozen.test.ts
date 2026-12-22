@@ -514,8 +514,61 @@ describe('a frozen item', () => {
         expect(await purge(hers, carol.userId)).toBe('ok');
         expect(await purge(shut, carol.userId)).toBe('forbidden');
         expect((await rowOf(shut.id)).purgedAt).toBeNull();
-        const at = { workspaceId: folder.workspaceId, nodeId: shut.id, writer: owner.userId };
-        expect(await statusOf(drive.purgeNode(at))).toBe('ok');
+        // Nor for being set aside, as it was found: that says nothing of who may delete it.
+        const found = { workspaceId: folder.workspaceId, frozen: await seqOf(shut.id) };
+        const batch = async (writer: string) =>
+            (await drive.purgeNodes({ ...found, nodeIds: [shut.id], writer }))[0];
+        expect(await batch(carol.userId)).toMatchObject({ status: 'refused', reason: 'forbidden' });
+        expect((await rowOf(shut.id)).purgedAt).toBeNull();
+        expect(await batch(owner.userId)).toMatchObject({ status: 'purged' });
+    });
+
+    test('deleted for not opening only while it is still frozen, as it was found', async () => {
+        const [gone, thawed, moved] = [
+            await planted(my, shared, carol.userId),
+            await planted(my, shared, carol.userId),
+            await planted(my, shared, carol.userId),
+        ];
+        const { run, now } = await frozenIn(my, shared, root, gone);
+        for (const item of [thawed, moved]) expect(await run.freeze(item)).toBe('ok');
+        expect(await run.finish()).toBe(true);
+        const at = (item: Item) => ({
+            workspaceId: my.workspaceId,
+            nodeId: item.id,
+            writer: owner.userId,
+        });
+        const found = new Map<string, number>();
+        for (const item of [gone, thawed, moved]) {
+            expect(await statusOf(drive.trashNode(at(item)))).toBe('ok');
+            found.set(item.id, await seqOf(item.id));
+        }
+        const purge = async (item: Item) =>
+            (
+                await drive.purgeNodes({
+                    workspaceId: my.workspaceId,
+                    nodeIds: [item.id],
+                    writer: owner.userId,
+                    frozen: found.get(item.id)!,
+                })
+            )[0];
+
+        // Another device opened one after all, and gave it its keys back.
+        const thaw = await start(my, thawed, { thaw: true });
+        await thaw.rekey(thawed, now);
+        expect(await thaw.finish()).toBe(true);
+        // One was put back and is in the Trash again: frozen still, and not as it was found.
+        expect(await statusOf(drive.restoreNode(at(moved)))).toBe('ok');
+        expect(await statusOf(drive.trashNode(at(moved)))).toBe('ok');
+
+        expect(await purge(gone)).toMatchObject({ status: 'purged' });
+        for (const item of [thawed, moved])
+            expect(await purge(item)).toMatchObject({ status: 'refused', reason: 'changed' });
+        for (const { id } of [thawed, moved]) expect((await rowOf(id)).purgedAt).toBeNull();
+        // The number alone isn't enough: one never frozen, or no longer.
+        found.set(thawed.id, await seqOf(thawed.id));
+        expect(await purge(thawed)).toMatchObject({ status: 'refused', reason: 'changed' });
+        found.set(moved.id, await seqOf(moved.id));
+        expect(await purge(moved)).toMatchObject({ status: 'purged' });
     });
 });
 

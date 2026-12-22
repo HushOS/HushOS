@@ -16,6 +16,7 @@ import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
+import com.hushos.app.data.vault.opensNowhere
 import com.hushos.core.LinkContext
 import com.hushos.core.SharingPolicy
 import com.hushos.core.base64urlDecode
@@ -29,6 +30,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -181,9 +183,11 @@ class KeptFamilyTest {
         val link = made.getString("linkId")
         val other = randomBytes(32u)
         server.movedBy(dave, deep, sub, Wrapped.Garbage)
-        // A phone that never opened the file.
+        // A phone that never opened the file, on a server from before looks.
         phone = family.phone()
         accepted()
+        val routes = server.extraRoutes
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "look") 404 to JSONObject().put("message", "Not found") else routes?.invoke(method, path, query, body) }
         var late = false
         server.dropReply = { _, path ->
             if (!late && path.endsWith("/kept") && shelf.asked.last().startsWith("page:")) {
@@ -302,6 +306,201 @@ class KeptFamilyTest {
         assertTrue(server.node(sub).keyEpoch != before)
         look()
         assertTrue(shelf.isEmpty)
+    }
+
+    /*
+     * The family's keys changed, and a member's device gave the folder one that opens for nobody: the manager's phone gives it
+     * another, at an epoch past the change's, from the one it had before, and what is inside goes under that. Fails if the folder
+     * is set aside, or its file left under the dead key; or if the key it had before, still held by a phone that had the folder
+     * open, is taken for its key now.
+     */
+    @Test fun aFolderGivenADeadKeyInTheChangeGetsAnother() = deadKeyInTheChange(held = false)
+    @Test fun aFolderHeldFromBeforeAndGivenADeadKeyGetsAnother() = deadKeyInTheChange(held = true)
+    private fun deadKeyInTheChange(held: Boolean) {
+        if (held) for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.rekeyedElsewhere(family.rootId, sub, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        val target = accepted().areas.single().walkTarget()!!
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertTrue(server.node(sub).keyEpoch > 100L)
+        assertEquals(server.node(sub).keyEpoch, server.node(deep).parentKeyEpoch)
+        assertEquals(listOf("Trips", "Packing.txt"), listOf(sub, deep).map { server.record(it).name })
+        assertEquals(emptyList<List<String>>(), server.freezes)
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+    }
+
+    /*
+     * The same, and that device gave a file in the folder new keys too, wrapped under the one nobody else has. Once the folder has
+     * another, the file gets another as well, from the keys it had before. Fails if the file waits: the change would never end.
+     */
+    @Test fun whatWasWrappedUnderTheDeadKeyGetsAnotherToo() = wrappedUnderADeadKey(held = false)
+    @Test fun whatWasWrappedUnderTheDeadKeyOfAFolderHeldFromBeforeGetsAnotherToo() = wrappedUnderADeadKey(held = true)
+    private fun wrappedUnderADeadKey(held: Boolean) {
+        // Not reached by that device: what says that the folder's key opens for nobody.
+        val old = server.file(sub, "Old.txt", "marker-old".toByteArray())
+        if (held) for (folder in listOf(family.rootId, sub)) phone.vault.listChildren(folder, family.workspaceId)
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        for (id in listOf(sub, deep)) server.rekeyedElsewhere(family.rootId, id, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        val target = accepted().areas.single().walkTarget()!!
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertEquals(listOf("Trips", "Packing.txt", "Old.txt"), listOf(sub, deep, old).map { server.record(it).name })
+        assertTrue(listOf(deep, old).all { server.node(it).keyEpoch >= 100L })
+        assertFalse(server.running(family.rootId))
+    }
+
+    /*
+     * The folder changes as this phone's batch with its other key arrives, so the server refuses it: it is looked at again and
+     * given one, whether or not there is other work left. Fails if the folder is let go of, as no work of the change's names it.
+     */
+    @Test
+    fun aFolderWhoseOtherKeyIsRefusedIsGivenOneAgain() {
+        // Another folder the same was done to, whose file keeps the change going.
+        val plans = server.folder(family.rootId, "Plans")
+        refusedOnce(listOf(sub, plans), listOf(server.file(plans, "Later.txt", "marker-later".toByteArray())), listOf("Trips", "Plans", "Later.txt"))
+    }
+
+    /* The same with nothing else left to do. Fails if the change ends before the folder has its key. */
+    @Test
+    fun aFolderWhoseOtherKeyIsRefusedLastOfAllIsGivenOneAgain() = refusedOnce(listOf(sub), emptyList(), listOf("Trips"))
+
+    private fun refusedOnce(dead: List<String>, others: List<String>, names: List<String>) {
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        for (folder in dead) {
+            server.rekeyedElsewhere(family.rootId, folder, member = true)
+            server.node(folder).keyEnvelope = base64urlEncode(randomBytes(72u))
+            server.touch(folder)
+        }
+        val target = accepted().areas.single().walkTarget()!!
+        var refused = false
+        server.beforeRotationSend = { ids ->
+            if (sub in ids && !refused) {
+                refused = true
+                server.touch(sub)
+                // And what was in it goes elsewhere, so nothing there fails for the folder's key.
+                server.purgeAs(deep)
+            }
+        }
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        assertTrue(refused)
+        assertTrue(dead.all { server.node(it).keyEpoch > 100L })
+        assertEquals(names, (dead + others).map { server.record(it).name })
+    }
+
+    /*
+     * The server refuses the folder's other key each time, though nothing about the folder changed: it is sent once, and the walk
+     * ends, its change left for a later one. Fails if it is given another for ever.
+     */
+    @Test
+    fun aFolderWhoseOtherKeyIsRefusedEachTimeEndsTheWalk() {
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.rekeyedElsewhere(family.rootId, sub, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        server.refuses = setOf(sub)
+        val target = accepted().areas.single().walkTarget()!!
+        // Stopped in the end, so that a walk that never lets go of it fails here.
+        var asked = 0
+        assertThrows(WalkStopped::class.java) {
+            phone.sync.walk(family.groupId, target, checkStop = { check(++asked <= 99) { "The walk goes on for ever." } })
+        }
+        assertEquals(1, server.rotationBatches.count { sub in it })
+        assertTrue(server.running(family.rootId))
+        assertFalse(server.node(deep).frozen)
+    }
+
+    /* The folder given a dead key, its other one refused each time it is sent, and nothing left in it once that began. */
+    private fun emptied() {
+        family.replaceKeys()
+        server.epochsPast(server.node(family.rootId).keyEpoch)
+        server.rekeyedElsewhere(family.rootId, sub, member = true)
+        server.node(sub).keyEnvelope = base64urlEncode(randomBytes(72u))
+        server.touch(sub)
+        server.refuses = setOf(sub)
+        server.beforeRotationSend = { ids -> if (sub in ids) server.purgeAs(deep) }
+    }
+
+    /*
+     * Such a folder is given a key once more, then set aside with the one it had, and the change ends; a later look gives it new
+     * ones. Nothing offers to delete it for good: that look never said it opens for nobody. Fails if the change is ended without it,
+     * or is left open for ever.
+     */
+    @Test
+    fun aFolderThatCantHaveAnotherKeyIsSetAsideWithTheOneItHad() {
+        val before = server.node(sub).keyEpoch
+        emptied()
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!))
+        assertEquals(2, server.rotationBatches.count { sub in it })
+        assertEquals(listOf(listOf(sub)), server.freezes)
+        assertFalse(server.running(family.rootId))
+        assertTrue(server.node(sub).frozen)
+        assertEquals(before, server.node(sub).keyEpoch)
+        assertFalse(phone.vault.opensNowhere(com.hushos.app.data.drive.NodeView.from(server.node(sub).json())))
+        server.refuses = emptySet()
+        look(after = KeptLooks.LONG_REST)
+        assertFalse(server.node(sub).frozen)
+        assertEquals("Trips", server.record(sub).name)
+    }
+
+    /*
+     * The server doesn't set it aside: the walk stops and the change stays open, the key the folder had before with it. One that
+     * changed since the look is looked at once more. Fails if the walk asks for work in a way that ends the change.
+     */
+    @Test fun theChangeStaysOpenForAFolderThatChangedSinceTheLook() = notSetAside("stale", asked = 2)
+    @Test fun theChangeStaysOpenForAFolderTheServerDoesntHaveInIt() = notSetAside("not-found", asked = 1)
+    @Test fun theChangeStaysOpenForAFolderWhoseOwnIsntReady() = notSetAside("parent-not-ready", asked = 1)
+    private fun notSetAside(answer: String, asked: Int) {
+        emptied()
+        server.freezeAnswer = answer
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!) }
+        assertTrue(server.running(family.rootId))
+        assertTrue(server.node(sub).previous != null)
+        assertEquals(asked, server.freezes.size)
+    }
+
+    /* The same for a member's phone, which may set nothing aside. */
+    @Test
+    fun theChangeStaysOpenForAFolderAMembersPhoneFound() {
+        emptied()
+        server.holds = { false }
+        val target = accepted().areas.single().walkTarget()!!
+        var pages = 0
+        val routes = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            if (path.last() == "work" && ++pages == 3) server.purgeAs(deep)
+            routes?.invoke(method, path, query, body)
+        }
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        assertTrue(pages >= 3)
+        assertTrue(server.running(family.rootId))
+        assertTrue(server.node(sub).previous != null)
+    }
+
+    /*
+     * A file in the family's folder that nothing opens: a manager's phone sets it aside and the change ends. Any other member's
+     * goes past it, sets nothing aside, and leaves the change open for a manager's.
+     */
+    @Test
+    fun onlyAManagersPhoneSetsAsideWhatNothingOpens() {
+        server.node(deep).keyEnvelope = base64urlEncode(randomBytes(72u))
+        family.replaceKeys()
+        val target = accepted().areas.single().walkTarget()!!
+        server.holds = { false }
+        assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, target) }
+        assertEquals(emptyList<List<String>>(), server.freezes)
+        assertEquals(listOf(100L, 100L), listOf(sub, family.fileId).map { server.node(it).keyEpoch })
+        assertTrue(server.running(family.rootId))
+        server.holds = { true }
+        assertEquals(WalkEnd.WALKED, family.phone().let { next -> phone = next; accepted(); next.sync.walk(family.groupId, target) })
+        assertTrue(server.node(deep).frozen)
+        assertTrue(phone.vault.opensNowhere(com.hushos.app.data.drive.NodeView.from(server.node(deep).json())))
     }
 
     /* A folder this phone may not write now (its family let go of meanwhile) is neither read nor written, and waits for its check. */

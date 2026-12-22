@@ -581,12 +581,12 @@ class TwoStepTest {
     fun aSignInEndsWhateverWasHeldAndRecordsTheCheckOnlyForItsOwnWords() {
         val held = OwnChange().begin().hold().wordsChecked(CheckedWords("U-1", "https://hushos.com", 4))
         // The same account on the same server: its phrase's version is confirmed, and nothing stays muted or held.
-        assertEquals(OwnChange() to 4L, held.signedIn("u-1", "https://hushos.com"))
+        assertEquals(OwnChange() to 4L, held.signedIn(com.hushos.app.data.drive.Shared.Session("https://hushos.com", "t", "u-1")))
         // Another account signing in on this phone, or the same one on another server, confirms nothing.
-        assertEquals(OwnChange() to null, held.signedIn("someone-else", "https://hushos.com"))
-        assertEquals(OwnChange() to null, held.signedIn("u-1", "https://hush.example.org"))
+        assertEquals(OwnChange() to null, held.signedIn(com.hushos.app.data.drive.Shared.Session("https://hushos.com", "t", "someone-else")))
+        assertEquals(OwnChange() to null, held.signedIn(com.hushos.app.data.drive.Shared.Session("https://hush.example.org", "t", "u-1")))
         // A sign-in by another road while words were still on screen: they are no longer held (a stuck hold would mute every later sign-out).
-        assertFalse(OwnChange().begin().hold().signedIn("u-1", "https://hushos.com").first.mutesSessionEnd)
+        assertFalse(OwnChange().begin().hold().signedIn(com.hushos.app.data.drive.Shared.Session("https://hushos.com", "t", "u-1")).first.mutesSessionEnd)
         // Words whose change was never confirmed carry no version to record.
         assertNull(CheckedWords("u", "o", 0).confirms("u", "o"))
     }

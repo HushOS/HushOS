@@ -498,13 +498,13 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
 
     struct Full: Error {}
 
-    @Test func aRotationsWordsAreHandedBackEvenWhenThisPhoneCannotRememberTheNewKey() throws {
+    @Test func aRotationsWordsAreHandedBackEvenWhenThisPhoneCannotRememberTheNewKey() async throws {
         // The write of what the phone remembers comes after the last request. If it throws (a keychain that refuses),
         // the rotation is made all the same, and the phrase must still reach the screen.
         let userId = UUID().uuidString.lowercased()
         let memory = try deviceRemember(userId: userId, accountKey: randomBytes(length: 32), keyVersion: 2, credentialVersion: 4, deviceKeyId: UUID().uuidString.lowercased())
         var tried = 0
-        let keys = try Auth.rotated(phrase: "the new words", recovery: ["recoveryVersion": 2], recoveryVersion: 2, memory: memory, settled: .show(nil, certain: true)) { _ in
+        let keys = try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "the new words", recovery: ["recoveryVersion": 2], recoveryVersion: 2, memory: memory, settled: .show(nil, certain: true)) { _ in
             tried += 1
             throw Full()
         }
@@ -513,12 +513,12 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         #expect(keys.certain)
         // Nothing is remembered for a rotation nothing confirmed, or one whose own sign-in has written it already.
         tried = 0
-        #expect(try !Auth.rotated(phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .show(nil, certain: false)) { _ in tried += 1 }.certain)
-        #expect(try Auth.rotated(phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .show(user, certain: true)) { _ in tried += 1 }.user == user)
+        #expect(try await !Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .show(nil, certain: false)) { _ in tried += 1 }.certain)
+        #expect(try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .show(user, certain: true)) { _ in tried += 1 }.user == user)
         #expect(tried == 0)
         // An answered refusal is the only thing thrown: the server's why, then that nothing changed.
-        #expect(throws: AuthError.message("Too many attempts. Please try again in 15 minutes. \(StepWords.notRotated)")) {
-            try Auth.rotated(phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .refused("Too many attempts. Please try again in 15 minutes.")) { _ in tried += 1 }
+        await #expect(throws: AuthError.message("Too many attempts. Please try again in 15 minutes. \(StepWords.notRotated)")) {
+            try await Auth.rotated(owner: AccountOwner(userId: user.id, origin: "https://step.test"), email: user.email, phrase: "w", recovery: [:], recoveryVersion: 2, memory: memory, settled: .refused("Too many attempts. Please try again in 15 minutes.")) { _ in tried += 1 }
         }
     }
 
@@ -590,17 +590,17 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         }
         // The same account on the same server: its phrase's version is confirmed, and nothing stays muted or held.
         var change = held()
-        #expect(change.signedIn(userId: "u-1", origin: "https://hushos.com") == 4)
+        #expect(change.signedIn(under: .init(origin: "https://hushos.com", token: "t", userId: "u-1")) == 4)
         #expect(change == OwnChange())
         // Another account signing in on this phone, or the same one on another server, confirms nothing.
         change = held()
-        #expect(change.signedIn(userId: "someone-else", origin: "https://hushos.com") == nil)
+        #expect(change.signedIn(under: .init(origin: "https://hushos.com", token: "t", userId: "someone-else")) == nil)
         change = held()
-        #expect(change.signedIn(userId: "u-1", origin: "https://hush.example.org") == nil)
+        #expect(change.signedIn(under: .init(origin: "https://hush.example.org", token: "t", userId: "u-1")) == nil)
         // A sign-in by another road while words were still on screen: they are no longer held (a stuck hold would mute every later sign-out).
         change = OwnChange()
         change.begin(); change.hold()
-        _ = change.signedIn(userId: "u-1", origin: "https://hushos.com")
+        _ = change.signedIn(under: .init(origin: "https://hushos.com", token: "t", userId: "u-1"))
         #expect(!change.mutesSessionEnd && !change.wordsHeld)
         // Words whose rotation was never confirmed carry no version to record.
         #expect(CheckedWords(userId: "u", origin: "o", recoveryVersion: 0).confirms(userId: "u", origin: "o") == nil)

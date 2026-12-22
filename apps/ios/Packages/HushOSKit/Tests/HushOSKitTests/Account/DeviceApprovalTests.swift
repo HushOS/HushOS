@@ -2346,6 +2346,12 @@ extension OnFakeDrive {
             #expect(read.isDefault(.device))
         }
 
+        /* The removal behind the codes answered. A minute, for a Mac with every suite running on it. */
+        @MainActor private func removalEnds(_ setup: DeviceSetup) async throws {
+            let given = ContinuousClock.now + .seconds(60)
+            while setup.removing == .running, .now < given { try await Task.sleep(for: .milliseconds(2)) }
+        }
+
         @MainActor @Test func turningTheStepOnRemovesEveryOtherDeviceButTheOneThatApproved() async throws {
             // The password proof is an OPAQUE exchange with a real server; here it is given, and the request it goes in is the app's own.
             let remove: DeviceSetup.Remove = { password, keep in
@@ -2364,13 +2370,15 @@ extension OnFakeDrive {
                 _ = try await setup.confirm(typed: typedCode, password: "a password", remove: remove, removal: { ended.add($0) })
                 // The codes are there before the removal has answered: it runs behind them.
                 if first { #expect(setup.codes == codes) }
-                for _ in 0 ..< 500 where setup.removing == .running { try await Task.sleep(for: .milliseconds(2)) }
+                try await removalEnds(setup)
                 return (server, setup, ended.values)
             }
             defer { done() }
             let (server, setup, ended) = try await turnOn(first: true, ticked: true)
-            let sent = try #require(server.requests.last)
-            #expect(sent.method == "DELETE" && sent.path == "/api/auth/devices/others")
+            // The removal itself, and only one: not whatever came last, which may be a late request of something else on this phone.
+            let removals = server.requests.filter { $0.method == "DELETE" }
+            let sent = try #require(removals.first, "asked for: \(server.requests.map { "\($0.method) \($0.path)" })")
+            #expect(removals.count == 1 && sent.path == "/api/auth/devices/others")
             // Every other device but the chosen one: it approved, and it is the method.
             #expect(sent.body["keep"] as? String == tablet.id)
             #expect(sent.body["attemptToken"] as? String == "attempt" && sent.body["finishLoginRequest"] as? String == "finish")
@@ -2388,7 +2396,7 @@ extension OnFakeDrive {
             failing.approved(by: try await approvedAsk(failing))
             let failed = Seen<Bool>()
             _ = try await failing.confirm(typed: typedCode, password: "a password", send: { _, _, _ in .turnedOn(codes) }, remove: { _, _ in throw AuthError.message("no") }, removal: { failed.add($0) })
-            for _ in 0 ..< 500 where failing.removing == .running { try await Task.sleep(for: .milliseconds(2)) }
+            try await removalEnds(failing)
             #expect(failed.values == [false] && failing.removing == .failed && failing.codes == codes)
             // Without a device to keep, the plain removal carries none.
             let plain = StepServer(200, json: ["removed": 1])

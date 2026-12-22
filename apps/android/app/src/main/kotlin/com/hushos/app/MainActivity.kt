@@ -39,6 +39,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /* What is only for the person in front (the recovery phrase) counts on these two; a rotation is not leaving. */
+    override fun onStart() {
+        super.onStart()
+        model.foreground.entered()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) model.foreground.left()
+    }
+
     override fun onResume() {
         super.onResume()
         model.resumed()

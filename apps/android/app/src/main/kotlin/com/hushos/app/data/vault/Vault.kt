@@ -478,6 +478,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val keptSaid = ConcurrentHashMap<String, KeptSaid>()
     internal val keptWalks = ConcurrentHashMap<String, KeptWalk>()
     internal val keptRunning: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /* What a look on this phone found nothing opens (Looks.kt), by lowercase workspace and node: the change number each had then. */
+    internal val shutHere = ConcurrentHashMap<String, ULong>()
+    /* How a walk rests when the server has had too many looks; tests set it. */
+    internal var lookRest: (Long) -> Unit = Thread::sleep
     /* What the passes take the time from; tests set it. */
     internal var keptNow: () -> Long = System::currentTimeMillis
     /* How long a key change rests when the server has answered too many questions about what is kept. */
@@ -1438,21 +1442,25 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val top = if (row != null) RekeyTop(row) else RekeyTop(workspaceId, nodeId, isFolder = true, parentId = null)
         // Owed here (the app's end cut this device's own short): finished as that, and crossed off.
         if (PendingRotations.of(context).entry(workspaceId, nodeId) != null) { rekey(top); return true }
-        return withSpares(nodeId) { spares ->
+        return inTurns(workspaceId, nodeId) { change ->
             synchronized(syncLock) {
                 synchronized(openTurn) {
                     if (api.runningRotation(workspaceId)?.first?.equals(nodeId, ignoreCase = true) != true) return@synchronized false
-                    rotateSubtree(top, {}, spares = spares)
+                    rotateSubtree(top, {}, change)
                     true
                 }
             }
         }
     }
 
-    /* A key change that opens what it can't by itself with what is kept: read between two goes at it, so no turn waits for that. */
-    private fun <T> withSpares(root: String, change: (KeptSpares) -> T): T = KeptSpares().use { spares ->
+    /*
+     * A key change in as many turns as it takes: what doesn't open is looked at, and what is kept read, between two of them, so no
+     * other write waits for that.
+     */
+    private fun <T> inTurns(ws: String, root: String, turn: (KeyChange) -> T): T = KeyChange().use { change ->
         while (true) {
-            try { return change(spares) } catch (_: KeptWanted) { spares.load(this, workspaceId, root) }
+            // The next turn reads the work from its top, whatever the looks said.
+            try { return turn(change) } catch (_: KeptWanted) { change.spares.load(this, ws, root) } catch (_: LookWanted) { change.look?.let { takeLooks(it) } }
         }
         @Suppress("UNREACHABLE_CODE") error("unreachable")
     }
@@ -1469,10 +1477,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean): RotationResult? {
         refuseFamilyWrite(item.workspaceId)
-        return withSpares(item.id) { spares -> rotateInTurn(item, progress, owedOnly, spares) }
+        return inTurns(item.workspaceId, item.id) { change -> rotateInTurn(item, progress, owedOnly, change) }
     }
 
-    private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean, spares: KeptSpares): RotationResult? {
+    private fun rotateInTurn(item: RekeyTop, progress: (Int) -> Unit, owedOnly: Boolean, change: KeyChange): RotationResult? {
         val ws = item.workspaceId
         val pending = PendingRotations.of(context)
         return synchronized(syncLock) {
@@ -1483,11 +1491,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 try {
                     // Asked once the stop has landed, so one the server starts after this is late enough, whoever starts it.
                     val running = if (ws.equals(workspaceId, ignoreCase = true)) api.runningRotation(ws)?.takeIf { it.first.equals(item.id, ignoreCase = true) }?.second else null
-                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress, spares = spares) else null
-                    val own = rotateSubtree(item, progress, spares) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
+                    val before = if (running != null && (entry?.began == null || running < entry.began)) rotateSubtree(item, progress, change) else null
+                    val own = rotateSubtree(item, progress, change) { target -> if (entry != null) runCatching { pending.began(ws, item.id, entry, target) } }
                     if (entry != null) runCatching { pending.remove(ws, item.id, entry) }
-                    // Each counts all the goes at it so far (`KeptSpares.done`).
-                    if (before == null) own else RotationResult(own.done, (before.skipped + own.skipped).distinct())
+                    own.copy(aside = own.aside || before?.aside == true)
                 } catch (stopped: Exception) {
                     if (unnoted) unnotedStops.add(ws to item.id)
                     throw stopped
@@ -2112,8 +2119,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return failed
     }
 
-    /* The 24 words again, for someone who holds the account key and wants to check their copy. */
-    fun recoveryPhrase(): String = recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryKey(context))
+    /*
+     * The 24 words again, for someone the phone has just checked (PhraseCheck), with the recovery key they were read from
+     * (the kit file's) and whether the server has them as saved: all of this vault's account, whoever is signed in by now.
+     */
+    fun recoveryPhrase(@Suppress("UNUSED_PARAMETER") pass: com.hushos.app.data.account.PhrasePass): OwnPhrase {
+        val (recovery, confirmed) = Auth.recoveryBackup(api.session)
+        return OwnPhrase(recoveryPhrase(api.session.userId, unlockAccount(), Auth.recoveryEnvelope(recovery)), recovery, confirmed, api.session)
+    }
+    /* `session`: the one they were read under, which they are recorded as saved under. */
+    class OwnPhrase(val phrase: String, val recovery: JSONObject, val confirmed: Boolean, val session: Shared.Session)
 
     /* The workspace a node lives in: a share's subtree belongs to the granter's. */
     internal fun workspaceOf(nodeId: String): String = nodes.find(nodeId)?.node?.workspaceId ?: familyNodes[nodeId] ?: workspaceId
@@ -2501,6 +2516,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val page = api.children(folderId, ws, null)
         if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
         openFolder(page, ws)
+    }
+
+    /*
+     * The same for a key change, which needs the folders' keys and not their names: the rows, whether or not each opened whole,
+     * the outermost first, down to the first in a later format: what is below it takes no key from here. None where the
+     * catalogue already holds the folder open.
+     */
+    internal fun openWalkChain(folderId: String, ws: String): List<NodeView> {
+        if (ws.equals(workspaceId, ignoreCase = true) && catalogueState == CatalogueState.READY && nodes.row(ws, folderId) != null && nodes.key(ws, folderId) != null) return emptyList()
+        val page = api.children(folderId, ws, null)
+        if (page.folder.workspaceId != ws || page.folder.id != folderId) throw ApiError(502, "HushOS answered with a different folder.")
+        try { openFolder(page, ws) } catch (_: ItemUnreadable) {}
+        return (page.ancestors + page.folder).takeWhile { it.envelopeSuite == ENVELOPE_SUITE }
     }
 
     /*
@@ -3045,14 +3073,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * was listed in, with nothing sealed or read. Only while it is still what was listed: one that opened since, or went, is
      * looked at again first. A family folder takes it as any trash, only while this device may write there.
      */
-    fun trashUnread(node: NodeView) = writing {
+    fun trashUnread(node: NodeView): NodeView? = writing {
         val ws = node.workspaceId
         if (nodes.unread(ws, node.id)?.parentId != node.parentId) throw Refused("Nothing was changed", "This item changed since it was opened. Refresh and retry.")
         familyTarget(ws)
         sendingIntoFamily(ws)
-        api.trash(node.id, ws)
-        remove(ws, node.id)
-        foldersChanged(listOf(node.parentId))
+        api.trash(node.id, ws).also {
+            remove(ws, node.id)
+            foldersChanged(listOf(node.parentId))
+        }
     }
 
     /* Its Undo: back in place by its id, as the server kept it. Nothing is sealed here either. */

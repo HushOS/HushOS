@@ -3710,12 +3710,7 @@ export function createCryptoSession() {
                     workspaceId,
                     ...keys,
                     page,
-                    // What is kept for a folder comes again once something at or above it changed,
-                    // so it is no more whole than this page; what was found before still counts.
-                    known: [...known.values()].map((each) => ({
-                        ...each,
-                        whole: each.whole && !(page.cut && nodes.has(each.nodeId)),
-                    })),
+                    known: [...known.values()],
                 });
                 if (expected !== generation) zeroOpened(judged);
                 checkGeneration(expected);

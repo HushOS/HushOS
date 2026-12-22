@@ -13,7 +13,8 @@
 
 use crate::drive::drive::{
     metadata_read, metadata_words_open, node_open_checked, node_wrap_checked, previous_root_key_open,
-    version_open, ContentKey, MetadataContext, MetadataRead, NodeKeyContext, NodeMetadata, VersionContext,
+    version_open, version_rekey_with, ContentKey, MetadataContext, MetadataRead, NodeKeyContext,
+    NodeMetadata, VersionContext,
 };
 use crate::drive::links::{link_secret_open, LinkContext, LinkSecret};
 use crate::primitives::bytes::{decode, expect_len, SecretBytes, KEY_BYTES};
@@ -29,9 +30,9 @@ use zeroize::Zeroizing;
 /* About a second of work on a phone; ten for an item asked for by itself. */
 const TRIES: u32 = 20_000;
 const TRIES_ALONE: u32 = 200_000;
-const SUITE: u32 = 1;
+pub(super) const SUITE: u32 = 1;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-const UNREADABLE: &str = "HushOS answered with something this app can’t read.";
+pub(super) const UNREADABLE: &str = "HushOS answered with something this app can’t read.";
 const KEYS_CHANGED: &str = "This folder’s keys changed. Reload to continue.";
 const NOTHING_OPENS: &str = "This item could not be opened. It may be damaged.";
 
@@ -45,73 +46,73 @@ fn said<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
 }
 
 #[derive(Deserialize)]
-struct Person {
+pub(super) struct Person {
     id: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Node {
-    id: String,
+pub(super) struct Node {
+    pub(super) id: String,
     #[serde(deserialize_with = "said")]
-    parent_id: Option<String>,
-    key_epoch: u64,
-    parent_key_epoch: u64,
-    key_envelope: String,
-    prev_key_envelope: Option<String>,
-    prev_key_epoch: Option<u64>,
-    prev_parent_key_epoch: Option<u64>,
-    metadata_version: u64,
-    metadata_envelope: String,
-    metadata_signer: Option<Person>,
+    pub(super) parent_id: Option<String>,
+    pub(super) key_epoch: u64,
+    pub(super) parent_key_epoch: u64,
+    pub(super) key_envelope: String,
+    pub(super) prev_key_envelope: Option<String>,
+    pub(super) prev_key_epoch: Option<u64>,
+    pub(super) prev_parent_key_epoch: Option<u64>,
+    pub(super) metadata_version: u64,
+    pub(super) metadata_envelope: String,
+    pub(super) metadata_signer: Option<Person>,
     /* A key change carried this name as it was: no key is tried on it (rule 9). */
     #[serde(default)]
-    metadata_unopened: bool,
-    trashed_at: Option<String>,
-    change_seq: u64,
-    envelope_suite: u32,
+    pub(super) metadata_unopened: bool,
+    pub(super) trashed_at: Option<String>,
+    pub(super) change_seq: u64,
+    pub(super) envelope_suite: u32,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FormerKey {
-    key_epoch: u64,
-    key_envelope: String,
-    parent_id: String,
-    parent_key_epoch: u64,
-    replaced_by: Option<Person>,
+pub(super) struct FormerKey {
+    pub(super) key_epoch: u64,
+    pub(super) key_envelope: String,
+    pub(super) parent_id: String,
+    pub(super) parent_key_epoch: u64,
+    pub(super) replaced_by: Option<Person>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FormerName {
-    key_epoch: u64,
-    metadata_version: u64,
-    metadata_envelope: String,
+pub(super) struct FormerName {
+    pub(super) key_epoch: u64,
+    pub(super) metadata_version: u64,
+    pub(super) metadata_envelope: String,
     /* As `metadata_unopened`, for a name kept since. */
     #[serde(default)]
-    unopened: bool,
+    pub(super) unopened: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Item {
-    node: Node,
-    needs_new_keys: bool,
-    keys: Vec<FormerKey>,
-    names: Vec<FormerName>,
+pub(super) struct Item {
+    pub(super) node: Node,
+    pub(super) needs_new_keys: bool,
+    pub(super) keys: Vec<FormerKey>,
+    pub(super) names: Vec<FormerName>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Step {
-    node_id: String,
-    key_epoch: u64,
-    key_envelope: String,
+pub(super) struct Step {
+    pub(super) node_id: String,
+    pub(super) key_epoch: u64,
+    pub(super) key_envelope: String,
     #[serde(deserialize_with = "said")]
-    parent_id: Option<String>,
-    parent_key_epoch: u64,
-    previous: bool,
+    pub(super) parent_id: Option<String>,
+    pub(super) parent_key_epoch: u64,
+    pub(super) previous: bool,
 }
 
 impl Node {
@@ -122,11 +123,11 @@ impl Node {
 
 /* `above` and `cut` are required: a page that says neither can't be judged whole. */
 #[derive(Deserialize)]
-struct Page {
-    items: Vec<Item>,
-    above: Vec<Item>,
-    steps: Vec<Step>,
-    cut: bool,
+pub(super) struct Page {
+    pub(super) items: Vec<Item>,
+    pub(super) above: Vec<Item>,
+    pub(super) steps: Vec<Step>,
+    pub(super) cut: bool,
 }
 
 impl Page {
@@ -135,7 +136,7 @@ impl Page {
      * item would have the key of one confirmed at the change number of the other. Ids are compared as
      * they are written, so each has to be the lower-case UUID its envelopes are bound to.
      */
-    fn read(page: &str, workspace_id: &str) -> CoreResult<Page> {
+    pub(super) fn read(page: &str, workspace_id: &str) -> CoreResult<Page> {
         // Straight into its rows: one item may have 20,000 of them around it.
         let page: Page = serde_json::from_str(page).map_err(|_| input(UNREADABLE))?;
         if page.is_whole(workspace_id) {
@@ -257,18 +258,7 @@ pub enum KeptAnswer {
     /// version to seal again by a rename), and an ordinary key change when
     /// `new_keys`. Without one, read the page again and confirm. `by` is the
     /// one person whose write replaced what goes back, if it was one.
-    ///
-    /// `carries` with `new_keys`: no name of it opens, so its key change has to
-    /// take the present one along as it is. An app whose key changes can't
-    /// starts none and leaves the item waiting (kept-cases.md, rule 9): begun,
-    /// it couldn't finish, and would hold up every other.
-    Repair {
-        key: Option<KeptKeyRepair>,
-        name: Option<u64>,
-        new_keys: bool,
-        carries: bool,
-        by: Option<String>,
-    },
+    Repair { key: Option<KeptKeyRepair>, name: Option<u64>, new_keys: bool, by: Option<String> },
     /// Not now.
     Wait { reason: KeptWait },
     /// Nothing here helps, and what is kept stays.
@@ -295,7 +285,7 @@ struct Held {
 }
 
 /* An item, or the workspace, at an epoch (the web's `keptRef`). */
-type At = (String, u64);
+pub(super) type At = (String, u64);
 /* Which of the held keys; one object however many wraps open to it, so keys are compared as opened. */
 type Key = usize;
 
@@ -761,7 +751,7 @@ impl<'a> Judge<'a> {
         // With no name that opens, the key change carries the present one as it is. Left out of one, an
         // item whose key was swapped as well would keep whichever it has.
         let new_keys = if has_name { wrong || other_keys } else { !unread };
-        let answer = KeptAnswer::Repair { key, name, new_keys, carries: new_keys && !has_name, by };
+        let answer = KeptAnswer::Repair { key, name, new_keys, by };
         (answer, renamed.map(|(.., metadata)| metadata))
     }
 }
@@ -802,6 +792,35 @@ pub fn judge_kept_in(
     tries: Option<u32>,
 ) -> CoreResult<KeptKeys> {
     let page = Page::read(page, &workspace_id)?;
+    judge_page(workspace_id, &workspace_keys, family, &[], &page, tries).map(|judged| judged.kept)
+}
+
+/* Keys of a folder found on an earlier page of the same walk ([`crate::judge_look`]). */
+pub(super) struct Known {
+    pub(super) node_id: String,
+    pub(super) key_epoch: u64,
+    pub(super) keys: Vec<Zeroizing<Vec<u8>>>,
+    /* Whether nothing was left out of what leads to them. */
+    pub(super) whole: bool,
+}
+
+pub(super) struct JudgedPage {
+    pub(super) kept: KeptKeys,
+    /* Nothing was left out of the page, and every wrap on it was tried. */
+    pub(super) whole: bool,
+    /* The items and folders whose present key opens through the drive as it is now. */
+    pub(super) present: HashSet<String>,
+}
+
+/* A page read already. `known`: keys tried as those found on it, which decide nothing about writing. */
+pub(super) fn judge_page(
+    workspace_id: String,
+    workspace_keys: &[KeptWorkspaceKey],
+    family: Option<&KeptFamily>,
+    known: &[Known],
+    page: &Page,
+    tries: Option<u32>,
+) -> CoreResult<JudgedPage> {
     let nodes: Vec<&Item> = page.above.iter().chain(&page.items).collect();
     let node_at = nodes.iter().enumerate().map(|(at, item)| (item.node.id.as_str(), at)).collect();
     let mut judge = Judge {
@@ -868,11 +887,16 @@ pub fn judge_kept_in(
     }
 
     let mut versions = HashMap::new();
-    for KeptWorkspaceKey { version, key } in &workspace_keys {
+    for KeptWorkspaceKey { version, key } in workspace_keys {
         expect_len("workspaceKey", key, KEY_BYTES)?;
         let at = (workspace_id.clone(), *version);
         judge.hold(at.clone(), key.to_vec());
         versions.insert(*version, judge.keys[&at][0]);
+    }
+    for folder in known {
+        for key in &folder.keys {
+            judge.hold((folder.node_id.clone(), folder.key_epoch), key.to_vec());
+        }
     }
     judge.live.insert(workspace_id.clone(), versions);
     for item in judge.nodes.clone() {
@@ -903,8 +927,12 @@ pub fn judge_kept_in(
         verdicts.push(KeptVerdict { id: item.node.id.clone(), change_seq: item.node.change_seq, answer });
     }
     let epochs = page.items.iter().map(|item| (item.node.id.clone(), item.node.key_epoch)).collect();
-    let Judge { held, keys, .. } = judge;
-    Ok(KeptKeys { verdicts, right, names, epochs, held, keys, workspace_id })
+    let opens = |node: &&Node| judge.live[node.id.as_str()].contains_key(&node.key_epoch);
+    let present =
+        judge.nodes.iter().map(|item| &item.node).filter(opens).map(|node| node.id.clone()).collect();
+    let Judge { held, keys, cut, .. } = judge;
+    let kept = KeptKeys { verdicts, right, names, epochs, held, keys, workspace_id };
+    Ok(JudgedPage { kept, whole: !cut, present })
 }
 
 /// The words [`judge_kept`] refuses a whole page with: what no honest server
@@ -1107,6 +1135,23 @@ impl KeptKeys {
         })
     }
 
+    /// A version's envelope sealed again under `new_key`, from any key its file
+    /// had at `key_epoch`, as [`crate::version_rekey`] does it: whatever decrypts,
+    /// which is what a look says opens.
+    pub fn rekey_version(
+        &self,
+        ctx: VersionContext,
+        key_epoch: u64,
+        suite: u32,
+        new_key: Vec<u8>,
+        envelope: Vec<u8>,
+    ) -> CoreResult<Vec<u8>> {
+        let new_key = Zeroizing::new(new_key);
+        self.had(&ctx.node_id, key_epoch)
+            .find_map(|key| version_rekey_with(&ctx, suite, key, &new_key, &envelope).ok())
+            .ok_or_else(|| input(NOTHING_OPENS))
+    }
+
     /// A link's secret under any key its item had at the context's epoch.
     pub fn open_link_secret(&self, ctx: LinkContext, envelope: Vec<u8>) -> CoreResult<LinkSecret> {
         self.with_each(&ctx.node_id, ctx.key_epoch, |key| {
@@ -1212,9 +1257,9 @@ mod tests {
             key_epoch: 1,
         };
         assert_eq!(node_open_checked(&ctx, &top_key, &envelope).unwrap(), right);
-        // The other item's name opens for nobody: its key is the one it has, and its new keys have to carry the name.
-        let carried = KeptAnswer::Repair { key: None, name: None, new_keys: true, carries: true, by: None };
-        assert_eq!(kept.verdicts()[1].answer, carried);
+        // The other item's name opens for nobody: its key is the one it has, and its new keys take the name along.
+        let answer = KeptAnswer::Repair { key: None, name: None, new_keys: true, by: None };
+        assert_eq!(kept.verdicts()[1].answer, answer);
         assert!(kept.put_back(id(2), id(0), top_key, 1).is_err());
     }
 
@@ -1234,7 +1279,11 @@ mod tests {
                 kept.open_version(version.clone(), 1, 3, envelope.clone(), None).unwrap().key,
                 content
             );
-            assert!(kept.open_version(version.clone(), 2, 3, envelope, None).is_err());
+            assert!(kept.open_version(version.clone(), 2, 3, envelope.clone(), None).is_err());
+            let fresh = random(32);
+            let sealed = kept.rekey_version(version.clone(), 1, 3, fresh.clone(), envelope.clone()).unwrap();
+            assert_eq!(version_open(version.clone(), 3, fresh.clone(), sealed, None).unwrap().key, content);
+            assert!(kept.rekey_version(version.clone(), 2, 3, fresh, envelope).is_err());
             let child = NodeKeyContext {
                 workspace_id: WORKSPACE.into(),
                 node_id: id(3),

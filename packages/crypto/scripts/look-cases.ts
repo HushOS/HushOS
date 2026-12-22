@@ -38,15 +38,21 @@ const cases: unknown[] = [];
 
 async function add(
     name: string,
-    made: (
-        drive: KeptDrive,
-    ) => Promise<Expected | { expected: Expected; change: (input: LookInput) => LookInput }>,
+    made: (drive: KeptDrive) => Promise<
+        | Expected
+        | {
+              expected: Expected;
+              change: (input: LookInput) => LookInput;
+              /* Each folder the look leads to, at its key epoch: whether all of it was tried. */
+              folders?: [KeptDriveNode, boolean][];
+          }
+    >,
     options: { family?: boolean } = {},
 ) {
     const drive = await keptDrive(name, options);
     const done = await made(drive);
-    const { expected, change } = Array.isArray(done)
-        ? { expected: done, change: (input: LookInput) => input }
+    const { expected, change, folders } = Array.isArray(done)
+        ? { expected: done, change: (input: LookInput) => input, folders: undefined }
         : done;
     const input = change(drive.look(...expected.map(([item]) => item)));
     const served = <Item extends LookInput['page']['above'][number]>(item: Item) => ({
@@ -85,6 +91,9 @@ async function add(
             changeSeq: item.changeSeq,
             ...verdict,
         })),
+        ...(folders && {
+            folders: folders.map(([{ id, keyEpoch }, whole]) => ({ nodeId: id, keyEpoch, whole })),
+        }),
     });
 }
 const rekey = (parts: Partial<Extract<Verdict, { do: 'rekey' }>> = {}) =>
@@ -344,6 +353,20 @@ await add('in a folder whose keys are known, with no tries left for the item', a
     return {
         expected: [[item, { do: 'freeze', sure: false }]],
         change: (input) => ({ ...input, known: [before(true, folder)], tries: 1 }),
+        folders: [[folder, false]],
+    };
+});
+await add('a folder whose keys are known, left out of this page', async (drive) => {
+    const folder = await drive.make('folder', drive.root);
+    const item = await drive.make('item', folder, { envelope: garbage('one it opens nothing of') });
+    return {
+        expected: [[item, { do: 'freeze', sure: false }]],
+        change: (input) =>
+            onPage(
+                { ...input, known: [before(true, folder)], tries: 1 },
+                { above: input.page.above.filter(({ node }) => node.id !== folder.id) },
+            ),
+        folders: [[folder, true]],
     };
 });
 await add('a key of its folder only the earlier look had', async ({ root, make, move }) => {
