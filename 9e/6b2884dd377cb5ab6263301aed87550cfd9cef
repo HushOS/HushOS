@@ -1,0 +1,71 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_72b5747474f733 199-203
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_91e0b0a63f7c58 7,40
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_de5bcbc4079129 42-43,50,61,70,343
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_82f2185997f102 18-21,26-28,36,49,55,74-93
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_8168ef322c303c 226-233
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_caa08cd5f7e9f3 2383,2397-2405
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/ProblemsTest.kt
+  s_4677cab5ae2f49::t_563bd029e48697 13,47-85
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_1cb53410c6eff9 160-163
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_0fe477550d515a 42
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_ad2bf1c717603c 237,308-327
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_4dc46898b30825 131-138,180,354,380-381,396,452-457,615,705,765,767-771,774-777,935-941
+apps/ios/App/Transfers/Transfers.swift
+  s_4677cab5ae2f49::t_5d0da985ccba5e 64-65,79,95,100,106-107,111,116-117,120,151,186,234
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_b5bdd0e4bba313 234
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_a998228be70d6c 483-484,636,649
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyUploads.swift
+  s_4677cab5ae2f49::t_e38a1a15056be8 243-244
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_9d63c17295c8a0 296-297
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppUpdate.swift
+  s_4677cab5ae2f49::t_d5ae15ed597cf3 1-25
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/QueuePause.swift
+  s_4677cab5ae2f49::t_da4ed9d69526c9 1-41
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyFilesTests.swift
+  s_4677cab5ae2f49::t_eb725387b42634 298
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyQueueTests.swift
+  s_4677cab5ae2f49::t_60f6f9c668840d 204-238
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_94dba717dd2a80 1371-1372,1614
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/ErrorWordsTests.swift
+  s_4677cab5ae2f49::t_84c0ac21222711 55-95,243-255
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/QueuePauseTests.swift
+  s_4677cab5ae2f49::t_09cf21d286cbda 1-58
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_eccdba807b1279 724-725,735-736,738
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_5eea36286b28d0 1737-1740
+packages/drive/src/protocol.test.ts
+  s_4677cab5ae2f49::t_94063fd691da4b 69
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_7377b27cb6f57f 310-311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9e6b2884dd377cb5ab6263301aed87550cfd9cef",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
