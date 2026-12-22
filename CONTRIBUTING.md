@@ -795,7 +795,9 @@ A crash lands in `crates/hushos-core/fuzz/artifacts/<target>/` or `packages/cryp
 
 - `.github/workflows/fuzz.yml` runs on pull requests that touch either twin: every target built and its seeds run once per engine (`--replay`), plus the differential. Pull requests do not fuzz: 30 s a target never found anything there.
 - Every night it fuzzes each target for 10 minutes per engine, on a corpus cached from the night before (minimised before it is saved).
-- Crash and diverging inputs are uploaded as artifacts. A failing night opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
+- At most eight targets run at a time.
+- An input either side of a web differential has not answered in 30 seconds is a finding: it is saved, the side is named, and the run fails (`apps/web/src/lib/archives/fuzz-deadline.ts`).
+- Crash and diverging inputs are uploaded as artifacts. A failing night, or one cut off by its time limit, opens a draft security advisory, "Nightly fuzzing failed on main", seen only by maintainers (or adds the night to the open draft). Triage it there; a public issue only once the cause is known not to be a vulnerability.
 - The `Rust core tests` job in `ci.yml` runs `cargo test -p hushos-core` when `crates/`, the Cargo files or `packages/crypto` change. It also lints and tests `hushos-client`, and checks that it compiles for a browser.
 - The `HushOSKit on macOS` job builds the Rust crates for a Mac, then compiles and tests HushOSKit there and compiles the Mac app, when the kit, the crates or the fixtures its tests read change. Nothing in CI runs the suite in an iPhone simulator, so run that by hand (`apps/ios/AGENTS.md`, Testing).
 - The `Android` job builds the debug app and runs its unit tests, when `apps/android`, the crates, its tokens or the fixtures its tests read change. The build has one ABI, isn't shrunk, and no emulator runs, so the device tests are only compiled (`apps/android/AGENTS.md`, Testing).

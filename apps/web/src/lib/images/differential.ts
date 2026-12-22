@@ -9,6 +9,7 @@ import { heifWith } from './heif.testkit';
 import { editExif } from './details';
 import { hasLocation } from './location';
 import { readPhotoInfo } from './photo-info';
+import { deadline } from '@/lib/archives/fuzz-deadline';
 import { cutJpeg, JpegRefused } from '@/lib/images-pdf/jpeg';
 
 /*
@@ -42,7 +43,8 @@ import { cutJpeg, JpegRefused } from '@/lib/images-pdf/jpeg';
  * orientation upright afterwards, outside what this compares. Everything else must match.
  *
  * A divergence or a core panic is written to crates/hushos-core/fuzz/artifacts/heif-diff/<hash>.heic
- * and counted. Exits 1 if any.
+ * and counted. Exits 1 if any. An input either side has not answered in 30 s is written there too,
+ * and ends the run (archives/fuzz-deadline.ts).
  */
 
 const root = join(import.meta.dirname, '../../../../..');
@@ -325,6 +327,7 @@ const replayed = (
         : []
 ).filter((bytes) => !known.has(createHash('sha1').update(bytes).digest('hex')));
 
+const watch = deadline({ artifacts, extension: '.heic', core: core.pid });
 let compared = 0;
 let found = 0;
 async function compare(bytes: Uint8Array) {
@@ -332,8 +335,11 @@ async function compare(bytes: Uint8Array) {
     let ours: unknown;
     const name = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     try {
+        watch.begin(bytes);
         theirs = await rust(bytes);
+        watch.answered('core');
         ours = await web(bytes);
+        watch.end();
     } catch (error) {
         mkdirSync(artifacts, { recursive: true });
         writeFileSync(join(artifacts, `${name}.heic`), bytes);
