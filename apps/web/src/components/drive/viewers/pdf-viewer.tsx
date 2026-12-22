@@ -1,12 +1,14 @@
 import type { FileReader } from '@hushos/drive/downloads';
 import type * as Pdfjs from 'pdfjs-dist';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
+import { cn } from 'cn';
 import { FileQuestionIcon, LockIcon } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
 import { Button } from '@/components/ui/button';
 import { PasswordInput } from '@/components/auth/password-input';
 import { pdfAssetOptions, pdfAssetsReady } from '@/lib/viewers/pdf-assets';
+import type { StandIn } from '@/lib/viewers/stand-in';
 import {
     PREVIEW_LIMITS,
     readAll,
@@ -54,12 +56,15 @@ const MAX_RENDER_SCALE = 2;
 
 export function PdfViewer({
     source,
+    standIn,
     versionId,
     name,
     onDownload,
 }: {
-    /* The file to read, or its bytes when a previous open remembered them. */
-    source: FileReader | Uint8Array;
+    /* The file to read, or its bytes when a previous open remembered them; null until it is being read. */
+    source: FileReader | Uint8Array | null;
+    /* Its thumbnail, on the first page until that is drawn; undefined for the moment that isn't known. */
+    standIn: StandIn | null | undefined;
     versionId: string | null;
     name: string;
     onDownload: () => void;
@@ -77,6 +82,7 @@ export function PdfViewer({
     const [width, setWidth] = useState(0);
 
     useEffect(() => {
+        if (!source) return;
         let active = true;
         let loading: PDFDocumentLoadingTask | null = null;
         void (async () => {
@@ -107,7 +113,7 @@ export function PdfViewer({
                 }
                 class ReaderTransport extends pdfjs.PDFDataRangeTransport {
                     requestDataRange(begin: number, end: number) {
-                        if (source instanceof Uint8Array) return;
+                        if (!source || source instanceof Uint8Array) return;
                         source
                             .read(begin, end - begin)
                             .then((chunk) => this.onDataRange(begin, chunk))
@@ -150,6 +156,12 @@ export function PdfViewer({
         return () => {
             active = false;
             void loading?.destroy();
+            // What came of an earlier source goes with it.
+            setDocument(null);
+            setFirstPage(null);
+            setProgress(null);
+            setLocked(null);
+            setBroken(false);
         };
     }, [source, versionId]);
 
@@ -195,9 +207,29 @@ export function PdfViewer({
     return (
         <div ref={containerRef} className="flex-1 overflow-auto bg-background">
             {!document || !firstPage ? (
-                <div className="flex h-full">
-                    <Opening name={name} progress={progress} />
-                </div>
+                standIn ? (
+                    // As the first page below, so that nothing moves when it is there.
+                    <div className="mx-auto flex flex-col items-center gap-4 px-6 py-6">
+                        <output aria-label="Opening" className="sr-only" />
+                        {pageWidth > 0 && (
+                            <div
+                                className="relative bg-white shadow-sheet"
+                                style={{
+                                    width: pageWidth,
+                                    height: (pageWidth * standIn.height) / standIn.width,
+                                }}
+                            >
+                                <StandInPage url={standIn.url} />
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                    standIn === null && (
+                        <div className="flex h-full">
+                            <Opening name={name} progress={progress} />
+                        </div>
+                    )
+                )
             ) : (
                 <div className="mx-auto flex flex-col items-center gap-4 px-6 py-6">
                     {Array.from({ length: document.numPages }, (_, index) => (
@@ -206,6 +238,7 @@ export function PdfViewer({
                             document={document}
                             number={index + 1}
                             scale={scale}
+                            standIn={index === 0 ? standIn?.url : undefined}
                             placeholder={{
                                 width: firstPage.width * scale,
                                 height: firstPage.height * scale,
@@ -218,6 +251,21 @@ export function PdfViewer({
                 </div>
             )}
         </div>
+    );
+}
+
+/* The thumbnail over a page of its shape; it fades off the page once that is drawn. */
+function StandInPage({ url, gone = false }: { url: string; gone?: boolean }) {
+    return (
+        <div
+            aria-hidden="true"
+            data-stand-in
+            className={cn(
+                'pointer-events-none absolute inset-0 bg-size-[100%_100%] transition-opacity duration-150 ease-out motion-reduce:transition-none',
+                gone && 'opacity-0',
+            )}
+            style={{ backgroundImage: `url("${url}")` }}
+        />
     );
 }
 
@@ -282,11 +330,14 @@ function PdfPage({
     document,
     number,
     scale,
+    standIn,
     placeholder,
 }: {
     document: PDFDocumentProxy;
     number: number;
     scale: number;
+    /* Covers the page until it is drawn. */
+    standIn?: string;
     placeholder: { width: number; height: number };
 }) {
     const ref = useRef<HTMLDivElement>(null);
@@ -294,6 +345,7 @@ function PdfPage({
     const textRef = useRef<HTMLDivElement>(null);
     const [visible, setVisible] = useState(false);
     const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+    const [drawn, setDrawn] = useState(false);
 
     useEffect(() => {
         const element = ref.current;
@@ -348,6 +400,7 @@ function PdfPage({
                 if (active && !cancelled)
                     console.error(`Page ${number} of the PDF could not be drawn.`, error);
             });
+            if (active) setDrawn(true);
         })();
         return () => {
             active = false;
@@ -366,6 +419,7 @@ function PdfPage({
             aria-label={`Page ${number}`}
         >
             <canvas ref={canvasRef} className="block h-full w-full" />
+            {standIn && <StandInPage url={standIn} gone={drawn} />}
             <div ref={textRef} className="textLayer" />
         </div>
     );

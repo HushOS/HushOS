@@ -255,7 +255,7 @@ export function Ring({ value, size = 40 }: { value: number; size?: number }) {
 }
 
 /* A file that opens in a blink needs no ring; one that takes a moment does. */
-const RING_FROM = 2 * 1024 * 1024;
+export const RING_FROM = 2 * 1024 * 1024;
 
 /*
  * While a file is fetched and decrypted. A read that reports progress gets a ring

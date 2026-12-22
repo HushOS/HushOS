@@ -22,6 +22,7 @@ import {
     useContext,
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -43,6 +44,8 @@ import {
     LargeFileBar,
     Notice,
     Opening,
+    Ring,
+    RING_FROM,
     SourceSwitch,
     useSourceSwitch,
     tooBigToDecode,
@@ -90,6 +93,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
+import { type StandIn, useStandIn } from '@/lib/viewers/stand-in';
 import { swipeAllowed } from '@/lib/viewers/swipe';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
 import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
@@ -856,6 +860,9 @@ export function PreviewBody({
         kind === 'image' || kind === 'office' || kind === 'text' || kind === 'markdown' || sniff,
         open,
     );
+    // Only for the file itself, as listed: an archive's entry has no thumbnail of its own.
+    const standsIn = !open && !held && remembered === null && (kind === 'image' || kind === 'pdf');
+    const standIn = useStandIn(standsIn ? node : null, kind === 'pdf' ? 'pdf' : 'image');
     // A file of no known kind shown as text from memory: the viewer's own file (not an archive's entry) offers Edit.
     const reportText = useContext(SniffedText);
     const shownAsText = sniff && !open && remembered?.kind === 'text';
@@ -903,6 +910,7 @@ export function PreviewBody({
                 {({ PdfViewer }) => (
                     <PdfViewer
                         source={remembered.data}
+                        standIn={null}
                         versionId={null}
                         name={node.name}
                         onDownload={download}
@@ -924,17 +932,33 @@ export function PreviewBody({
         );
     if (remembered?.kind === 'media' && (kind === 'video' || kind === 'audio'))
         return <MediaFrame url={remembered.url} kind={kind} />;
+    // A photo and a PDF have their stand-in to show before there is a reader.
+    if (kind === 'image')
+        return (
+            <ImagePreview
+                reader={reader}
+                standIn={standIn}
+                node={node}
+                limit={opened ? imageCeiling() : PREVIEW_LIMITS.image}
+                onDownload={download}
+            />
+        );
+    if (kind === 'pdf')
+        return (
+            <Late from={pdfViewer}>
+                {({ PdfViewer }) => (
+                    <PdfViewer
+                        source={reader}
+                        standIn={standIn}
+                        versionId={node.currentVersion?.id ?? null}
+                        name={node.name}
+                        onDownload={download}
+                    />
+                )}
+            </Late>
+        );
     if (!reader) return <Opening />;
     switch (kind) {
-        case 'image':
-            return (
-                <ImagePreview
-                    reader={reader}
-                    node={node}
-                    limit={opened ? imageCeiling() : PREVIEW_LIMITS.image}
-                    onDownload={download}
-                />
-            );
         case 'text':
         case 'markdown':
             return (
@@ -960,19 +984,6 @@ export function PreviewBody({
                     onDownload={download}
                     onText={open || !versionId ? undefined : () => reportText?.(versionId)}
                 />
-            );
-        case 'pdf':
-            return (
-                <Late from={pdfViewer}>
-                    {({ PdfViewer }) => (
-                        <PdfViewer
-                            source={reader}
-                            versionId={node.currentVersion?.id ?? null}
-                            name={node.name}
-                            onDownload={download}
-                        />
-                    )}
-                </Late>
             );
         case 'office':
             return (
@@ -1043,11 +1054,15 @@ const readFailure = (cause: unknown) =>
  */
 function ImagePreview({
     reader,
+    standIn,
     node,
     limit,
     onDownload,
 }: {
-    reader: FileReader;
+    /* Null until the file is being read. */
+    reader: FileReader | null;
+    /* Shown in the picture's place until it comes; undefined for the moment that isn't known. */
+    standIn: StandIn | null | undefined;
     node: DriveNode;
     /* How much may be read: the usual limit, or the ceiling once the person chose Open anyway. */
     limit: number;
@@ -1061,6 +1076,7 @@ function ImagePreview({
         error: null,
     });
     useEffect(() => {
+        if (!reader) return;
         let active = true;
         // Set when the cache didn't keep the URL (an image over 16 MB): this view owns it then.
         let release: (() => void) | null = null;
@@ -1080,13 +1096,22 @@ function ImagePreview({
         return () => {
             active = false;
             release?.();
+            // What came of an earlier read goes with it.
+            setState({ url: null, error: null });
+            setProgress(null);
         };
     }, [reader, mime, versionId, limit]);
+    const [misplaced, setMisplaced] = useState(false);
     if (state.error) return <Failed message={state.error} onDownload={onDownload} />;
-    if (!state.url) return <Opening name={node.name} progress={progress} />;
+    if (!state.url && standIn === undefined) return <div className="min-h-0 flex-1" />;
+    if (!state.url && (!standIn || misplaced))
+        return <Opening name={node.name} progress={progress} />;
     return (
         <ImageFrame
             url={state.url}
+            standIn={misplaced ? null : standIn}
+            onMisplaced={() => setMisplaced(true)}
+            progress={progress}
             node={node}
             large={limit > PREVIEW_LIMITS.image}
             onDownload={onDownload}
@@ -1097,17 +1122,33 @@ function ImagePreview({
 /* The picture; one the browser can't decode (damaged, or too big for this device) says so. */
 function ImageFrame({
     url,
+    standIn = null,
+    onMisplaced,
+    progress = null,
     node,
     large = false,
     onDownload,
 }: {
-    url: string;
+    /* Null while only the stand-in is here. */
+    url: string | null;
+    standIn?: StandIn | null;
+    /* The stand-in's place can't be told in this window: the caller goes back to its spinner. */
+    onMisplaced?: () => void;
+    progress?: ReadProgress | null;
     node: DriveNode;
     /* Opened past the usual limit, where a failed decode most likely means too big for this device. */
     large?: boolean;
     onDownload?: () => void;
 }) {
     const [broken, setBroken] = useState(false);
+    // A picture that finds a stand-in fades in over it; one that finds none is simply there.
+    const [fades, setFades] = useState(standIn !== null && standIn !== undefined);
+    const [loaded, setLoaded] = useState(false);
+    useEffect(() => {
+        if (!loaded || !fades) return;
+        const timer = setTimeout(() => setFades(false), 200);
+        return () => clearTimeout(timer);
+    }, [loaded, fades]);
     if (broken)
         return (
             <Notice
@@ -1119,17 +1160,86 @@ function ImageFrame({
         );
     return (
         <div
-            data-viewer-body
+            // The file itself, for focus and for tests: not while only its thumbnail shows.
+            data-viewer-body={url ? true : undefined}
             tabIndex={-1}
-            className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 outline-none sm:p-6"
+            className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 outline-none sm:p-6"
         >
-            <img
-                src={url}
-                alt={node.name}
-                onError={() => setBroken(true)}
-                className="max-h-full max-w-full rounded-sm object-contain"
-            />
+            {standIn && fades && <StandInPicture standIn={standIn} onMisplaced={onMisplaced} />}
+            {url ? (
+                <img
+                    src={url}
+                    alt={node.name}
+                    onLoad={() => setLoaded(true)}
+                    onError={() => setBroken(true)}
+                    className={cn(
+                        'relative max-h-full max-w-full rounded-sm object-contain',
+                        fades &&
+                            'transition-opacity duration-150 ease-out motion-reduce:transition-none',
+                        fades && !loaded && 'opacity-0',
+                    )}
+                />
+            ) : (
+                <StandInProgress progress={progress} />
+            )}
         </div>
+    );
+}
+
+/*
+ * The thumbnail exactly where the picture will be: in the middle of the same space, as large as the
+ * picture there and no larger than its own size. Where the picture may turn out smaller than this window
+ * has room for, its place isn't known, and nothing is drawn.
+ */
+function StandInPicture({ standIn, onMisplaced }: { standIn: StandIn; onMisplaced?: () => void }) {
+    const space = useRef<HTMLDivElement>(null);
+    const [placed, setPlaced] = useState(!standIn.atLeast);
+    const { url, width, height, atLeast } = standIn;
+    const shape = width / height;
+    useLayoutEffect(() => {
+        const { clientWidth, clientHeight } = space.current!;
+        if (!atLeast || Math.min(clientWidth, clientHeight * shape) <= width) setPlaced(true);
+        else onMisplaced?.();
+        // Asked once: a window made larger while the picture loads isn't worth a second look.
+        // oxlint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const own = atLeast ? '' : `, ${width}px`;
+    return (
+        <div
+            ref={space}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-4 [container-type:size] flex items-center justify-center sm:inset-6"
+        >
+            {placed && (
+                <div
+                    data-stand-in
+                    className="shrink-0 rounded-sm bg-size-[100%_100%]"
+                    style={{
+                        backgroundImage: `url("${url}")`,
+                        aspectRatio: shape,
+                        width: `min(100cqw, ${shape * 100}cqh${own})`,
+                    }}
+                />
+            )}
+        </div>
+    );
+}
+
+/* A large file still on its way says so in the corner once it has taken a while; otherwise only a screen reader is told. */
+function StandInProgress({ progress }: { progress: ReadProgress | null }) {
+    const [slow, setSlow] = useState(false);
+    useEffect(() => {
+        const timer = setTimeout(() => setSlow(true), 1500);
+        return () => clearTimeout(timer);
+    }, []);
+    return (
+        <output aria-label="Opening">
+            {slow && progress && progress.total >= RING_FROM && (
+                <span className="absolute right-4 bottom-4 rounded-full bg-card p-1.5 shadow-sm">
+                    <Ring value={progress.done / progress.total} size={28} />
+                </span>
+            )}
+        </output>
     );
 }
 
