@@ -162,7 +162,7 @@ import Testing
         phone.stored = .read(ended)
         phone.store.owe(OwedWipe(ended))
         #expect(try await key() == false, "stored beside a wipe still owed")
-        #expect(await wipe() == .wiped)
+        #expect(await locked { await wipe() } == .wiped)
         #expect(try await key() == false)
         #expect(try await session() == false)
         #expect(phone.store.owner() == nil, "the account claimed the phone again")
