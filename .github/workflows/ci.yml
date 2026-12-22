@@ -139,7 +139,7 @@ jobs:
                   files=''
                   # Both sides of a rename: a file moved out of the app into docs/ is an app change.
                   if [ "$EVENT" = pull_request ] && [ "$FULL" != true ]; then
-                      files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+                      files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
                   fi
                   if [ -z "$files" ]; then
                       echo "Not a pull request, labelled full-ci, or no diff to read: running everything."
@@ -153,7 +153,7 @@ jobs:
                       kit=true
                       android=true
                       if [ "$EVENT" = pull_request ] || { [ "$EVENT" = push ] && [ "$BEFORE" = "$(git rev-parse HEAD^1)" ]; }; then
-                          landed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+                          landed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
                           if [ -n "$landed" ] && ! touches_kit <<< "$landed"; then
                               kit=false
                           fi
@@ -173,7 +173,7 @@ jobs:
                   android=false
                   # roadmap.test.ts checks every docs/ file the roadmap links to exists. An
                   # assignment, so a failed diff fails this step (bash -e) rather than reading as none.
-                  deleted=$(git diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
+                  deleted=$(git -c core.quotePath=false diff --name-only --no-renames --diff-filter=D HEAD^1 HEAD -- docs)
                   if [ -n "$deleted" ]; then
                       app=true
                   fi
