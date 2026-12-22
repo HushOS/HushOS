@@ -250,6 +250,37 @@ describe('change feeds', () => {
         expect(page).toEqual({ status: 'revoked' });
     });
 
+    test('what an operator removed from a shared folder is told as deleted, with all it holds', async () => {
+        const project = await folder(rootId, rootEpoch);
+        const taken = await folder(project.id, project.keyEpoch);
+        const inside = await folder(taken.id, taken.keyEpoch);
+        const shareId = await shareWithGuest(project);
+        // A device that has it all.
+        const had = await feedOf(shareId);
+        expect(had.changes.map(({ kind }) => kind)).toEqual(['node', 'node', 'node']);
+        await drive.removeNode({ workspaceId: owner.workspaceId, nodeId: taken.id });
+        // What it holds may change afterwards.
+        await db
+            .update(driveNodes)
+            .set({ changeSeq: sql`${driveNodes.changeSeq} + 1000` })
+            .where(eq(driveNodes.id, inside.id));
+        const gone = [taken, inside].map(({ id, parentId }) => ({
+            kind: 'tombstone',
+            nodeId: id,
+            parentId,
+        }));
+        expect((await feedOf(shareId, had.cursor)).changes).toEqual(gone);
+        // One that starts now is handed nothing of it either.
+        const all = (await feedOf(shareId)).changes;
+        expect(all.filter(({ kind }) => kind !== 'node')).toEqual(gone);
+        expect(all.flatMap((change) => (change.kind === 'node' ? [change.node.id] : []))).toEqual([
+            project.id,
+        ]);
+        // The owner's own feed goes on as it was.
+        const own = await ownFeed({ workspaceId: owner.workspaceId, since: 0 });
+        expect(own.changes.every(({ kind }) => kind === 'node')).toBe(true);
+    });
+
     test('deletions show only inside the share, however they were purged; older tombstones never', async () => {
         const project = await folder(rootId, rootEpoch);
         const outside = await folder(rootId, rootEpoch);
