@@ -521,6 +521,8 @@ A link is a share without a recipient. The node key is sealed under a key derive
 
 When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. In a family folder, the device of whoever ended it starts the change, and a manager’s device finishes it if it was left part done. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys. An item whose own key opens for nobody can’t be given new keys, so it keeps the old ones, and so does anything inside it. Nothing can be added to it or changed in it until it opens or is deleted forever, and everything else in that folder still gets new keys. A name or a version that opens for nobody goes along as it is, under the item’s new key. In a family folder, a manager’s device does this part.
 
+In a family folder, the change can be made by the device of someone who doesn’t manage the family. The keys, names and versions’ keys it replaces are then kept on the server, locked as they were, until a manager’s device has checked that nothing was lost. That can be long: there is no limit if no manager opens HushOS. Only managers’ devices are given them, and nothing new is locked with them.
+
 <Exact>
 
 <Terms
@@ -528,7 +530,7 @@ When you stop a share or turn off a link, that person is refused on their next r
         ['Refused', 'On the next request, on every route'],
         [
             'Keys',
-            'The shared item and everything beneath it get fresh keys under a new epoch; the old keys are gone',
+            'The shared item and everything beneath it get fresh keys under a new epoch; the old keys are gone, but for those a family folder keeps, still locked, until a manager’s device has checked the change',
         ],
         [
             'Re-sealed',

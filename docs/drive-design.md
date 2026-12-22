@@ -1799,6 +1799,36 @@ A family folder's walk is mostly the core's: its ledger opens and seals each nod
 - a change that a turn before had ended by setting its own item aside was said to have given it new keys (the iPhone's);
 - a version was opened by stricter rules than the look's before it was sealed again.
 
+### What a member's batch replaced
+
+Built on the server and the web 2026-12-22; the phones follow. A key change in a family folder is walked by whichever member's device is open. The server can't compare what a batch seals with what it takes the place of. So before a batch from somebody who doesn't manage the family gives an item a new key, the server keeps what it replaces, sealed as it was, until a manager's device has compared the two (`packages/db/src/kept.ts`, `keepReplaced`).
+
+**What is kept,** in three tables (`drive_replaced_keys`, `drive_replaced_parts`, `drive_replaced_steps`):
+
+- **A name** and **each version's record**, with their signatures and origins: one of each name (by its metadata version) and of each version, the first since the item was last confirmed. A later batch only adds its sender to `replaced_by`: a version's content key never changes, and a name only with its version number, so the first says all there is.
+- **The item's wrapped key,** only with a part that wasn't kept yet, and the wrapped keys of the folders above it as they stood.
+- **What a move or a rename left waiting** goes along, since a new key ends that.
+- **Nothing** of a manager's own batch, but a name it puts an earlier one in place of, nor of the top folder, whose key is the member list's to check. A batch that only wraps an item again keeps its key as a move does.
+
+**It costs** one record for each name and version, however many changes there are, and at most one key for each of those. It counts in nobody's storage. No batch is refused for it. Moves and renames by others are, past the same limit as for what they leave themselves (`MAX_KEPT_BY_OTHERS`).
+
+**How long:** until a manager confirms the item, with no limit in time. It goes with the item, the version, the family folder or the family. The clean-ups of the Trash and of earlier versions pass such an item over; a person who may delete it still can.
+
+**A manager's device** is told by the feed (`replaced`) and lists the items a page at a time, the ones it replaced itself left out while somebody else manages the family too. With each page come the manager's own grants of the folder's earlier keys that the steps name. A grant is opened by the member list its giver signed (`openEarlierAreaGrant`), whoever gave it and whether or not they are still in the family.
+
+- **The comparison** is one pure function in two steps, `judgeReplaced` and `settleReplaced`, held to `crates/hushos-core/fixtures/replaced-cases.json` with the rules in `replaced-cases.md`. What the envelopes hold is compared byte for byte: a key change seals each record again as it was.
+- **The same:** confirmed at the item's change number, and what was kept is dropped.
+- **Not the same, a version:** the stored file decides, never a signature. It is asked with each record's content key: the thumbnail behind the file if there is one, 64 KB, else the file's last chunk, which fixes its size as well (`stored-file.ts`). A record that doesn't open the file is never written. The file isn't asked only where the present record opens with none of the item's keys, all of them being here, and the kept one's own writer signed it and is in the family.
+- **Not the same, a name:** the present one stays while it is what its writer signed and that signature holds. Else the kept one goes back, at the same metadata version. A name given since stands if it opens; if nothing opens it, the newest kept one that does goes back as a new version, signed in the form it verifies in itself.
+- **Something goes back** in an ordinary key change of the item, or of the folder above it that has no key, sealed from the kept record and checked by the server against it (`fromReplaced`, `metadataFromReplaced`), at the change number it was compared at. That drops nothing: the item is compared once more, and confirmed then. The writer's name and signature stay on a record that had them. One that never had a signature, or whose writer can't be checked, reads "Unverified" as it did.
+- **Not certain,** a key out of reach or a file that can't be asked: the item waits as it is, and what is kept stays.
+
+**Pace** (`packages/drive/src/replaced.ts`, `apps/web/src/lib/drive/kept-items.ts`): in the background, one tab at a time, ten pages a pass, one file at a time in idle time and the smallest first, 256 MB of files a pass. At most 25 key changes a pass: with more to do, the items in one folder go back with that folder. An item is put right three times on a device and then left for another, or for the next start. One that waits isn't looked at again until it, a folder above it, the member list or the account's own keys have changed; the browser keeps that beside what it keeps of moves.
+
+**While a change runs,** a manager's walk that meets an item that doesn't open tries this first: what was replaced goes back in the same change, so nothing is set aside that needn't be. It reads no file for it; where one has to be asked, the item goes on and is put right afterwards.
+
+A share or link of an item whose own key was lost isn't among what is kept: it ends with the change.
+
 ### Moves while a rotation runs
 
 - A node cannot leave the subtree while the rotation runs.
