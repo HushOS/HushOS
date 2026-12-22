@@ -137,7 +137,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 
 `HushOSKit/Drive/Unbacked.swift` keeps the account's data on this phone and out of iCloud and computer backups.
 
-- Covered: decrypted files (`offline`, the queue's `transfers`, Save to HushOS's `share-staging`).
+- Covered: the sealed kept files (`kept`), and decrypted files (`offline`, the queue's `transfers`, Save to HushOS's `share-staging`).
 - Covered: anything naming what is in the drive.
     - `state/`: the kept-file lists, the last folder, recent searches and the last email.
     - `local/`: `files-parents.json`, `account-owner`, `files-domain-owner.json`, `mirror.sqlite*`, the families' records in `groups/`, the sealed rollback marks in `marks/` and the editor's sealed drafts in `drafts/`.
@@ -355,6 +355,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 ### Keep downloaded
 
 - Keep downloaded is the app's own feature (`Offline.swift`, app group container, one folder per version, the Offline section on Home).
+- `KeptStore` keeps files sealed (`kept/`, docs/phone-lock-design.md section 3). Changes run under `Offline.changing`. Nothing in the app calls it yet.
+    - Every question has three answers: there, none, can't tell. Only "none" lets a key or a list be begun, and "can't tell" deletes nothing.
+    - What is to go is written into the list (`going`) before its first file is deleted. A pair the list doesn't name is adopted at the next start, never deleted.
+    - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
 - iOS Files never offers "Keep Downloaded" to third-party providers, even with `NSExtensionFileProviderSupportsPinning` and `allowsEvicting`. `contentPolicy`'s keep-downloaded case is macOS-only.
 - Files' "Download Now" does work, through `fetchContents`.
 - Family folders: see [Kept files of a family](docs/families.md#kept-files-of-a-family).
