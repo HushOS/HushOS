@@ -5624,7 +5624,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const more = [...shut].filter((id) => !asked.has(id));
                 for (const id of more) asked.add(id);
                 from = [...from, ...more].sort();
-                for (const each of await judgeReplaced(ws, page, true)) {
+                let looks: Awaited<ReturnType<typeof judgeReplaced>>;
+                try {
+                    looks = await judgeReplaced(ws, page, true);
+                } catch (error) {
+                    if (
+                        error instanceof DriveApiError ||
+                        error instanceof TypeError ||
+                        isUnsent(error)
+                    )
+                        throw error;
+                    // Nothing on it can be compared here, and a key change doesn't wait for that.
+                    canCompare = false;
+                    break;
+                }
+                for (const each of looks) {
                     if (!('verdict' in each)) continue;
                     const { id, changeSeq, verdict } = each;
                     if (verdict.do === 'confirm') fine.push({ id, changeSeq });

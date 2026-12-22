@@ -685,6 +685,27 @@ describe('a manager’s device that walks the change itself', () => {
         expect(await f.reads(plans, made, file)).toEqual(['Plans', 'Made by her', 'Will']);
     });
 
+    test('and can’t be compared here holds no change up, and is still kept', async () => {
+        const file = await f.file(plans, 'Will');
+        await start(plans);
+        // What is in the folder is still to have new keys, so the walk meets its dead one.
+        await f.theirs.rotates(plans.id);
+        const browser = await f.browser(await f.device());
+        let compared = 0;
+        browser.hooks.answered = (operation, answer) => {
+            if (operation !== 'driveJudgeReplaced') return answer;
+            compared++;
+            throw new Error('Not this page.');
+        };
+        await browser.client.walkRotation((await f.running())!);
+        expect(compared).toBe(1);
+        expect(await f.running()).toBeNull();
+        // Another of their devices puts it back.
+        await passOf(await opened());
+        expect(await f.reads(plans)).toEqual(['Plans']);
+        expect(await opensFile(file)).toBe(true);
+    });
+
     test('and one of which nothing that is kept opens either holds no change up', async () => {
         const noise = await f.theirs.makes(plans.id);
         await start(plans);
