@@ -97,7 +97,7 @@ jobs:
         if: >-
             needs.changes.outputs.kit == 'true' && needs.changes.outputs.passed != 'true' &&
             !(github.run_attempt > 2 && github.triggering_actor == 'github-actions[bot]')
-        runs-on: xcode-27
+        runs-on: ubuntu-latest
         timeout-minutes: 45
         steps:
-            - run: uname -a
+            - run: exit 1

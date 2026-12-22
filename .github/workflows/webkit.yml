@@ -69,11 +69,11 @@ jobs:
         name: Browser tests (webkit ${{ matrix.shard }}/5, macOS)
         needs: build-macos
         if: ${{ !(github.run_attempt > 2 && github.triggering_actor == 'github-actions[bot]') }}
-        runs-on: macos-15
+        runs-on: ubuntu-latest
         timeout-minutes: 40
         strategy:
             fail-fast: false
             matrix:
                 shard: [1, 2]
         steps:
-            - run: uname -a
+            - run: exit 1
