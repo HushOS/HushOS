@@ -630,7 +630,7 @@ struct InfoSheet: View {
                     if can.share {
                         Button { dismiss(); open(.share(item)) } label: { sentence("Who can open", value: whoCanOpen, chevron: true) }
                             .alpineRow()
-                    } else {
+                    } else if store.owner(of: item) != .unknown {
                         sentence("Who can open", value: whoCanOpen, chevron: false).alpineRow()
                     }
                     if familyWho == .incomplete {

@@ -460,6 +460,8 @@ struct FileViewer: View {
             case nil: return Text("")
             }
         }
+        // Not known yet whose it is: nothing, never "Only you" about someone else's file.
+        guard store.owner(of: current) != .unknown else { return Text("") }
         guard store.isOwn(current) else {
             let mount = store.mounts.first { $0.share.workspaceId == current.node.workspaceId }
             return Text(mount.map { "From \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you").foregroundStyle(Alpine.inkMuted)
