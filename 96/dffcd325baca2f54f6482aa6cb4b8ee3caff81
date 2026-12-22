@@ -1,0 +1,83 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_35da8109987b1f 711,714,720,723-724,726-727,753,765,768,771,773,775-776,780,782,789-793
+apps/web/src/components/drive/sharing/check-contact.test.tsx
+  s_ad24a6530dcc77::t_69e984ead467ae 90,92
+apps/web/src/components/drive/sharing/check-contact.tsx
+  s_4677cab5ae2f49::t_b5995e7b3a6a78 40,161,208-209
+apps/web/src/components/drive/tags/tag-dialog.tsx
+  s_4677cab5ae2f49::t_06f0b7fd006901 284
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_4677cab5ae2f49::t_70310d3a801ca6 281
+apps/web/src/components/drive/tags/tags-view.tsx
+  s_4677cab5ae2f49::t_8ac5022482c3fd 93
+apps/web/src/components/families/create-family-dialog.tsx
+  s_4677cab5ae2f49::t_f986d4fd6b932e 193,220,255
+apps/web/src/components/families/delete-folder-dialog.tsx
+  s_4677cab5ae2f49::t_726d38b94339a9 67,93-94
+apps/web/src/components/families/family-alerts.tsx
+  s_4677cab5ae2f49::t_37ce20489abf17 50-51
+apps/web/src/components/families/family-billing.tsx
+  s_4677cab5ae2f49::t_5f75fdaf3abcc8 141,194-195,310-312,325,436,451,454-455,466-467,469,480-481,491-493,512-513,515-516,531-533,555,577,666,899,948,1215-1216,1590,1618,1624-1625,1781,1857-1858,1864,1870,1971-1972,2038,2040-2041,2103,2115
+apps/web/src/components/families/family-check.tsx
+  s_4677cab5ae2f49::t_bb15c57366344a 130-131,154,156,169-170,201-203
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_0cb24bb1e64fdc 70,359,367,374-375,392-394,396,399-401,723
+apps/web/src/components/families/family-space.tsx
+  s_4677cab5ae2f49::t_885438677ce7bf 187
+apps/web/src/components/families/key-changes.tsx
+  s_4677cab5ae2f49::t_f17af27fcf481b 57-58,69,76,84-86,91
+apps/web/src/components/families/leave-dialog.tsx
+  s_4677cab5ae2f49::t_155875f8438edf 64-65,85,92,121
+apps/web/src/components/families/members.test.tsx
+  s_4677cab5ae2f49::t_9897fc35d857b6 393,404,424
+apps/web/src/components/families/members.tsx
+  s_4677cab5ae2f49::t_0e32bb19a26944 622-623,1312,1334,1358
+apps/web/src/components/families/remove-dialog.tsx
+  s_4677cab5ae2f49::t_dd44a3aa09ad7e 286,297-298,304-305,318
+apps/web/src/components/family-scenes/check-scene.tsx
+  s_4677cab5ae2f49::t_2ca893a7a3e255 193
+apps/web/src/dev/demos/app.tsx
+  s_4677cab5ae2f49::t_db17361fd605a2 431,583
+apps/web/src/lib/families/family-billing.test.ts
+  s_4677cab5ae2f49::t_615062539dd592 660,669,685,702,715
+apps/web/src/lib/families/family-billing.ts
+  s_4677cab5ae2f49::t_ad0dcb868b0566 125,205
+apps/web/src/lib/families/family-share-words.ts
+  s_4677cab5ae2f49::t_7fd0ea0770ac79 8,12
+apps/web/src/lib/groups/copy.test.ts
+  s_4677cab5ae2f49::t_781f07243232ab 37,41
+apps/web/src/lib/groups/copy.ts
+  s_4677cab5ae2f49::t_0260e43659ca1f 61,66,84-88,95,127,131,133,135,143,154-155,159,169,176-177,181,198,203,217,278,282,309,313,315,318-319,321
+apps/web/src/routes/_authenticated/app/_drive/contacts.tsx
+  s_4677cab5ae2f49::t_4222c560241927 144
+apps/web/src/routes/_authenticated/app/_drive/families/$groupId/join.tsx
+  s_4677cab5ae2f49::t_d3732701cdf11e 196-197
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_3f33b22215d6a5 224,554,574,640
+e2e/families.spec.ts
+  s_ad24a6530dcc77::t_b1915b22e561f8 410,557,567,1573,1741,2183,2213,2261,2272,2321,2326,2363,2493,2495,2725,2817,2845,3243,3628,3753
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "96dffcd325baca2f54f6482aa6cb4b8ee3caff81",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_ad24a6530dcc77": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29ac8-4002-7042-a5bc-c1b7f873a5a3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
