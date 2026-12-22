@@ -1,0 +1,25 @@
+.github/workflows/kit.yml
+  s_22e77d54bcb1e5::t_4235df303e39f4 22
+.github/workflows/probe-macs.yml
+  s_22e77d54bcb1e5::t_e92c3f557fb5ad 6
+.github/workflows/webkit.yml
+  s_22e77d54bcb1e5::t_7aaf46e2f68322 43
+scripts/ci-runs.ts
+  s_22e77d54bcb1e5::t_00866402a39403 6-7,9-15,46-49,96-115,117-132,135-142,179-180,206-209,211-212,214-222,252-257,282-298,300-310,312-313,323,330-387,389,391-402,404,406-416,421-427,430
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e00245e1095dce337d2572ad8ab805a59be7e9a3",
+  "prompts": {},
+  "sessions": {
+    "s_22e77d54bcb1e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "78877b57-70ad-4ea6-b68c-899fac57f448",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
