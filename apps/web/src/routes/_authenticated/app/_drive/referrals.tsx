@@ -465,7 +465,10 @@ function CreatorRows({ affiliate }: { affiliate: AffiliateView }) {
             >
                 <Mono>{affiliate.code}</Mono>
             </Setting>
-            <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
+            {/* Without a discount at Polar, checkout takes nothing off: their page names none either. */}
+            {affiliate.providerDiscountId && (
+                <Fact label="They get">{describeDiscount(affiliate, 'their')}</Fact>
+            )}
             <Fact label="You earn">
                 {describeCommission(affiliate.commissionBps)} of what they pay
             </Fact>

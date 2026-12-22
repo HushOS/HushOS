@@ -2739,6 +2739,35 @@ describe('affiliates', () => {
         expect(rows).toEqual([{ affiliate_id: affiliate.id }]);
     });
 
+    test('a creator without a discount at Polar has a page and credits, and no discount is promised', async () => {
+        const nia = await growthRepository.createAffiliate({
+            name: 'Nia',
+            slug: 'nia',
+            code: 'NIA10',
+            percentOff: 10,
+            duration: 'once',
+            durationMonths: null,
+            commissionBps: 2000,
+            userId: null,
+            pendingEmail: null,
+            notes: null,
+            providerDiscountId: null,
+        });
+        const plain = { name: 'Nia', code: 'NIA10', terms: null };
+        expect(await growth.getOfferLanding('nia', '192.0.2.1')).toMatchObject(plain);
+        expect(await growth.getAffiliateOffer('nia')).toEqual(plain);
+        expect(await growth.getSignupInvite('nia', '192.0.2.1')).toMatchObject(plain);
+        // What none of them promised, checkout doesn't give; the creator is credited all the same.
+        const joiner = await createTestAccount();
+        await growth.attributeNewAccount(joiner.userId, 'NIA10');
+        await billing.startCheckout({ id: joiner.userId, name: 'Jo', email: joiner.email }, PRO);
+        expect(polar.checkouts.at(-1)).toMatchObject({ discount_id: null });
+        const { rows } = await rawSql(
+            `select affiliate_id from referrals where referred_user_id = '${joiner.userId}'`,
+        );
+        expect(rows).toEqual([{ affiliate_id: nia.id }]);
+    });
+
     test('a handle another affiliate already uses, as slug or code, is refused', async () => {
         await creator();
         const other = await growth.createAffiliate({

@@ -772,7 +772,8 @@ export async function findUserIdByEmail(normalizedEmail: string, executor: Execu
 /*
  * A signed-in person opened a creator's page: their next checkout should carry
  * that code. Kept as the account's pending intent, which checkout consumes;
- * a plan chosen earlier stays with it.
+ * a plan chosen earlier stays with it. A code already used is kept anew: a
+ * checkout uses it up on opening, so one closed without paying would lose it.
  */
 export async function rememberCoupon(userId: string, code: string) {
     await db
