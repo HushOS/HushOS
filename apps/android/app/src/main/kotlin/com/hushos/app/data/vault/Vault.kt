@@ -58,6 +58,7 @@ import com.hushos.app.data.drive.catalogueUnread
 import com.hushos.app.data.drive.catalogueUnreadTrash
 import com.hushos.app.data.drive.refusesDrive
 import com.hushos.app.data.drive.requireAtHead
+import com.hushos.app.data.drive.wellFormed
 import com.hushos.app.data.drive.NotCaughtUp
 import com.hushos.app.data.drive.checkShare
 import com.hushos.app.data.drive.checkSuite
@@ -134,6 +135,7 @@ import com.hushos.core.linkReseal
 import com.hushos.core.MetadataContext
 import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeMetadata
+import com.hushos.core.PhotoDetails
 import com.hushos.core.withFolderColour
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
@@ -148,6 +150,7 @@ import com.hushos.core.metadataOpen
 import com.hushos.core.metadataSeal
 import com.hushos.core.nodeOpen
 import com.hushos.core.nodeWrap
+import com.hushos.core.photoUnread
 import com.hushos.core.randomBytes
 import com.hushos.core.thumbnailDecrypt
 import com.hushos.core.thumbnailEncrypt
@@ -1715,7 +1718,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val file = File(directory, source.name)
             download(source.id, file) { progress(it / 2f) }
             val thumb = runCatching { thumbnail(source.id) }.getOrNull()
-            return upload(file, name ?: source.name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes) { progress(0.5f + it / 2f) }
+            return upload(file, name ?: source.name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes,
+                copied = ownPhoto(source)) { progress(0.5f + it / 2f) }
         } finally {
             directory.deleteRecursively()
         }
@@ -1824,7 +1828,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val thumb = runCatching { thumbnail(source.id, source.node.workspaceId) }.getOrNull()
             val from = MoveOf(source.node.workspaceId, source.id, current.id, source.node.changeSeq)
             val moved = movingInto(source, parentId) {
-                upload(file, name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes, moveOf = from) { progress(0.5f + it / 2f) }
+                upload(file, name, source.metadata.mime, parentId, null, thumb, prior, source.metadata.attributes, copied = ownPhoto(source), moveOf = from) {
+                    progress(0.5f + it / 2f)
+                }
             }
             sourceMoved(source)
             return moved
@@ -3110,15 +3116,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // In a family folder only the ledger's writable key, at the epoch it was opened at.
         val key = if (family) writableKey(item) else nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val metadata = change(item.metadata)
+        val name = sealedName(item, metadata, key, family)
+        sendingIntoFamily(item.node.workspaceId)
+        val node = api.rename(id, item.node.workspaceId, name.metadataVersion, name.keyEpoch, name.metadataEnvelope, name.metadataSignature, name.changeSeq)
+        return adoptWritten(node.keepingVersionOf(item), key, metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, it.node.parentId)) }
+    }
+
+    /* `item`'s record sealed again as `metadata`, as a rename sends it, or a new version's completion. */
+    private fun sealedName(item: Opened, metadata: NodeMetadata, key: ByteArray, family: Boolean): DriveApi.CompletedName {
         val next = item.node.metadataVersion + 1uL
         // The type, size and date are carried over into the re-signed record: signed as it checked, never vouched for blind;
         // in a family folder as its member list judges it.
         val prior = if (family) familyPrior(FamilySync.metadataRecord(item.node), item.node.workspaceId) else replacedNamePrior(item)
-        val sealed = metadataSeal(MetadataContext(item.node.workspaceId, id, next), key, metadata)
-        sendingIntoFamily(item.node.workspaceId)
-        val node = api.rename(id, item.node.workspaceId, item.node.metadataVersion, item.node.keyEpoch, base64urlEncode(sealed),
-            signMetadata(item.node.workspaceId, id, if (item.isFolder) NodeKind.FOLDER else NodeKind.FILE, next, sealed, prior), seen(item.node, key))
-        return adoptWritten(node.keepingVersionOf(item), key, metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, it.node.parentId)) }
+        val sealed = metadataSeal(MetadataContext(item.node.workspaceId, item.id, next), key, metadata)
+        return DriveApi.CompletedName(item.node.metadataVersion, item.node.keyEpoch, base64urlEncode(sealed),
+            signMetadata(item.node.workspaceId, item.id, if (item.isFolder) NodeKind.FOLDER else NodeKind.FILE, next, sealed, prior), seen(item.node, key))
     }
 
     /* A node's key wrapped under a new parent's; both in one workspace, or the envelope would name the wrong one. */
@@ -3535,13 +3547,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /*
      * `moveOf`: the file this upload moves here from another of this person's workspaces (their own files, their family's
      * folders), which the server deletes in the transaction that completes the upload (see moveAcross).
+     * `copied`: what this account's own photo value said of a copy's source (ownPhoto). The value itself is always the new bytes'.
      */
     fun upload(file: File, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray? = null, copy: Prior? = null,
-               attributes: Map<String, String> = emptyMap(), job: String = "", moveOf: MoveOf? = null,
+               attributes: Map<String, String> = emptyMap(), job: String = "", copied: PhotoDetails? = null, moveOf: MoveOf? = null,
                onBegun: (String) -> Unit = {}, progress: (Float) -> Unit = {}): Opened = writing {
         try {
             // `onBegun` hears the node once the server took the begin (a queued job's pending row is that node's).
-            uploadInside(Plain.OnDisk(file), name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress, onBegun = { onBegun(it.nodeId) })
+            val plain = Plain.OnDisk(file)
+            saying(plain, name, mime, copied, job) { photo ->
+                uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress, onBegun = { onBegun(it.nodeId) })
+            }
         } catch (error: ApiError) {
             // Refused for room in someone's shared folder: that is its owner's storage, never this person's to make room in.
             val ws = replacing?.node?.workspaceId ?: workspaceOf(parentId)
@@ -3549,6 +3565,24 @@ class Vault(internal val context: Context, val api: DriveApi) {
             throw error
         }
     }
+
+    /*
+     * `send`, with what the bytes say of themselves (PhotoValue.kt). Bytes that turn out to be others as they are sent go once
+     * more, saying nothing of themselves. A queued job's reading is kept while it waits for a key change: it isn't read again
+     * at each look.
+     */
+    private fun saying(plain: Plain, name: String, mime: String?, copied: PhotoDetails?, job: String, send: (PhotoDetails) -> Opened): Opened {
+        val photo = photosRead[job] ?: photoRead(plain, name, mime, copied)
+        if (job.isNotEmpty()) photosRead[job] = photo
+        val sent = try { send(photo) } catch (_: SourceChanged) {
+            val unread = photoUnread(wellFormed(name), mime?.let(::wellFormed))
+            if (job.isNotEmpty()) photosRead[job] = unread
+            send(unread)
+        }
+        photosRead.remove(job)
+        return sent
+    }
+    private val photosRead = ConcurrentHashMap<String, PhotoDetails>()
 
     /* The ids a result's upload was begun under, for its run's row (SaveRuns.kt). */
     /* `versionId`: the version this upload publishes, as minted (a completion answered from a listing may show a newer one by then). */
@@ -3588,9 +3622,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // which may be behind a save it just made.
         try {
             return writing {
-                uploadInside(plain, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
-                    expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
-                    editSession = if (replacing != null) editSession else null)
+                saying(plain, name, mime, null, "") { photo ->
+                    uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, emptyMap(), "", null, progress,
+                        expected = replacing?.let { Expected(startedFrom) }, onBegun = onBegun, onCompleting = onCompleting, result = true, held = held,
+                        editSession = if (replacing != null) editSession else null)
+                }
             }
         } catch (error: ApiError) {
             // Begin refused `stale`, or completion `conflict` (aborted there, its room released). A new file refused so was only
@@ -3649,7 +3685,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun abortReserved(uploadId: String, workspaceId: String): Boolean =
         Reservations.aborted(context, uploadId, api.abortUpload(uploadId, workspaceId))
 
-    private fun uploadInside(plain: Plain, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray?, copy: Prior?,
+    /* A record put in with a version, and the metadata it seals. */
+    private class LandingName(val sent: DriveApi.CompletedName, val metadata: NodeMetadata) {
+        fun holds(node: NodeView) = node.metadataVersion == sent.metadataVersion + 1uL && node.metadataEnvelope == sent.metadataEnvelope
+    }
+
+    /* `photo`: what `plain`'s bytes say of themselves, sealed into the record. */
+    private fun uploadInside(plain: Plain, photo: PhotoDetails, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray?, copy: Prior?,
                              attributes: Map<String, String>, job: String, moveOf: MoveOf?, progress: (Float) -> Unit,
                              expected: Expected? = null, onBegun: (BegunIds) -> Unit = {}, onCompleting: (String) -> Unit = {},
                              result: Boolean = false, held: Opened? = null, editSession: EditSessionSave? = null): Opened {
@@ -3666,8 +3708,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A new version carries the old name over into metadata signed again: checked before any byte goes up, so an
         // unverified name is re-sealed rather than vouched for, and nothing is uploaded when the check can't run. In a
         // family folder as its member list judges it.
-        // A tool's new version (`result`) leaves the name record as it is (docs/editing-design.md section 3, as the web does):
-        // nothing is signed again, so nothing waits on whom to trust.
+        // A tool's new version (`result`) keeps the name it has: it isn't refused for want of whom to trust.
         val keptName = if (result) null else replacing?.let { if (family) familyPrior(FamilySync.metadataRecord(it.node), ws) else replacedNamePrior(it) }
         val size = plain.size.toULong()
         val modified = Instant.ofEpochMilli(plain.modified).toString()
@@ -3677,6 +3718,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val objectId = madeObject.id
         val contentKey = randomBytes(32u)
         val contentNonce = randomBytes(16u)
+        val photoValue = photoValue(photo, contentKey, ws, objectId)
         val thumbnailBytes = (thumbnail?.size ?: 0).toUInt()
         val nodeId: String
         val nodeKey: ByteArray
@@ -3684,6 +3726,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var madeKey: String? = null
         val nodeInput: JSONObject
         val metadata: NodeMetadata
+        var landingName: LandingName? = null
         if (replacing != null) {
             nodeId = replacing.id
             // In a family folder the version goes under the ledger's writable key only, at the epoch it was opened at.
@@ -3699,7 +3742,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // version it amends, else a fresh one, so only an amend (a session's later save) says it is an edit.
             nodeInput.put("editSessionId", editSession?.id ?: java.util.UUID.randomUUID().toString())
                 .put("amends", editSession?.amends ?: JSONObject.NULL)
-            metadata = replacing.metadata
+            // A new version has a photo value of its own. A tool's has only that replaced (docs/editing-design.md section 3): a place
+            // it took out of the photo is not to stay in the file's record.
+            val now = replacing.metadata.copy(attributes = replacing.metadata.attributes.withPhoto(photoValue))
+            metadata = if (result) replacing.metadata else now
+            // A tool's lands with the version, in one step. Not for a session's later save (`amends`), as on the web: the session's
+            // first took the old value out, and a document saved every few seconds would get a record each time. Not for a record
+            // this key doesn't open, whose name would be lost. Where it can't be sealed the version goes without: the value there
+            // is the version's before, and doesn't open with this one's key.
+            if (result && editSession?.amends == null && opens(replacing.node, nodeKey)) landingName = try {
+                LandingName(sealedName(replacing, now, nodeKey, family), now)
+            } catch (error: Exception) {
+                error.rethrowIfCancelled()
+                null
+            }
         } else {
             val parent = destination()
             if (parent.node.workspaceId != ws) throw ApiError(400, "Upload it within one drive.")
@@ -3711,7 +3767,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             madeKey = nodeId.takeIf { family }
             nodeKey = made.first
             val wrapped = made.second
-            metadata = newFileMetadata(name, mime, size, modified, attributes)
+            metadata = newFileMetadata(name, mime, size, modified, attributes.withPhoto(photoValue))
             val sealed = metadataSeal(MetadataContext(ws, nodeId, 1uL), nodeKey, metadata)
             val signature = if (copy != null) signCopiedMetadata(ws, nodeId, NodeKind.FILE, sealed, copy) else signMetadata(ws, nodeId, NodeKind.FILE, 1uL, sealed)
             nodeInput = JSONObject().put("existing", false).putId(madeNode).put("parentId", parent.id).put("keyEpoch", epoch.toLong())
@@ -3774,15 +3830,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
                 throw error
             }
-            return uploadReserved(plain, mime, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
+            return uploadReserved(plain, photo.fingerprint, mime, ws, nodeId, versionId, nodeKey, metadata, landingName, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
                 family, job, moveOf != null, progress, result, onCompleting)
         } finally {
             Reservations.idle(begun.uploadId)
         }
     }
 
-    /* The upload after its reservation is on record: parts, completion, the name of a new version. */
-    private fun uploadReserved(plain: Plain, mime: String?, ws: String, nodeId: String, versionId: String, nodeKey: ByteArray, metadata: NodeMetadata, replacing: Opened?,
+    /*
+     * The upload after its reservation is on record: parts, completion, the name of a new version. `fingerprint`: the hash its
+     * record names, which the bytes sent must have (null: it names none).
+     */
+    private fun uploadReserved(plain: Plain, fingerprint: String?, mime: String?, ws: String, nodeId: String, versionId: String, nodeKey: ByteArray,
+                               metadata: NodeMetadata, landingName: LandingName?, replacing: Opened?,
                                keptName: Integrity?, madeKey: String?, begun: UploadBegun, layout: com.hushos.core.ContentLayout, content: Content,
                                thumbnail: ByteArray?, thumbnailBytes: UInt, size: ULong, modified: String, family: Boolean, job: String,
                                moved: Boolean, progress: (Float) -> Unit, result: Boolean = false, onCompleting: (String) -> Unit = {}): Opened {
@@ -3790,7 +3850,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         for (part in begun.parts) urls[part.partNumber] = part.url
         val etags = JSONArray()
         try {
-            plain.open().use { raf ->
+            HashingReader(plain.open()).use { raf ->
                 for (index in 0uL until layout.chunkCount) {
                     val partNumber = index.toInt() + 1
                     if (!urls.containsKey(partNumber)) for (part in api.partUrls(begun.uploadId, ws, partNumber)) urls[part.partNumber] = part.url
@@ -3809,6 +3869,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     etags.put(JSONObject().put("partNumber", partNumber).put("etag", etag))
                     progress(Resumable.fraction(index + 1uL, layout.chunkCount, layout.chunkBytes.toLong(), size.toLong()))
                 }
+                if (fingerprint != null && raf.fingerprint() != fingerprint) throw SourceChanged()
             }
         } catch (error: Exception) {
             abortReserved(begun.uploadId, ws)
@@ -3833,7 +3894,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var node = try {
             UploadFinish.complete({
                 if (sends++ > 0) onCompleting(begun.uploadId)
-                refusedHere { api.completeUpload(begun.uploadId, ws, etags) }
+                refusedHere { api.completeUpload(begun.uploadId, ws, etags, landingName?.sent) }
             }, { abortReserved(begun.uploadId, ws) },
                 // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
                 heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)
@@ -3860,10 +3921,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // can't file), so its run keeps it, counts it, and removes it with the rest when the run is stopping. Only a
             // completion naming another item than the one written is no answer to file (checkWritten): ResultLanded.
             return try {
-                finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, null, mime, size, modified, keepName = true)
+                finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, null, mime, size, modified, keepName = true, landingName = landingName)
             } catch (error: Exception) {
                 if (node.workspaceId != ws || node.id != nodeId) throw ResultLanded(nodeId, error)
-                Opened(node, metadata)
+                Opened(node, landingName?.takeIf { it.holds(node) }?.metadata ?: metadata)
             }
         }
         if (job.isEmpty() && !moved) return finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, mime, size, modified)
@@ -3892,18 +3953,21 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* What follows a landed completion: the node checked, a new version's name signed again, the row adopted. */
     private fun finishLanded(landed: NodeView, ws: String, nodeId: String, versionId: String, nodeKey: ByteArray, metadata: NodeMetadata, replacing: Opened?,
-                             keptName: Integrity?, mime: String?, size: ULong, modified: String, keepName: Boolean = false): Opened {
+                             keptName: Integrity?, mime: String?, size: ULong, modified: String, keepName: Boolean = false,
+                             landingName: LandingName? = null): Opened {
         var node = landed
         checkWritten(node, ws, nodeId)
         // Before anything after it that may fail: the version has landed.
         if (replacing != null) SavedHere.note(node)
-        // A tool's new version keeps the name record as it is: one another device changed while the version went up is the
-        // server's now, opened as it is served (its signature checked), never kept with the name this upload began from.
-        if (keepName && replacing != null && node.metadataVersion != replacing.node.metadataVersion) {
+        // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it, or
+        // changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with the name
+        // this upload began from.
+        val brought = landingName?.takeIf { it.holds(node) }
+        if (keepName && brought == null && replacing != null && node.metadataVersion != replacing.node.metadataVersion) {
             val served = if (isFamilyWorkspace(ws)) openListed(node) else open(node, replace = true)
             return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
         }
-        var final = metadata
+        var final = brought?.metadata ?: metadata
         var key = nodeKey
         if (replacing != null && !keepName) {
             // The name is signed again only while the family write still stands (its reply gate, before anything is sealed).
@@ -4011,7 +4075,7 @@ internal sealed interface Plain {
         fun read(offset: Long, into: ByteArray)
     }
 
-    class OnDisk(private val file: File) : Plain {
+    class OnDisk(val file: File) : Plain {
         override val size get() = file.length()
         override val modified get() = file.lastModified()
         override fun open(): Reader = object : Reader {
@@ -4030,7 +4094,7 @@ internal sealed interface Plain {
         }
     }
 
-    class InMemory(private val bytes: ByteArray, override val modified: Long) : Plain {
+    class InMemory(val bytes: ByteArray, override val modified: Long) : Plain {
         override val size get() = bytes.size.toLong()
         override fun open(): Reader = object : Reader {
             override fun read(offset: Long, into: ByteArray) {

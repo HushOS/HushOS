@@ -373,11 +373,11 @@ class FakeDrive : AutoCloseable {
     }
 
     /* Its workspace's owner renames `id`, as another member's device would: the name sealed one metadata version up and signed. */
-    fun renameAs(id: String, name: String) = synchronized(lock) {
+    fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap()) = synchronized(lock) {
         val node = node(id)
         val ws = node.workspaceId
         val version = node.metadataVersion + 1
-        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, "text/plain", null, "2026-10-31T12:00:00Z", emptyMap()))
+        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, "text/plain", null, "2026-10-31T12:00:00Z", attributes))
         node.metadataEnvelope = base64urlEncode(sealed)
         node.signature = base64urlEncode(metadataSign(owners.getValue(ws).keys.signingSeed, MetadataStatement(ws, id, NodeKind.FILE, version.toULong()), sealed))
         node.signer = owners.getValue(ws).id
@@ -632,6 +632,9 @@ class FakeDrive : AutoCloseable {
     /* Uploads that completed (to their node) or were aborted: the server keeps their rows, and answers by them. */
     private val completedUploads = HashMap<String, String>()
     private val abortedUploads = HashSet<String>()
+    /* The records completions brought along, taken or not; and whether the server leaves the one there (someone else's file). */
+    val completedNames = ArrayList<JSONObject>()
+    @Volatile var keepsNames = false
     /* When begin says an upload expires (packages/drive/src/protocol.ts UPLOAD_TTL_HOURS). */
     @Volatile var uploadExpiresAt: () -> java.time.Instant = { java.time.Instant.now().plusSeconds(24 * 3600) }
     private class Rotation(val ws: String, val target: Long, val applied: HashSet<String> = HashSet(), var finished: Boolean = false, var frozen: Boolean = false)
@@ -1208,6 +1211,17 @@ class FakeDrive : AutoCloseable {
                         (existing.parentId != n.getString("expectedParentId") || existing.trashedAt != null || above(existing).any { it.trashedAt != null }))
                         return 409 to JSONObject().put("code", "conflict").put("message", "This file changed while it was uploading.")
                             .put("data", JSONObject().put("conflicted", true).put("currentVersionId", JSONObject.NULL))
+                    // Under the record it brought, if the one there is still the one that replaces and it is this person's to
+                    // replace (packages/db nameToPublish); else under the record as it was.
+                    body.optJSONObject("name")?.let { name ->
+                        completedNames.add(name)
+                        if (!keepsNames && name.getLong("metadataVersion") == existing.metadataVersion && name.getLong("keyEpoch") == existing.keyEpoch && asSeen(existing, name) != null) {
+                            existing.metadataEnvelope = name.getString("metadataEnvelope")
+                            existing.signature = name.getString("metadataSignature")
+                            existing.signer = userId
+                            existing.metadataVersion++
+                        }
+                    }
                     existing.also { bump(it) }
                 } else if (nodes[n.getString("parentId")]?.keyEpoch?.let { it != n.getLong("parentKeyEpoch") } == true) {
                     // A new file whose folder was re-keyed since begin: `conflicted`, as packages/db finishCompleting answers.
