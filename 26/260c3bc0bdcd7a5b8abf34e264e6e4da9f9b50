@@ -1,0 +1,45 @@
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_edc0571ccbd139::t_34f13f5a31645f 1076-1078,1151-1153,1185-1187
+apps/web/src/components/drive/trash-view.test.tsx
+  s_edc0571ccbd139::t_c7d1221b708893 198-200
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_5f295ff44a114f 380
+apps/web/src/lib/images/clean-copy.test.ts
+  s_edc0571ccbd139::t_03e69445f3964e 4-11,214-215
+apps/web/src/lib/images/edit-save.ts
+  s_edc0571ccbd139::t_552e97d73781e8 247-250
+packages/db/drizzle/20261221230549_version_writer/snapshot.json
+  s_4677cab5ae2f49::t_55725750ea8ca2 2-37
+packages/db/src/drive.deletes.test.ts
+  s_4677cab5ae2f49::t_ac84f81a1e655a 358
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_31381c85afd21d 3849,4106
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_2e8ce85febfad9 573
+packages/drive/src/server.deletes.test.ts
+  s_4677cab5ae2f49::t_9e639c8ed8f2e2 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "26260c3bc0bdcd7a5b8abf34e264e6e4da9f9b50",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_edc0571ccbd139": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b32-1448-76a0-be59-914be4b5c8a7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
