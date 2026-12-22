@@ -313,7 +313,7 @@ extension Vault {
                     let waiting = spares.wanted ? Set(refused.map(\.node.id)) : []
                     let ids = Set(giving.map(\.node.id)).subtracting(waiting)
                     look.extra.removeAll { ids.contains($0.node.id) }
-                    look.walk.notGiven(items: refused.filter { ids.contains($0.node.id) }.map { ItemAt(id: $0.node.id, changeSeq: UInt64($0.node.changeSeq ?? 0)) })
+                    look.walk.notGiven(ids: refused.filter { ids.contains($0.node.id) }.map(\.node.id))
                 }
                 // What didn't open is looked at with everything kept for it. A way through, and the work is read again from its top.
                 if look.walk.wanted(), try await takeLooks(&look) {

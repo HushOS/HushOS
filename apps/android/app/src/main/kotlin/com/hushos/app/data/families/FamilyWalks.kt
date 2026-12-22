@@ -461,7 +461,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             look.extra.removeAll(landed)
             if (!wanted) {
                 look.extra.removeAll(refused)
-                look.walk.notGiven(refused.map { ItemAt(it.node.id, (it.node.changeSeq ?: 0).toULong()) })
+                look.walk.notGiven(refused.map { it.node.id })
             }
         }
         // What didn't open is looked at with everything kept for it. A way through, and the work is read again from its top.

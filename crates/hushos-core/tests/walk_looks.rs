@@ -164,7 +164,7 @@ fn one_the_server_didn_t_take_is_looked_at_again_and_given_another_only_once_it_
     walk.asked();
     walk.looks.given_again(walk.answer().again, 41);
     assert!(walk.looks.settle());
-    walk.looks.not_given(vec![ItemAt { id: walk.id.clone(), change_seq: walk.seq }]);
+    walk.looks.not_given(vec![walk.id.clone()]);
     assert_eq!(walk.looks.again(walk.id.clone()), None);
     assert!(walk.looks.parts(walk.id.clone(), walk.seq).is_none());
     assert_eq!(walk.asked(), [walk.id.clone()]);
@@ -179,6 +179,21 @@ fn one_the_server_didn_t_take_is_looked_at_again_and_given_another_only_once_it_
     assert_eq!(step.again, [walk.id.clone()]);
     walk.looks.given_again(step.again, 42);
     assert_eq!(walk.looks.again(walk.id.clone()), Some(AgainAt { epoch: 42, before: true }));
+}
+
+/* Its row was asked for after the look, and may be newer: a look that sees that change hasn't been had. */
+#[test]
+fn one_that_changed_between_the_look_and_the_batch_is_given_another() {
+    let mut walk = walk("the same, with what its writers sealed kept beside it", None, 1);
+    walk.asked();
+    walk.looks.given_again(walk.answer().again, 41);
+    assert!(walk.looks.settle());
+    // Its row has a newer number than the look: nothing decided fits it, so it isn't sent.
+    assert!(walk.looks.parts(walk.id.clone(), walk.seq + 1).is_none());
+    walk.looks.not_given(vec![walk.id.clone()]);
+    walk.page["items"][0]["node"]["changeSeq"] = json!(walk.seq + 1);
+    walk.asked();
+    assert_eq!(walk.answer().again, [walk.id.clone()]);
 }
 
 #[test]

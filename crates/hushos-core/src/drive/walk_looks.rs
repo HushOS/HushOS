@@ -109,7 +109,7 @@ struct State {
     giving: HashMap<String, bool>,
     sure: HashSet<String>,
     again: HashMap<String, AgainAt>,
-    /* Each item that was to be given another key and wasn't, at the change number it had: not tried so twice. */
+    /* Each item that was to be given another key and wasn't, at the change number it was looked at: not tried so twice. */
     not_given: HashMap<String, u64>,
 }
 
@@ -417,15 +417,17 @@ impl WalkLooks {
     /// These were to be given another key ([`LookStep::again`]), sent or not, and
     /// the server took none: someone else's change, say. They are no work, so
     /// nothing would come back to them: each is looked at once more, and given
-    /// one again only if it changed since.
-    pub fn not_given(&self, items: Vec<ItemAt>) {
+    /// one again only if it changed since that look, which the row it was sent
+    /// from may be newer than.
+    pub fn not_given(&self, ids: Vec<String>) {
         let mut guard = self.lock();
         let state = &mut *guard;
-        for ItemAt { id, change_seq } in items {
+        for id in ids {
             state.again.remove(&id);
-            state.decided.remove(&id);
+            if let Some(decided) = state.decided.remove(&id) {
+                state.not_given.insert(id.clone(), decided.change_seq);
+            }
             state.looked_at.remove(&id);
-            state.not_given.insert(id.clone(), change_seq);
             if !state.refused && !state.asking.contains(&id) && !state.in_flight.contains(&id) {
                 state.asking.push(id);
             }
