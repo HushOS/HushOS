@@ -7,6 +7,7 @@ import {
     type TarInput,
     type TarListing,
 } from './tar-format';
+import { platformInflates } from './platform-inflate';
 import { ZipArchive, type Source } from './zip-archive';
 import { crc32, hiddenCount, listEntries, ZipError, type Folders, type Listed } from './zip-format';
 
@@ -325,44 +326,12 @@ async function lastMemberEndsAtTrailer(source: Source, start: number, isize: num
 }
 
 /*
- * Whether this runtime's raw deflate decoder refuses bytes after the end of a stream, as browsers
- * and Node 24 do and Node 22 doesn't: an empty final block (03 00) and one byte more. Asked once
- * per DecompressionStream, since the end check depends on it.
- */
-const strictness = new WeakMap<object, Promise<boolean>>();
-function refusesTrailing(Decoder: typeof DecompressionStream) {
-    let known = strictness.get(Decoder);
-    if (!known) {
-        known = (async () => {
-            const stream = new Decoder('deflate-raw');
-            const writer = stream.writable.getWriter();
-            const reader = stream.readable.getReader();
-            const draining = (async () => {
-                while (!(await reader.read()).done);
-            })();
-            try {
-                await writer.write(Uint8Array.of(3, 0, 0));
-                await writer.close();
-                await draining;
-                return false;
-            } catch {
-                void draining.catch(() => {});
-                return true;
-            }
-        })().catch(() => false);
-        strictness.set(Decoder, known);
-    }
-    return known;
-}
-
-/*
  * The browser's raw deflate decoder, or null where it has none (or no DecompressionStream at all),
  * or where it takes bytes after a stream's end and so can't tell where the stream ends.
  */
 async function rawInflater() {
     try {
-        if (typeof DecompressionStream !== 'function') return null;
-        if (!(await refusesTrailing(DecompressionStream))) return null;
+        if (!(await platformInflates())) return null;
         return new DecompressionStream('deflate-raw');
     } catch {
         return null;

@@ -11,6 +11,7 @@ import {
     ZipReader,
     type FileEntry,
 } from '@zip.js/zip.js/lib/zip-core-native.js';
+import { platformInflates } from './platform-inflate';
 import {
     checkLocalHeader,
     descriptorSigned,
@@ -33,8 +34,9 @@ import {
 
 /*
  * One open zip: its listing from zip-format.ts, and its entries' data through zip.js, which runs
- * inside the archive's tools worker with its own workers off (it is in one already) and its own
- * JavaScript inflater on every browser. zip.js never reads the archive's directory: each entry is
+ * inside the archive's tools worker with its own workers off (it is in one already), inflating with
+ * the browser's own decoder where that is as strict as the core, else with zip.js's in JavaScript
+ * (always for Deflate64, which no browser decodes). zip.js never reads the archive's directory: each entry is
  * handed to it as an archive of its own, whose directory is written here from our listing record,
  * so the two can't read different files. A password the person typed is held here, and only here,
  * for as long as the archive is open.
@@ -444,9 +446,9 @@ export class ZipArchive {
                 checkLocalFilename: false,
                 signal: options.signal,
                 useWebWorkers: false,
-                // zip.js's own inflater, on every browser: WebKit's DecompressionStream hands back a
-                // write's whole output at once, and its gzip path reports a short entry as a bad CRC.
-                useCompressionStream: false,
+                // Through 'deflate-raw' only: the sizes and the CRC are ours to check (above), and the
+                // gzip path zip.js takes when told to check the CRC reports a short entry as a bad one.
+                useCompressionStream: await platformInflates(),
             } as Parameters<FileEntry['getData']>[1]);
             // zip.js can't end without its size complaint (see TOLD_SIZE); finishing here is a stream it cut short.
             finish();
