@@ -10,17 +10,23 @@ import {
 } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
-import { ML_DSA_PUBLIC_KEY_BYTES } from '../primitives/pq';
 import {
-    HYBRID_SIGNATURE_BYTES,
-    digest,
-    signHybrid,
-    verifyHybrid,
-    type HybridSigningKey,
-} from '../primitives/signatures';
+    decodeMlDsaPublicKey,
+    signIdentity,
+    verifyIdentitySignature,
+} from '../primitives/identity-signatures';
+import { digest, type HybridPublicKey, type HybridSigningKey } from '../primitives/signatures';
+import { verifyUpgradeLink, type UpgradeLink } from '../account/identity-v3';
 import { requireAccepted } from '../trust/accepted';
 import type { AcceptedRosters } from './group-trust';
-import { activeWith, groupRolesOf, rosterEntry, type GroupRole, type Roster } from './groups';
+import {
+    activeWith,
+    groupRolesOf,
+    rosterEntry,
+    type GroupRole,
+    type Roster,
+    type RosterMember,
+} from './groups';
 
 /*
  * The invitation statement (docs/groups-design.md 3.2, "The invitation
@@ -130,7 +136,7 @@ export function parseInvitation(statement: Uint8Array): GroupInvitation {
 /* The statement for `invitation`, with the inviter's hybrid identity signature over it. */
 export async function signInvitation(invitation: GroupInvitation, signer: HybridSigningKey) {
     const statement = invitationStatement(invitation);
-    return { statement, signature: await signHybrid(statement, signer) };
+    return { statement, signature: await signIdentity(statement, signer) };
 }
 
 /* What the admitting device knows apart from the statement: who waits, and the invitation they accepted. */
@@ -152,7 +158,10 @@ export type InvitationExpectation = {
  * the roster lists active with `members` at the key version it names, under
  * their entry's Ed25519 key and the served ML-DSA key only if the entry names
  * it by digest. An inviter who has since left, lost the role or moved to other
- * keys gives nothing. Never throws: anything that does not hold is null, and
+ * keys gives nothing, with one exception: `upgrade`, the link with which they
+ * upgraded their identity to the keys their entry names, lets the keys it
+ * replaced count as well (docs/identity-v3-design.md 3), since nobody chose to
+ * give those up. Keys they replaced themselves never count. Never throws: anything that does not hold is null, and
  * the person is let in as a plain member.
  */
 export async function invitedRolesOn(
@@ -160,6 +169,7 @@ export async function invitedRolesOn(
     signed: { statement: Uint8Array; signature: Uint8Array },
     inviterMlDsaPublicKey: Uint8Array,
     expected: InvitationExpectation,
+    upgrade: UpgradeLink | null = null,
 ): Promise<GroupRole[] | null> {
     try {
         const invitation = parseInvitation(signed.statement);
@@ -174,21 +184,48 @@ export async function invitedRolesOn(
         if (invitation.roles.some((role) => !allowed.includes(role))) return null;
         const inviter = rosterEntry(roster, invitation.inviterUserId);
         if (!activeWith(inviter, 'members')) return null;
-        if (inviter!.keyVersion !== invitation.inviterKeyVersion) return null;
-        if (
-            signed.signature.length !== HYBRID_SIGNATURE_BYTES ||
-            inviterMlDsaPublicKey.length !== ML_DSA_PUBLIC_KEY_BYTES ||
-            (await digest(inviterMlDsaPublicKey)) !== inviter!.mlDsaPublicKeyDigest
-        )
-            return null;
-        const holds = await verifyHybrid(signed.statement, signed.signature, {
-            signingPublicKey: decode(inviter!.signingPublicKey, 32),
-            mlDsaPublicKey: inviterMlDsaPublicKey,
-        });
+        let signer: HybridPublicKey | null = null;
+        if (inviter!.keyVersion !== invitation.inviterKeyVersion)
+            signer = upgrade && (await beforeUpgrade(inviter!, invitation, upgrade));
+        else if ((await digest(inviterMlDsaPublicKey)) === inviter!.mlDsaPublicKeyDigest)
+            signer = {
+                signingPublicKey: decode(inviter!.signingPublicKey, 32),
+                mlDsaPublicKey: inviterMlDsaPublicKey,
+            };
+        if (!signer) return null;
+        const holds = await verifyIdentitySignature(signed.statement, signed.signature, signer);
         return holds ? invitation.roles : null;
     } catch {
         return null;
     }
+}
+
+/*
+ * The keys `upgrade` replaced, if the invitation was signed at their version
+ * and the link leads to exactly the keys the inviter's entry names. The link
+ * is signed by those too, so it is their word that the old ones were theirs.
+ */
+async function beforeUpgrade(
+    entry: RosterMember,
+    invitation: GroupInvitation,
+    upgrade: UpgradeLink,
+): Promise<HybridPublicKey | null> {
+    const old = {
+        signingPublicKey: upgrade.signingPublicKey,
+        mlDsaPublicKey: upgrade.oldMlDsaPublicKey,
+    };
+    const leadsToEntry =
+        upgrade.oldKeyVersion === invitation.inviterKeyVersion &&
+        upgrade.newKeyVersion === entry.keyVersion &&
+        upgrade.signingPublicKey === entry.signingPublicKey &&
+        upgrade.newEncryptionPublicKey === entry.encryptionPublicKey &&
+        (await digest(decode(upgrade.newMlDsaPublicKey))) === entry.mlDsaPublicKeyDigest &&
+        (await digest(decode(upgrade.newKemPublicKey))) === entry.kemPublicKeyDigest;
+    if (!leadsToEntry || !(await verifyUpgradeLink(entry.userId, upgrade, old))) return null;
+    return {
+        signingPublicKey: decode(old.signingPublicKey, 32),
+        mlDsaPublicKey: decodeMlDsaPublicKey(old.mlDsaPublicKey),
+    };
 }
 
 /* invitedRolesOn over the head of the chain this device accepted. */
@@ -197,9 +234,10 @@ export async function invitedRoles(
     signed: { statement: Uint8Array; signature: Uint8Array },
     inviterMlDsaPublicKey: Uint8Array,
     expected: InvitationExpectation,
+    upgrade: UpgradeLink | null = null,
 ) {
     requireAccepted(chain);
-    return invitedRolesOn(chain.roster, signed, inviterMlDsaPublicKey, expected);
+    return invitedRolesOn(chain.roster, signed, inviterMlDsaPublicKey, expected, upgrade);
 }
 
 /*
@@ -240,9 +278,9 @@ export async function checkInvitationForServer(
         throw refused();
     const identity = identities.find((at) => at.keyVersion === invitation.inviterKeyVersion);
     if (!identity) throw refused();
-    const holds = await verifyHybrid(statement, signature, {
+    const holds = await verifyIdentitySignature(statement, signature, {
         signingPublicKey: decode(identity.signingPublicKey, 32),
-        mlDsaPublicKey: decode(identity.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
+        mlDsaPublicKey: decodeMlDsaPublicKey(identity.mlDsaPublicKey),
     });
     if (!holds) throw refused();
     return invitation;

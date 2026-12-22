@@ -56,7 +56,9 @@ import {
 import { deriveId } from '../primitives/ids';
 import { decode, encode } from '../primitives/keys';
 import type { GroupPin } from '../trust/pins';
+import { signIdentity } from '../primitives/identity-signatures';
 import { kemKeypair, mlDsaKeypair } from '../primitives/pq';
+import { kem1024Keypair, mlDsa87Keypair } from '../primitives/pq-v3';
 import {
     digest,
     keysStatement,
@@ -67,6 +69,7 @@ import {
     successionConsentStatement,
     successionStatement,
 } from '../primitives/signatures';
+import { keysStatementV3 } from '../primitives/signatures-v3';
 
 /*
  * People and groups for the group tests, from fixed seeds: deterministic keys
@@ -146,17 +149,31 @@ export function userIdOf(n: number) {
  * stored, as the server's tests do); the keys and their statement bind it.
  */
 export async function person(n: number, keyVersion = 1, options: { userId?: string } = {}) {
+    return personOf(n, options.userId ?? userIdOf(n), keyVersion, 2, {
+        encryption: pattern(32, n * 4 + keyVersion * 50),
+        signing: pattern(32, n * 4 + 1 + keyVersion * 50),
+        mlDsa: pattern(32, n * 4 + 2 + keyVersion * 50),
+        kem: pattern(64, n * 4 + 3 + keyVersion * 50),
+    });
+}
+
+/* A person whose keys are made from `seeds`, on identity version 2 or 3. */
+export async function personOf(
+    n: number,
+    userId: string,
+    keyVersion: number,
+    version: 2 | 3,
+    seeds: Record<'encryption' | 'signing' | 'mlDsa' | 'kem', Uint8Array>,
+) {
     await sodium.ready;
-    const userId = options.userId ?? userIdOf(n);
     // The X25519 private key is the seed itself, as the Rust core's fixtures take it.
-    const exchangePrivate = pattern(32, n * 4 + keyVersion * 50);
     const exchange = {
-        privateKey: exchangePrivate,
-        publicKey: sodium.crypto_scalarmult_base(exchangePrivate),
+        privateKey: seeds.encryption,
+        publicKey: sodium.crypto_scalarmult_base(seeds.encryption),
     };
-    const signing = sodium.crypto_sign_seed_keypair(pattern(32, n * 4 + 1 + keyVersion * 50));
-    const mlDsa = mlDsaKeypair(pattern(32, n * 4 + 2 + keyVersion * 50));
-    const kem = kemKeypair(pattern(64, n * 4 + 3 + keyVersion * 50));
+    const signing = sodium.crypto_sign_seed_keypair(seeds.signing);
+    const mlDsa = (version === 3 ? mlDsa87Keypair : mlDsaKeypair)(seeds.mlDsa);
+    const kem = (version === 3 ? kem1024Keypair : kemKeypair)(seeds.kem);
     const signer = { signingKey: signing.privateKey, mlDsaSecretKey: mlDsa.secretKey };
     const keys = {
         keyVersion,
@@ -165,9 +182,10 @@ export async function person(n: number, keyVersion = 1, options: { userId?: stri
         mlDsaPublicKey: encode(mlDsa.publicKey),
         kemPublicKey: encode(kem.publicKey),
     };
+    const statement = await (version === 3 ? keysStatementV3 : keysStatement)({ ...keys, userId });
     const served: ServedIdentity = {
         ...keys,
-        keysSignature: encode(await signHybrid(await keysStatement({ ...keys, userId }), signer)),
+        keysSignature: encode(await signIdentity(statement, signer)),
     };
     const mlDsaDigest = await digest(mlDsa.publicKey);
     const kemDigest = await digest(kem.publicKey);
@@ -182,10 +200,10 @@ export async function person(n: number, keyVersion = 1, options: { userId?: stri
         mlDsaDigest,
         /* The seeds every key came from, as the shared fixtures carry them. */
         seeds: {
-            x25519: encode(exchangePrivate),
-            ed25519: encode(pattern(32, n * 4 + 1 + keyVersion * 50)),
-            mlDsa: encode(pattern(32, n * 4 + 2 + keyVersion * 50)),
-            kem: encode(pattern(64, n * 4 + 3 + keyVersion * 50)),
+            x25519: encode(seeds.encryption),
+            ed25519: encode(seeds.signing),
+            mlDsa: encode(seeds.mlDsa),
+            kem: encode(seeds.kem),
         },
         signer,
         served,
@@ -589,7 +607,7 @@ export async function signedBy(statement: Uint8Array, key: GroupKeyPair, by: Per
     return {
         statement,
         signature: await signGroup(statement, key),
-        signerSignature: by ? await signHybrid(statement, by.signer) : new Uint8Array(3373),
+        signerSignature: by ? await signIdentity(statement, by.signer) : new Uint8Array(3373),
     };
 }
 

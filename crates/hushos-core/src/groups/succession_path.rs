@@ -3,11 +3,9 @@ use std::sync::Mutex;
 
 use sha2::{Digest as _, Sha256};
 
-use crate::account::identity::{
-    succession_consent_verify, succession_verify, PinnedKeys, ServedKeys, SuccessionLink, SuccessionSigner,
-};
-use crate::primitives::bytes::decode;
-use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
+use crate::account::identity::{succession_consent_verify, PinnedKeys, ServedKeys};
+use crate::account::identity_v3::{End, IdentityLink};
+use crate::primitives::identity_signatures::decode_ml_dsa_public_key;
 use crate::trust::contacts::key_digest;
 
 /*
@@ -30,6 +28,10 @@ use crate::trust::contacts::key_digest;
  *   link signed from the planted keys alone. The group walk never checks a
  *   consented link's version 2 signature, so it and the personal verifier can
  *   disagree on one link.
+ * An upgrade and a replacement (docs/identity-v3-design.md 2) are one statement
+ * the old and the new identity both sign, so each is its own consent and holds
+ * wherever a consented link does: keys planted before it can't sign for the new
+ * ones. Two devices that upgrade at once make the same keys, which is no fork.
  * The verified links form a graph between sets of keys. From `start` (matched
  * by X25519, Ed25519 and the ML-DSA key's digest) the reachable part must be a
  * single line:
@@ -63,7 +65,7 @@ use crate::trust::contacts::key_digest;
  */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SuccessionPath {
-    Path(Vec<SuccessionLink>),
+    Path(Vec<IdentityLink>),
     Fork,
     Stale,
     TooMany,
@@ -81,21 +83,28 @@ pub(crate) const MAX_VERIFIED_LINKS: usize = 4096;
  * whether consent was asked, and every field of the link, each named in a
  * fixed order (a JSON array, so no two field lists encode alike).
  */
-fn verified_key(user_id: &str, consent: bool, link: &SuccessionLink) -> [u8; 32] {
+fn verified_key(user_id: &str, consent: bool, link: &IdentityLink) -> [u8; 32] {
+    let (kind, signature, given) = match link {
+        IdentityLink::Succession(link) => ("succession", &link.signature, link.consent.as_deref()),
+        IdentityLink::Upgrade(link) => ("upgrade", &link.signature, None),
+        IdentityLink::Replacement(link) => ("replacement", &link.signature, None),
+    };
+    let [old, next] = link.ends();
     let encoded = serde_json::json!([
         user_id,
         consent,
-        link.old_key_version,
-        link.new_key_version,
-        link.old_encryption_public_key,
-        link.old_signing_public_key,
-        link.old_ml_dsa_public_key,
-        link.new_encryption_public_key,
-        link.new_signing_public_key,
-        link.new_ml_dsa_public_key,
-        link.new_kem_public_key,
-        link.signature,
-        link.consent,
+        kind,
+        old.key_version,
+        next.key_version,
+        old.encryption,
+        old.signing,
+        old.ml_dsa,
+        next.encryption,
+        next.signing,
+        next.ml_dsa,
+        next.kem,
+        signature,
+        given,
     ])
     .to_string();
     Sha256::digest(encoded.as_bytes()).into()
@@ -161,18 +170,26 @@ impl VerifiedLinks {
 }
 
 /* The new keys a link leads to. */
-fn keys_of(link: &SuccessionLink) -> (String, String, String, String) {
-    (
-        link.new_encryption_public_key.clone(),
-        link.new_signing_public_key.clone(),
-        link.new_ml_dsa_public_key.clone(),
-        link.new_kem_public_key.clone(),
-    )
+fn keys_of(link: &IdentityLink) -> [String; 4] {
+    let [_, next] = link.ends();
+    [next.encryption, next.signing, next.ml_dsa, next.kem].map(str::to_string)
+}
+
+/*
+ * Whether a link can start at keys of version `known`: a version 2 identity's
+ * version may have risen without new keys, a version 3 one's never does.
+ */
+fn follows(link: &IdentityLink, known: Option<u64>) -> bool {
+    let [old, _] = link.ends();
+    known.is_none_or(|known| match link {
+        IdentityLink::Replacement(_) => old.key_version == known,
+        _ => old.key_version >= known,
+    })
 }
 
 /* The SHA-256 of a base64url ML-DSA public key, as hex; none when it is not one. */
 fn ml_dsa_hash(public_key: &str) -> Option<String> {
-    decode("mlDsaPublicKey", public_key, Some(ML_DSA_PUBLIC_KEY_BYTES)).ok().map(key_digest)
+    decode_ml_dsa_public_key(public_key).ok().map(key_digest)
 }
 
 fn same_keys(a: &PinnedKeys, b: &PinnedKeys) -> bool {
@@ -182,10 +199,11 @@ fn same_keys(a: &PinnedKeys, b: &PinnedKeys) -> bool {
 }
 
 /* Whether a link's new keys are `keys` (X25519, Ed25519 and the ML-DSA key's digest). */
-fn leads_to(link: &SuccessionLink, keys: &PinnedKeys) -> bool {
-    link.new_encryption_public_key == keys.encryption_public_key
-        && link.new_signing_public_key == keys.signing_public_key
-        && ml_dsa_hash(&link.new_ml_dsa_public_key).as_deref() == Some(keys.ml_dsa_public_key_hash.as_str())
+pub(crate) fn leads_to(link: &IdentityLink, keys: &PinnedKeys) -> bool {
+    let [_, next] = link.ends();
+    next.encryption == keys.encryption_public_key
+        && next.signing == keys.signing_public_key
+        && ml_dsa_hash(next.ml_dsa).as_deref() == Some(keys.ml_dsa_public_key_hash.as_str())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -193,16 +211,16 @@ pub(crate) fn succession_path(
     user_id: &str,
     start: &PinnedKeys,
     served: &ServedKeys,
-    links: &[SuccessionLink],
+    links: &[IdentityLink],
     verified: &VerifiedLinks,
     consent_until: Option<&PinnedKeys>,
     member_keys: &[PinnedKeys],
 ) -> SuccessionPath {
-    let old_hashes: Vec<Option<String>> =
-        links.iter().map(|link| ml_dsa_hash(&link.old_ml_dsa_public_key)).collect();
+    let ends: Vec<[End<'_>; 2]> = links.iter().map(IdentityLink::ends).collect();
+    let old_hashes: Vec<Option<String>> = ends.iter().map(|[old, _]| ml_dsa_hash(old.ml_dsa)).collect();
     let leaves_set = |index: usize, keys: &PinnedKeys| {
-        links[index].old_encryption_public_key == keys.encryption_public_key
-            && links[index].old_signing_public_key == keys.signing_public_key
+        ends[index][0].encryption == keys.encryption_public_key
+            && ends[index][0].signing == keys.signing_public_key
             && old_hashes[index].as_deref() == Some(keys.ml_dsa_public_key_hash.as_str())
     };
     // The cap counts only links that could join the member's chain: from the start, from one of
@@ -214,71 +232,64 @@ pub(crate) fn succession_path(
     if counted.len() > MAX_SUCCESSION_LINKS {
         return SuccessionPath::TooMany;
     }
-    let holds = |link: &SuccessionLink, consent: bool| -> bool {
+    let holds = |link: &IdentityLink, consent: bool| -> bool {
         let key = verified_key(user_id, consent, link);
         if let Some(held) = verified.get(&key) {
             return held;
         }
-        let held = if consent {
-            succession_consent_verify(user_id.to_string(), link.clone())
-        } else {
-            succession_verify(
-                user_id.to_string(),
-                link.clone(),
-                SuccessionSigner {
-                    signing_public_key: link.old_signing_public_key.clone(),
-                    ml_dsa_public_key: link.old_ml_dsa_public_key.clone(),
-                },
-            )
+        let held = match link {
+            IdentityLink::Succession(link) if consent => {
+                succession_consent_verify(user_id.to_string(), link.clone())
+            }
+            _ => {
+                let [old, _] = link.ends();
+                link.verify(user_id, old.signing, old.ml_dsa)
+            }
         };
         verified.put(key, held);
         held
     };
     let served_hash = ml_dsa_hash(&served.ml_dsa_public_key);
     // Where the walk is: the start (its ML-DSA key known by digest only), then a link's new keys.
-    let mut at: Option<SuccessionLink> = None;
+    let mut at: Option<&End<'_>> = None;
     // Consent is asked of every link until the walk has reached `consent_until`.
     let mut consenting = consent_until.is_some_and(|until| !same_keys(start, until));
     let mut seen = HashSet::new();
     let mut path = vec![];
     for _ in 0..=links.len() {
-        let at_served = match &at {
+        let at_served = match at {
             None => {
                 start.encryption_public_key == served.encryption_public_key
                     && start.signing_public_key == served.signing_public_key
                     && served_hash.as_deref() == Some(start.ml_dsa_public_key_hash.as_str())
             }
             Some(at) => {
-                at.new_encryption_public_key == served.encryption_public_key
-                    && at.new_signing_public_key == served.signing_public_key
-                    && at.new_ml_dsa_public_key == served.ml_dsa_public_key
-                    && at.new_kem_public_key == served.kem_public_key
+                at.encryption == served.encryption_public_key
+                    && at.signing == served.signing_public_key
+                    && at.ml_dsa == served.ml_dsa_public_key
+                    && at.kem == served.kem_public_key
             }
         };
         let continuing: Vec<usize> = (0..links.len())
-            .filter(|&index| {
-                let link = &links[index];
-                match &at {
-                    Some(at) => {
-                        link.old_encryption_public_key == at.new_encryption_public_key
-                            && link.old_signing_public_key == at.new_signing_public_key
-                            && link.old_ml_dsa_public_key == at.new_ml_dsa_public_key
-                            && link.old_key_version >= at.new_key_version
-                    }
-                    None => {
-                        leaves_set(index, start) && link.old_key_version >= start.key_version.unwrap_or(0)
-                    }
+            .filter(|&index| match at {
+                Some(at) => {
+                    let [old, _] = &ends[index];
+                    old.encryption == at.encryption
+                        && old.signing == at.signing
+                        && old.ml_dsa == at.ml_dsa
+                        && follows(&links[index], Some(at.key_version))
                 }
+                None => leaves_set(index, start) && follows(&links[index], start.key_version),
             })
             .collect();
         counted.extend(continuing.iter().copied());
         if counted.len() > MAX_SUCCESSION_LINKS {
             return SuccessionPath::TooMany;
         }
-        let mut leaving: Vec<&SuccessionLink> = vec![];
+        let mut leaving: Vec<usize> = vec![];
         for &index in &continuing {
             if holds(&links[index], consenting) {
-                leaving.push(&links[index]);
+                leaving.push(index);
             }
         }
         // At the served identity: done, unless a verified link leaves it (a rollback). A start that
@@ -292,21 +303,22 @@ pub(crate) fn succession_path(
                 SuccessionPath::Path(path)
             };
         }
-        let targets: HashSet<_> = leaving.iter().map(|link| keys_of(link)).collect();
+        let targets: HashSet<_> = leaving.iter().map(|&index| keys_of(&links[index])).collect();
         if targets.len() > 1 {
             return SuccessionPath::Fork;
         }
-        let Some(next) = leaving.first().map(|link| (*link).clone()) else {
+        let Some(&index) = leaving.first() else {
             return SuccessionPath::None;
         };
-        if !seen.insert(keys_of(&next)) {
+        let next = &links[index];
+        if !seen.insert(keys_of(next)) {
             return SuccessionPath::None;
         }
-        if consenting && consent_until.is_some_and(|until| leads_to(&next, until)) {
+        if consenting && consent_until.is_some_and(|until| leads_to(next, until)) {
             consenting = false;
         }
         path.push(next.clone());
-        at = Some(next);
+        at = Some(&ends[index][1]);
     }
     SuccessionPath::None
 }

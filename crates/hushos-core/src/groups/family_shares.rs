@@ -11,7 +11,7 @@
 //! web makes and accepts the same bytes, pinned by the shared fixtures
 //! (`fixtures/web-family-sharing.json`, `core-family-sharing.json`).
 
-use crate::account::identity::{IdentityKeys, KEM_PUBLIC_KEY_BYTES};
+use crate::account::identity::IdentityKeys;
 use crate::groups::area_ledger::AreaLedger;
 use crate::groups::group_trust::AcceptedRosters;
 use crate::groups::groups::{parse_roster, MemberStatus, Roster};
@@ -21,10 +21,10 @@ use crate::primitives::canonical::{
     digest_of, encode_statement, integer, number, parse_statement, require_canonical, text, uuid,
 };
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
-use crate::primitives::signatures::{
-    digest, sign_hybrid, verify_hybrid, HybridPublicKey, HYBRID_SIGNATURE_BYTES,
+use crate::primitives::identity_signatures::{
+    decode_ml_dsa_public_key, is_kem_public_key, sign_identity, verify_identity,
 };
+use crate::primitives::signatures::{digest, HybridPublicKey};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -211,11 +211,11 @@ pub fn share_record_parse(statement: String) -> CoreResult<ShareRecord> {
     parse_share_record(&decode("statement", &statement, None)?)
 }
 
-/// SHA-256(X25519 key (32) || ML-KEM-768 key (1184)), base64url: the keys a
-/// share is sealed to, as its record names them.
+/// SHA-256(X25519 key (32) || ML-KEM key), base64url: the keys a share is
+/// sealed to, of either identity version, as its record names them.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn grantee_keys_digest(encryption_public_key: Vec<u8>, kem_public_key: Vec<u8>) -> CoreResult<String> {
-    if encryption_public_key.len() != 32 || kem_public_key.len() != KEM_PUBLIC_KEY_BYTES {
+    if encryption_public_key.len() != 32 || !is_kem_public_key(&kem_public_key) {
         return Err(input("Invalid grantee keys."));
     }
     Ok(digest(&[encryption_public_key, kem_public_key].concat()))
@@ -241,14 +241,14 @@ pub fn share_record_digest(record: SignedShareRecord) -> CoreResult<String> {
 fn signed_under(roster: &Roster, user_id: &str, statement: &[u8], signature: &str, ml_dsa: &str) -> bool {
     let Some(entry) = roster.entry(user_id) else { return false };
     let (Ok(ml_dsa), Ok(signature), Ok(signing)) = (
-        decode("mlDsaPublicKey", ml_dsa, Some(ML_DSA_PUBLIC_KEY_BYTES)),
-        decode("signature", signature, Some(HYBRID_SIGNATURE_BYTES)),
+        decode_ml_dsa_public_key(ml_dsa),
+        decode("signature", signature, None),
         decode("signingPublicKey", &entry.signing_public_key, Some(32)),
     ) else {
         return false;
     };
     digest(&ml_dsa) == entry.ml_dsa_public_key_digest
-        && verify_hybrid(
+        && verify_identity(
             &HybridPublicKey { signing_public_key: signing, ml_dsa_public_key: ml_dsa },
             statement,
             &signature,
@@ -261,7 +261,7 @@ fn sign_with(signer: &IdentityKeys, statement: &[u8]) -> CoreResult<(String, Str
     if signer.ml_dsa_seed.is_empty() {
         return Err(input(UPGRADE_KEYS));
     }
-    Ok((encode(&sign_hybrid(&signer.signing_seed, &signer.ml_dsa_seed, statement)?), ml_dsa))
+    Ok((encode(&sign_identity(signer, statement)?), ml_dsa))
 }
 
 /// A record signed by its granter (the web's `signShareRecord`), checked
@@ -461,7 +461,7 @@ pub fn share_record_check_as_grantee(
 ) -> bool {
     let Ok(statement) = decode("statement", &record.statement, None) else { return false };
     let Ok(parsed) = parse_share_record(&statement) else { return false };
-    let Ok(signature) = decode("signature", &record.signature, Some(HYBRID_SIGNATURE_BYTES)) else {
+    let Ok(signature) = decode("signature", &record.signature, None) else {
         return false;
     };
     if parsed.workspace_id != workspace_id
@@ -476,7 +476,7 @@ pub fn share_record_check_as_grantee(
         grantee_keys_digest(keys.encryption_public_key, keys.kem_public_key)
             .is_ok_and(|digest| digest == parsed.grantee_key_digest)
     });
-    named && verify_hybrid(&sharer, &statement, &signature)
+    named && verify_identity(&sharer, &statement, &signature)
 }
 
 /* The list (design 3) ------------------------------------------------------ */
