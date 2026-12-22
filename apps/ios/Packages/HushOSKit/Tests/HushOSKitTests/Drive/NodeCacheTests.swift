@@ -40,7 +40,7 @@ struct NodeCacheTests {
 
     /* A vault holding the own top folder `root`, opened under the workspace key. */
     func vault() async throws -> (Vault, root: NodeView, rootKey: Data) {
-        let vault = Vault(api: DriveAPI(session: session), session: session)
+        let vault = Vault(api: DriveAPI(session: session), session: session, account: CopyEpoch())
         let workspaceKey = try randomBytes(length: 32)
         let rootKey = try randomBytes(length: 32)
         let root = try sealed(rootId, workspace: own, parent: nil, parentKey: workspaceKey, key: rootKey)

@@ -267,7 +267,7 @@ import Testing
         // A family's file, kept to its family folder as it stood when the open began.
         let workspace = UUID().uuidString.lowercased()
         let archive = try await Self.open("locked-ratio.zip")
-        archive.gate = TemporaryCopies.copyGate(familyWorkspace: workspace)
+        archive.gate = TemporaryCopies.copyGate(familyWorkspace: workspace, account: CopyEpoch())
         #expect(try await archive.unlock("correct horse battery"))
         let zeros = try #require(archive.entries.first)
         let pieces = Counter()
@@ -562,7 +562,7 @@ import Testing
             // What the screen asks before it publishes the tree it built off the main thread.
             let workspace = UUID().uuidString.lowercased()
             let archive = try await Self.open("aes.zip", registered: true)
-            archive.gate = TemporaryCopies.copyGate(familyWorkspace: workspace)
+            archive.gate = TemporaryCopies.copyGate(familyWorkspace: workspace, account: CopyEpoch())
             try archive.mark(workspace, family: true)
             _ = archive.takeFolders()
             #expect(archive.serves)
@@ -578,7 +578,7 @@ import Testing
         try await ArchiveSessions.$account.withValue(UUID().uuidString) {
             let workspace = UUID().uuidString.lowercased()
             let archive = try await Self.open("aes.zip", registered: true)
-            archive.gate = TemporaryCopies.copyGate(familyWorkspace: workspace)
+            archive.gate = TemporaryCopies.copyGate(familyWorkspace: workspace, account: CopyEpoch())
             try archive.mark(workspace, family: true)
             #expect(try await archive.unlock("correct horse battery"))
             // Nothing is asked of it: the forget alone closes it, and its screen hears.

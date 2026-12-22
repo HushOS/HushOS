@@ -203,7 +203,7 @@ extension OfflineStore {
      */
     @Test func eachKeptFileIsItsOwnDrivesRow() async throws {
         let session = SharedKeychain.Session(origin: "https://drive.test", token: "t", userId: UUID().uuidString.lowercased())
-        let vault = Vault(api: DriveAPI(session: session), session: session)
+        let vault = Vault(api: DriveAPI(session: session), session: session, account: CopyEpoch())
         let id = UUID().uuidString.lowercased()
         let mine = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Tax.pdf")
         let theirs = file(id, UUID().uuidString.lowercased(), drive: UUID().uuidString.lowercased(), name: "Trip.pdf")
