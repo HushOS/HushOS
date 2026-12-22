@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
-import android.view.inspector.WindowInspector
 import java.util.WeakHashMap
 
 /*
@@ -33,27 +32,14 @@ internal object SecureFlag {
  *
  * - Android 13 and later: the system is asked not to take the picture (setRecentsScreenshotEnabled). Dialogs count as
  *   the activity's, so viewers and sheets are out of it too.
- * - Android 10 to 12 have no such call, only FLAG_SECURE, and nothing says when the picture is taken. The activity's
- *   window is secure from the moment it loses the focus or is paused, whichever comes first, until it is back. Best
- *   effort: a swipe up can take the picture before the flag has reached the window manager.
+ * - Android 10 to 12 have no such call, only FLAG_SECURE. Best effort: the activity's window is secure from its pause
+ *   until it is back, and the picture may be taken before that.
  *
  * Every activity in this process gets it, a library's included.
  */
 internal class RecentsPicture : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, state: Bundle?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(false)
-    }
-    // After its onCreate, once: a library's activity may still set its window up in there.
-    override fun onActivityPostCreated(activity: Activity, state: Bundle?) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
-        val window = activity.window
-        val decor = window.decorView
-        // The focus went to a sheet or a dialog of our own: still in the app, so screenshots stay possible.
-        val stillHere = Runnable { if (WindowInspector.getGlobalWindowViews().any { it.hasWindowFocus() }) SecureFlag.release(window, HOLDER) }
-        decor.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
-            decor.removeCallbacks(stillHere)
-            if (focused) SecureFlag.release(window, HOLDER) else { SecureFlag.hold(window, HOLDER); decor.postDelayed(stillHere, SETTLED_MS) }
-        }
     }
     override fun onActivityPaused(activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) SecureFlag.hold(activity.window, HOLDER)
@@ -68,7 +54,5 @@ internal class RecentsPicture : Application.ActivityLifecycleCallbacks {
 
     private companion object {
         const val HOLDER = "recents"
-        /* How long the next window may take to say it has the focus. */
-        const val SETTLED_MS = 300L
     }
 }

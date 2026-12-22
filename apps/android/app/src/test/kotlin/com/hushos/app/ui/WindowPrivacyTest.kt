@@ -26,8 +26,7 @@ class WindowPrivacyTest {
         override fun setRecentsScreenshotEnabled(enabled: Boolean) { picture += enabled }
     }
 
-    private val controller = Robolectric.buildActivity(Recorded::class.java).setup()
-    private val activity: Recorded = controller.get()
+    private val activity: Recorded = Robolectric.buildActivity(Recorded::class.java).setup().get()
     private val secure get() = activity.window.attributes.flags and FLAG_SECURE != 0
     private val recents = RecentsPicture()
 
@@ -35,7 +34,6 @@ class WindowPrivacyTest {
     private fun on(sdk: Int) {
         ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", sdk)
         recents.onActivityCreated(activity, null)
-        recents.onActivityPostCreated(activity, null)
         recents.onActivityResumed(activity)
     }
 
@@ -51,21 +49,10 @@ class WindowPrivacyTest {
         assertFalse("screenshots stay blocked after coming back", secure)
     }
 
-    /* A swipe up takes the focus first and pauses later: the picture may be taken in between. */
-    @Test
-    fun anOlderAndroidIsSecureAsSoonAsTheFocusGoes() {
-        on(32)
-        controller.windowFocusChanged(false)
-        assertTrue("the picture taken before the pause shows the screen", secure)
-        controller.windowFocusChanged(true)
-        assertFalse("screenshots stay blocked with the app in front", secure)
-    }
-
     @Test
     fun aNewerAndroidKeepsNoPictureAndNeverBlocksScreenshots() {
         on(33)
         assertEquals("the app switcher keeps its picture", listOf(false), activity.picture)
-        controller.windowFocusChanged(false)
         recents.onActivityPaused(activity)
         assertFalse(secure)
     }
