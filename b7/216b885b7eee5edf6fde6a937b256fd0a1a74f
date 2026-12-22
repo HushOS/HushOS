@@ -1,0 +1,23 @@
+.github/try/run.sh
+  s_4677cab5ae2f49::t_f1ddc88f3ad226 1-20
+.github/workflows/try.yml
+  s_4677cab5ae2f49::t_0bf703a9f1cbf9 1-22
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_4677cab5ae2f49::t_5f8a51cca1943c 2583-2641
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b7216b885b7eee5edf6fde6a937b256fd0a1a74f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
