@@ -12,9 +12,11 @@ import { db } from './client';
 import * as drive from './drive';
 import * as reports from './reports';
 import {
+    driveNodes,
     driveObjectDeletions,
     driveReportItems,
     driveReports,
+    fileVersions,
     users,
     workspaceKeys,
 } from './schema';
@@ -287,6 +289,30 @@ describe('filing a report', () => {
             (await reports.getReportVersions(made.report.id, [doc.currentVersionId!]))[0]
                 ?.objectKey,
         ).toBe(`ws/${owner.workspaceId}/${item?.objectId}`);
+    });
+});
+
+describe('what a key change carried', () => {
+    test('R9 the snapshot keeps both marks, so no operator tries a key on them', async () => {
+        const shared = await folder(rootId, rootEpoch);
+        const doc = await file(shared.id, shared.keyEpoch);
+        await db
+            .update(driveNodes)
+            .set({ metadataUnopened: true })
+            .where(eq(driveNodes.id, shared.id));
+        await db
+            .update(fileVersions)
+            .set({ unopened: true })
+            .where(eq(fileVersions.nodeId, doc.id));
+        const made = await report(shared);
+        if (made.status !== 'ok') throw new Error(made.status);
+        const top = await reports.getReportItem(made.report.id, shared.id);
+        const inside = await reports.getReportItem(made.report.id, doc.id);
+        expect([top?.metadataUnopened, inside?.metadataUnopened, inside?.versionUnopened]).toEqual([
+            true,
+            false,
+            true,
+        ]);
     });
 });
 

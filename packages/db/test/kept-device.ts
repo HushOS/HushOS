@@ -191,6 +191,7 @@ export function driveOf(workspaceId: string, owner: string) {
         if (begun.status !== 'ok') throw new Error(begun.status);
         return {
             item,
+            uploadId: begun.uploadId,
             async finish() {
                 await drive.startCompleting(workspaceId, begun.uploadId);
                 const done = await drive.finishCompleting(workspaceId, begun.uploadId, size);

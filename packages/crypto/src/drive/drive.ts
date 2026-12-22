@@ -344,13 +344,22 @@ function strictText(bytes: Uint8Array) {
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
+/* `ambiguousJson`'s limits, the same in the core. */
+const JSON_DEPTH = 64;
+const JSON_NUMBER_CHARS = 64;
+const NUMBER = /[-+.\deE]+/y;
 /*
  * Whether JSON text JSON.parse already accepted reads differently in the core:
  * an object names one key twice, escapes decoded ("colour" and "\u0063olour"
  * are the same key), where JSON.parse keeps the last and serde refuses; or a
  * string anywhere, key or value, unknown fields included, holds a lone
  * surrogate ("\ud800"), which JSON.parse keeps and Rust cannot hold. A pair
- * written as escapes is one character and reads alike in both.
+ * written as escapes is one character and reads alike in both. Or it holds what
+ * JSON.parse reads and serde has a limit for: arrays and objects more than
+ * JSON_DEPTH deep, or a number that may be past what a double holds (JSON.parse
+ * makes 1e999 Infinity). That one goes by its text, so that no rounding decides:
+ * more than JSON_NUMBER_CHARS characters, or an exponent of three digits. Nothing
+ * an app seals comes near either.
  */
 export function ambiguousJson(text: string) {
     // One entry per open object (its keys so far) or array (null).
@@ -358,7 +367,12 @@ export function ambiguousJson(text: string) {
     let keyNext = false;
     for (let i = 0; i < text.length; i++) {
         const c = text[i];
-        if (c === '"') {
+        if (c === '-' || (c! >= '0' && c! <= '9')) {
+            NUMBER.lastIndex = i;
+            const number = NUMBER.exec(text)![0];
+            if (number.length > JSON_NUMBER_CHARS || /[eE][-+]?\d{3}/.test(number)) return true;
+            i += number.length - 1;
+        } else if (c === '"') {
             let end = i + 1;
             while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
             // Every string, keys and values alike: the text has no raw lone surrogates
@@ -383,6 +397,7 @@ export function ambiguousJson(text: string) {
             open.pop();
             keyNext = false;
         } else if (c === ',') keyNext = open.at(-1) instanceof Set;
+        if (open.length > JSON_DEPTH) return true;
     }
     return false;
 }
@@ -484,7 +499,7 @@ export async function openMetadata(
     try {
         const text = strictText(plaintext);
         parsed = JSON.parse(text);
-        // What the core would read differently (a key named twice, a lone surrogate): refused alike.
+        // What the core would read differently (ambiguousJson): refused alike.
         if (ambiguousJson(text)) throw new CryptoError('Ambiguous JSON.');
     } catch {
         throw new UnopenedError('This item could not be opened. It may be damaged.');

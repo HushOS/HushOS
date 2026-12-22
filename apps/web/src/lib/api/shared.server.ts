@@ -352,6 +352,20 @@ export const madeBatchSchema = t.Array(
     }),
     { minItems: 1, maxItems: MAX_TRASH_BATCH },
 );
+/* Items a key change could not re-key, to look at; and the folders whose keys an earlier look gave. */
+export const lookSchema = t.Object({
+    items: t.Array(uuidSchema, { minItems: 1, maxItems: MAX_KEPT_CONFIRM }),
+    had: t.Optional(
+        t.Array(
+            t.Object({
+                nodeId: uuidSchema,
+                keyEpoch: epochSchema,
+                changeSeq: t.Integer({ minimum: 1 }),
+            }),
+            { maxItems: MAX_KEPT_CONFIRM },
+        ),
+    ),
+});
 /* Items the owner's device checked against every key kept for them, each at its change number. */
 export const keptConfirmationsSchema = t.Array(
     t.Object({
@@ -609,7 +623,13 @@ export const rotatedNodeSchema = t.Object({
     keyEnvelope: keyEnvelopeSchema,
     rotated: t.Nullable(
         t.Object({
-            metadataEnvelope: metadataEnvelopeSchema,
+            // Null or absent: carried as it is.
+            metadataEnvelope: t.Optional(t.Nullable(metadataEnvelopeSchema)),
+            metadataFromKept: t.Optional(t.Nullable(t.Integer({ minimum: 1 }))),
+            hold: t.Optional(t.Boolean()),
+            againAt: t.Optional(t.Nullable(epochSchema)),
+            // Its key wrapped as it should have been before: a holder's, for a child put right.
+            prevKeyEnvelope: t.Optional(keyEnvelopeSchema),
             // Optional beside a re-key (docs/integrity-design.md, "Re-keyed records").
             metadataSignature: t.Optional(t.Nullable(signatureSchema)),
             metadataRekey: t.Optional(t.Nullable(rekeySchema)),
@@ -617,7 +637,7 @@ export const rotatedNodeSchema = t.Object({
             versions: t.Array(
                 t.Object({
                     id: uuidSchema,
-                    contentKeyEnvelope: anyVersionEnvelopeSchema,
+                    contentKeyEnvelope: t.Optional(t.Nullable(anyVersionEnvelopeSchema)),
                     signature: t.Optional(t.Nullable(signatureSchema)),
                     rekey: t.Optional(t.Nullable(rekeySchema)),
                     dropOrigin: t.Optional(t.Boolean()),

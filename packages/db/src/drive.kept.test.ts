@@ -24,7 +24,14 @@ import * as drive from './drive';
 import { keepKey } from './kept';
 import * as keptRepair from './kept-repair';
 import * as rotations from './rotations';
-import { driveKeptKeys, driveKeptNames, driveKeptSteps, driveNodes, workspaces } from './schema';
+import {
+    driveKeptKeys,
+    driveKeptNames,
+    driveKeptSteps,
+    driveNodes,
+    driveRotations,
+    workspaces,
+} from './schema';
 
 /*
  * What a move, a restore to the top folder and a rename leave within the owner's reach (kept.ts),
@@ -64,15 +71,19 @@ async function deleteForever(id: string) {
     while (await drive.deleteExpiredTombstones(0));
 }
 
-/* A key change of `item`, as a device of the owner's runs it. */
-async function start(item: Item) {
+/*
+ * A key change of `item`, as a device of the owner's runs it. `targetEpoch`: one begun before targets
+ * were drawn above every epoch a new node may name, and still running.
+ */
+async function start(item: Item, drawn?: number) {
     const started = await rotations.startRotation({
         workspaceId: owner.workspaceId,
         nodeId: item.id,
         startedBy: owner.userId,
     });
     if (started.status !== 'ok') throw new Error(started.status);
-    const targetEpoch = started.rotation.targetEpoch;
+    const targetEpoch = drawn ?? started.rotation.targetEpoch;
+    if (drawn) await db.update(driveRotations).set({ targetEpoch });
     const run = {
         workspaceId: owner.workspaceId,
         userId: owner.userId,
@@ -846,14 +857,9 @@ describe('a key change by an app that knows nothing of kept rows', () => {
 
     test('an item it only wraps again keeps its rows: the key is still the item’s', async () => {
         const high = await my.folder(shared, 'High', carol.userId, drive.LOW_EPOCH_MAX);
-        // So the target, drawn next, is below it, as when someone names an epoch far ahead.
-        await db
-            .update(workspaces)
-            .set({ keyEpochSeq: 50 })
-            .where(eq(workspaces.id, owner.workspaceId));
         await ok(my.rename(high, carol.userId, 'Hers'));
         await ok(my.move(high, shared, carol.userId));
-        const run = await start(shared);
+        const run = await start(shared, 50);
         const now = await run.rekey(shared, root);
         await run.rewrap(high, now);
         expect(await run.finish()).toBe(true);

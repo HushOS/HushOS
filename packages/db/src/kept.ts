@@ -36,6 +36,72 @@ export async function isHolder(tx: Tx | typeof db, workspaceId: string, userId: 
     return found.rows[0]!.holder;
 }
 
+/*
+ * Items frozen as a key change went by (docs/drive-design.md, "Items that don't open in a key change"):
+ * nothing opened their key, so they and all in them keep their old ones. It hangs on the item, by a
+ * kept row marked `frozen` at the key epoch it has, and not on its envelope or its place: whoever moves
+ * it gives it neither new keys nor a way round this.
+ */
+export const isFrozen = (node: 'drive_nodes' | 'n' | 'up') => sql`exists (
+    select 1 from drive_kept_keys f
+    where f.node_id = ${sql.raw(node)}.id and f.frozen and f.key_epoch = ${sql.raw(node)}.key_epoch)`;
+
+/*
+ * Whether an item is frozen or in something that is, `but` one left out of it. Nothing may be sealed
+ * there: whoever the key change was to shut out has the keys.
+ */
+export async function inFrozen(tx: Tx | typeof db, nodeId: string, but: string | null = null) {
+    const found = await tx.execute<{ frozen: boolean }>(sql`
+        with recursive up as (
+            select id, parent_id, key_epoch, 1 as depth from drive_nodes where id = ${nodeId}
+            union all
+            select p.id, p.parent_id, p.key_epoch, up.depth + 1
+            from drive_nodes p join up on p.id = up.parent_id where up.depth < 128
+        )
+        select exists (
+            select 1 from up n where n.id is distinct from ${but}::uuid and ${isFrozen('n')}
+        ) as frozen
+    `);
+    return found.rows[0]!.frozen;
+}
+
+/*
+ * The one way out of a frozen folder that is neither the Trash nor deletion: the owner (or a manager)
+ * takes out an item with a kept key, under the key that goes back (keepKey, `repaired`). It can't be
+ * confirmed then before it has new keys, so what was sealed in there ends with the change.
+ */
+export async function maySaveFrom(
+    tx: Tx,
+    input: {
+        workspaceId: string;
+        nodeId: string;
+        writer?: string | undefined;
+        seen: boolean;
+        sameKey?: boolean | undefined;
+    },
+) {
+    if (!input.seen || input.sameKey) return false;
+    if (!(await isHolder(tx, input.workspaceId, input.writer ?? null))) return false;
+    return hasKeptKey(tx, input.nodeId);
+}
+/* Whether a key an item has had at its present epoch is kept, replaced by a write and not frozen. */
+export async function hasKeptKey(tx: Tx, nodeId: string) {
+    const found = await tx.execute<{ kept: boolean }>(sql`
+        select exists (
+            select 1 from drive_kept_keys k join drive_nodes n on n.id = k.node_id
+            where n.id = ${nodeId} and k.key_epoch = n.key_epoch and not k.frozen
+        ) as kept
+    `);
+    return found.rows[0]!.kept;
+}
+
+/*
+ * Kept rows that outlive a key change of their item: it carried a part of it that opened with nothing,
+ * while some of what is kept was out of reach. They stay for as long as that part does.
+ */
+const HELD = sql`k.held and (n.metadata_unopened or exists (
+    select 1 from file_versions v where v.node_id = n.id and v.unopened and v.status = 'ready'))`;
+
 type Replacing = {
     workspaceId: string;
     nodeId: string;
@@ -123,7 +189,7 @@ export async function keepKey(
  * Read by id and followed here: as one recursive statement its cost was guessed from the kept rows
  * there are, and Postgres now and then compiled it for longer than it ran, under the workspace's lock.
  */
-async function keepSteps(
+export async function keepSteps(
     tx: Tx,
     workspaceId: string,
     nodeId: string,
@@ -202,11 +268,11 @@ export async function keepName(tx: Tx, input: Replacing): Promise<boolean> {
             (node_id, metadata_version, workspace_id, key_epoch, metadata_envelope,
              metadata_signer, metadata_signature, metadata_origin_envelope,
              metadata_origin_key_envelope, metadata_origin_signer, metadata_origin_signature,
-             metadata_rekey_signature, by_other)
+             metadata_rekey_signature, unopened, by_other)
         select n.id, n.metadata_version, n.workspace_id, n.key_epoch, n.metadata_envelope,
                n.metadata_signer, n.metadata_signature, n.metadata_origin_envelope,
                n.metadata_origin_key_envelope, n.metadata_origin_signer, n.metadata_origin_signature,
-               n.metadata_rekey_signature, ${!theirs}
+               n.metadata_rekey_signature, n.metadata_unopened, ${!theirs}
         from drive_nodes n
         where n.id = ${nodeId}
           and not (${input.seen && theirs}
@@ -221,17 +287,28 @@ export async function keepName(tx: Tx, input: Replacing): Promise<boolean> {
 }
 
 /* An id list as one parameter. */
-const uuids = (ids: readonly string[]) => sql`string_to_array(${ids.join(',')}, ',')::uuid[]`;
+export const uuids = (ids: readonly string[]) =>
+    sql`string_to_array(${ids.join(',')}, ',')::uuid[]`;
 
-/* Everything kept for items: the owner's device found nothing lost, or they are deleted forever. */
-export async function dropKept(tx: Tx, workspaceId: string, nodeIds: readonly string[]) {
+/* Everything kept for items: they are deleted forever, or `settled`: the owner's device found nothing lost. */
+export async function dropKept(
+    tx: Tx,
+    workspaceId: string,
+    nodeIds: readonly string[],
+    settled = false,
+) {
     if (!nodeIds.length) return;
-    const gone = await tx.execute<StepRef>(sql`
-        with names as (delete from drive_kept_names where node_id = any(${uuids(nodeIds)}))
-        delete from drive_kept_keys where node_id = any(${uuids(nodeIds)})
-        returning parent_id, parent_key_epoch
+    const but = settled ? sql`and not (${HELD})` : sql``;
+    const gone = await tx.execute<StepRef & { node_id: string; frozen: boolean }>(sql`
+        with names as (
+            delete from drive_kept_names k using drive_nodes n
+            where n.id = k.node_id and k.node_id = any(${uuids(nodeIds)}) ${but}
+        )
+        delete from drive_kept_keys k using drive_nodes n
+        where n.id = k.node_id and k.node_id = any(${uuids(nodeIds)}) ${but}
+        returning k.parent_id, k.parent_key_epoch, k.node_id, k.frozen
     `);
-    await dropSteps(tx, workspaceId, gone.rows);
+    await dropSteps(tx, workspaceId, await withOwnSteps(tx, workspaceId, gone.rows));
 }
 
 /*
@@ -241,19 +318,45 @@ export async function dropKept(tx: Tx, workspaceId: string, nodeIds: readonly st
  *
  * In a family folder a member who doesn't manage the family may run the key change an ended share
  * owes, and so drops what was kept, unchecked by a manager. They may delete the item forever as well.
+ *
+ * `hold`: something of it was carried that a key out of reach may open, and all that is kept stays
+ * (HELD). Called once the item has its new records and marks.
  */
-export async function dropKeptNames(tx: Tx, nodeId: string) {
-    await tx.execute(sql`delete from drive_kept_names where node_id = ${nodeId}`);
+export async function dropKeptNames(tx: Tx, nodeId: string, hold = false) {
+    if (hold)
+        await tx.execute(sql`
+            with names as (update drive_kept_names set held = true where node_id = ${nodeId})
+            update drive_kept_keys set held = true where node_id = ${nodeId}
+        `);
+    else
+        await tx.execute(sql`
+            delete from drive_kept_names k using drive_nodes n
+            where n.id = k.node_id and k.node_id = ${nodeId} and not (${HELD})
+        `);
 }
 
-/* As a key change finishes, with the previous envelopes: the kept keys of the items it re-keyed. */
+/* As a key change finishes, with the previous envelopes: the kept keys of the items it re-keyed, but a frozen one's. */
 export async function dropReplacedKeys(tx: Tx, workspaceId: string, nodeIds: readonly string[]) {
-    const gone = await tx.execute<StepRef>(sql`
+    const gone = await tx.execute<StepRef & { node_id: string; frozen: boolean }>(sql`
         delete from drive_kept_keys k using drive_nodes n
         where n.id = k.node_id and k.node_id = any(${uuids(nodeIds)}) and k.key_epoch < n.key_epoch
-        returning k.parent_id, k.parent_key_epoch
+          and not (${HELD}) and not ${isFrozen('n')}
+        returning k.parent_id, k.parent_key_epoch, k.node_id, k.frozen
     `);
-    await dropSteps(tx, workspaceId, gone.rows);
+    await dropSteps(tx, workspaceId, await withOwnSteps(tx, workspaceId, gone.rows));
+}
+/* And with a freeze, the steps of the item itself: a key a freeze took out of it is one (freezeNodeIn). */
+async function withOwnSteps(
+    tx: Tx,
+    workspaceId: string,
+    gone: readonly (StepRef & { node_id: string; frozen: boolean })[],
+): Promise<StepRef[]> {
+    const thawed = gone.filter((row) => row.frozen).map((row) => row.node_id);
+    if (!thawed.length) return [...gone];
+    const own = await tx.execute<StepRef>(sql`
+        select distinct node_id as parent_id, key_epoch as parent_key_epoch from drive_kept_steps
+        where workspace_id = ${workspaceId} and node_id = any(${uuids(thawed)})`);
+    return [...gone, ...own.rows];
 }
 
 /*
@@ -266,7 +369,8 @@ type StepRef = { parent_id: string; parent_key_epoch: number };
 
 /*
  * The steps that only dropped keys led through. `freed` is all that can be reached from them;
- * `needed`, the part of it that another kept key, or a step outside it, still leads to. Worked out
+ * `needed`, the part of it that another kept key, or a step outside it, still leads to, and what a
+ * folder still frozen has: what is in there may name a key of it that is nowhere else. Worked out
  * as a whole rather than step by step: folders moved into each other at different times can
  * lead round in a circle, which counting references would never free.
  */
@@ -293,6 +397,8 @@ async function dropSteps(tx: Tx, workspaceId: string, refs: readonly StepRef[]) 
             select f.node_id, f.key_epoch from freed f
             where exists (select 1 from drive_kept_keys k
                           where k.parent_id = f.node_id and k.parent_key_epoch = f.key_epoch)
+               or exists (select 1 from drive_kept_keys k
+                          where k.node_id = f.node_id and k.frozen)
                or exists (select 1 from drive_kept_steps s
                           where s.parent_id = f.node_id and s.parent_key_epoch = f.key_epoch
                             and not exists (select 1 from freed o where o.node_id = s.node_id

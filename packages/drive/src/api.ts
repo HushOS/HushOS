@@ -52,6 +52,11 @@ export type VersionView = {
      * signature it checked agrees. Absent on what a link visitor receives.
      */
     originDropped?: DroppedView | null;
+    /*
+     * No key of the file opened this envelope when its keys last changed: it doesn't open, and no key
+     * is tried on it, whatever key the file has by now.
+     */
+    unopened?: true;
 };
 
 /* A dropped origin, as served: who dropped it, as the server says (see originDropped). */
@@ -68,6 +73,17 @@ export type DroppedView = { by: Signer };
 export type RekeyView = {
     origin: { envelope: string; signer: Signer | null; signature: string; keyEnvelope: string };
     signature: string;
+};
+/*
+ * The name a family member's batch replaced in a running key change, as it was: where that batch
+ * gave a key that opens for nobody, a key given again is sealed from this one. Older servers omit it.
+ */
+export type NameBeforeView = {
+    metadataVersion: number;
+    metadataEnvelope: string;
+    metadataSigner: Signer | null;
+    metadataSignature: string | null;
+    metadataRekey: RekeyView | null;
 };
 
 export type NodeView = {
@@ -103,6 +119,14 @@ export type NodeView = {
     /* What a rotation kept of the metadata's writer, as on versions. */
     metadataRekey?: RekeyView | null;
     metadataOriginDropped?: DroppedView | null;
+    /* The same of its name, as `unopened` on a version. */
+    metadataUnopened?: true;
+    /*
+     * Set aside as the keys around it changed, since nothing opened its own: it and all in it keep the
+     * ones they had, and nothing in it is written (409 `frozen`) until it has new ones. Never in what a
+     * grantee or a link visitor is served. Said to a person only where this device can't open it either.
+     */
+    frozen?: true;
 };
 
 export type NodeEnvelopes = {
@@ -276,8 +300,34 @@ export type KeptItemView = {
         metadataSigner: Signer | null;
         metadataSignature: string | null;
         metadataRekey: RekeyView | null;
+        unopened?: true;
     }[];
 };
+/*
+ * POST /drive/workspaces/:id/kept/look: named items, whether or not anything is kept for them, each with
+ * its versions and what else decides about it, for the same people (judgeLook in @hushos/crypto). `had`
+ * names folders whose keys an earlier look in the same walk gave, at the newest change number among each
+ * and the folders above it then: while that holds, what is kept for them is left out, though the
+ * folders above an item always come, as they are now. `left` are items to ask for again, since there was
+ * too much around all of them. Past that, `cut`.
+ */
+export type LookPage = Omit<KeptPage, 'items' | 'nextCursor'> & {
+    items: (KeptItemView & {
+        versions: {
+            id: string;
+            objectId: string;
+            contentSuite: number;
+            contentKeyEnvelope: string;
+            origin: string | null;
+            unopened?: true;
+        }[];
+        nameBefore?: NameBeforeView;
+    })[];
+    left: string[];
+};
+export type HadPath = { nodeId: string; keyEpoch: number; changeSeq: number };
+/* `forbidden`: not this account's to set aside (a member who doesn't manage the family). */
+export type FreezeOutcome = 'ok' | 'stale' | 'not-found' | 'parent-not-ready' | 'forbidden';
 export type KeptPage = {
     items: KeptItemView[];
     above: KeptItemView[];
@@ -342,6 +392,7 @@ export type DocumentView = {
 /* A node the rotation still has to visit, with everything sealed under its key. */
 export type RotationWorkNode = NodeView & {
     depth: number;
+    nameBefore?: NameBeforeView;
     versions: {
         id: string;
         objectId: string;
@@ -353,6 +404,7 @@ export type RotationWorkNode = NodeView & {
         signature: string | null;
         /* The origin an earlier rotation kept, which this one carries. */
         rekey?: RekeyView | null;
+        unopened?: true;
     }[];
     /*
      * Each live share with the grantee's served identity, for the owner's pin check before
@@ -397,7 +449,13 @@ export type RotateNodeWire = {
     parentKeyEpoch: number;
     keyEnvelope: string;
     rotated: {
-        metadataEnvelope: string;
+        /*
+         * Null or absent: no key of the item opens the one it has, which goes along as it is and is
+         * marked. Of one not marked yet only the owner (a manager) says so.
+         */
+        metadataEnvelope?: string | null;
+        /* The kept name of this metadata version in its place, sealed and signed at the next version as a rename is. */
+        metadataFromKept?: number | null;
         /*
          * The rotating account's legacy signature over the node's unchanged metadata
          * version: optional beside `metadataRekey`, required without it.
@@ -410,6 +468,13 @@ export type RotateNodeWire = {
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
         unsealableLinks: string[];
+        /* Something goes along that a kept key out of reach may open: what is kept for the item stays. */
+        hold?: boolean;
+        /*
+         * A fresh epoch (allocateEpochs) for an item that has the target's, with a key that opens for
+         * nobody: sealed again from its previous envelope. In a family folder, by a manager.
+         */
+        againAt?: number | null;
     } | null;
 };
 /*
@@ -420,7 +485,8 @@ export type RotateNodeWire = {
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
 export type RotatedVersionWire = {
     id: string;
-    contentKeyEnvelope: string;
+    /* Null or absent: it goes along as it is, as a name may. */
+    contentKeyEnvelope?: string | null;
     signature?: string | null;
     rekey?: RekeyWire | null;
     dropOrigin?: boolean;
@@ -1003,7 +1069,12 @@ export interface DriveApi {
     ): Promise<{ document: DocumentView }>;
     shareChanges(shareId: string, cursor?: string): Promise<ShareChangeFeed>;
     /* Rotation: start (or learn of the one running), fetch a batch of work, apply it. */
-    startRotation(workspaceId: string, nodeId: string): Promise<{ rotation: RotationView }>;
+    /* `frozen`: this device opened that frozen item, which is the change's work then (a holder's alone). */
+    startRotation(
+        workspaceId: string,
+        nodeId: string,
+        options?: { frozen?: boolean },
+    ): Promise<{ rotation: RotationView }>;
     /* A family folder's items whose share or link ended and that still need new keys. */
     rekeysDue(workspaceId: string): Promise<{ nodes: { nodeId: string }[] }>;
     /* Every live share (to whom) and link (its end date) in a workspace, by item. */
@@ -1014,6 +1085,22 @@ export interface DriveApi {
         nodeId: string,
         nodes: RotateNodeWire[],
     ): Promise<{ results: { id: string; status: RotateOutcome }[] }>;
+    /* Sets aside items of the running change that nothing opens, each at its change number as it was looked at. */
+    freezeNodes(
+        workspaceId: string,
+        nodeId: string,
+        nodes: { id: string; changeSeq: number }[],
+    ): Promise<{ results: { id: string; status: FreezeOutcome; changeSeq?: number }[] }>;
+    /*
+     * Items of the running change in the shape of its work, whether or not they are work (up to 200).
+     * One that isn't in the change, or is frozen, is left out.
+     */
+    rotationItems(
+        workspaceId: string,
+        nodeId: string,
+        items: string[],
+    ): Promise<{ nodes: RotationWorkNode[] }>;
+    lookAt(workspaceId: string, ask: { items: string[]; had: HadPath[] }): Promise<LookPage>;
     nodeLinks(workspaceId: string, nodeId: string): Promise<{ links: LinkView[] }>;
     revokeLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */

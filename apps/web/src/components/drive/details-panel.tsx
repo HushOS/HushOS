@@ -17,6 +17,7 @@ import { Fact } from '@/components/drive/fact';
 import { FamilyAccess } from '@/components/drive/family-access';
 import { FileMark } from '@/components/drive/file-mark';
 import { PhotoDetails } from '@/components/drive/photo-details';
+import { FrozenNote } from '@/components/drive/frozen-line';
 import { RestoredNote } from '@/components/drive/restored-line';
 import { TagStamps } from '@/components/drive/tags/tag-stamp';
 import { Button } from '@/components/ui/button';
@@ -541,6 +542,7 @@ export function ItemDetails({
             </dl>
             <SavedFromLinkLine node={node} />
             <RestoredNote node={node} />
+            <FrozenNote node={node} />
             {dropped.map((line) => (
                 <p key={line} data-origin-dropped className="text-[13px] text-muted-foreground">
                     {line}

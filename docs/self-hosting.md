@@ -2580,6 +2580,17 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Items that don't open in a key change (`20261222002305_frozen_items`)
+
+- Adds false-by-default columns: `drive_nodes.metadata_unopened`, `file_versions.unopened`, `drive_kept_keys.frozen` and `held`, `drive_kept_names.unopened` and `held`, and `drive_rotations.frozen`. It builds no index. The defaults are constants, so nothing is rewritten; each `ALTER` takes its table for a moment, and waits at most five seconds for it.
+- A key change no longer stays open for good on one item that doesn't open: the owner's device carries a name or a version that opens under no key as it is, and freezes an item whose own key opens under none (docs/drive-design.md, "Items that don't open in a key change"). A frozen item and what is in it take no new folder, upload, name, share or move until it has new keys: 409 `frozen`.
+- A personal drive's key changes take targets above 10,000 from now on, so a folder made while one runs can't be above it.
+- Adds nullable `drive_nodes.prev_metadata_*` columns, with no default. During a key change only, a batch by a family member who doesn't manage the family keeps the name record it replaces, as the previous key envelope is kept. If that batch's key opens for nobody, freezing the item puts both back, so it keeps its name. The finish clears them. Each is saved with the epoch of the key it was sealed under (`prev_metadata_key_epoch`) and counts only beside a previous key of that epoch, so one a container of the previous release leaves behind at its finish is never put back by a later change.
+- A trigger clears `metadata_unopened` whenever a name is written over a marked one, so a rename by a container of the previous release doesn't leave a good name marked as never opening.
+- Report snapshots keep both marks (`drive_report_items.metadata_unopened`, `version_unopened`), so an operator's view tries no key on a part a key change carried.
+- A container of the previous release beside the new ones reads the other new columns as nothing: it walks a frozen item as work again and can't finish that change, takes writes into a frozen folder (and, in a personal drive, under a folder a key change is walking), and confirms a frozen item's repair, which ends the freeze with no new keys. A freeze it makes puts back the key envelope only. Keep the overlap to the minutes of a rolling deploy.
+- To roll back, the columns can stay. Frozen items are then work again for every key change, as before this release.
+
 #### Accounts that invited someone (`20261221225431_referrals_outlive_inviter`)
 
 - Before this release, an account whose invite link anyone had signed up through could not be deleted: the server answered 503, and with billing on it had already stopped the person's plan at Polar. They can delete it now. The plan is stopped only once the deletion has been tried and undone in the database.

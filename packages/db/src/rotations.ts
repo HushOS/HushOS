@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
 import {
     LINK_KDF_VERSION,
+    LOW_EPOCH_MAX,
     SHARE_ENVELOPE_BYTES,
     activeRotation,
     changeable,
@@ -12,7 +13,12 @@ import {
     rotationLanded,
     selectNodes,
     signerOf,
+    NO_METADATA_ORIGIN,
+    NO_NAME_BEFORE,
+    namesBefore,
+    type NameBefore,
     walk,
+    walkAll,
     type NodeRow,
     type Signer,
     type SignedStatement,
@@ -20,7 +26,16 @@ import {
     type VersionRow,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
-import { dropKeptNames, dropReplacedKeys } from './kept';
+import {
+    dropKeptNames,
+    dropReplacedKeys,
+    hasKeptKey,
+    inFrozen,
+    isFrozen,
+    isHolder,
+    keepSteps,
+    uuids,
+} from './kept';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -33,6 +48,9 @@ import {
 } from './signatures';
 import {
     accountIdentities,
+    driveKeptKeys,
+    driveKeptNames,
+    driveKeptSteps,
     driveLinks,
     driveNodes,
     driveObjects,
@@ -70,6 +88,11 @@ export type StartRotationInput = {
     targetEpoch?: number;
     /* Started by a roster's rotation (groups.ts): a hold on the uploader does not apply. */
     byRoster?: boolean;
+    /*
+     * Started by the owner (or a manager) because a look opened this frozen item: it is this change's
+     * work, frozen as it is. Started any other way on one, a change has nothing to do, and finishes.
+     */
+    frozen?: boolean;
 };
 export async function startRotation(input: StartRotationInput) {
     return db.transaction((tx) => startRotationIn(tx, input));
@@ -85,10 +108,17 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
     if (active) return { status: 'active' as const, rotation: active };
     let targetEpoch: number;
     if (input.targetEpoch === undefined) {
-        // Drawn inside the transaction: the workspace row is already locked here.
+        // Drawn inside the transaction: the workspace row is already locked here. In a personal drive
+        // it is above every epoch a new node may name too (epochWasAllocated): a folder made while the
+        // change runs, at a higher one than its target, would keep the key it was made with, and what
+        // is in it would be left out, or stay work for good.
         const [counter] = await tx
             .update(workspaces)
-            .set({ keyEpochSeq: sql`${workspaces.keyEpochSeq} + 1` })
+            .set({
+                keyEpochSeq: sql`case when ${workspaces.ownerKind} = 'personal'
+                    then greatest(${workspaces.keyEpochSeq}, ${LOW_EPOCH_MAX})
+                    else ${workspaces.keyEpochSeq} end + 1`,
+            })
             .where(eq(workspaces.id, input.workspaceId))
             .returning({ keyEpochSeq: workspaces.keyEpochSeq });
         if (!counter) return { status: 'not-found' as const };
@@ -108,9 +138,12 @@ export async function startRotationIn(tx: Tx, input: StartRotationInput) {
             return { status: 'stale' as const };
         targetEpoch = input.targetEpoch;
     }
+    const frozen =
+        input.frozen === true && (await isHolder(tx, input.workspaceId, input.startedBy));
     const [rotation] = await tx
         .insert(driveRotations)
         .values({
+            frozen,
             workspaceId: input.workspaceId,
             nodeId: input.nodeId,
             targetEpoch,
@@ -150,6 +183,8 @@ async function subtree(tx: Tx, rootId: string) {
 export type RotationWorkNode = NodeRow & {
     currentVersion: VersionRow | null;
     depth: number;
+    /* The name a member's batch replaced in this change, for a key given again to re-seal from. */
+    nameBefore?: NameBefore;
     /* Each version with what the worker needs to reseal it in its object's own suite. */
     versions: {
         id: string;
@@ -166,6 +201,8 @@ export type RotationWorkNode = NodeRow & {
         originSignerId: string | null;
         originSignature: Buffer | null;
         rekeySignature: Buffer | null;
+        /* Carried as it was by an earlier change, as this one carries it. */
+        unopened: boolean;
     }[];
     shares: {
         id: string;
@@ -210,6 +247,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
     const ids = page.map((row) => row.id);
     const nodes = await selectNodes(tx, ids);
     const byId = new Map(nodes.map((node) => [node.id, node]));
+    const before = await namesBefore(tx, ids);
     const versions = ids.length
         ? await tx
               .select({
@@ -226,6 +264,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                   originSignerId: fileVersions.originSignerId,
                   originSignature: fileVersions.originSignature,
                   rekeySignature: fileVersions.rekeySignature,
+                  unopened: fileVersions.unopened,
               })
               .from(fileVersions)
               .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
@@ -295,6 +334,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
             {
                 ...node,
                 depth: row.depth,
+                ...(before.has(row.id) ? { nameBefore: before.get(row.id)! } : {}),
                 versions: versions
                     .filter((v) => v.nodeId === row.id && v.objectId && v.contentKeyEnvelope)
                     .map((v) => ({
@@ -310,6 +350,7 @@ async function workNodes(tx: Tx, page: SubtreeRow[]): Promise<RotationWorkNode[]
                         originSignerId: v.originSignerId,
                         originSignature: v.originSignature,
                         rekeySignature: v.rekeySignature,
+                        unopened: v.unopened,
                     })),
                 shares: shares
                     .filter((s) => s.nodeId === row.id)
@@ -381,6 +422,10 @@ export async function listRotationWork(input: RotationWorkInput) {
 async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     const limit = Math.min(input.limit ?? ROTATION_BATCH, ROTATION_BATCH);
     const after = input.after;
+    // A change on something frozen, or in it, has nothing to do, unless it was started for that.
+    const running = await activeRotation(tx, input.workspaceId);
+    const thawed = running?.nodeId === input.rootId && running.frozen ? input.rootId : null;
+    if (await inFrozen(tx, input.rootId, thawed)) return { nodes: [], nextCursor: null };
     // A node made after the rotation began has a fresh key. Wrapped under the current key of a
     // parent already at the target, or of another such node, it was only ever wrapped under
     // keys no one the rotation shut out holds, so that whole fresh subtree is left out: else a
@@ -405,12 +450,12 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
                 'infinity'::timestamptz) as at
         ),
         tree as (
-            select id, 0 as depth, key_epoch, parent_key_epoch,
+            select id, 0 as depth, key_epoch, parent_key_epoch, null::int as folder_epoch,
                    array[]::uuid[] as chain, array[]::uuid[] as above
             from drive_nodes
             where id = ${input.rootId} and workspace_id = ${input.workspaceId}
             union all
-            select n.id, t.depth + 1, n.key_epoch, n.parent_key_epoch,
+            select n.id, t.depth + 1, n.key_epoch, n.parent_key_epoch, t.key_epoch,
                    case when n.created_at > (select at from started)
                              and n.parent_key_epoch = t.key_epoch
                              and (n.parent_key_epoch >= ${input.targetEpoch}
@@ -420,6 +465,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
                    t.chain
             from drive_nodes n join tree t on n.parent_id = t.id
             where n.purged_at is null and n.change_seq is not null and t.depth < 64
+              and not ${isFrozen('n')}
         ),
         reached as (
             select distinct t.above[1] as top from tree t
@@ -430,7 +476,10 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
         select t.id, t.depth from tree t join drive_nodes n on n.id = t.id
         where n.purged_at is null
           and (n.key_epoch < ${input.targetEpoch}
-               or (t.depth > 0 and n.parent_key_epoch < ${input.targetEpoch}))
+               or (t.depth > 0 and n.parent_key_epoch < ${input.targetEpoch})
+               -- Wrapped under a key its folder doesn't have any more: one given a key again at a
+               -- fresh epoch above the target, after a batch wrapped this under the dead one.
+               or (t.depth > 0 and n.parent_key_epoch < t.folder_epoch))
           and (cardinality(t.chain) = 0 or t.chain[1] in (select top from reached))
           ${after ? sql`and (t.depth, n.id) > (${after.depth}, ${after.id}::uuid)` : sql``}
         order by t.depth, n.id
@@ -445,6 +494,49 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
         nodes,
         nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
     };
+}
+
+/* A node's name record as it stands, as the one from before a member's batch (prevMetadataEnvelope). */
+function nameBefore(node: typeof driveNodes.$inferSelect) {
+    return {
+        prevMetadataKeyEpoch: node.keyEpoch,
+        prevMetadataVersion: node.metadataVersion,
+        prevMetadataEnvelope: node.metadataEnvelope,
+        prevMetadataSignerId: node.metadataSignerId,
+        prevMetadataSignature: node.metadataSignature,
+        prevMetadataOriginEnvelope: node.metadataOriginEnvelope,
+        prevMetadataOriginKeyEnvelope: node.metadataOriginKeyEnvelope,
+        prevMetadataOriginSignerId: node.metadataOriginSignerId,
+        prevMetadataOriginSignature: node.metadataOriginSignature,
+        prevMetadataRekeySignature: node.metadataRekeySignature,
+        prevMetadataUnopened: node.metadataUnopened,
+    };
+}
+
+/*
+ * Items of a running change as its work has them, whether or not they are work: a folder a member's
+ * batch gave a dead key is at the target already, and only its children are. One outside the change, or
+ * frozen, is left out. In the order asked, each once.
+ */
+export async function rotationItems(input: {
+    workspaceId: string;
+    rootId: string;
+    itemIds: readonly string[];
+}) {
+    return db.transaction(async (tx) => {
+        const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
+        const walks = await walkAll(tx, ids);
+        const rows: SubtreeRow[] = [];
+        for (const id of ids) {
+            const chain = walks.get(id) ?? null;
+            if (!changeable(chain, input.workspaceId)) continue;
+            const inside =
+                id === input.rootId ||
+                chain.ancestors.some(({ id: above }) => above === input.rootId);
+            if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
+        }
+        return workNodes(tx, rows);
+    });
 }
 
 /*
@@ -479,11 +571,36 @@ export type RotatedNodeInput = {
      * A rotated node's re-sealed metadata and versions carry the signatures of the account rotating.
      */
     rotated: {
-        metadataEnvelope: Buffer;
+        /*
+         * Null: no key of the item opens the one it has, which goes along as it is, with its writer's
+         * signature, and is marked. Only the owner (or a manager) says so of one not marked yet.
+         */
+        metadataEnvelope: Buffer | null;
         metadataSignature: Buffer | null;
         metadataRekey?: RekeyInput | null;
         metadataDropOrigin?: boolean;
-        versions: ({ id: string; contentKeyEnvelope: Buffer } & RotatedRecordSignatures)[];
+        /*
+         * The kept name of this metadata version goes in the place of one that doesn't open: sealed
+         * and signed at the next version, as a rename. The owner's (or a manager's) alone to send.
+         */
+        metadataFromKept?: number | null;
+        /* A version without an envelope goes along as it is, as the name does. */
+        versions: ({ id: string; contentKeyEnvelope: Buffer | null } & RotatedRecordSignatures)[];
+        /* Something carried may open with a kept key that was out of reach: what is kept stays. */
+        hold?: boolean;
+        /*
+         * The item has the target's epoch already, or a later one, with an envelope that opens for
+         * nobody (a member's batch gave it, or a move), and gets another key at this fresh epoch,
+         * sealed from its previous one or from a kept one.
+         */
+        againAt?: number | null;
+        /*
+         * A holder's only: the item's key as it should have been wrapped before, under its folder's
+         * key at the epoch it named. A released app wrapped some under the folder's new key with the
+         * old one's label; kept as the previous envelope, what is wrapped under the item's old key
+         * opens on any device that resumes the walk.
+         */
+        prevKeyEnvelope?: Buffer;
         /*
          * `prevShareEnvelope`: in a family folder, the node's current key sealed again to the
          * grantee by the walker at the node's current epoch, kept where the walker is not the
@@ -755,7 +872,30 @@ export async function rotateNodeIn(
             .where(eq(driveNodes.id, node.parentId));
         if (!parent || parent.keyEpoch !== item.parentKeyEpoch) return 'stale';
     }
-    const rewrap = node.keyEpoch >= input.targetEpoch;
+    // Frozen since the work was read, or in something that is: its keys stay as they are.
+    if (await inFrozen(tx, item.id, root && rotation.frozen ? item.id : null)) return 'stale';
+    const holder = await isHolder(tx, input.workspaceId, input.userId);
+    const again = item.rotated?.againAt ?? null;
+    if (again !== null) {
+        const [counter] = await tx
+            .select({ seq: workspaces.keyEpochSeq })
+            .from(workspaces)
+            .where(eq(workspaces.id, input.workspaceId));
+        // Only from a key that is held beside the one it has: the previous, or a kept one of its epoch
+        // (made since the change began, and moved with noise). And only where anyone but the owner
+        // sends batches.
+        if (
+            !holder ||
+            !group ||
+            node.keyEpoch < input.targetEpoch ||
+            !(node.prevKeyEnvelope || (await hasKeptKey(tx, item.id)))
+        )
+            return 'unsupported';
+        if (again <= node.keyEpoch || again > counter!.seq) return 'stale';
+    }
+    /* The epoch its new key has: the target, but for one whose key at the target is dead. */
+    const epoch = again ?? input.targetEpoch;
+    const rewrap = again === null && node.keyEpoch >= input.targetEpoch;
     if (rewrap !== (item.rotated === null)) return 'stale';
     if (rewrap && node.parentKeyEpoch >= input.targetEpoch) return 'already';
     const now = new Date();
@@ -792,6 +932,7 @@ export async function rotateNodeIn(
             originSignature: fileVersions.originSignature,
             originKeyEnvelope: fileVersions.originKeyEnvelope,
             rekeySignature: fileVersions.rekeySignature,
+            unopened: fileVersions.unopened,
             droppedSignerId: fileVersions.droppedSignerId,
             originDroppedBy: fileVersions.originDroppedBy,
         })
@@ -810,15 +951,67 @@ export async function rotateNodeIn(
     // Every record is checked before anything is written. Signed over what is stored: the
     // node's kind and unchanged metadata version, each version's own object and suite, and
     // the epoch the rotation moves the node to.
+    const nameCarried = rotated.metadataEnvelope === null;
+    if (
+        !holder &&
+        (rotated.hold ||
+            rotated.metadataFromKept ||
+            (nameCarried && !node.metadataUnopened) ||
+            rotated.versions.some(
+                (sent) =>
+                    sent.contentKeyEnvelope === null &&
+                    !ready.find((row) => row.id === sent.id)!.unopened,
+            ))
+    )
+        return 'unsupported';
     const metadataFields = {
         workspaceId: input.workspaceId,
         nodeId: item.id,
         kind: node.kind,
         metadataVersion: node.metadataVersion,
-        metadataEnvelope: rotated.metadataEnvelope,
+        metadataEnvelope: rotated.metadataEnvelope ?? node.metadataEnvelope!,
     };
-    const metadata = checkRotatedRecord({
-        stored: {
+    let metadata: SignedRecord | 'bad-signature' | 'unsupported';
+    if (nameCarried) metadata = { signature: null, origin: null, dropped: null };
+    else if (rotated.metadataFromKept) {
+        // As renameNode takes a name, at the next version and in the sender's own words.
+        const [from] = await tx
+            .select({ version: driveKeptNames.metadataVersion })
+            .from(driveKeptNames)
+            .where(
+                and(
+                    eq(driveKeptNames.nodeId, item.id),
+                    eq(driveKeptNames.metadataVersion, rotated.metadataFromKept),
+                    eq(driveKeptNames.keyEpoch, node.keyEpoch),
+                    eq(driveKeptNames.unopened, false),
+                ),
+            );
+        if (!from) return 'stale';
+        const { metadataSignature: signature } = rotated;
+        const fields = { ...metadataFields, metadataVersion: node.metadataVersion + 1 };
+        if (!signature || signedForm(key, metadataSigned(fields, signature)) === null)
+            return 'bad-signature';
+        metadata = { signature, origin: null, dropped: null };
+    } else {
+        const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
+            checkRotatedRecord({
+                stored,
+                sent: {
+                    signature: rotated.metadataSignature,
+                    rekey: rotated.metadataRekey,
+                    dropOrigin: rotated.metadataDropOrigin,
+                },
+                key,
+                rotator: input.userId,
+                inScope,
+                group,
+                legacy: (envelope, signature) =>
+                    metadataSigned({ ...metadataFields, metadataEnvelope: envelope }, signature),
+                envelope: metadataFields.metadataEnvelope,
+                rekeyed: (origin) =>
+                    metadataRekeyedStatement({ ...metadataFields, keyEpoch: epoch }, origin),
+            });
+        const present = {
             envelope: node.metadataEnvelope,
             signerId: node.metadataSignerId,
             signature: node.metadataSignature,
@@ -827,22 +1020,27 @@ export async function rotateNodeIn(
             originSignature: node.metadataOriginSignature,
             originKeyEnvelope: node.metadataOriginKeyEnvelope,
             rekeySignature: node.metadataRekeySignature,
-        },
-        sent: {
-            signature: rotated.metadataSignature,
-            rekey: rotated.metadataRekey,
-            dropOrigin: rotated.metadataDropOrigin,
-        },
-        key,
-        rotator: input.userId,
-        inScope,
-        group,
-        legacy: (envelope, signature) =>
-            metadataSigned({ ...metadataFields, metadataEnvelope: envelope }, signature),
-        envelope: rotated.metadataEnvelope,
-        rekeyed: (origin) =>
-            metadataRekeyedStatement({ ...metadataFields, keyEpoch: input.targetEpoch }, origin),
-    });
+        };
+        metadata = check(present);
+        // Given a key again: re-sealed, it may be from the name her batch replaced.
+        if (
+            typeof metadata === 'string' &&
+            again !== null &&
+            node.prevMetadataEnvelope &&
+            node.prevMetadataKeyEpoch === node.prevKeyEpoch &&
+            node.prevMetadataVersion === node.metadataVersion
+        )
+            metadata = check({
+                envelope: node.prevMetadataEnvelope,
+                signerId: node.prevMetadataSignerId,
+                signature: node.prevMetadataSignature,
+                originEnvelope: node.prevMetadataOriginEnvelope,
+                originSignerId: node.prevMetadataOriginSignerId,
+                originSignature: node.prevMetadataOriginSignature,
+                originKeyEnvelope: node.prevMetadataOriginKeyEnvelope,
+                rekeySignature: node.prevMetadataRekeySignature,
+            });
+    }
     if (typeof metadata === 'string') return metadata;
     const versions: {
         id: string;
@@ -850,15 +1048,21 @@ export async function rotateNodeIn(
         signed: SignedRecord;
         row: (typeof ready)[number];
     }[] = [];
+    const carried: string[] = [];
     for (const version of rotated.versions) {
         const row = ready.find((v) => v.id === version.id)!;
+        const { contentKeyEnvelope } = version;
+        if (contentKeyEnvelope === null) {
+            carried.push(version.id);
+            continue;
+        }
         const fields = {
             workspaceId: input.workspaceId,
             nodeId: item.id,
             versionId: version.id,
             objectId: row.objectId!,
             contentSuite: row.contentSuite,
-            contentKeyEnvelope: version.contentKeyEnvelope,
+            contentKeyEnvelope,
         };
         const signed = checkRotatedRecord({
             stored: row,
@@ -869,14 +1073,13 @@ export async function rotateNodeIn(
             group,
             legacy: (envelope, signature) =>
                 versionSigned({ ...fields, contentKeyEnvelope: envelope }, signature),
-            envelope: version.contentKeyEnvelope,
-            rekeyed: (origin) =>
-                versionRekeyedStatement({ ...fields, keyEpoch: input.targetEpoch }, origin),
+            envelope: contentKeyEnvelope,
+            rekeyed: (origin) => versionRekeyedStatement({ ...fields, keyEpoch: epoch }, origin),
         });
         if (typeof signed === 'string') return signed;
         versions.push({
             id: version.id,
-            contentKeyEnvelope: version.contentKeyEnvelope,
+            contentKeyEnvelope,
             signed,
             row,
         });
@@ -894,28 +1097,40 @@ export async function rotateNodeIn(
                 eq(familyRekeysDue.nodeId, item.id),
             ),
         );
-    await dropKeptNames(tx, item.id);
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     await tx
         .update(driveNodes)
         .set({
             // The first rotation of this node keeps its old envelope; a re-rotation
             // within the same run (never expected) would keep the oldest one.
-            prevKeyEnvelope: node.prevKeyEnvelope ?? node.keyEnvelope,
+            prevKeyEnvelope:
+                node.prevKeyEnvelope ??
+                (holder ? rotated.prevKeyEnvelope : undefined) ??
+                node.keyEnvelope,
+            // A member's batch gives a key nobody else can check: the name from before goes beside
+            // the envelope from before, for a freeze to put back (freezeNodeIn).
+            ...(group && !holder && !node.prevKeyEnvelope ? nameBefore(node) : {}),
             prevKeyEpoch: node.prevKeyEpoch ?? node.keyEpoch,
             prevParentKeyEpoch: node.prevParentKeyEpoch ?? node.parentKeyEpoch,
             keyEnvelope: item.keyEnvelope,
-            keyEpoch: input.targetEpoch,
+            keyEpoch: epoch,
             parentKeyEpoch: item.parentKeyEpoch,
-            metadataEnvelope: rotated.metadataEnvelope,
-            // The account rotating sealed the envelope: the re-keyer, whatever else it signed.
-            metadataSignerId: input.userId,
-            metadataSignature: metadata.signature,
-            metadataOriginEnvelope: metadata.origin?.envelope ?? null,
-            metadataOriginKeyEnvelope: metadata.origin?.keyEnvelope ?? null,
-            metadataOriginSignerId: metadata.origin?.signerId ?? null,
-            metadataOriginSignature: metadata.origin?.signature ?? null,
-            metadataRekeySignature: metadata.origin?.rekeySignature ?? null,
+            ...(nameCarried
+                ? // As it stands, its writer's and not this account's.
+                  { metadataUnopened: true }
+                : {
+                      ...NO_METADATA_ORIGIN,
+                      metadataEnvelope: rotated.metadataEnvelope!,
+                      metadataVersion: node.metadataVersion + (rotated.metadataFromKept ? 1 : 0),
+                      // The account rotating sealed the envelope: the re-keyer, whatever else it signed.
+                      metadataSignerId: input.userId,
+                      metadataSignature: metadata.signature,
+                      metadataOriginEnvelope: metadata.origin?.envelope ?? null,
+                      metadataOriginKeyEnvelope: metadata.origin?.keyEnvelope ?? null,
+                      metadataOriginSignerId: metadata.origin?.signerId ?? null,
+                      metadataOriginSignature: metadata.origin?.signature ?? null,
+                      metadataRekeySignature: metadata.origin?.rekeySignature ?? null,
+                  }),
             // A drop's trace stays with the record until it is purged: the first one counts.
             ...(metadata.dropped && !node.metadataDroppedSignerId
                 ? {
@@ -926,10 +1141,16 @@ export async function rotateNodeIn(
             changeSeq,
         })
         .where(eq(driveNodes.id, item.id));
+    if (carried.length)
+        await tx
+            .update(fileVersions)
+            .set({ unopened: true })
+            .where(and(inArray(fileVersions.id, carried), eq(fileVersions.nodeId, item.id)));
     for (const version of versions)
         await tx
             .update(fileVersions)
             .set({
+                unopened: false,
                 contentKeyEnvelope: version.contentKeyEnvelope,
                 signerId: input.userId,
                 signature: version.signed.signature,
@@ -946,6 +1167,7 @@ export async function rotateNodeIn(
                     : {}),
             })
             .where(and(eq(fileVersions.id, version.id), eq(fileVersions.nodeId, item.id)));
+    await dropKeptNames(tx, item.id, rotated.hold);
     // Every drop, as evidence that outlives the record: whose signature, which, who, when, and
     // every field of the previous re-keyer's statement that this rotation overwrites or a purge
     // takes (the envelope they sealed, its epoch, the node's kind or the version's object and
@@ -997,7 +1219,7 @@ export async function rotateNodeIn(
                 objectId: drop.objectId,
                 contentSuite: drop.contentSuite,
                 droppedBy: input.userId,
-                targetEpoch: input.targetEpoch,
+                targetEpoch: epoch,
             })),
         );
     /*
@@ -1034,16 +1256,24 @@ export async function rotateNodeIn(
                           // open to the grantee until the walk finishes.
                           prevShareEnvelope: sql`case when ${driveShares.granterUserId} = ${input.userId} then coalesce(${driveShares.prevShareEnvelope}, ${driveShares.shareEnvelope}) ${theirs} end`,
                           prevKeyEpoch: sql`case when ${driveShares.granterUserId} = ${input.userId} then coalesce(${driveShares.prevKeyEpoch}, ${driveShares.keyEpoch}) ${theirsEpoch} end`,
+                          // The batch with the dead key left nothing that opens it: the one from before
+                          // that is this account's, at that epoch.
+                          ...(again === null || !node.prevKeyEnvelope
+                              ? {}
+                              : {
+                                    prevShareEnvelope: resealed,
+                                    prevKeyEpoch: resealed && node.prevKeyEpoch,
+                                }),
                           granterUserId: input.userId,
                           shareEnvelope: share.shareEnvelope,
-                          keyEpoch: input.targetEpoch,
+                          keyEpoch: epoch,
                           updatedAt: now,
                       }
                     : {
                           prevShareEnvelope: sql`coalesce(${driveShares.prevShareEnvelope}, ${driveShares.shareEnvelope})`,
                           prevKeyEpoch: sql`coalesce(${driveShares.prevKeyEpoch}, ${driveShares.keyEpoch})`,
                           shareEnvelope: share.shareEnvelope,
-                          keyEpoch: input.targetEpoch,
+                          keyEpoch: epoch,
                           updatedAt: now,
                       },
             )
@@ -1066,7 +1296,7 @@ export async function rotateNodeIn(
             .set({
                 linkEnvelope: link.linkEnvelope,
                 secretEnvelope: link.secretEnvelope,
-                keyEpoch: input.targetEpoch,
+                keyEpoch: epoch,
                 kdfVersion: LINK_KDF_VERSION,
             })
             .where(
@@ -1098,7 +1328,7 @@ export async function rotateNodeIn(
             and(
                 eq(driveShares.nodeId, item.id),
                 isNull(driveShares.revokedAt),
-                sql`${driveShares.keyEpoch} < ${input.targetEpoch}`,
+                sql`${driveShares.keyEpoch} < ${epoch}`,
             ),
         );
     await tx
@@ -1108,11 +1338,179 @@ export async function rotateNodeIn(
             and(
                 eq(driveLinks.nodeId, item.id),
                 isNull(driveLinks.revokedAt),
-                sql`${driveLinks.keyEpoch} < ${input.targetEpoch}`,
+                sql`${driveLinks.keyEpoch} < ${epoch}`,
             ),
         );
     await rotationLanded(tx, input.workspaceId, input.rootId);
     return 'ok';
+}
+
+export type FreezeOutcome = 'ok' | 'stale' | 'not-found' | 'parent-not-ready' | 'forbidden';
+export type Frozen = { id: string; status: FreezeOutcome; changeSeq?: number };
+
+/*
+ * Sets aside items whose key opens under nothing, so the change closes around them (kept.ts, isFrozen;
+ * docs/drive-design.md, "Items that don't open in a key change"). The server can't tell that it doesn't
+ * open: it takes the word of the owner's device (a manager's), which had every kept key to try, for the
+ * item as it is (`changeSeq`), in a folder that has its new key. Nothing is lost if that was wrong. Every
+ * envelope it has is kept with the path above it, so that the keys it may open under are there for later.
+ */
+export async function freezeNodes(input: {
+    workspaceId: string;
+    rootId: string;
+    targetEpoch: number;
+    userId: string;
+    nodes: readonly { id: string; changeSeq: number }[];
+}) {
+    const results: Frozen[] = [];
+    for (const { id, changeSeq } of input.nodes)
+        results.push({
+            id,
+            ...(await db.transaction((tx) => freezeNodeIn(tx, input, id, changeSeq))),
+        });
+    return results;
+}
+async function freezeNodeIn(
+    tx: Tx,
+    input: { workspaceId: string; rootId: string; targetEpoch: number; userId: string },
+    nodeId: string,
+    seen: number,
+): Promise<{ status: FreezeOutcome; changeSeq?: number }> {
+    const { workspaceId, rootId, targetEpoch, userId } = input;
+    await lockWorkspace(tx, workspaceId, userId);
+    const rotation = await activeRotation(tx, workspaceId);
+    const as = (status: FreezeOutcome) => ({ status });
+    if (!rotation || rotation.nodeId !== rootId || rotation.targetEpoch !== targetEpoch)
+        return as('not-found');
+    if (!(await isHolder(tx, workspaceId, userId))) return as('forbidden');
+    const chain = await walk(tx, nodeId);
+    const root = nodeId === rootId;
+    if (
+        !changeable(chain, workspaceId) ||
+        !(root || chain.ancestors.some((ancestor) => ancestor.id === rootId))
+    )
+        return as('not-found');
+    // Nothing is above a top folder to set it aside from; a family's is its member list's to re-key.
+    if (chain.node.parent_id === null) return as('forbidden');
+    if (Number(chain.node.change_seq) !== seen) return as('stale');
+    if (!root && chain.ancestors.at(-1)!.keyEpoch < targetEpoch) return as('parent-not-ready');
+    if (await inFrozen(tx, nodeId, nodeId)) return as('stale');
+    // Started for a frozen item that turned out not to open after all: it goes on as it was.
+    if (root && rotation.frozen)
+        await tx
+            .update(driveRotations)
+            .set({ frozen: false })
+            .where(eq(driveRotations.id, rotation.id));
+    if (await inFrozen(tx, nodeId)) return { status: 'ok', changeSeq: seen };
+    const changeSeq = await nextChangeSeq(tx, workspaceId);
+    /*
+     * One this change gave a key already, which opens for nobody (a member's batch in a family): its
+     * envelope from before goes back, and is what is frozen. Else the finish would clear it with the
+     * other previous envelopes, and with it the only key to what is inside.
+     */
+    const [before] = await tx.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+    if (before!.prevKeyEnvelope) {
+        /*
+         * The one it had from this change stays as a step, with the path above it: a cut look freezes
+         * without being sure, and it may have been good. Then what was made in the folder since is
+         * under that key alone, and names it. Never a kept key of the folder's own: every app refuses
+         * a page with one from a later epoch than its item's.
+         */
+        const above = chain.ancestors.map((ancestor) => ancestor.id);
+        await keepSteps(tx, workspaceId, nodeId, above);
+        await tx
+            .insert(driveKeptSteps)
+            .values({
+                workspaceId,
+                nodeId,
+                keyEpoch: before!.keyEpoch,
+                keyEnvelope: before!.keyEnvelope!,
+                parentId: before!.parentId,
+                parentKeyEpoch: before!.parentKeyEpoch,
+                previous: false,
+            })
+            .onConflictDoNothing();
+        /*
+         * With the name it had, where a member's batch replaced that too: in its place, if nothing was
+         * written over it since. Else the present name stays, and the one from before is kept beside
+         * it, for a look to choose: a later rename may be someone's honest one, and its only copy.
+         */
+        const theirs = before!.prevMetadataKeyEpoch === before!.prevKeyEpoch;
+        const saved =
+            theirs && before!.prevMetadataEnvelope
+                ? {
+                      metadataEnvelope: before!.prevMetadataEnvelope,
+                      metadataSignerId: before!.prevMetadataSignerId,
+                      metadataSignature: before!.prevMetadataSignature,
+                      metadataOriginEnvelope: before!.prevMetadataOriginEnvelope,
+                      metadataOriginKeyEnvelope: before!.prevMetadataOriginKeyEnvelope,
+                      metadataOriginSignerId: before!.prevMetadataOriginSignerId,
+                      metadataOriginSignature: before!.prevMetadataOriginSignature,
+                      metadataRekeySignature: before!.prevMetadataRekeySignature,
+                  }
+                : null;
+        const inPlace = saved !== null && before!.prevMetadataVersion === before!.metadataVersion;
+        await tx
+            .update(driveNodes)
+            .set({
+                keyEnvelope: before!.prevKeyEnvelope,
+                keyEpoch: before!.prevKeyEpoch!,
+                parentKeyEpoch: before!.prevParentKeyEpoch!,
+                prevKeyEnvelope: null,
+                prevKeyEpoch: null,
+                prevParentKeyEpoch: null,
+                ...(inPlace ? { ...saved, metadataUnopened: false } : {}),
+                ...NO_NAME_BEFORE,
+            })
+            .where(eq(driveNodes.id, nodeId));
+        // Apart, as a name that went back changes the envelope, which clears the mark by itself.
+        if (inPlace && before!.prevMetadataUnopened)
+            await tx
+                .update(driveNodes)
+                .set({ metadataUnopened: true })
+                .where(eq(driveNodes.id, nodeId));
+        if (saved && !inPlace) {
+            const kept = {
+                workspaceId,
+                keyEpoch: before!.prevKeyEpoch!,
+                ...saved,
+                metadataEnvelope: saved.metadataEnvelope!,
+                byOther: true,
+                unopened: before!.prevMetadataUnopened ?? false,
+            };
+            // One kept at that version already was kept at the dead key's epoch, where no key opens it.
+            await tx
+                .insert(driveKeptNames)
+                .values({ nodeId, metadataVersion: before!.prevMetadataVersion!, ...kept })
+                .onConflictDoUpdate({
+                    target: [driveKeptNames.nodeId, driveKeptNames.metadataVersion],
+                    set: kept,
+                    setWhere: sql`${driveKeptNames.keyEpoch} <> ${before!.prevKeyEpoch!}`,
+                });
+        }
+    }
+    await keepSteps(
+        tx,
+        workspaceId,
+        nodeId,
+        chain.ancestors.map((ancestor) => ancestor.id),
+    );
+    const [node] = await tx.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
+    await tx.insert(driveKeptKeys).values({
+        nodeId,
+        replacedSeq: changeSeq,
+        workspaceId,
+        keyEnvelope: node!.keyEnvelope!,
+        keyEpoch: node!.keyEpoch,
+        parentId: node!.parentId!,
+        parentKeyEpoch: node!.parentKeyEpoch,
+        replacedBy: null,
+        byOther: false,
+        repaired: false,
+        frozen: true,
+    });
+    await tx.update(driveNodes).set({ changeSeq }).where(eq(driveNodes.id, nodeId));
+    return { status: 'ok', changeSeq };
 }
 
 /*
@@ -1134,12 +1532,34 @@ export async function finishRotation(input: {
         // read earlier may have re-keyed a fresh folder since the check above, making what hangs
         // under it work, and clearing the previous keys now would lose the key that opens it.
         if ((await rotationWorkIn(tx, { ...input, limit: 1 })).nodes.length) return false;
-        const ids = (await subtree(tx, input.rootId)).map((row) => row.id);
+        // Started on or in something frozen, it had nothing to do, and clears nothing either: what
+        // is kept there is a thaw's to start from.
+        const all = (await inFrozen(tx, input.rootId))
+            ? []
+            : (await subtree(tx, input.rootId)).map((row) => row.id);
+        /*
+         * What is frozen, and all in it, keeps its previous envelopes: it was no work, and one in it
+         * this change gave a key that opens for nobody may open by nothing else. A thaw starts from them.
+         */
+        const spared = await tx.execute<{ id: string }>(sql`
+            with recursive down as (
+                select n.id from drive_nodes n where n.id = any(${uuids(all)}) and ${isFrozen('n')}
+                union
+                select c.id from drive_nodes c join down on c.parent_id = down.id
+            )
+            select id from down`);
+        const frozen = new Set(spared.rows.map((row) => row.id));
+        const ids = all.filter((id) => !frozen.has(id));
         for (let at = 0; at < ids.length; at += 1000) {
             const slice = ids.slice(at, at + 1000);
             await tx
                 .update(driveNodes)
-                .set({ prevKeyEnvelope: null, prevKeyEpoch: null, prevParentKeyEpoch: null })
+                .set({
+                    prevKeyEnvelope: null,
+                    prevKeyEpoch: null,
+                    prevParentKeyEpoch: null,
+                    ...NO_NAME_BEFORE,
+                })
                 .where(inArray(driveNodes.id, slice));
             await tx
                 .update(driveShares)

@@ -90,6 +90,14 @@ export function createWalkPages(rootId: string) {
             });
             for (const folder of below) shut.set(folder.id, null);
         },
+        /*
+         * Items a look found a way through (a key change can carry what doesn't open of them now): tried
+         * again, with what is in them, from the next page on.
+         */
+        reopen(ids: Iterable<string>) {
+            for (const id of ids) shut.delete(id);
+            end = null;
+        },
         /* The nodes of a page worth trying now. */
         worthTrying<N extends WorkNode>(nodes: readonly N[]): N[] {
             return nodes.filter((node) => {

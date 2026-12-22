@@ -34,6 +34,8 @@ export type KeptNode = {
     metadataVersion: number;
     metadataEnvelope: Envelope;
     metadataSigner?: Person;
+    /* A key change carried this name as it was: no key is tried on it (rule 9, kept-cases.md). */
+    metadataUnopened?: boolean;
     trashedAt: string | null;
     changeSeq: number | null;
     envelopeSuite: number;
@@ -48,7 +50,13 @@ export type KeptItem = {
         parentKeyEpoch: number;
         replacedBy: Person;
     }[];
-    names: readonly { keyEpoch: number; metadataVersion: number; metadataEnvelope: Envelope }[];
+    names: readonly {
+        keyEpoch: number;
+        metadataVersion: number;
+        metadataEnvelope: Envelope;
+        /* As `metadataUnopened`, for a name kept since. */
+        unopened?: boolean;
+    }[];
 };
 export type KeptInput = {
     workspaceId: string;
@@ -77,6 +85,8 @@ export type KeptInput = {
         /* The server left steps out: there were too many. */
         cut: boolean;
     };
+    /* Keys of folders found on an earlier page, tried as those found on this one (look.ts). */
+    known?: readonly { nodeId: string; keyEpoch: number; keys: readonly Uint8Array[] }[];
     /* The most wrapped keys tried for one page: past it, what is left untried is treated as cut. */
     tries?: number;
 };
@@ -119,6 +129,8 @@ export type KeptOpened = {
     keys: Map<string, KeptKey[]>;
     /* Each one's present key, where it opens through the drive as it is now. */
     present: Map<string, KeptKey>;
+    /* Nothing was left out of the page, and every wrap on it was tried. */
+    whole: boolean;
 };
 
 /*
@@ -190,6 +202,38 @@ function checkPage({ workspaceId, page }: KeptInput) {
         ids(step.nodeId, step.parentId);
         numbers(step.keyEpoch, step.parentKeyEpoch);
         refuse(step.nodeId === workspaceId);
+    }
+}
+
+/*
+ * A name as rule 9 has it open: the name, `unread` for one this app refuses for nothing but a later
+ * app's attributes, or null for one that doesn't open, under another key or no name at all.
+ */
+export async function readName(
+    at: { workspaceId: string; nodeId: string; metadataVersion: number },
+    envelope: Envelope,
+    key: Uint8Array,
+): Promise<NodeMetadata | 'unread' | null> {
+    let bytes: Uint8Array;
+    try {
+        bytes = decode(envelope);
+    } catch {
+        return null;
+    }
+    // No key opens what can't be an envelope of this suite at all.
+    if (
+        bytes.length <= ENVELOPE_NONCE_BYTES + CHUNK_TAG_BYTES ||
+        bytes.length > METADATA_ENVELOPE_MAX_BYTES
+    )
+        return null;
+    try {
+        return await openMetadata(bytes, key, at);
+    } catch (error) {
+        // Under another key, or bytes that are no name at all. Anything else this client refuses
+        // is a name it can't read (attributes of a later app's): there, and never written over.
+        if (error instanceof UnopenedError) return null;
+        if (error instanceof CryptoError) return 'unread';
+        throw error;
     }
 }
 
@@ -311,6 +355,8 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
 
     for (const { version, key } of input.workspaceKeys)
         hold(keptRef(workspaceId, version), key.slice());
+    for (const { nodeId, keyEpoch, keys: before } of input.known ?? [])
+        for (const key of before) hold(keptRef(nodeId, keyEpoch), key.slice());
 
     /*
      * First the drive as it is now, from the top down: each folder's present key, and during a key
@@ -416,32 +462,6 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                 closed.add(keptRef(each.nodeId, each.keyEpoch));
     }
 
-    const read = async (node: KeptNode, envelope: Envelope, version: number, key: KeptKey) => {
-        try {
-            const bytes = decode(envelope);
-            // No key opens what can't be an envelope of this suite at all.
-            if (
-                bytes.length <= ENVELOPE_NONCE_BYTES + CHUNK_TAG_BYTES ||
-                bytes.length > METADATA_ENVELOPE_MAX_BYTES
-            )
-                return null;
-        } catch {
-            return null;
-        }
-        try {
-            return await openMetadata(decode(envelope), key.key, {
-                workspaceId,
-                nodeId: node.id,
-                metadataVersion: version,
-            });
-        } catch (error) {
-            // Under another key, or bytes that are no name at all. Anything else this client refuses
-            // is a name it can't read (attributes of a later app's): there, and never written over.
-            if (error instanceof UnopenedError) return null;
-            if (error instanceof CryptoError) return 'unread' as const;
-            throw error;
-        }
-    };
     /* An item's names under its present epoch, its own last, each with the key that opens it. */
     type Name = { version: number; under: KeptKey; metadata: NodeMetadata | 'unread' };
     const namesRead = new Map<string, Name[]>();
@@ -449,13 +469,17 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         const done = namesRead.get(node.id);
         if (done) return done;
         const opened: Name[] = [];
-        const rows = [node, ...former.filter((name) => name.keyEpoch === node.keyEpoch)].sort(
-            (a, b) => a.metadataVersion - b.metadataVersion,
-        );
+        const rows = [
+            { ...node, unopened: node.metadataUnopened },
+            ...former.filter((name) => name.keyEpoch === node.keyEpoch),
+        ].sort((a, b) => a.metadataVersion - b.metadataVersion);
         for (const row of rows)
             for (const key of keys.get(keptRef(node.id, node.keyEpoch)) ?? []) {
+                // Whoever sealed it may have had its key put in the item's place since.
+                if (row.unopened) break;
                 const version = row.metadataVersion;
-                const metadata = await read(node, row.metadataEnvelope, version, key);
+                const at = { workspaceId, nodeId: node.id, metadataVersion: version };
+                const metadata = await readName(at, row.metadataEnvelope, key.key);
                 if (!metadata) continue;
                 opened.push({ version, under: key, metadata });
                 break;
@@ -539,8 +563,10 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         const unread = newest?.metadata === 'unread';
         const goes = unread ? undefined : newest;
         const named = goes?.version === node.metadataVersion;
+        // A key change carried the name, and there is none to put in its place: nothing more to do.
+        const carried = newest === undefined && node.metadataUnopened === true;
         // The present key opens, every kept one that opens is the same key, and so does the name.
-        if (now && held.length === 1 && !unknown && !item.needsNewKeys && named)
+        if (now && held.length === 1 && !unknown && !item.needsNewKeys && (named || carried))
             return { ...id, do: 'confirm' };
 
         const folder = await standing(node.parentId);
@@ -557,10 +583,10 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
         const under = back ? good : now;
         // A present name under another of its keys is opened by the key change, its writer kept.
         const renamed = named && (!back || goes.under === good) ? null : goes;
-        if (renamed === undefined ? !back : renamed && !under)
-            return unread
-                ? { ...id, do: 'wait', for: 'format' }
-                : { ...id, do: 'stuck', what: 'name' };
+        if (renamed === undefined && !back && unread) return { ...id, do: 'wait', for: 'format' };
+        // Its key, or a name, may be among what was left out: nothing is settled without them.
+        if (renamed === undefined ? !back && cut : renamed && !under)
+            return { ...id, do: 'stuck', what: 'name' };
         if (under) right.set(node.id, under);
         if (renamed) names.set(node.id, renamed.metadata as NodeMetadata);
         const otherKeys = held.length > 1 || unknown || item.needsNewKeys;
@@ -587,8 +613,9 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                   }
                 : null,
             name: renamed?.version ?? null,
-            // With no name to seal again a key change couldn't finish, and would hold up every other.
-            newKeys: goes !== undefined && (wrong || otherKeys),
+            // With no name that opens, the key change carries the present one as it is. Left out of one,
+            // an item whose key was swapped as well would keep whichever it has.
+            newKeys: goes === undefined ? !unread : wrong || otherKeys,
             by: people.size === 1 ? [...people][0]! : null,
         };
     }
@@ -616,5 +643,6 @@ export async function judgeKept(input: KeptInput): Promise<KeptOpened> {
                 return key ? [[node.id, key] as const] : [];
             }),
         ),
+        whole: !cut,
     };
 }
