@@ -15,7 +15,6 @@ import {
     type SpaceList,
 } from './api';
 import {
-    GUARD_UNREADABLE,
     GuardConflictError,
     GuardRacedError,
     GuardUnreadableError,
@@ -25,8 +24,14 @@ import { guardTurn } from '@/lib/trust/guard-turn';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import { flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
-import { failedSync, FamilyRefusedError, isFamilyRefused, type FailedSync } from './refused';
-import type { FamilyState } from './store';
+import {
+    failedSync,
+    FamilyRefusedError,
+    isFamilyRefused,
+    saysRefused,
+    type FailedSync,
+} from './refused';
+import type { FamilyState, StateRow } from './store';
 
 /*
  * Syncing one family (the 1c plan, section 2 "Sync", and 1.4): the member
@@ -324,13 +329,6 @@ export async function acceptServed(
         }
 }
 
-/* The worker's error to an acceptance: a refusal, but for what says nothing of the family served. */
-function chainRefusal(error: unknown) {
-    if (accountError(error)) return error;
-    if (error instanceof Error && error.message === GUARD_UNREADABLE) return error;
-    return new FamilyRefusedError(error);
-}
-
 async function acceptOnce(
     ctx: GroupContext,
     groupId: string,
@@ -360,7 +358,8 @@ async function acceptOnce(
                 ...(retried ? { retried } : {}),
             })
             .catch((error: unknown) => {
-                throw chainRefusal(error);
+                // Any other error says nothing of the family served, and changes nothing.
+                throw saysRefused(error) ? new FamilyRefusedError(error) : error;
             });
         // Only a join answers these, and a sync never joins.
         if (
@@ -536,26 +535,29 @@ async function keepState(
 ) {
     const me = ctx.userId.toLowerCase();
     const active = view.members.some((at) => at.userId === me && at.status === 'active');
-    await ctx.store.putState(ctx.userId, groupId, (state) => {
+    await ctx.store.putState(ctx.userId, groupId, async (row) => {
+        const state = await openState(ctx, groupId, row);
+        // Sealed under an earlier account key, or closed while locked: its folders are checked again.
+        const known = new Set(
+            state ? Object.keys(state.folders) : [...pinned, ...(row?.folders ?? [])],
+        );
         const folders: FamilyState['folders'] = {};
-        for (const id of state ? Object.keys(state.folders) : pinned)
+        for (const id of known)
             if (!(id in view.areas)) folders[id] = 'retired';
             else if (state) folders[id] = 'open';
         for (const { workspaceId, opened } of areas) if (opened) folders[workspaceId] = 'open';
-        return {
-            userId: ctx.userId,
-            groupId,
+        return sealState(ctx, groupId, {
             membership: active ? 'member' : 'removed',
             trust: 'ok',
             leaving: false,
             folders,
-        };
+        });
     });
     // Tried again at the next check while any of it is left.
     await forgetRetired(ctx, groupId).catch(() => {});
 }
 async function forgetRetired(ctx: GroupContext, groupId: string) {
-    const { folders = {} } = (await ctx.store.state(ctx.userId, groupId)) ?? {};
+    const { folders = {} } = (await familyState(ctx, groupId)) ?? {};
     const retired = Object.keys(folders).filter((id) => folders[id] === 'retired');
     if (!retired.length) return;
     await ctx.forgetCopies(retired);
@@ -565,22 +567,63 @@ async function forgetRetired(ctx: GroupContext, groupId: string) {
         ),
     }));
 }
+type Sealing = Pick<GroupContext, 'userId' | 'rpc'>;
+/* What the kept state says; null when there is none, or none this account sealed for this family: nothing shows then. */
+async function openState(ctx: Sealing, groupId: string, row: StateRow | null) {
+    if (!row?.envelope) return null;
+    const opened = await ctx.rpc('groupStoreOpen', {
+        userId: ctx.userId,
+        groupId,
+        store: 'states',
+        envelope: row.envelope,
+    });
+    return 'unreadable' in opened ? null : (opened.value as FamilyState);
+}
+async function sealState(ctx: Sealing, groupId: string, state: FamilyState) {
+    const { envelope } = await ctx.rpc('groupStoreSeal', {
+        userId: ctx.userId,
+        groupId,
+        store: 'states',
+        value: state,
+    });
+    return { folders: Object.keys(state.folders), envelope };
+}
+export const familyState = async (
+    ctx: Sealing & Pick<GroupContext, 'store'>,
+    groupId: string,
+): Promise<FamilyState | null> =>
+    openState(ctx, groupId, await ctx.store.state(ctx.userId, groupId));
 /* A part of the family's state changed, where one is kept: a family never checked here has none. */
 function changeState(
     ctx: GroupContext,
     groupId: string,
-    part: (state: FamilyState) => Partial<Omit<FamilyState, 'userId' | 'groupId'>>,
+    part: (state: FamilyState) => Partial<FamilyState>,
 ) {
-    return ctx.store.putState(
-        ctx.userId,
-        groupId,
-        (state) => state && { ...state, ...part(state) },
-    );
+    return ctx.store.putState(ctx.userId, groupId, async (row) => {
+        const state = await openState(ctx, groupId, row);
+        return state && sealState(ctx, groupId, { ...state, ...part(state) });
+    });
+}
+/*
+ * A change after which nothing of the family may show. Where it can't be sealed (the account was
+ * locked meanwhile), what was sealed goes instead: that shows nothing either, and the next
+ * accepted check writes the state anew.
+ */
+function closeState(ctx: GroupContext, groupId: string, part: Partial<FamilyState>) {
+    return ctx.store.putState(ctx.userId, groupId, async (row) => {
+        if (!row?.envelope) return null;
+        try {
+            const state = await openState(ctx, groupId, row);
+            return state && (await sealState(ctx, groupId, { ...state, ...part }));
+        } catch {
+            return { folders: row.folders, envelope: null };
+        }
+    });
 }
 /* Another history than this device checked: nothing of the family shows until one is accepted, after a restart too. */
 const suspend = (ctx: GroupContext, groupId: string) =>
     // Said as the refusal it is, whatever became of the note.
-    changeState(ctx, groupId, () => ({ trust: 'suspended' })).catch(() => {});
+    closeState(ctx, groupId, { trust: 'suspended' }).catch(() => {});
 
 /*
  * What follows a committed acceptance: open the areas, then bring the
@@ -685,7 +728,7 @@ export async function wipeGroup(
     areas: readonly string[] = [],
 ): Promise<boolean> {
     // First, so one interrupted anywhere below leaves nothing that would still show.
-    await changeState(ctx, groupId, () => ({ membership: 'removed' }));
+    await closeState(ctx, groupId, { membership: 'removed' });
     const row = await ctx.store.chain(ctx.userId, groupId);
     const state = await ctx.store.state(ctx.userId, groupId);
     const pin = await ctx.settings.read().then(
@@ -700,7 +743,7 @@ export async function wipeGroup(
     await ctx.forgetFolders([
         ...new Set([
             ...(row?.areas ?? []),
-            ...Object.keys(state?.folders ?? {}),
+            ...(state?.folders ?? []),
             ...areas,
             ...Object.keys(pin?.areas ?? {}),
             ...(guard && guard !== 'unreadable' ? Object.keys(guard.areas) : []),
@@ -728,15 +771,14 @@ export function leaveFamily(
     groupId: string,
     confirm: Parameters<GroupContext['api']['leave']>[1],
 ): Promise<{ wiped: boolean }> {
-    const noted = (leaving: boolean) =>
-        // A device that can't write it down now may still leave.
-        changeState(ctx, groupId, () => ({ leaving })).catch(() => {});
     return ctx.lock(groupId, async () => {
-        await noted(true);
+        // A device that can't write it down now may still leave.
+        await closeState(ctx, groupId, { leaving: true }).catch(() => {});
         try {
             await ctx.api.leave(groupId, confirm);
         } catch (error) {
-            if (isRefusal(error) && !isNotMember(error)) await noted(false);
+            if (isRefusal(error) && !isNotMember(error))
+                await changeState(ctx, groupId, () => ({ leaving: false })).catch(() => {});
             throw error;
         }
         return { wiped: await wipeGroup(ctx, groupId).catch(() => false) };

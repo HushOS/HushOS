@@ -9,7 +9,7 @@ import {
 import { NOTHING_LISTED, RETIRED, rowsAfter } from './area-keys';
 import { checkPolicyChange, nextPolicies } from './policies';
 import { ascending, bytesOf, digestOf, integer, uuid } from '../primitives/canonical';
-import { CryptoError } from '../primitives/errors';
+import { CryptoError, refusedChain } from '../primitives/errors';
 import {
     digestBase64url,
     digestHex,
@@ -1294,6 +1294,15 @@ async function firstKeysMark(ed25519PublicKey: string, mlDsaPublicKeyDigest: str
  * (in step 3, or by this device before, for the cache).
  */
 async function accept(input: Accepting) {
+    // Whether what the server served is being judged: only then is a refusal one of it.
+    const judging = { served: false };
+    try {
+        return await acceptWith(input, judging);
+    } catch (error) {
+        throw judging.served && error instanceof CryptoError ? refusedChain(error) : error;
+    }
+}
+async function acceptWith(input: Accepting, judging: { served: boolean }) {
     const groupId = uuid(input.groupId, 'group id');
     const { firstKeys } = input;
     const pins = input.pins.map((pin) => checkGroupPin(groupId, pin));
@@ -1383,6 +1392,7 @@ async function accept(input: Accepting) {
         conflict('group-key', version, keyMarkSides.get(version)!);
     // Only now is anything served looked at: junk the server adds can refuse, never hide the
     // warning the person's own marks raise.
+    judging.served = true;
     const rosters = await byDigest(input.rosters, parseRoster);
     for (const { value } of rosters.values())
         if (value.groupId !== groupId) throw new CryptoError('This roster is for another group.');
@@ -1397,10 +1407,13 @@ async function accept(input: Accepting) {
             await mlDsaDigest(firstKeys.mlDsaPublicKey),
         );
         if (served !== firstMarks[0]!.digest) throw new CryptoError(NOT_CHECKED);
-    } else if (vouching === null || (vouching === 'first-use' && !firstUse))
+    } else if (vouching === null || (vouching === 'first-use' && !firstUse)) {
+        // Nothing here to judge it by.
+        judging.served = false;
         throw new CryptoError(
             'These group keys have not been checked: compare the join code first.',
         );
+    }
 
     // (2) The chain: from the latest roster served, linked by digest down to the cache or to 1.
     const cachedVersion = cached?.rosterDigests.length ?? 0;

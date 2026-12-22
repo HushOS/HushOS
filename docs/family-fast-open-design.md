@@ -315,7 +315,7 @@ Residuals:
 
 - A removed member's device shows its snapshot until it hears of the removal, and offline with no limit. This is within 3.5's residual, but the window is new.
 - A lost, unlocked device's store shows each family tree's shape, as the own drive's does.
-- A store restored from an older copy shows older rows, as the own drive's would. Writes that depend on them are refused (3.3), except a trash, which acts on the current item. The guard catches an older chain at the sync.
+- A store restored from an older copy shows older rows, as the own drive's would, and what the family's state said then: a family suspended, being left or removed since would draw its old snapshot until the sync. Writes that depend on them are refused (3.3), except a trash, which acts on the current item. The guard catches an older chain at the sync.
 
 ## 5. Order of the work
 
@@ -332,8 +332,10 @@ The web goes first: it already has a copy of each family folder and the write ga
 
 5. **Family state on the device:** the inventory, `suspended` and removed kept across a restart, refusals carried apart from failures, store generations, acceptance generations, and the self-grant after settlement. With tests, and before any device draw.
     - Built. `FamilyState` in `apps/web/src/lib/groups/store.ts` holds the membership, the trust, the leave intent and the folders whose key opened here under the family. It is written in one transaction per change, and before what follows from it: a wipe notes `removed` first, a leave is noted before it is asked.
+    - It is sealed by the worker as the member list's record is: the same key, bound to the account, the family and a name of its own. One that was changed, or that belongs to another family, opens as "don't draw" until a check is accepted again. Only the folder ids lie beside it in the clear, for a wipe while the account is locked. A change that ends drawing and can't be sealed, because the account was locked meanwhile, deletes the sealed state instead, which also means "don't draw". What sealing can't catch is an older copy of it put back, alone or with the whole store: that is the residual of section 4, and the guard catches it at the sync.
+    - A write of it is bound to the session it began in: after a sign-out in any tab it lands nowhere.
     - An acceptance's areas and proofs belong to it. When settlement accepts again, they are opened again, and nothing is kept, sent or handed to a folder's client before settlement is through.
-    - A refusal (`lib/groups/refused.ts`) withdraws the family from search and Recent as a fork does. A check that got no answer changes nothing.
+    - A refusal (`lib/groups/refused.ts`) withdraws the family from search and Recent as a fork does. The worker names it where it judges what was served; a check that got no answer, or failed at anything else, changes nothing.
     - The store generation per workspace needed nothing new here: each family folder has its own mirror database, whose id is written when it is made and checked by every write in the same transaction (`TreeMirror.database` in `packages/drive/src/mirror.ts`). A cleanup deletes the database, and a pull begun before it is refused.
     - Left for 7: the `confirmed` mark, and the checks before a draw that read this state.
 6. **The kept keys:** the area key, and the members' keys and names for the marks (3.1), sealed and wiped with the family. One PR with 7 if 5 and this turn out small, since keys nothing uses are hard to review alone.

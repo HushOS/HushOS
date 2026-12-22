@@ -20,6 +20,7 @@ import {
     createMemoryGroupStore,
     deleteAreaMirrors,
     deleteGroupDevice,
+    type StateRow,
 } from './store';
 import { createIndexedDbMirror } from '@hushos/drive/mirror';
 
@@ -154,14 +155,7 @@ describe('the device record', () => {
         await store.putHolds(at);
         await store.putOutbox({ ...at, id: 'o' });
         await store.putHolds({ ...at, groupId: 'other' });
-        await store.putState('u', 'g', () => ({
-            userId: 'u',
-            groupId: 'g',
-            membership: 'removed',
-            trust: 'ok',
-            leaving: false,
-            folders: {},
-        }));
+        await store.putState('u', 'g', async () => ({ folders: [], envelope: 'x' }));
         await store.forgetGroup('u', 'g');
         expect([
             await store.chain('u', 'g'),
@@ -186,26 +180,25 @@ describe('the device record', () => {
         await old.put('chains', { ...row, key: 'u:g' });
         old.close();
         const store = createIndexedDbGroupStore(name);
-        const state = {
+        await store.putState('u', 'g', async () => ({ folders: ['a'], envelope: '' }));
+        expect(await store.chain('u', 'g')).toEqual(row);
+        // Two changes at once, each sealed while the other is: both are kept.
+        const adding = (what: string) => async (now: StateRow | null) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return now && { folders: now.folders, envelope: `${now.envelope}${what}` };
+        };
+        await Promise.all([
+            store.putState('u', 'g', adding('x')),
+            store.putState('u', 'g', adding('y')),
+        ]);
+        const kept = await store.state('u', 'g');
+        expect(kept).toEqual({
             userId: 'u',
             groupId: 'g',
-            membership: 'member' as const,
-            trust: 'ok' as const,
-            leaving: false,
-            folders: {},
-        };
-        await store.putState('u', 'g', () => state);
-        expect(await store.chain('u', 'g')).toEqual(row);
-        // Two changes at once are both kept.
-        await Promise.all([
-            store.putState('u', 'g', (now) => now && { ...now, leaving: true }),
-            store.putState('u', 'g', (now) => now && { ...now, trust: 'suspended' }),
-        ]);
-        expect(await store.state('u', 'g')).toEqual({
-            ...state,
-            leaving: true,
-            trust: 'suspended',
+            folders: ['a'],
+            envelope: expect.any(String),
         });
+        expect([...kept!.envelope!].sort()).toEqual(['x', 'y']);
         expect(await store.state('someone', 'g')).toBeNull();
     });
 
