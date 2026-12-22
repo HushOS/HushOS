@@ -213,8 +213,20 @@ struct KeptStore {
         let object: URL
         let card: CopyCard
 
+        /*
+         * The readers of a kept file are wiped at sign-out and at lock, as an archive's are: one that outlives them still holds
+         * the file's content key in memory.
+         */
         func reader(_ control: RunControl? = nil) throws -> VersionReader {
             try VersionReader.overFile(source: try KeptFileSource(object), content: card.content, control: control)
+        }
+
+        /* A file with nothing in it is sealed too, and its reader, asked for nothing, would open nothing. */
+        func checkEmpty() throws {
+            let content = card.content
+            guard content.plaintextSize == 0 else { return }
+            let range = try chunkRange(suite: content.suite, plaintextSize: 0, thumbnailBytes: content.thumbnailBytes, index: 0)
+            _ = try chunkDecrypt(content: content, index: 0, ciphertext: try KeptFileSource(object).readAt(offset: range.start, length: range.end - range.start + 1))
         }
     }
 
@@ -245,6 +257,7 @@ struct KeptStore {
                 let reader = try copy.reader()
                 _ = try reader.readAt(offset: 0, length: 1)
                 if reader.size() > 1 { _ = try reader.readAt(offset: reader.size() - 1, length: 1) }
+                try copy.checkEmpty()
                 return .there(copy)
             } catch CoreError.Sealed {
                 return .cannotTell(.damaged)
@@ -264,6 +277,7 @@ struct KeptStore {
             at += UInt64(piece.count)
             guard piece.count > 0 || at == reader.size() else { throw KeptDoubt.unreadable }
         } while at < reader.size()
+        try copy.checkEmpty()
         let content = copy.card.content
         guard content.thumbnailBytes > 0 else { return }
         let range = try thumbnailRange(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes)
@@ -327,13 +341,16 @@ struct KeptStore {
             case .cannotTell(let doubt): throw doubt
             }
             // One a later HushOS sealed isn't this version's to delete, nor is a newer one, put in its place and about to be recorded.
+            // One of the same moment may be newer: it stays until the item's next keep.
             let at = try made(place)
             try send(try versions(of: place).filter { other in
                 if case .cannotTell(.newer) = open(other, key) { return false }
-                return try other != place && made(other) <= at
+                return try other != place && made(other) < at
             })
             try self.change(key) { list in
                 list.entries.removeAll { KeptPlace.item(of: $0) == place.item }
+                var entry = entry
+                entry.sealed = true
                 list.entries.append(entry)
                 change(&list)
             }
@@ -425,7 +442,7 @@ struct KeptStore {
                 if let named = earlier.flatMap(KeptPlace.init), here.contains(named) || found.unopened[named].map({ $0 != .damaged }) == true { continue }
                 let entry = Offline.Entry(id: place.nodeId, name: copy.card.name, versionId: place.versionId, size: copy.card.content.plaintextSize,
                                           mime: copy.card.mime, keptAt: earlier?.keptAt ?? ISO8601DateFormatter().string(from: at),
-                                          workspaceId: place.workspaceId, folderId: earlier?.folderId, groupId: place.groupId)
+                                          workspaceId: place.workspaceId, folderId: earlier?.folderId, groupId: place.groupId, sealed: true)
                 if let index { list.entries[index] = entry } else {
                     known[place.item] = list.entries.count
                     list.entries.append(entry)
@@ -442,7 +459,8 @@ struct KeptStore {
 
     /*
      * What is meant to go, in `going`: ids alone and in clear, as the folders' names are, so that it can be read without a key
-     * and whatever becomes of the list. One that isn't whole names nothing, and one id that isn't an id makes it so.
+     * and whatever becomes of the list. One that isn't whole names nothing, and one id that isn't an id makes it so. It has no
+     * version: a shape this build can't read names nothing either, and whoever changes the shape has to keep it so.
      */
     private func going() throws -> [KeptPlace] {
         switch read(root.appendingPathComponent(Self.going)) {
@@ -460,17 +478,24 @@ struct KeptStore {
 
     /*
      * What is meant to go does, before anything else is done here. It is written down until the list no longer names it either,
-     * so a list that can't be told throws. The last flush: were `going` to come back, it would take a file kept since.
+     * so a list that can't be told throws. Then it is emptied before it is deleted: a folder's names may not be on disk yet
+     * when a delete returns, and were `going` to come back with its ids, it would take a file kept since.
+     *
+     * An entry whose file isn't sealed yet says nothing of a pair, and none here says anything of it: it stays.
      */
     private func finish(_ key: KeptFileKey) throws {
         let going = try going()
-        if going.isEmpty { return }
+        if going.isEmpty {
+            if case .none = exists(root.appendingPathComponent(Self.going)) { return }
+            return try delete(root.appendingPathComponent(Self.going))
+        }
         for place in going { try clear(place) }
         var list = try current(key)
         let gone = Set(try going.filter { try !versions(of: $0).contains(where: hasCard) }.map(\.item))
         let named = list.entries.count
-        list.entries.removeAll { KeptPlace.item(of: $0).map(gone.contains) == true }
+        list.entries.removeAll { $0.sealed == true && KeptPlace.item(of: $0).map(gone.contains) == true }
         if list.entries.count < named { try save(list, key) }
+        try write(Data("[]".utf8), Self.going)
         try delete(root.appendingPathComponent(Self.going))
         try Self.flush(root)
     }

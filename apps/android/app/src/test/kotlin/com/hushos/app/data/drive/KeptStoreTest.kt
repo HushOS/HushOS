@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import com.hushos.core.Content
 import com.hushos.core.CopyCard
+import com.hushos.core.CoreException
 import com.hushos.core.KeptFileKey
 import com.hushos.core.RunControl
 import com.hushos.core.SettingsKeyEnvelope
@@ -253,6 +254,70 @@ class KeptStoreTest {
         store().record(entry(third, "third.txt"), key())
         assertEquals(setOf(third), named())
         assertEquals(listOf(third), store().here())
+    }
+
+    /* Which of two put there in the same moment is the newer can't be told: neither takes the other. */
+    @Test
+    fun aVersionPutInItsPlaceInTheSameMomentIsNotTakenForAnOlderOne() {
+        val first = place()
+        val second = place(first.nodeId)
+        put(first, "first")
+        put(second, "second")
+        for (place in listOf(first, second)) assertTrue(file(place, "card").setLastModified(1_000_000_000_000))
+        store().record(entry(first, "first.txt"), key())
+        assertEquals("second", read(second))
+        store().record(entry(second, "second.txt"), key())
+        assertEquals(setOf(second), named())
+        assertEquals("second", read(second))
+    }
+
+    @Test
+    fun aDamagedFileWithNothingInItIsDamagedToo() {
+        val place = place()
+        keep(place, "")
+        assertEquals("", read(place))
+        flip(file(place, "object"), 0)
+        assertEquals(KeptDoubt.DAMAGED, doubt(store().open(place, key())))
+        val other = place()
+        val (card, sealed) = seal("empty.txt", ByteArray(0))
+        store().partial(other).writeBytes(sealed.also { it[0] = (it[0].toInt() xor 1).toByte() })
+        assertThrows(CoreException.Sealed::class.java) { store().place(card, other, key(), control()) }
+        assertFalse(file(other, "card").exists())
+    }
+
+    /* A delete that wasn't on the disk yet when the phone went off: what is read there again names nothing. */
+    @Test
+    fun aNoteOfWhatWentThatComesBackTakesNoFileKeptSince() {
+        val place = place()
+        keep(place, "gone")
+        assertThrows(Stopped::class.java) { store { if (it == "delete going") throw Stopped() }.remove(place, key()) }
+        val left = root.resolve("going").readBytes()
+        keep(place, "again")
+        assertFalse("going" in files())
+        root.resolve("going").writeBytes(left)
+        store().recover(key())
+        assertEquals("again", read(place))
+        assertFalse("going" in files())
+    }
+
+    /* A file kept before is still readable, and only its entry is the sealed list's: nothing done to a pair of it takes that away. */
+    @Test
+    fun theEntryOfAFileThatIsntSealedYetIsLeftAlone() {
+        val old = place()
+        val new = place(old.nodeId)
+        val readable = entry(old, "Old.txt")
+        store().change(key()) { it.copy(entries = listOf(readable)) }
+        put(new, "new")
+        store().remove(new, key())
+        assertEquals(listOf(readable), list().entries)
+        assertTrue(store().here().isEmpty())
+        // Kept in its new version after all, by a keep or by a start that finds it: its entry says that it is sealed.
+        for (kept in listOf({ store().record(entry(new, "new.txt"), key()) }, { store().recover(key()); Unit })) {
+            store().change(key()) { it.copy(entries = listOf(readable)) }
+            put(new, "new")
+            kept()
+            assertEquals(listOf(new to true), list().entries.map { KeptPlace.of(it) to it.sealed })
+        }
     }
 
     /* Damage in the middle, which opening a file by its ends doesn't see. */
@@ -591,7 +656,7 @@ class KeptStoreTest {
     fun theListComesBackWithEverythingInIt() {
         val folder = Offline.Folder(UUID.randomUUID().toString(), "Holiday", "2026-12-22T10:00:00Z", drive, "root", Offline.Family(UUID.randomUUID().toString(), "Home"), 7)
         val failure = KeepFailure("f", folder.id, "a.txt", "No room.", 2, 99, drive, null)
-        val list = KeptList(listOf(entry(place(family = folder.family!!.groupId), "a").copy(via = folder.id, seq = 3, behind = true)), listOf(folder), listOf(failure))
+        val list = KeptList(listOf(entry(place(family = folder.family!!.groupId), "a").copy(via = folder.id, seq = 3, behind = true, sealed = true)), listOf(folder), listOf(failure))
         store().change(key()) { list }
         assertEquals(list, list())
         // Part of a list is not the list.

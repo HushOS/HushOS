@@ -14,6 +14,8 @@ import com.hushos.core.LocalSource
 import com.hushos.core.RunControl
 import com.hushos.core.SettingsKeyEnvelope
 import com.hushos.core.VersionReader
+import com.hushos.core.chunkDecrypt
+import com.hushos.core.chunkRange
 import com.hushos.core.keptFileKeyCreate
 import com.hushos.core.keptFileKeyOpen
 import com.hushos.core.keptFileKeyRenew
@@ -128,6 +130,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
                     if (piece.isEmpty() && at != reader.size()) throw KeptUnsure(KeptDoubt.UNREADABLE)
                 } while (at < reader.size())
             }
+            copy.checkEmpty()
             val content = copy.card.content
             if (content.thumbnailBytes == 0u) return
             val range = thumbnailRange(content.suite, content.plaintextSize, content.thumbnailBytes)
@@ -229,7 +232,19 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     fun partial(place: KeptPlace): File = folder(place).let { makeFolder(it); File(it, OBJECT + PART) }
 
     class Copy(val objectFile: File, val card: CopyCard) {
+        /*
+         * The readers of a kept file are wiped at sign-out and at lock, as an archive's are: one that outlives them still holds
+         * the file's content key in memory.
+         */
         fun reader(control: RunControl? = null): VersionReader = VersionReader.overFile(KeptFileSource(objectFile), card.content, control)
+
+        /* A file with nothing in it is sealed too, and its reader, asked for nothing, would open nothing. */
+        fun checkEmpty() {
+            val content = card.content
+            if (content.plaintextSize != 0uL) return
+            val range = chunkRange(content.suite, 0uL, content.thumbnailBytes, 0uL)
+            chunkDecrypt(content, 0uL, KeptFileSource(objectFile).readAt(range.start, range.end - range.start + 1uL))
+        }
     }
 
     /*
@@ -254,6 +269,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
                         is KeptPresence.There -> copy.reader().use { reader ->
                             reader.readAt(0uL, 1uL)
                             if (reader.size() > 1uL) reader.readAt(reader.size() - 1uL, 1uL)
+                            copy.checkEmpty()
                             KeptPresence.There(copy)
                         }
                     }
@@ -319,9 +335,10 @@ internal class KeptStore(private val root: File, private val userId: String, pri
             is KeptPresence.CannotTell -> throw KeptUnsure(here.doubt)
         }
         // One a later HushOS sealed isn't this version's to delete, nor is a newer one, put in its place and about to be recorded.
+        // One of the same moment may be newer: it stays until the item's next keep.
         val at = made(place)
-        send(versions(place).filter { it != place && open(it, key) != KeptPresence.CannotTell(KeptDoubt.NEWER) && made(it) <= at })
-        change(key) { list -> change(list.copy(entries = list.entries.filter { KeptPlace.item(it) != place.item } + entry)) }
+        send(versions(place).filter { it != place && open(it, key) != KeptPresence.CannotTell(KeptDoubt.NEWER) && made(it) < at })
+        change(key) { list -> change(list.copy(entries = list.entries.filter { KeptPlace.item(it) != place.item } + entry.copy(sealed = true))) }
         finish(key)
     }
 
@@ -394,7 +411,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
             if (named != null && (named in here || (unopened[named] ?: KeptDoubt.DAMAGED) != KeptDoubt.DAMAGED)) continue
             val card = copy.card
             val entry = Offline.Entry(place.nodeId, card.name, place.versionId, card.content.plaintextSize.toLong(), card.mime, earlier?.keptAt ?: Instant.ofEpochMilli(at).toString(),
-                place.workspaceId, earlier?.via, earlier?.family ?: place.groupId?.let { Offline.Family(it, null) }, earlier?.seq ?: 0)
+                place.workspaceId, earlier?.via, earlier?.family ?: place.groupId?.let { Offline.Family(it, null) }, earlier?.seq ?: 0, sealed = true)
             if (index != null) entries[index] = entry else { known[place.item] = entries.size; entries += entry }
             adopted += place
         }
@@ -407,7 +424,8 @@ internal class KeptStore(private val root: File, private val userId: String, pri
 
     /*
      * What is meant to go, in `going`: ids alone and in clear, as the folders' names are, so that it can be read without a key
-     * and whatever becomes of the list. One that isn't whole names nothing, and one id that isn't an id makes it so.
+     * and whatever becomes of the list. One that isn't whole names nothing, and one id that isn't an id makes it so. It has no
+     * version: a shape this build can't read names nothing either, and whoever changes the shape has to keep it so.
      */
     private fun going(): List<KeptPlace> = when (val file = read(File(root, GOING))) {
         KeptPresence.None -> emptyList()
@@ -429,16 +447,20 @@ internal class KeptStore(private val root: File, private val userId: String, pri
 
     /*
      * What is meant to go does, before anything else is done here. It is written down until the list no longer names it either,
-     * so a list that can't be told throws. The last flush: were `going` to come back, it would take a file kept since.
+     * so a list that can't be told throws. Then it is emptied before it is deleted: a folder's names may not be on disk yet
+     * when a delete returns, and were `going` to come back with its ids, it would take a file kept since.
+     *
+     * An entry whose file isn't sealed yet says nothing of a pair, and none here says anything of it: it stays.
      */
     private fun finish(key: KeptFileKey) {
         val going = going()
-        if (going.isEmpty()) return
+        if (going.isEmpty()) { if (exists(File(root, GOING)) != KeptPresence.None) delete(File(root, GOING)); return }
         going.forEach(::clear)
         val list = current(key)
         val gone = going.filter { versions(it).none(::hasCard) }.mapTo(HashSet()) { it.item }
-        val left = list.entries.filter { KeptPlace.item(it) !in gone }
+        val left = list.entries.filter { !it.sealed || KeptPlace.item(it) !in gone }
         if (left.size < list.entries.size) save(list.copy(entries = left), key)
+        write("[]".toByteArray(), GOING)
         delete(File(root, GOING))
         flushFolder(root)
     }
@@ -523,7 +545,10 @@ internal class KeptStore(private val root: File, private val userId: String, pri
         try { FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { it.force(true) } } catch (_: IOException) { throw KeptUnsure(KeptDoubt.UNREADABLE) }
     }
 
-    /* A folder's names, so a rename holds through a power loss. One this platform won't open as a file at all is as it is (SaveRunJournal). */
+    /*
+     * A folder's names, so a rename holds through a power loss. Android won't open a folder as a file at all (SaveRunJournal), so
+     * there a rename or a delete may reach the disk after this returns: nothing here may count on more than their order.
+     */
     private fun flushFolder(folder: File) {
         val channel = try { FileChannel.open(folder.toPath(), StandardOpenOption.READ) } catch (error: IOException) {
             if (error.message.orEmpty().let { "EISDIR" in it || "Is a directory" in it }) return

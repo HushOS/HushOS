@@ -32,6 +32,8 @@ public enum Offline {
         public var groupId: String?
         /* Kept in its drive's own folder (`folder`); without it, in the one by id alone, where an earlier version put it. */
         public var byDrive: Bool?
+        /* Its file is sealed (KeptStore); without it, readable in `offline/`, where an earlier version put it. */
+        public var sealed: Bool?
 
         public var keptID: KeptID { KeptID(id: id, workspaceId: workspaceId, family: groupId) }
     }

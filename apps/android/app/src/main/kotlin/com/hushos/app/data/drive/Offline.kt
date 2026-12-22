@@ -53,6 +53,8 @@ object Offline {
         val seq: Int = 0,
         /* A newer version than the one kept is known to exist: what another app builds on is never this copy (ProviderFamilies.keptRead). */
         val behind: Boolean = false,
+        /* Its file is sealed (KeptStore); without it, readable in `offline/`, where an earlier version put it. */
+        val sealed: Boolean = false,
     ) {
         val key get() = Key(id, workspaceId, family?.groupId)
     }
@@ -89,11 +91,11 @@ object Offline {
     // Each record as JSON and back: in this list, and in the sealed one (KeptStore).
 
     internal fun entry(json: JSONObject) = Entry(json.getString("id"), json.getString("name"), json.getString("versionId"), if (json.isNull("size")) null else json.getLong("size"),
-        json.text("mime"), json.getString("keptAt"), json.text("workspaceId"), json.text("via"), json.family(), json.optInt("seq"), json.optBoolean("behind"))
+        json.text("mime"), json.getString("keptAt"), json.text("workspaceId"), json.text("via"), json.family(), json.optInt("seq"), json.optBoolean("behind"), json.optBoolean("sealed"))
 
     internal fun json(e: Entry): JSONObject = JSONObject().put("id", e.id).put("name", e.name).put("versionId", e.versionId)
         .put("size", e.size ?: JSONObject.NULL).put("mime", e.mime ?: JSONObject.NULL).put("keptAt", e.keptAt)
-        .put("workspaceId", e.workspaceId ?: JSONObject.NULL).put("via", e.via ?: JSONObject.NULL).put(e.family, e.seq).put("behind", e.behind)
+        .put("workspaceId", e.workspaceId ?: JSONObject.NULL).put("via", e.via ?: JSONObject.NULL).put(e.family, e.seq).put("behind", e.behind).put("sealed", e.sealed)
 
     internal fun folder(json: JSONObject) = Folder(json.getString("id"), json.getString("name"), json.getString("keptAt"), json.getString("workspaceId"),
         json.text("shareRoot")?.ifEmpty { null }, json.family(), json.optInt("seq"))

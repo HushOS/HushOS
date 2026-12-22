@@ -299,6 +299,78 @@ import Testing
         }
     }
 
+    /* Which of two put there in the same moment is the newer can't be told: neither takes the other. */
+    @Test func aVersionPutInItsPlaceInTheSameMomentIsNotTakenForAnOlderOne() throws {
+        try onPhone { phone in
+            let first = try phone.place()
+            let second = try phone.place(first.nodeId)
+            try phone.put(first, "first")
+            try phone.put(second, "second")
+            for place in [first, second] {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: phone.file(place, "card").path)
+            }
+            try phone.store().record(phone.entry(first, "first.txt"), try phone.key())
+            #expect(try phone.read(second) == "second")
+            try phone.store().record(phone.entry(second, "second.txt"), try phone.key())
+            #expect(try phone.named() == [second])
+            #expect(try phone.read(second) == "second")
+        }
+    }
+
+    @Test func aDamagedFileWithNothingInItIsDamagedToo() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            try phone.keep(place, "")
+            #expect(try phone.read(place) == "")
+            try phone.change(phone.file(place, "object"), 0) { $0 ^= 1 }
+            #expect(doubt(phone.store().open(place, try phone.key())) == .damaged)
+            let other = try phone.place()
+            let (card, object) = try phone.seal("empty.txt", Data())
+            try object.write(to: try phone.store().partial(other))
+            try phone.change(phone.file(other, "object.part"), 0) { $0 ^= 1 }
+            #expect { try phone.store().place(card, at: other, try phone.key(), phone.control()) } throws: { if case CoreError.Sealed = $0 { true } else { false } }
+            #expect(!phone.has(phone.file(other, "card")))
+        }
+    }
+
+    /* A delete that wasn't on the disk yet when the phone went off: what is read there again names nothing. */
+    @Test func aNoteOfWhatWentThatComesBackTakesNoFileKeptSince() throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            try phone.keep(place, "gone")
+            #expect(throws: Stopped.self) { try phone.store { if $0 == "delete going" { throw Stopped() } }.remove(place, try phone.key()) }
+            let left = try Data(contentsOf: phone.path("going"))
+            try phone.keep(place, "again")
+            #expect(!phone.has(phone.path("going")))
+            try left.write(to: phone.path("going"))
+            _ = try phone.store().recover(try phone.key())
+            #expect(try phone.read(place) == "again")
+            #expect(!phone.has(phone.path("going")))
+        }
+    }
+
+    /* A file kept before is still readable, and only its entry is the sealed list's: nothing done to a pair of it takes that away. */
+    @Test func theEntryOfAFileThatIsntSealedYetIsLeftAlone() throws {
+        try onPhone { phone in
+            let old = try phone.place()
+            let new = try phone.place(old.nodeId)
+            let readable = phone.entry(old, "Old.txt")
+            try phone.store().change(try phone.key()) { $0.entries = [readable] }
+            try phone.put(new, "new")
+            try phone.store().remove(new, try phone.key())
+            #expect(try phone.list().entries == [readable])
+            #expect(try phone.store().here().isEmpty)
+            // Kept in its new version after all, by a keep or by a start that finds it: its entry says that it is sealed.
+            for start in [false, true] {
+                try phone.store().change(try phone.key()) { $0.entries = [readable] }
+                try phone.put(new, "new")
+                if start { _ = try phone.store().recover(try phone.key()) } else { try phone.store().record(phone.entry(new, "new.txt"), try phone.key()) }
+                #expect(try phone.named() == [new])
+                #expect(try phone.list().entries.map(\.sealed) == [true])
+            }
+        }
+    }
+
     /* Damage in the middle, which opening a file by its ends doesn't see. */
     @Test func aFreshCopyTakesThePlaceOfOneDamagedInTheMiddle() throws {
         try onPhone { phone in
