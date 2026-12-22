@@ -1,0 +1,31 @@
+DESIGN.md
+  s_8edc29829df00e::t_94f8aa79a2c2af 660
+apps/web/src/components/site/pricing/fit-answer.test.ts
+  s_8edc29829df00e::t_2a50cf67984d3d 3,138-155
+apps/web/src/components/site/pricing/fit-answer.ts
+  s_8edc29829df00e::t_e3a6a2fbf60a1a 1,116-118,120-123,125-134
+apps/web/src/components/site/pricing/fit-planner.tsx
+  s_8edc29829df00e::t_b3532231829702 2,4,6,8,12-13,15-16,25-26,41-42,45-46,52,75,84-85,103,178-206,208-217,232-233,247-248,251,267-274,291-304,309,311,318-325,339,347-348,352,357,364-367,369,372-412,414-419,422-429,431
+apps/web/src/identities.css
+  s_8edc29829df00e::t_37c17c70922b55 548-594
+apps/web/src/lib/billing/plans.ts
+  s_8edc29829df00e::t_1eac4905dbf6eb 79
+apps/web/src/routes/pricing/route.tsx
+  s_8edc29829df00e::t_df8810a4c668e3 432-433,435,639
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c01dcd5403adcf7c2277c2719486a3f07508bd75",
+  "prompts": {},
+  "sessions": {
+    "s_8edc29829df00e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad09dfaa726b1579b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
