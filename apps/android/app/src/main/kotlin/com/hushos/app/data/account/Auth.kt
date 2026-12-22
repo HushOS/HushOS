@@ -1244,7 +1244,7 @@ object Auth {
     }
 
     /* Said when the last account's session couldn't be cleared from this phone, so nobody else can sign in yet: iOS's words (SessionBusy). */
-    internal const val STILL_LEAVING = "HushOS is still finishing with the last session on this device. Try again in a moment."
+    internal const val STILL_LEAVING = "HushOS is still finishing. Try again in a moment."
 
     /* Whether the session stored now is still the one a change was asked under. */
     internal fun stillSignedIn(now: Shared.Session?, asked: Shared.Session) = now != null && now.userId == asked.userId && now.token == asked.token && now.origin == asked.origin

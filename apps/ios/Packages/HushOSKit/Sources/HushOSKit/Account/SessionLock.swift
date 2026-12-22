@@ -136,7 +136,7 @@ final class Hold: @unchecked Sendable {
 
 /* A wipe (or another sign-in) held the session for all of the wait, or the last account's session wouldn't go: nothing was claimed or stored. */
 public struct SessionBusy: WordedError, Equatable {
-    public static let words = "HushOS is still finishing with the last session on this device. Try again in a moment."
+    public static let words = "HushOS is still finishing. Try again in a moment."
     public var errorDescription: String? { Self.words }
 }
 
