@@ -208,7 +208,7 @@ export function LockedName() {
                     </p>
                 </div>
             </div>
-            <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3 text-lg leading-normal sm:flex-nowrap sm:items-start">
+            <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3 text-base leading-normal sm:flex-nowrap sm:text-lg sm:items-start">
                 <Button
                     size="lg"
                     onClick={() => void (name.state === 'failed' ? lock() : guess())}
@@ -231,12 +231,12 @@ export function LockedName() {
                             ? 'Let us try again'
                             : 'Let us try to open it'}
                 </Button>
-                {/* Room for the longest answer, so nothing below moves when it comes. */}
-                <div className="min-h-[10.5em] text-pretty tabular-nums sm:min-h-[3.4em] sm:pt-2 lg:min-h-[3em]">
+                {/* Two lines on a phone, so the count moves nothing; beside the button, the answer's own. */}
+                <div className="min-h-[3em] text-pretty tabular-nums sm:min-h-[calc(3em+--spacing(2))] sm:pt-2">
                     <p aria-hidden={attempt.state === 'guessing' || undefined}>
                         {attempt.state === 'idle' &&
                             (name.state === 'locked' || name.state === 'locking') &&
-                            'We don’t have the key. We can guess, though. Press and watch.'}
+                            'We don’t have the key, so we can only guess.'}
                         {name.state === 'failed' && 'That didn’t load.'}
                         {attempt.state === 'failed' && 'That didn’t load. Try again.'}
                         {attempt.state === 'guessing' &&
@@ -247,12 +247,11 @@ export function LockedName() {
                         {attempt.state === 'done' && (
                             <>
                                 <strong>
-                                    {count(attempt.tried)} real guesses in{' '}
-                                    {Math.round(attempt.seconds)} seconds, and none fit.
+                                    {count(attempt.tried)} guesses in {Math.round(attempt.seconds)}{' '}
+                                    seconds, and none fit.
                                 </strong>{' '}
                                 At this speed, trying every key would take a number of years{' '}
-                                {yearsDigits(attempt.tried / attempt.seconds)} digits long. A faster
-                                computer takes a few digits off.
+                                {yearsDigits(attempt.tried / attempt.seconds)} digits long.
                             </>
                         )}
                     </output>
