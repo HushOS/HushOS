@@ -1,0 +1,87 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_36c2179d639106 91,565,587
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Tags.kt
+  s_4677cab5ae2f49::t_c603225aaf0844 134
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_9022091b2c4683 24
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_a49f0c9aee2eb9 581,585
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_d4e0c9bad7b657 123
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_ef7d664b0e948b 27-29,179,182,190
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/Problems.kt
+  s_4677cab5ae2f49::t_db01326fc5a525 24,43
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_bfc2b622c5c766 463,465-467
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyTrashTest.kt
+  s_4677cab5ae2f49::t_e9ef5343adfe7f 149,167
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_694d00f8ae21e3 763,998,1545,1940,2059,2068,2079
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/KeyChangeElsewhereTest.kt
+  s_4677cab5ae2f49::t_dab5ef08905978 170,319,327
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyWorkScheduleTest.kt
+  s_4677cab5ae2f49::t_4e90424e02c19a 213
+apps/android/docs/families.md
+  s_4677cab5ae2f49::t_4de307ec214d55 117
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_0853d268d62270 2959
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_770845e8373c60 26
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_61d22d4a13102e 77,82
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_b041fe06b2100a 76
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWords.swift
+  s_4677cab5ae2f49::t_4f68f44d6b238b 19
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_eaa66809716af4 86-88
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_ffdcb2c8673ba0 1449,1455,1503
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_cf686cde746c60 560,562-564
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyTrashTests.swift
+  s_4677cab5ae2f49::t_0a5b5b5ef1d6e7 119,148
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWriteTests.swift
+  s_4677cab5ae2f49::t_b88f97d8493c95 1440
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_50405de7ca024d 735,1000,1100,1812,1917-1918,1924,1939
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/KeyChangeElsewhereTests.swift
+  s_4677cab5ae2f49::t_7150f1f41e9dbe 21,227,291,302,310
+apps/ios/docs/families.md
+  s_4677cab5ae2f49::t_ce14f3155e0072 78,100
+apps/web/src/components/auth/verified-email-step.tsx
+  s_4677cab5ae2f49::t_4c968578d3488a 104,108,110
+apps/web/src/lib/families/family-sharing.test.ts
+  s_4677cab5ae2f49::t_d22dbf091b053b 344,347,417,420,424,427
+apps/web/src/lib/families/family-sharing.ts
+  s_4677cab5ae2f49::t_6423cae1106780 416,426,431
+apps/web/src/lib/groups/join.ts
+  s_4677cab5ae2f49::t_062c7b3c1435fa 251
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_5afb5b85958c6b 246
+apps/web/src/routes/recover/complete.tsx
+  s_4677cab5ae2f49::t_8a19c26c608d7e 104,163-164
+crates/hushos-core/src/account/notifications.rs
+  s_4677cab5ae2f49::t_044be3ac4c0deb 425,429,747,753
+docs/families-clients.md
+  s_4677cab5ae2f49::t_27292a6f6cded8 179
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_42180b4ce002b8 164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "63974e98309e953393f571bc2b948c91ce029a75",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
