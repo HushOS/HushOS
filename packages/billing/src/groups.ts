@@ -1443,7 +1443,7 @@ async function scheduleCut(
 
 function unresolvedPlan() {
     return new BillingError(
-        'This family’s plan could not be read. Nothing more was changed; contact support.',
+        'This plan couldn’t be read, so nothing more was changed. Contact support.',
         503,
     );
 }
@@ -1656,10 +1656,7 @@ async function ensureTeamCustomer(groupId: string, user: BillingUser) {
 }
 
 function anotherPayer() {
-    return new BillingError(
-        'Another member pays for this family’s plan, so only they can change it while it runs.',
-        409,
-    );
+    return new BillingError('Only the person who pays for this plan can change it.', 409);
 }
 
 /*
@@ -2055,31 +2052,31 @@ function checkoutRefusal(error: LapsedFamilyPlanError) {
     switch (error.reason) {
         case 'waiting':
             return new BillingError(
-                `A checkout for the family’s ${name} plan is still waiting for the bank to confirm the payment. Finish it, or try again tomorrow if it was abandoned.`,
+                `A checkout for the family’s ${name} plan is waiting for the bank. Finish it, or try again tomorrow.`,
                 409,
                 { cause: error },
             );
         case 'paid':
             return new BillingError(
-                `Polar shows a payment for the family’s ${name} plan in this period, though the plan is marked unpaid, so it can’t be ended. Whoever pays for it can update the card in Card and invoices; or contact support.`,
+                `There’s a payment for the family’s ${name} plan this period, so it can’t be ended. Whoever pays can update the card in Card and invoices, or contact support.`,
                 409,
                 { cause: error },
             );
         case 'locked':
             return new BillingError(
-                `Polar is still working on a change to the family’s ${name} plan, so it can’t be ended yet. Try again later, or contact support.`,
+                `The family’s ${name} plan is still changing, so it can’t be ended yet. Try again later, or contact support.`,
                 409,
                 { cause: error },
             );
         case 'held':
             return new BillingError(
-                `The family’s ${name} plan is still being ended. Try again in a few minutes.`,
+                `The family’s old ${name} plan is still ending. Try again in a few minutes.`,
                 409,
                 { cause: error },
             );
         case 'refused':
             return new BillingError(
-                `Polar wouldn’t end the family’s ${name} plan, so no new plan was started. Contact support.`,
+                `The family’s ${name} plan couldn’t be ended, so no new plan was started. Contact support.`,
                 409,
                 { cause: error },
             );
@@ -2104,30 +2101,30 @@ export function lapsedPlanStaysRefusal(error: LapsedFamilyPlanError, who: 'payer
     switch (error.reason) {
         case 'waiting':
             return self
-                ? `A checkout for the family’s ${name} plan is still waiting for the bank. Finish or abandon it, then try again tomorrow.`
-                : `A checkout for the family’s ${name} plan, which they pay for, is still waiting for the bank. Try again tomorrow.`;
+                ? `A checkout for the family’s ${name} plan is waiting for the bank. Finish it, or try again tomorrow.`
+                : `A checkout for the family’s ${name} plan, which they pay for, is waiting for the bank. Try again tomorrow.`;
         case 'paid':
             return self
-                ? `Polar shows a payment for the family’s ${name} plan in this period, so it can’t be ended yet. Update the card in Card and invoices, or contact support.`
-                : `Polar shows a payment for the family’s ${name} plan, which they pay for, in this period, so it can’t be ended yet and they can’t be removed. Try again later, or contact support.`;
+                ? `There’s a payment for the family’s ${name} plan this period, so it can’t be ended. Update the card in Card and invoices, or contact support.`
+                : `They paid for the family’s ${name} plan this period, so they can’t be removed yet. Try again later, or contact support.`;
         case 'locked':
-            return `Polar is still working on a change to the family’s ${name} plan, so it can’t be ended yet. Try again later, or contact support.`;
+            return `The family’s ${name} plan is still changing, so it can’t be ended yet. Try again later, or contact support.`;
         case 'held':
-            return `The family’s ${name} plan is still being ended. Try again in a few minutes.`;
+            return `The family’s old ${name} plan is still ending. Try again in a few minutes.`;
         case 'refused':
             return self
-                ? `Polar wouldn’t end the family’s ${name} plan, which is still on your card. Contact support.`
-                : `Polar wouldn’t end the family’s ${name} plan, which is still on their card, so they can’t be removed yet. Contact support.`;
+                ? `The family’s ${name} plan couldn’t be ended and is still on your card. Contact support.`
+                : `The family’s ${name} plan couldn’t be ended and is still on their card. Contact support.`;
         case 'unavailable':
             return self
-                ? `The family’s ${name} plan couldn’t be ended just now, and it is still on your card. Try again in a few minutes.`
-                : `The family’s ${name} plan couldn’t be ended just now, and it is still on their card. Try again in a few minutes.`;
+                ? `The family’s ${name} plan couldn’t be ended just now and is still on your card. Try again soon.`
+                : `The family’s ${name} plan couldn’t be ended just now and is still on their card. Try again soon.`;
         // Said where the family's page may not be at hand (a deletion, a phone, which has no
         // family page): where to cancel on the web, or support.
         case 'live':
             return self
-                ? 'The family’s plan was just paid for again, so it runs, on your card. Cancel it under Billing on the family’s page at hushos.com first, or contact support.'
-                : 'They pay for the family’s plan, which was just paid for again. They can cancel it under Billing; then you can remove them.';
+                ? 'You pay for the family’s plan. Cancel it on the family’s page at hushos.com first.'
+                : 'They pay for the family’s plan. They need to cancel it first.';
     }
 }
 
@@ -2206,7 +2203,7 @@ export async function startGroupCheckout(
     const confirmed = new Set(input.endLapsed ?? []);
     if (lapsed.some((plan) => !confirmed.has(plan.id)))
         throw new BillingError(
-            `Choosing a plan ends the family’s ${lapsed.map((plan) => plan.name).join(' and ')} plan now, even if you don’t finish the checkout.`,
+            `This ends the family’s ${lapsed.map((plan) => plan.name).join(' and ')} plan now, even if you don’t finish the checkout.`,
             409,
             { code: 'ends-lapsed' },
         );
@@ -2233,10 +2230,7 @@ export async function startGroupCheckout(
         const polarStatus = await checkoutStatus(groupId, claim.providerCheckoutId);
         if (polarStatus === 'succeeded' || polarStatus === 'confirmed') {
             await reconcileGroup(groupId);
-            throw new BillingError(
-                'This family’s plan was just paid for. Refresh to see it; it may take a minute.',
-                409,
-            );
+            throw new BillingError('This plan was just paid for. Refresh in a minute.', 409);
         }
         if (
             polarStatus === 'expired' ||
@@ -2262,18 +2256,14 @@ export async function startGroupCheckout(
         return { url: claim.url };
     }
     if (claim.status === 'opening')
-        throw new BillingError(
-            'A checkout for this family is opening. Try again in a moment.',
-            409,
-        );
+        throw new BillingError('A checkout is already opening. Try again in a moment.', 409);
     // Another holder's (or, chosen again at the same moment, this person's other tab's).
     if (claim.status === 'other') {
-        const wait = durationWord(claim.until.getTime() - Date.now(), 'up');
-        const ago = durationWord(Date.now() - claim.openedAt.getTime(), 'down');
+        const wait = durationWord(claim.until.getTime() - Date.now());
         throw new BillingError(
             claim.mine
-                ? 'You chose another plan in another tab a moment ago. Try again in a moment.'
-                : `Someone else in the family started a checkout ${ago} ago. If they finish it, the family has its plan. If not, you can choose a plan in about ${wait}.`,
+                ? 'A checkout is already opening. Try again in a moment.'
+                : `Someone else in the family is at the checkout. You can choose a plan in about ${wait}.`,
             409,
         );
     }
@@ -2313,10 +2303,10 @@ async function checkoutStatus(groupId: string, checkoutId: string | null) {
 
 /*
  * A span as people say it: "1 minute", "45 minutes"; above 90 minutes in hours ("2 hours", "23
- * hours"). Minutes round `up` (a wait) or `down` (time since); under a minute reads as one.
+ * hours"). A wait, so minutes round up; under a minute reads as one.
  */
-const durationWord = (ms: number, round: 'up' | 'down') => {
-    const minutes = Math.max(1, (round === 'up' ? Math.ceil : Math.floor)(ms / 60_000));
+const durationWord = (ms: number) => {
+    const minutes = Math.max(1, Math.ceil(ms / 60_000));
     if (minutes <= 90) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
     const hours = Math.round(minutes / 60);
     return `${hours} hours`;
@@ -2356,7 +2346,7 @@ async function openGroupCheckout(input: {
         if (await billingRepository.getLiveGroupSubscription(groupId))
             throw new BillingError('This family already has a plan.', 409);
         throw new BillingError(
-            'This took too long, and someone else in the family has opened a checkout since. If they finish, the family has its plan; if not, try again in a few minutes.',
+            'Someone else in the family is at the checkout. Try again in a few minutes.',
             409,
         );
     };
@@ -2457,11 +2447,9 @@ async function portalFor(groupId: string, payerUserId: string) {
         return { url: session.customer_portal_url };
     } catch (error) {
         if (statusOf(error) === 404 || statusOf(error) === 422)
-            throw new BillingError(
-                'Polar does not list you as this family’s payer. Contact support.',
-                409,
-                { cause: error },
-            );
+            throw new BillingError('Polar doesn’t list you as the payer. Contact support.', 409, {
+                cause: error,
+            });
         throw unavailable(error);
     }
 }
@@ -2522,10 +2510,7 @@ export async function resumeGroupPlan(user: BillingUser, groupId: string) {
         await familyOf(groupId, user.id, 'billing');
         const now = await billingRepository.getLiveGroupSubscription(groupId);
         if (!now || now.id !== live.id || !now.cancelAtPeriodEnd)
-            throw new BillingError(
-                'This plan changed a moment ago. Look at it again before changing it.',
-                409,
-            );
+            throw new BillingError('This plan just changed. Look at it again first.', 409);
     });
     return { billing: await getGroupBilling(user, groupId) };
 }
@@ -2680,7 +2665,7 @@ async function heldAfterLostAnswer(groupId: string, subscriptionId: string) {
 
 /* Said when Polar's answer to an upgrade was lost and its plan shows no change (yet). */
 const PLAN_CHANGE_UNCONFIRMED =
-    'Polar didn’t answer in time, so it isn’t clear yet whether the plan changed. Check your plan in a moment before changing it again.';
+    'HushOS couldn’t tell whether the plan changed. Check it before changing it again.';
 
 /* A refused raise, by what Polar said. */
 function refusedRaise(error: unknown): SeatResult {
@@ -3049,7 +3034,7 @@ async function setGroupUnitsNow(user: BillingUser, groupId: string, units: numbe
     const floor = Math.max(live.includedMembers, used);
     if (units < floor)
         throw new BillingError(
-            'A family cannot have fewer places than its members, or than its plan includes.',
+            'Choose at least as many places as the plan includes and the family has members.',
             400,
         );
     if (units < live.units) {
@@ -3093,18 +3078,17 @@ async function placesMoved(groupId: string) {
 }
 
 /* Said when the payer adds places while an upgrade waits for the bank: nothing went to Polar. */
-const UPGRADE_FIRST = 'Confirm the plan change with your bank first, then add places.';
+const UPGRADE_FIRST = 'Confirm the plan change with your bank first.';
 
 /* Said when the count a raise was made from is no longer the family's: nothing was charged. */
-const PLACES_MOVED =
-    'Your family’s places changed a moment ago. Check the new total and try again.';
+const PLACES_MOVED = 'The number of places just changed. Check the new total and try again.';
 
 /* Said when Polar has charged for a place on a plan that changed meanwhile: never "try again". */
 const CHARGED_BUT_CHANGED =
     'The charge went through but the plan changed at the same time. Refresh to see your places.';
 
 /* Said when a place purchase and an upgrade meet: one waits for the other. */
-const BUSY = 'Another change to this plan is in progress. Try again in a moment.';
+const BUSY = 'This plan is already changing. Try again in a moment.';
 
 /* How long a plan change holds its claim: well past Polar's timeouts, short enough to lapse. */
 const CHANGE_CLAIM_MS = 2 * 60 * 1000;
@@ -3191,13 +3175,10 @@ async function changeGroupPlanNow(
     // A plan HushOS cannot read is never changed blind.
     if (!current) throw unresolvedPlan();
     if (subscription.cancel_at_period_end)
-        throw new BillingError(
-            'This family plan is set to end. Resume it under Billing first.',
-            409,
-        );
+        throw new BillingError('The plan is set to end. Resume it first.', 409);
     if (subscription.status === 'past_due')
         throw new BillingError(
-            'The last payment for this family’s plan didn’t go through. Update the card in Card and invoices, under Billing, first.',
+            'The last payment didn’t go through. Update the card in Card and invoices first.',
             409,
         );
     const done = async (when: PlanChange['when']): Promise<PlanChange> => ({
@@ -3222,12 +3203,7 @@ async function changeGroupPlanNow(
         return done('kept');
     }
     if (target.interval !== current.interval)
-        throw new BillingError(
-            current.interval === 'year'
-                ? 'Choose another yearly plan. A family plan can’t switch between monthly and yearly yet.'
-                : 'Choose another monthly plan. A family plan can’t switch between monthly and yearly yet.',
-            400,
-        );
+        throw new BillingError('A family plan can’t switch between monthly and yearly yet.', 400);
     const currency = subscription.currency;
     if (!(currency in target.prices))
         throw new BillingError('That plan is not priced in the family’s currency.', 400);
@@ -3261,10 +3237,7 @@ async function changeGroupPlanNow(
                     held.cancel_at_period_end ||
                     held.status === 'past_due'
                 )
-                    throw new BillingError(
-                        'This plan changed a moment ago. Look at it again before changing it.',
-                        409,
-                    );
+                    throw new BillingError('This plan just changed. Look at it again first.', 409);
                 // The tier paid for, read from Polar's orders now (a refund since the last reconcile).
                 if (!(await applyChanged(groupId, held, false, heldAt))) throw unresolvedPlan();
                 const fresh = (await billingRepository.getLiveGroupSubscription(groupId)) ?? live;
@@ -3275,7 +3248,7 @@ async function changeGroupPlanNow(
                     held.product_id !== paidTier(fresh).productId
                 )
                     throw new BillingError(
-                        'Your bank hasn’t confirmed the last charge yet. Confirm it in Card and invoices, then change the plan.',
+                        'Your bank hasn’t confirmed the last charge. Confirm it in Card and invoices first.',
                         409,
                     );
                 if (!timeForChange(groupId))
@@ -3377,7 +3350,7 @@ async function changeGroupPlanNow(
     const room = BigInt(target.quotaBytes);
     if (used > room)
         throw new BillingError(
-            `Your family stores ${spaceOf(billingRepository.wholeGibUp(used))}, more than ${tierName(target)}’s ${spaceOf(room)}. Free at least ${spaceOf(billingRepository.wholeGibUp(used - room))}, then change the plan.`,
+            `The family uses ${spaceOf(billingRepository.wholeGibUp(used))}, more than ${tierName(target)} holds. Free ${spaceOf(billingRepository.wholeGibUp(used - room))} first.`,
             409,
         );
     // The move and any recorded cut together, as Polar's one pending update must hold them.
@@ -3432,20 +3405,17 @@ function planChangeError(result: SeatResult) {
     switch (result.status) {
         case 'declined':
             return new BillingError(
-                'Your bank declined this charge. Nothing was charged and the plan didn’t change. Try another card in Card and invoices, or ask your bank.',
+                'Your bank declined this, so the plan didn’t change. Try another card in Card and invoices.',
                 402,
                 { code: 'declined' },
             );
         case 'payment':
             return new BillingError(
-                'The payment did not go through, so the plan didn’t change. Try again later.',
+                'The payment didn’t go through, so the plan didn’t change.',
                 402,
             );
         case 'canceling':
-            return new BillingError(
-                'This family plan is set to end. Resume it under Billing first.',
-                409,
-            );
+            return new BillingError('The plan is set to end. Resume it first.', 409);
         default:
             return new BillingError('Billing is temporarily unavailable. Please try again.', 503);
     }
@@ -3461,13 +3431,10 @@ export function seatError(result: Exclude<SeatResult, { status: 'ok' | 'confirm'
                 { code: 'declined' },
             );
         case 'payment':
-            return new BillingError(
-                'The payment did not go through, so no places were added. Try again later.',
-                402,
-            );
+            return new BillingError('The payment didn’t go through, so no places were added.', 402);
         case 'unconfirmed':
             return new BillingError(
-                'Polar didn’t answer in time, so it isn’t clear yet whether the places were added. Check your places in a moment before adding them again.',
+                'HushOS couldn’t tell whether the places were added. Check before adding them again.',
                 503,
             );
         case 'busy':
@@ -3479,10 +3446,7 @@ export function seatError(result: Exclude<SeatResult, { status: 'ok' | 'confirm'
         case 'cap':
             return new BillingError(`A family can have at most ${result.max} members.`, 400);
         case 'canceling':
-            return new BillingError(
-                'This family plan is set to end. Resume it under Billing first.',
-                409,
-            );
+            return new BillingError('The plan is set to end. Resume it first.', 409);
         case 'no-plan':
             return new BillingError('This family has no plan.', 404);
         case 'payer':
@@ -3535,10 +3499,7 @@ export async function syncGroup(user: BillingUser, groupId: string) {
     await seesPlan(groupId, user.id);
     const bucket = createHash('sha256').update(`billing:group-sync:${groupId}:${user.id}`).digest();
     if (!(await authRepository.consumeRateLimit(bucket, SYNC_LIMIT.count, SYNC_LIMIT.windowMs)))
-        throw new BillingError(
-            'Too many refreshes just now. Please try again in a few minutes.',
-            429,
-        );
+        throw new BillingError('Too many tries. Wait a few minutes, then try again.', 429);
     await reconcileGroup(groupId);
     return getGroupBilling(user, groupId);
 }

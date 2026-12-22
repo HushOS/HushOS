@@ -556,7 +556,7 @@ describe('the second step at a security change', () => {
         // change and say it plainly: nothing changed.
         for (const refused of [
             refusal('Too many requests.', 429),
-            answered('Account security could not be changed. Sign in again and retry.', 409),
+            answered('That couldn’t be changed. Sign in again, then retry.', 409),
         ]) {
             const busy = change(() => Promise.reject(refused));
             const said = await busy.client
@@ -1152,16 +1152,11 @@ describe.each(['recovery-key', 'master-key'] as const)(
             const { change, reached } = rotating({
                 securityFinish: () =>
                     Promise.reject(
-                        answered(
-                            'Account security could not be changed. Sign in again and retry.',
-                            409,
-                        ),
+                        answered('That couldn’t be changed. Sign in again, then retry.', 409),
                     ),
             });
             const said = await change().catch((error: Error) => error.message);
-            expect(said).toBe(
-                `Account security could not be changed. Sign in again and retry. ${notRotated}`,
-            );
+            expect(said).toBe(`That couldn’t be changed. Sign in again, then retry. ${notRotated}`);
             expect(reached).toEqual([]);
         });
 

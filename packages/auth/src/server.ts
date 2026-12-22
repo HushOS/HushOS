@@ -283,16 +283,14 @@ export async function requestRegistrationEmail(
 }
 
 export async function verifyEmail(token: string) {
-    if (!TOKEN_PATTERN.test(token))
-        throw new AuthError('This verification link is invalid or has expired. Request a new one.');
+    if (!TOKEN_PATTERN.test(token)) throw new AuthError('This link has ended. Send a new one.');
     const enrollmentToken = randomToken();
     const enrollment = await authRepository.verifyEnrollment(
         hash(token),
         hash(enrollmentToken),
         new Date(Date.now() + ENROLLMENT_SECONDS * 1000),
     );
-    if (!enrollment)
-        throw new AuthError('This verification link is invalid or has expired. Request a new one.');
+    if (!enrollment) throw new AuthError('This link has ended. Send a new one.');
     return { enrollment, enrollmentToken };
 }
 
@@ -555,11 +553,7 @@ export async function finishLogin(
         // A client that cannot ask for the step never gets an envelope it should not have,
         // and the person is told why instead of seeing a broken sign-in.
         if (!options.twoStep)
-            throw new AuthError(
-                'Update HushOS to sign in. This account asks for a second step.',
-                409,
-                { code: 'update-required' },
-            );
+            throw new AuthError('Update HushOS to sign in.', 409, { code: 'update-required' });
         return {
             twoStep: await startLoginStep({
                 userId: attempt.userId,
@@ -814,13 +808,16 @@ export async function succeedIdentity(
         case 'not-upgraded':
             throw new AuthError('Update HushOS to replace your keys.', 409);
         case 'stale':
-            throw new AuthError('Your keys changed on another device. Reload and try again.', 409);
+            throw new AuthError(
+                'Your account changed on another device. Reload and try again.',
+                409,
+            );
         case 'unchanged':
             throw new AuthError('The new keys must differ from the current ones.', 400);
         case 'bad-signature':
             throw new AuthError('The new keys are not signed by your current keys.', 400);
         case 'history-full':
-            throw new AuthError('This account has replaced its keys as many times as it can.', 409);
+            throw new AuthError('This account can’t replace its keys again. Contact support.', 409);
     }
 }
 
@@ -1020,10 +1017,7 @@ export async function putSettingsKey(sessionToken: string | null, input: Setting
     });
     if (stored === 'session') throw new AuthError(signIn, 401);
     if (stored === 'exists')
-        throw new AuthError(
-            'Your settings key was already saved on another device. Reload and try again.',
-            409,
-        );
+        throw new AuthError('Your account changed on another device. Reload and try again.', 409);
     return { ok: true as const };
 }
 
@@ -1055,10 +1049,7 @@ export async function putSettings(
         ciphertext: Buffer.from(input.ciphertext, 'base64url'),
     });
     if (result.status === 'conflict')
-        throw new AuthError(
-            'Your settings changed on another device. They have been reloaded; try again.',
-            409,
-        );
+        throw new AuthError('This is changing somewhere else. Try again.', 409);
     if (result.status === 'no-key')
         throw new AuthError('Save your settings key before settings sealed under it.', 409);
     if (result.status === 'unsupported')
@@ -1755,7 +1746,7 @@ export async function finishRecovery(
         'Your recovery session expired. Verify your email again.',
     );
     const failure = () =>
-        new AuthError('Could not recover your account. Check your recovery phrase and try again.');
+        new AuthError('Couldn’t recover your account. Check your phrase and try again.');
     if (!TOKEN_PATTERN.test(input.attemptToken)) throw failure();
     const attempt = await authRepository.consumeRecoveryAttempt(hash(input.attemptToken));
     if (
@@ -1988,18 +1979,18 @@ async function refuseWhileHoldingGroups(userId: string) {
     // The last member of a family with a plan still paid for: deleting would dissolve it.
     if (blockers.some((blocker) => blocker.reason === 'billed'))
         throw new AuthError(
-            'Your family has a plan that is still being paid for. Cancel it under Billing on the family’s page at hushos.com before deleting your account; the family keeps it until the end of the period.',
+            'You pay for a family plan. Cancel it on the family’s page at hushos.com, then delete your account.',
             409,
         );
     // In DESIGN.md's words: an organizer can't leave, and nor can a family's last manager.
     if (blockers.some((blocker) => blocker.reason === 'organizer'))
         throw new AuthError(
-            'You’re the organizer of a family. Make someone else the organizer before deleting your account.',
+            'Make someone else the family’s organizer before deleting your account.',
             409,
         );
     if (blockers.length > 0)
         throw new AuthError(
-            'You’re the only one who manages a family. Let someone else manage the family before deleting your account.',
+            'Let someone else manage the family before deleting your account.',
             409,
         );
 }
@@ -2026,7 +2017,7 @@ export async function finishAccountDeletion(
         'Sign in before deleting your account.',
     );
     const failure = () =>
-        new AuthError('Could not delete your account. Check your password and try again.');
+        new AuthError('Your account wasn’t deleted. Check your password and try again.');
     await refuseWhileHoldingGroups(user.id);
     await consumeBoundAttempt('delete', user, token, input, failure);
     // An account with two-step sign-in on is deleted only with its second step
@@ -2074,7 +2065,7 @@ export async function finishAccountDeletion(
     } catch (error) {
         if (beforeDelete && error instanceof AuthError && error.status === 403)
             throw new AuthError(
-                'Your plan was stopped, but your account was not deleted: it needs your second step first. Try again.',
+                'Your plan was stopped, but your account wasn’t deleted. It needs your second step.',
                 403,
                 { code: error.code },
             );
@@ -2098,21 +2089,21 @@ function notDeleted(
     switch (result) {
         case 'group-holder':
             return new AuthError(
-                `${your} account was not deleted: another member just left your family, and it needs someone else as its organizer or to manage it first. Hand that over, then delete your account.`,
+                `${your} account wasn’t deleted: your family needs another organizer or manager first.`,
                 409,
             );
         case 'unavailable':
-            return new AuthError(`${your} account could not be deleted just now. Try again.`, 503);
+            return new AuthError(`${your} account couldn’t be deleted just now. Try again.`, 503);
         // They became the payer of a renewing family plan after billing was checked (a resume landed).
         case 'pays':
             return new AuthError(
-                `${your} account was not deleted: you pay for a family plan. Hand its billing to another member, or cancel the family plan under Billing on the family’s page at hushos.com, then delete your account.`,
+                `${your} account wasn’t deleted: you pay for a family plan. Hand over its billing or cancel it on the family’s page at hushos.com first.`,
                 409,
             );
         // A change to the family plan they pay for was under way: the departure waits for it.
         case 'busy':
             return new AuthError(
-                `${your} account was not deleted: another change to your family’s plan is in progress. Try again in a moment.`,
+                `${your} account wasn’t deleted: your family’s plan is changing. Try again in a moment.`,
                 409,
             );
         default:
@@ -2239,7 +2230,7 @@ export async function finishSecurityChange(
         'Sign in before changing account security.',
     );
     const failure = () =>
-        new AuthError('Account security could not be changed. Sign in again and retry.', 409);
+        new AuthError('That couldn’t be changed. Sign in again, then retry.', 409);
     await consumeBoundAttempt(input.action, user, token, input, failure);
     // The replacement registration record must parse before anything is stored.
     try {

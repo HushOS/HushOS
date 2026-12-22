@@ -1235,7 +1235,7 @@ Guards:
 
 - If an unpaid upgrade's paid plan is no longer offered (archived), nothing is scheduled. The family keeps the smaller storage and is listed under **Plan changes stuck** with the reason, until the upgrade is paid or the plan is set by hand.
 - No place can be bought while the product differs from the tier paid for, read from Polar's orders just before.
-- A place purchase and an upgrade never run at once for a family. Each holds a two-minute claim on the family's row. The other is told "Another change to this plan is in progress. Try again in a moment."
+- A place purchase and an upgrade never run at once for a family. Each holds a two-minute claim on the family's row. The other is told "This plan is already changing. Try again in a moment."
 - A raise Polar bills on a product other than the one it was asked on (the plan changed in the dashboard meanwhile) lets nobody in. Its order is recorded as never paying for a tier.
 - If the product has been bigger than the tier paid for for more than 7 days, the plan is moved back to the tier paid for at the end of the period. The 7 days count from the oldest unpaid change order for it, or from when HushOS first saw the difference. The move is withdrawn as soon as the two match.
 
@@ -1359,7 +1359,7 @@ A payer whose plan Polar shows live again and not set to end can't leave, be rem
 
 - Every refusal (a period Polar shows paid, locked, any other 4xx, no answer) is logged once at error level with the subscription. The message is `A lapsed family plan could not be revoked`, or, when locked, Polar's reason.
 - It is listed on the management page under **Lapsed plans not ended** until a revoke lands or the plan is no longer lapsed (live again, or ended). What asked for it (a deletion, a leave, a new plan) waits on it.
-- A locked plan says "Polar is still working on a change to the family's Family Pro plan, so it can't be ended yet." and logs `A lapsed family plan could not be revoked: Polar says it is locked` at error level.
+- A locked plan says "The family's Family Pro plan is still changing, so it can't be ended yet." and logs `A lapsed family plan could not be revoked: Polar says it is locked` at error level.
 - A 5xx or no answer refuses but keeps the ending.
 
 ##### Plans HushOS won't end yet
@@ -1384,7 +1384,7 @@ Never ended by a checkout, a leave, a removal or a deletion (both are refused, w
 
 - A family has one checkout open at Polar at a time (`group_checkouts`). It is claimed in one statement, so two requests at once can't both win.
 - It holds while it can still be paid: until the `expires_at` Polar gives the checkout. Polar's checkout sessions last 24 hours, which HushOS assumes only when Polar gives none.
-- Meanwhile, another `billing` holder is refused, before the takeover or anything else changes: "Someone else in the family started a checkout 5 minutes ago. If they finish it, the family has its plan. If not, you can choose a plan in about 24 hours."
+- Meanwhile, another `billing` holder is refused, before the takeover or anything else changes: "Someone else in the family is at the checkout. You can choose a plan in about 24 hours."
 - A holder who left, was removed or lost `billing` keeps the family's claim while their checkout can still be paid.
 
 For the person holding the claim:
@@ -1592,14 +1592,14 @@ The billing page asks first: "Choose Max? 1 TB for $15 a month. This ends Pro, t
 When the revoke doesn't go through:
 
 - A refusal Polar answers (a 4xx: 403 without an end, 409 `SubscriptionLocked`) refuses the checkout and leaves the plan its owner's.
-- A locked plan says "Polar is still working on a change to your Pro plan, so it can’t be ended yet. Try again later, or contact support." and logs `A lapsed personal plan could not be revoked: Polar says it is locked` at error level.
+- A locked plan says "Your Pro plan is still changing, so it can’t be ended yet. Try again later, or contact support." and logs `A lapsed personal plan could not be revoked: Polar says it is locked` at error level.
 - A 5xx or no answer at all (a timeout) also refuses the checkout, but keeps the ending, since the revoke may have landed. The plan-ending job reads Polar before refunding anything.
 - A checkout while the plan-ending job holds the plan's ending is refused ("still being ended"), so the two never work it at once.
 
 An unpaid or incomplete plan whose current period already has a paid order not refunded whole is never revoked. That is a payment Polar hasn't applied to its status yet.
 
 - This assumes Polar starts a new period when a renewal fails. That is not yet confirmed in the sandbox.
-- The checkout says "Polar shows a payment for your Pro plan that hasn’t taken effect yet, so it can’t be ended. Try again in a few minutes, or contact support."
+- The checkout says "A payment for your Pro plan is still going through, so it can’t be ended yet. Try again later, or contact support."
 
 Nothing paid for is still in force:
 
@@ -1641,7 +1641,7 @@ Edge cases:
 - A paused plan left alone would resume on its date and charge, only to be refunded with Polar keeping its fee.
 - An ending its owner's leaving dropped, or an earlier lapsed one whose revoke never landed, is taken over.
 - A lapsed plan Polar won't revoke (locked, an outage) is logged and retried, without holding back the person's other endings.
-- The family screens say so before they pay or are let in: "Your Pro plan, whose payment didn't go through, ends when the family's plan starts. Nothing is refunded: no part of it is in use."
+- The family screens say so before they pay or are let in: "Your Pro plan, unpaid, ends when the family's plan starts. Nothing is refunded."
 
 #### Plans not revoked
 
