@@ -3,13 +3,13 @@ package com.hushos.app
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.HushOSTheme
+import com.hushos.app.ui.SecureFlag
 import com.hushos.app.ui.account.PickerSignIn
 
 /*
@@ -27,7 +27,7 @@ class PickerSignInActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Not the root of its task, so excludeFromRecents can't hide it: the picker's app would show this screen (and
         // the email typed into it) as its Recents thumbnail. Kept out of captures instead.
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        SecureFlag.hold(window, "picker sign-in")
         setContent {
             HushOSTheme {
                 PickerSignIn(
