@@ -281,6 +281,39 @@ describe('fresh reads still check everything', () => {
         await expect(readSettingsForFamilies(USER)).rejects.toThrow(/older settings/);
     });
 
+    /*
+     * Another tab saves, and raises the marks every tab shares, after the server read this tab's
+     * answer and before it lands: `times` such answers.
+     */
+    async function overtaken(times: number) {
+        const w = await world();
+        await w.elsewhere(withName('first'));
+        await readSettingsForFamilies(USER);
+        const serve = auth.settings.getMockImplementation()!;
+        for (let at = 0; at < times; at++)
+            auth.settings.mockImplementationOnce(async () => {
+                const answer = await serve();
+                await w.elsewhere(withName(`save ${at + 1}`));
+                await rememberSettingsSeen(USER, w.server.version);
+                return answer;
+            });
+        return fetches();
+    }
+
+    test('an answer another tab’s save overtook is asked for again, never used or called a rollback', async () => {
+        const before = await overtaken(1);
+        expect(named(await readSettingsForWrite(USER))).toEqual(['save 1']);
+        expect(fetches()).toBe(before + 2);
+        // The next reader is handed that one.
+        expect(named(await readSettingsForFamilies(USER))).toEqual(['save 1']);
+    });
+
+    test('answers overtaken one after another end the read, and say it is changing', async () => {
+        const before = await overtaken(9);
+        await expect(readSettingsForWrite(USER)).rejects.toThrow(/changing somewhere else/);
+        expect(fetches()).toBe(before + 4);
+    });
+
     test('settings fetched beside the identity are not opened when the identity fails', async () => {
         const w = await world();
         await w.elsewhere(withName('first'));
