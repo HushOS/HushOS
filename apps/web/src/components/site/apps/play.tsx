@@ -65,6 +65,8 @@ type Example = keyof typeof examples;
 
 /* How long the first screen stays up. */
 const PAUSE = 800;
+/* The page's header, which stays on top, and a little air under it. */
+const HEADER = 72;
 
 /* One capture, in the version the theme chooses: only that one is fetched. */
 function Capture({
@@ -143,6 +145,7 @@ function Phone({ platform, shown }: { platform: Platform; shown: Shown }) {
 export function Play({ platforms, children }: { platforms: Platform[]; children: ReactNode }) {
     const { theme } = useTheme();
     const stage = useRef<HTMLDivElement>(null);
+    const rows = useRef<HTMLDivElement>(null);
     const [example, setExample] = useState<Example>('trip');
     const [shown, setShown] = useState<Shown>({ screen: 'home', turn: 0 });
     const [says, setSays] = useState('');
@@ -177,10 +180,13 @@ export function Play({ platforms, children }: { platforms: Platform[]; children:
         const [first, last] = examples[next].screens;
         setExample(next);
         setSays('');
-        // On a phone the rows can fill the screen: bring the result into view.
+        // On a phone the rows can fill the screen: bring the result into view, as far as the pressed row allows.
         const box = stage.current!.getBoundingClientRect();
-        if (box.bottom > window.innerHeight + box.height * 0.12)
-            stage.current!.scrollIntoView({ block: 'end', behavior: calm ? 'auto' : 'smooth' });
+        const row = rows.current!.children[Object.keys(examples).indexOf(next)]!;
+        const under = box.bottom - window.innerHeight;
+        const room = row.getBoundingClientRect().top - HEADER;
+        if (under > 0 && room > 0)
+            window.scrollBy({ top: Math.min(under, room), behavior: calm ? 'auto' : 'smooth' });
         const ready = fetchScreens(next);
         if (calm) {
             await ready;
@@ -204,6 +210,7 @@ export function Play({ platforms, children }: { platforms: Platform[]; children:
             <div className="lg:self-center lg:pb-16">
                 {children}
                 <RadioGroup
+                    ref={rows}
                     aria-label="Play it on the phones"
                     value={example}
                     onValueChange={(value) => void play(value as Example)}
