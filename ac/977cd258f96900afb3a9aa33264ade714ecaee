@@ -1,0 +1,23 @@
+packages/crypto/src/drive/store-read.ts
+  s_4677cab5ae2f49::t_dfb167d4a14474 9-16,45,114
+packages/crypto/src/session.store.test.ts
+  s_4677cab5ae2f49::t_2990396c6aee0f 29,62-66,103-104,132-137,139,142,144-145,147-153,155-156,184-220,283-294,331-393,427-430,432,443,463,474,477-496,529
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_7179627dbe1feb 1340-1342,1874-1879,1881,1885,1915,1917-1918,1921,1943,1949-1950,1961,1964,1985,4774,4776
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ac977cd258f96900afb3a9aa33264ade714ecaee",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
