@@ -20,6 +20,7 @@ import {
     deleteAreaMirrors,
     deleteGroupDevice,
 } from './store';
+import { openDB } from 'idb';
 import { createIndexedDbMirror } from '@hushos/drive/mirror';
 
 /*
@@ -165,6 +166,27 @@ describe('the device record', () => {
         ]).toEqual([null, null, null]);
         expect(await store.holds('u', 'other')).not.toBeNull();
         expect(await store.removals('u', 'other')).toHaveLength(1);
+    });
+
+    /* The browsers that already hold families: their database is the version before removals were kept. */
+    test('a database from before gains the removals and keeps every row', async () => {
+        const name = `hushos-groups-test-${Math.random()}`;
+        const before = await openDB(name, 2, {
+            upgrade: (db) => {
+                db.createObjectStore('chains', { keyPath: 'key' });
+                db.createObjectStore('outbox', { keyPath: 'id' }).createIndex('group', 'group');
+                db.createObjectStore('joins', { keyPath: 'key' });
+                db.createObjectStore('holds', { keyPath: 'key' });
+            },
+        });
+        const at = { userId: 'u', groupId: 'g', envelope: 'x' };
+        await before.put('outbox', { ...at, id: 'o', group: 'u:g' });
+        before.close();
+        const store = createIndexedDbGroupStore(name);
+        await store.putRemoval({ ...at, id: 'r' });
+        expect(await store.removals('u', 'g')).toEqual([{ ...at, id: 'r' }]);
+        expect(await store.removals('someone-else', 'g')).toEqual([]);
+        expect((await store.outbox('u')).map((row) => row.id)).toEqual(['o']);
     });
 
     test('a browser that lists no databases still says which folders have a mirror here, and gains none by being asked', async () => {

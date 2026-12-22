@@ -265,9 +265,7 @@ async function removeKept(
             throw error;
         } else outcome = { status: 'failed', message: errorCopy(error, { family: asked.family }) };
     }
-    // Kept again: another tab may have let go of it with a call of it that ended meanwhile.
-    if (outcome.status === 'pending') await keepRemoval(ctx, groupId, turn.removal);
-    else await ctx.store.deleteRemoval(asked.id);
+    if (outcome.status !== 'pending') await ctx.store.deleteRemoval(asked.id);
     return outcome;
 }
 

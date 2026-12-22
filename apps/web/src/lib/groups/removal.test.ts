@@ -3,6 +3,7 @@ import type { RosterCallBody } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
 import { describe, expect, test, vi } from 'vitest';
 import type { GroupContext } from './context';
+import type { FamilyEntry } from './kept-removals';
 import { createFamily, stageChange } from './outbox';
 import {
     continueRemovals,
@@ -526,6 +527,52 @@ describe('a removal kept on this device', () => {
         expect(said).toHaveLength(1);
     });
 
+    test('no answer to the very first question: kept, and it goes on by itself', async () => {
+        const { server, ctx, groupId } = await family();
+        server.answer('remove-preview', noAnswer());
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test('somebody else’s leaving met by the demotion: it waits for that, and goes on by itself', async () => {
+        const { server, ctx, groupId } = await family({ bobRoles: ['members'], carol: true });
+        server.answer('member', refusal(409, 'left-due', { userIds: [CAROL] }));
+        expect(await remove(ctx, groupId, BOB, { demoteFirst: true })).toEqual(LATER);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test('one that goes on by itself while the family keeps changing is kept for the next time', async () => {
+        const { server, ctx, groupId } = await family();
+        const said = hears(ctx);
+        server.answer('hold', noAnswer());
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        for (let at = 0; at < 3; at++) server.answer('remove', refusal(409, 'stale'));
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(said).toEqual([]);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+        expect(said).toHaveLength(1);
+    });
+
+    /* Each on its own makes it a membership nobody confirmed: other roles, let in again, or other keys. */
+    test.each([
+        ['roles', { roles: ['members'] as FamilyEntry['roles'] }],
+        ['since', { sinceVersion: 9 }],
+        ['key version', { keyVersion: 9 }],
+        ['encryption key', { encryptionPublicKey: 'other' }],
+        ['signing key', { signingPublicKey: 'other' }],
+        ['ML-DSA key', { mlDsaPublicKeyDigest: 'other' }],
+        ['ML-KEM key', { kemPublicKeyDigest: 'other' }],
+    ])('it is held to every part of the entry confirmed: %s', async (_, change) => {
+        const { ctx, groupId } = await family();
+        const confirmed = { ...(await entryOf(ctx, groupId, BOB)), ...change };
+        expect(await removeMember(ctx, groupId, { confirmed })).toEqual({ status: 'moved' });
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+    });
+
     test('somebody else’s leaving without an answer: finished, then the removal goes on by itself', async () => {
         const { server, ctx, groupId } = await family({ carol: true });
         server.departures.push(CAROL);
@@ -612,10 +659,13 @@ describe('a removal kept on this device', () => {
         expect(await remove(other, groupId, BOB)).toEqual({ status: 'removed' });
         await letBobIn(server, other, groupId);
         const removals = server.sent('remove').length;
+        const holds = server.sent('hold').length;
         expect(await removeMember(ctx, groupId, { confirmed, family: 'Lindqvist' })).toEqual({
             status: 'moved',
         });
         expect(server.sent('remove')).toHaveLength(removals);
+        // Not even paused: nothing of it was asked for.
+        expect(server.sent('hold')).toHaveLength(holds);
         expect(await stateOf(ctx, groupId, BOB)).toBe('active');
         expect(await ctx.store.removals(ALICE, groupId)).toEqual([]);
     });
@@ -671,13 +721,33 @@ describe('a removal kept on this device', () => {
         expect(signedRemovals(server)).toBe(1);
     });
 
-    test('one that failed in front of the manager never goes on by itself', async () => {
+    test('an account locked part way leaves it to go on once it is open again', async () => {
         const { server, ctx, groupId } = await family();
-        server.answer('hold', refusal(409, 'forbidden'));
-        expect(await remove(ctx, groupId, BOB)).toMatchObject({ status: 'failed' });
-        expect(await continueRemovals(ctx, groupId, 'Lindqvist')).toBe(false);
-        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        let session = 1;
+        ctx.session = () => session;
+        const { removalPreview } = server.api;
+        server.api.removalPreview = async () => {
+            session = 2;
+            throw new Error('This account is locked.');
+        };
+        await expect(remove(ctx, groupId, BOB)).rejects.toThrow('locked');
+        server.api.removalPreview = removalPreview;
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
     });
+
+    test.each(['remove-preview', 'hold'])(
+        'one refused at %s in front of the manager never goes on by itself',
+        async (route) => {
+            const { server, ctx, groupId } = await family();
+            server.answer(route, refusal(409, 'forbidden'));
+            // The dialog says a refusal either way: as the outcome, or as what was thrown.
+            const said = await remove(ctx, groupId, BOB).catch((error: Error) => error);
+            if (!(said instanceof Error)) expect(said).toMatchObject({ status: 'failed' });
+            expect(await continueRemovals(ctx, groupId, 'Lindqvist')).toBe(false);
+            expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        },
+    );
 
     test('pressed again while its call has no answer yet: nothing is signed beside it', async () => {
         const { server, ctx, groupId } = await family();

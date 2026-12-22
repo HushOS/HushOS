@@ -8,11 +8,12 @@ import { beforeEach, expect, test, vi } from 'vitest';
  */
 
 const runDue = vi.fn();
+const continueRemovals = vi.fn(async (..._args: unknown[]) => false);
 const seeFamilyShares = vi.fn(async () => 'seen');
 vi.mock('@/lib/groups/removal', () => ({
     runDue: (...args: unknown[]) => runDue(...args),
     replaceKeys: vi.fn(),
-    continueRemovals: vi.fn(async () => false),
+    continueRemovals: (...args: unknown[]) => continueRemovals(...args),
 }));
 vi.mock('@/lib/families/families', () => ({ familyContext: () => ({}) }));
 vi.mock('@/lib/families/spaces', () => ({
@@ -32,11 +33,11 @@ const { startFamilyWork } = await import('./family-work');
 
 const areas = [{ workspaceId: 'w1', write: 'read-only', view: {} }];
 const view = { members: [] };
-async function check(manager: boolean) {
+async function check(manager: boolean, onChanged = () => {}) {
     startFamilyWork('maya', 'g1', { status: 'accepted', areas, view } as never, {
         manager,
         family: 'Berg',
-        onChanged: () => {},
+        onChanged,
     });
     await vi.waitFor(() => expect(work.set).toHaveBeenLastCalledWith('g1', { running: false }));
 }
@@ -53,6 +54,20 @@ test('every check sees every folder’s list, a manager’s and a member’s', a
         await check(manager);
         expect(seeFamilyShares).toHaveBeenCalledWith('maya', 'g1', view);
     }
+});
+
+test('a removal that stopped part way goes on after what was due, on a manager’s device only, and the page reads the family again', async () => {
+    continueRemovals.mockImplementationOnce(async () => {
+        expect(runDue).toHaveBeenCalledTimes(1);
+        return true;
+    });
+    const onChanged = vi.fn();
+    await check(true, onChanged);
+    expect(continueRemovals).toHaveBeenCalledWith({}, 'g1', 'Berg');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    continueRemovals.mockClear();
+    await check(false, onChanged);
+    expect(continueRemovals).not.toHaveBeenCalled();
 });
 
 test('a check that comes while a list is still being read is not dropped: its own work runs next, once, from the latest', async () => {
