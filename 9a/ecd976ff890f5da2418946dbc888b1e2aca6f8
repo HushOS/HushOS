@@ -1,0 +1,31 @@
+packages/db/src/drive.changes.test.ts
+  s_4677cab5ae2f49::t_8878768d4ba3c6 8,131,138,145,154,161,254,433,487,489,497,504,511,525,533,579,659,787
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_5e691551e6cdb8 9,382,384-387
+packages/db/src/drive.trash-batch.test.ts
+  s_4677cab5ae2f49::t_f36a1cd0b20d6f 9,297
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_44bcef8d16836d 6443-6445,6447-6452,6455
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_8aafc07955f8c1 13,122-134
+packages/drive/src/server.changes.test.ts
+  s_4677cab5ae2f49::t_3462a3a7d1bece 1-54
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_6a02398794df34 440,442,490,3926-3928,3950-3951,4099
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9aecd976ff890f5da2418946dbc888b1e2aca6f8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
