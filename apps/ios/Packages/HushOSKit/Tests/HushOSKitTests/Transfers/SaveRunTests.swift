@@ -1331,6 +1331,11 @@ let own = SaveSources.ownWriting
         let stopped = await #expect(throws: SaveRunStopped.self) { _ = try await run.folder("Out", sources: own) }
         #expect(stopped?.message.contains("/private") == false)
         #expect(stopped?.message == SaveRuns.words(.failed, shared: false, failure: nil, kept: 0))
+        // One that says itself that nothing was saved says it once, and not beside a version that was.
+        let said = SaveRuns.reason(SaveUnchecked())
+        #expect(SaveRuns.words(.failed, shared: false, failure: said, kept: 0) == "Nothing was saved. Check your connection and try again.")
+        #expect(SaveRuns.words(.failed, shared: false, failure: said, kept: 1)
+            == "This couldn’t be saved. Check your connection and try again. The new version saved before that was kept.")
         // Its words are read as the app's own (WordedError), never lost to a generic line.
         #expect(ErrorWords.say(stopped!) == stopped!.message)
         #expect(ErrorWords.say(SaveRunRefusal(message: SaveRuns.outsideRun)) == SaveRuns.outsideRun)

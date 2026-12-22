@@ -114,7 +114,7 @@ extension Vault {
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
     func owedPhotos() -> [OwedPhoto] { mirror?.document(owedPhotosKey).flatMap { try? JSONDecoder().decode([OwedPhoto].self, from: $0) } ?? [] }
-    private func keep(owedPhotos: [OwedPhoto]) {
+    func keep(owedPhotos: [OwedPhoto]) {
         if let data = try? JSONEncoder().encode(owedPhotos) { try? mirror?.putDocument(owedPhotosKey, data, gate: copyGate(familyWorkspace: nil)) }
     }
     func owe(_ photo: OwedPhoto) { keep(owedPhotos: owedPhotos().filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo]) }

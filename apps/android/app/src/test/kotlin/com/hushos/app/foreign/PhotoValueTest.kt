@@ -9,6 +9,7 @@ import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.transfers.EntryStream
 import com.hushos.app.data.transfers.SaveRuns
+import com.hushos.app.data.transfers.SaveUnchecked
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
@@ -194,7 +195,7 @@ class PhotoValueTest {
         val blind = withoutTrust()
         val begins = server.begins.size
         val refused = runCatching { blind.uploadResult("the place is gone".toByteArray(), item.name, "image/jpeg", server.root, blind.resolve(g), item.node.currentVersion?.id, copy = null) }
-        assertEquals("This couldn’t be saved. Check your connection and try again.", refused.exceptionOrNull()?.let(SaveRuns::reason))
+        assertEquals("Nothing was saved. Check your connection and try again.", refused.exceptionOrNull()?.let(SaveRuns::reason))
         assertEquals("sent, the place still in the file's record", begins, server.begins.size)
         assertEquals(item.node.currentVersion?.id, server.node(g).version!!.id)
         assertEquals(emptyList<Any>(), blind.owedPhotos.all())
@@ -234,6 +235,18 @@ class PhotoValueTest {
         val version = server.node(g).metadataVersion
         vault.payOwedPhotos()
         assertEquals(version, server.node(g).metadataVersion)
+    }
+
+    /* An older app's save left a value that doesn't open, and no note: what it says can't be told, so taking it out isn't done halfway. */
+    @Test
+    fun aValueNobodyCanReadIsTakenForOneThatSaysAPlace() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val saved = vault.uploadResult(photo.readBytes() + ByteArray(1), item.name, "image/jpeg", server.root, vault.resolve(g), item.node.currentVersion?.id, copy = null)
+        vault.owedPhotos.drop(vault.owedPhotos.all().single())
+        val refused = runCatching { vault.uploadResult("the place is gone".toByteArray(), item.name, "image/jpeg", server.root, saved, saved.node.currentVersion?.id, copy = null) }
+        assertTrue("${refused.exceptionOrNull()}", refused.exceptionOrNull() is SaveUnchecked)
+        assertEquals(saved.node.currentVersion?.id, server.node(g).version!!.id)
     }
 
     /* A picture that never said when or where, turned twice while the trust is out: nothing is taken out, so nothing is refused. */

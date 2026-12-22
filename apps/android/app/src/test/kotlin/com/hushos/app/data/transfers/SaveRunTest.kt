@@ -1919,6 +1919,11 @@ class SaveRunTest {
         // The server's own sentence is still said.
         assertEquals("Not allowed here.", SaveRuns.reason(ApiError(403, "Not allowed here.")))
         assertEquals(null, SaveRuns.reason(java.io.IOException("/data/x: ENOSPC")))
+        // One that says itself that nothing was saved says it once, and not beside a version that was.
+        val said = SaveRuns.reason(SaveUnchecked())
+        assertEquals("Nothing was saved. Check your connection and try again.", SaveRuns.words(SaveRunStopped.Reason.FAILED, false, said, 0))
+        assertEquals("This couldn’t be saved. Check your connection and try again. The new version saved before that was kept.",
+            SaveRuns.words(SaveRunStopped.Reason.FAILED, false, said, 1))
     }
 
     /* An upload begun in another workspace than the run's is never recorded, and the run stops. */

@@ -257,6 +257,20 @@ extension OnFakeDrive {
         #expect(server.nodes[server.g]?.metadataVersion == version)
     }
 
+    /* An older app's save left a value that doesn't open, and no note: what it says can't be told, so taking it out isn't done halfway. */
+    @Test func aValueNobodyCanReadIsTakenForOneThatSaysAPlace() async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        let saved = try await vault.uploadResult(try Data(contentsOf: Self.photo) + Data([0]), name: photo.name, mime: "image/jpeg", in: server.b,
+                                                 replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        await vault.keep(owedPhotos: [])
+        await #expect(throws: SaveUnchecked.self) {
+            _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: saved,
+                                             startedFrom: saved.node.currentVersion?.id, signing: (.own, .own))
+        }
+        #expect(server.nodes[server.g]?.currentVersion?.id == saved.node.currentVersion?.id)
+    }
+
     /* A picture that never said when or where, turned twice while the trust is out: nothing is taken out, so nothing is refused. */
     @Test func aPictureWithoutDetailsIsSavedTwiceWithoutTheTrust() async throws {
         let (server, vault, photo) = try await keeping()
