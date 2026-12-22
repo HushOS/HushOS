@@ -1,0 +1,43 @@
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_8560741ecebeb3 1208,1215
+  s_4677cab5ae2f49::t_3e3434d629ab65 1205-1207,1209
+  s_4677cab5ae2f49::t_1fcb81a2175e78 527-531,1210-1214,1216,1218-1219,1221-1228,2377,2427
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_4cfab5a77988d5 243
+  s_4677cab5ae2f49::t_761e2ac687b460 51,245-247
+  s_4677cab5ae2f49::t_6d511c08a506e7 235,237,242,249,580-581
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_1f31deef257cfe 2004-2005,2008-2033,2065,2096,5598
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_bfab38714d89ed 64,198-200,663-681
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_07da3b37cc1c3f 177-180
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_c6714c7f8e7c63 546
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_e22e8dc5eac721 543-643
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_c093ffadac12e4 126-156,380
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_2fc8d2e0891703 562
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/SharedHold.swift
+  s_4677cab5ae2f49::t_e31e11ab3f69d3 1-26
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/SharedHoldTests.swift
+  s_4677cab5ae2f49::t_b04613082c48a7 1-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6ecb6435310e9637693a19fe44fce386c6947cdf",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
