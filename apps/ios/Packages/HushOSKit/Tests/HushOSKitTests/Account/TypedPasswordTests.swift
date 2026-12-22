@@ -176,6 +176,28 @@ extension OnFakeDrive {
             #expect(rotation.cookies(to: "/api/auth/security/start").map { $0.contains(mine.token) } == [true, true])
         }
 
+        /*
+         * A method removed under words that say the step stays on, when the others went elsewhere meanwhile: the server
+         * is told what was said, its refusal is told apart, and only the press after it turns the step off.
+         */
+        @Test func removingTheOnlyMethodLeftIsRefusedUntilThePersonWasToldWhatItDoes() async throws {
+            let said = "This is your only method now, so removing it turns two-step sign-in off."
+            let server = ScriptedServer { path, body, nth in
+                if path == "/api/auth/two-step/reauth" { return ScriptedServer.ok(["attemptToken": "attempt \(nth)", "loginResponse": "\(nth)"]) }
+                if body["stepStays"] as? Bool == true { return ScriptedServer.refused(409, said, code: "last-method") }
+                return ScriptedServer.ok(["removed": true, "on": false])
+            }
+            try await server.whileServing(as: session()) {
+                try await opening(Self.held) {
+                    await #expect(throws: StepError.refused(.lastMethod, said)) {
+                        try await TwoStep.removeMethod("m", password: Self.held, twoStep: nil, stepStays: true)
+                    }
+                    let on = try await TwoStep.removeMethod("m", password: Self.held, twoStep: nil, stepStays: false)
+                    #expect(!on)
+                }
+            }
+        }
+
         /* Every other change the password is typed for: none of it reaches the account signed in since. */
         @Test func anAccountSignedInMeanwhileIsAskedNothingAndChangedNothing() async throws {
             let (another, typed) = (session(), Self.long)
@@ -184,7 +206,7 @@ extension OnFakeDrive {
                 ("/api/auth/devices/reauth", { try await Devices.remove("other", password: typed) }),
                 ("/api/auth/devices/reauth", { try await Devices.removeOthers(password: typed) }),
                 ("/api/auth/two-step/reauth", { _ = try await TwoStep.startAuthenticator(password: typed) }),
-                ("/api/auth/two-step/reauth", { _ = try await TwoStep.removeMethod("m", password: typed, twoStep: nil) }),
+                ("/api/auth/two-step/reauth", { _ = try await TwoStep.removeMethod("m", password: typed, twoStep: nil, stepStays: true) }),
                 ("/api/auth/two-step/reauth", { _ = try await TwoStep.startKey(password: typed) }),
                 ("/api/auth/two-step/reauth", { _ = try await TwoStep.newBackupCodes(password: typed, twoStep: nil) }),
                 ("/api/auth/two-step/reauth", { _ = try await TwoStep.startDevice(password: typed) }),
