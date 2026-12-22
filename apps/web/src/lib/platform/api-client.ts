@@ -14,6 +14,10 @@ function createClient(credentials: RequestCredentials) {
             [GROUP_WRITE_HEADER]: String(GROUP_WRITE_PROTOCOL),
         },
         fetch: { credentials, cache: 'no-store' },
+        // Times stay the text the server sent, as their types say. By default Eden makes a Date of
+        // any text that looks like one: Date.parse drops a Date's milliseconds, so what was made in
+        // the same second was listed in the wrong order, and a name such as "2026-12-22" was a Date.
+        parseDate: false,
         onRequest: () => ({ signal: AbortSignal.timeout(30_000) }),
     });
 }

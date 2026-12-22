@@ -130,6 +130,24 @@ type CursorRecord = {
     made?: string;
 };
 
+/*
+ * What an earlier version of the app kept: until 2026-12-22 the web's API client made Dates of the
+ * times served, and they were written so. Read as the text they were served as (`toISOString`, on
+ * both sides), so a row kept before orders and compares as one kept since. The value is this read's
+ * own copy, changed in place; a row is all one or all the other, so the first time tells.
+ */
+function withTextTimes<T>(value: T): T {
+    if (value && typeof value === 'object')
+        for (const [key, held] of Object.entries(value))
+            if (held instanceof Date) (value as Record<string, unknown>)[key] = held.toISOString();
+            else withTextTimes(held);
+    return value;
+}
+const asServed = (rows: NodeView[]) => {
+    for (const row of rows) if (typeof row.createdAt !== 'string') withTextTimes(row);
+    return rows;
+};
+
 /* The folders of `purged` that some row is in. */
 function stillHolding(purged: Iterable<string>, rows: NodeView[]) {
     const parents = new Set(rows.map((row) => row.parentId));
@@ -230,7 +248,7 @@ export function createIndexedDbMirror(
         },
         async rows(workspaceId) {
             const db = await open.existing();
-            return db ? db.getAllFromIndex('nodes', 'workspace', workspaceId) : [];
+            return db ? asServed(await db.getAllFromIndex('nodes', 'workspace', workspaceId)) : [];
         },
         async snapshot(workspaceId) {
             const db = await open.existing();
@@ -238,7 +256,9 @@ export function createIndexedDbMirror(
             const tx = db.transaction(['nodes', 'cursors'], 'readwrite');
             const cursors = tx.objectStore('cursors');
             const record = await cursors.get(workspaceId);
-            const rows = await tx.objectStore('nodes').index('workspace').getAll(workspaceId);
+            const rows = asServed(
+                await tx.objectStore('nodes').index('workspace').getAll(workspaceId),
+            );
             const purged = stillHolding(record?.purged ?? [], rows);
             if (record?.purged && purged.size < record.purged.length)
                 await cursors.put({ ...record, purged: [...purged] });
@@ -271,7 +291,8 @@ export function createIndexedDbMirror(
         },
         async savedWorkspace(userId) {
             const db = await open.existing();
-            return (await db?.get('cursors', SAVED_WORKSPACE + userId))?.view ?? null;
+            const view = (await db?.get('cursors', SAVED_WORKSPACE + userId))?.view;
+            return view ? withTextTimes(view) : null;
         },
         async keepWorkspace(userId, view, database) {
             const tx = (await openFor(database))?.transaction('cursors', 'readwrite');
