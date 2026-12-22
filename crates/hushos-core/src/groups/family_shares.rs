@@ -832,8 +832,9 @@ pub fn carry_read(
 /// envelope's bytes, naming what it replaced, and other devices read it across
 /// versions they never saw (its writer active at the head, so it is taken).
 /// Version 1 when there is neither a mark nor a served document. Of the mark
-/// only rows a list could have count ([`rows_in_reach`]). The document as JSON
-/// text and what it verifies as. Not exported to the apps.
+/// only rows a list could have count ([`rows_in_reach`]), for the version and
+/// for the mark alike. The document as JSON text, what it verifies as, and the
+/// mark once it is stored. Not exported to the apps.
 #[doc(hidden)]
 pub fn replace_family_shares(
     chain: &AcceptedRosters,
@@ -842,8 +843,9 @@ pub fn replace_family_shares(
     served: Option<(u64, &[u8])>,
     writer_user_id: &str,
     signer: &IdentityKeys,
-) -> CoreResult<(String, VerifiedFamilyShares)> {
-    let reachable = rows_in_reach(mark, served.map(|(version, _)| version));
+) -> CoreResult<(String, VerifiedFamilyShares, FamilySharesMark)> {
+    let at = served.map(|(version, _)| version);
+    let reachable = rows_in_reach(mark, at);
     let newest = highest(&reachable);
     let version = served.map_or(0, |(version, _)| version).max(newest.map_or(0, |row| row.list_version)) + 1;
     let previous_digest = match newest {
@@ -866,7 +868,10 @@ pub fn replace_family_shares(
         digest: previous_digest,
         document_version: Some(served.map_or(0, |(version, _)| version)),
     });
-    write_family_shares(chain, workspace_id, before.as_ref(), &[], writer_user_id, signer)
+    let (document, verified) =
+        write_family_shares(chain, workspace_id, before.as_ref(), &[], writer_user_id, signer)?;
+    let after = mark_after_read(mark_in_reach(mark, at).as_ref(), &chain.roster, Some(&verified))?;
+    Ok((document, verified, after))
 }
 
 /* The device's mark (design 3) ---------------------------------------------- */
@@ -975,6 +980,31 @@ fn rows_in_reach(mark: Option<&FamilySharesMark>, document_version: Option<u64>)
 }
 
 /*
+ * The mark a list written over the document at `document_version` is taken by: its rows in reach. Those
+ * beyond would refuse every list this device could write, so they go with the write.
+ */
+fn mark_in_reach(mark: Option<&FamilySharesMark>, document_version: Option<u64>) -> Option<FamilySharesMark> {
+    mark.map(|kept| FamilySharesMark {
+        seen: rows_in_reach(mark, document_version).into_iter().cloned().collect(),
+        document_version: kept.document_version,
+    })
+}
+
+/*
+ * The records of the list `row` names (the web's `recordsOf`): its own, or those of another row for that
+ * very list. One list seen at two roster versions has two rows, and only the newer one's fit a full mark.
+ */
+fn records_of<'a>(mark: Option<&'a FamilySharesMark>, row: &'a SeenList) -> Option<&'a Vec<String>> {
+    row.records.as_ref().or_else(|| {
+        mark?
+            .seen
+            .iter()
+            .filter(|at| at.list_version == row.list_version && at.digest == row.digest)
+            .find_map(|at| at.records.as_ref())
+    })
+}
+
+/*
  * How `verified` stands against the newest list this device has seen (the
  * web's `freshness`; design 3, "Older copies"):
  * - none at all, or older, or another list at that version: refused. As OLDER_LIST, unless its
@@ -1031,7 +1061,7 @@ fn freshness<'a>(
     if head.entry(&verified.list.writer_user_id).map(|entry| entry.status) != Some(MemberStatus::Active) {
         return Err(input(GAP_WRITER_LEFT));
     }
-    Ok(Some(newest.records.iter().flatten().map(String::as_str).collect()))
+    Ok(Some(records_of(mark, newest).into_iter().flatten().map(String::as_str).collect()))
 }
 
 /// The mark after a read of `verified` with the chain's head at `head` (the
@@ -1121,11 +1151,13 @@ pub fn repair_family_shares(
     // The live check bounds what it keeps.
     let all: Vec<&SeenList> = mark.map(|mark| mark.seen.iter().collect()).unwrap_or_default();
     let seen = highest(&all);
-    if seen.is_some_and(|row| row.records.is_none()) {
-        return Ok(None);
-    }
-    let held: Option<HashSet<&str>> =
-        seen.map(|row| row.records.iter().flatten().map(String::as_str).collect());
+    let held: Option<HashSet<&str>> = match seen {
+        None => None,
+        Some(row) => match records_of(mark, row) {
+            None => return Ok(None),
+            Some(records) => Some(records.iter().map(String::as_str).collect()),
+        },
+    };
     let entries: Vec<FamilyListEntry> = served
         .list
         .entries
@@ -1159,11 +1191,7 @@ pub fn repair_family_shares(
     let (document, verified) =
         write_family_shares(chain, workspace_id, Some(&current), &entries, writer_user_id, signer)?;
     // Taken over the mark's rows in reach: those beyond it go, as they would for any list it takes.
-    let reached = mark.map(|mark| FamilySharesMark {
-        seen: reachable.iter().map(|row| (*row).clone()).collect(),
-        document_version: mark.document_version,
-    });
-    let after = mark_after_read(reached.as_ref(), head, Some(&verified))?;
+    let after = mark_after_read(mark_in_reach(mark, at).as_ref(), head, Some(&verified))?;
     Ok(Some((document, verified, after)))
 }
 
@@ -1753,7 +1781,7 @@ impl AreaLedger {
         }
         self.require_writable(workspace_id.clone())?;
         let user_id = self.signer_of(&writer)?;
-        let (document, verified) = replace_family_shares(
+        let (document, _, mark) = replace_family_shares(
             &carry.chain,
             &workspace_id,
             carry.mark.as_ref(),
@@ -1761,7 +1789,6 @@ impl AreaLedger {
             &user_id,
             &writer,
         )?;
-        let mark = mark_after_read(carry.mark.as_ref(), &carry.chain.roster, Some(&verified))?;
         Ok(Some(FamilySharesSigned { document, mark }))
     }
 }

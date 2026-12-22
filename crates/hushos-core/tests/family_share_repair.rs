@@ -99,7 +99,7 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
     match s(case, "kind").as_str() {
         "replace" => {
             let me = person(1);
-            let (_, verified) = replace_family_shares(
+            let (_, verified, after) = replace_family_shares(
                 chain,
                 &area,
                 mark.as_ref(),
@@ -112,6 +112,7 @@ fn outcome(fixture: &Value, chain: &AcceptedRosters, rosters: &BTreeMap<u64, Ros
             serde_json::json!({
                 "listVersion": verified.list.list_version,
                 "previous": if verified.list.previous_digest == newest.digest { "newest" } else { "other" },
+                "marked": after.seen.iter().map(|row| row.list_version).max(),
             })
         }
         "check" => match read(&case["document"]) {
@@ -192,7 +193,7 @@ fn every_shared_case_comes_out_as_the_web_decided_it() {
             .collect::<Vec<_>>(),
     );
     let cases = fixture["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 26);
+    assert_eq!(cases.len(), 28);
     for case in cases {
         assert_eq!(outcome(&fixture, &chain, &rosters, case), case["expected"], "{}", s(case, "name"));
     }

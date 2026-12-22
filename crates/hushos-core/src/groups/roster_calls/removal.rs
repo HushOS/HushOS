@@ -288,7 +288,7 @@ pub(super) fn rotation_wire(
             };
             match (&list, opened) {
                 (FamilyListRead::Unreadable, _) => {
-                    let (text, fresh) = replace_family_shares(
+                    let (text, _, fresh) = replace_family_shares(
                         carry.chain,
                         workspace_id,
                         premark.as_ref(),
@@ -296,7 +296,7 @@ pub(super) fn rotation_wire(
                         carry.granter_user_id,
                         carry.granter,
                     )?;
-                    mark = Some(mark_after_read(premark.as_ref(), &carry.chain.roster, Some(&fresh))?);
+                    mark = Some(fresh);
                     (text, true)
                 }
                 (read, Some(text)) => {

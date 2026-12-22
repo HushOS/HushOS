@@ -4556,6 +4556,25 @@ mod tests {
             .unwrap();
         assert_eq!(checked.list.as_ref().map(|list| (list.list_version, list.entries.len())), Some((4, 0)));
         assert_eq!(checked.mark, fresh.mark);
+        // A mark that holds a version no list could have goes with the new list, never in its way.
+        let planted = crate::groups::family_shares::FamilySharesMark {
+            seen: vec![crate::groups::family_shares::SeenList {
+                roster_version: 1,
+                list_version: (1 << 52) - 1,
+                digest: crate::primitives::bytes::encode(&[9u8; 32]),
+                records: Some(vec![]),
+            }],
+            document_version: Some(3),
+        };
+        let unread =
+            ledger.family_carry(AREA.into(), Some("{}".into()), Some(3), vec![], Some(planted)).unwrap();
+        let served =
+            crate::groups::family_shares::FamilyDocumentServed { version: 3, envelope: b"junk".to_vec() };
+        let past = ledger
+            .family_shares_replace(AREA.into(), unread, Some(served), f.people[0].keys.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(past.mark.seen.iter().map(|row| row.list_version).collect::<Vec<_>>(), [4]);
         // Outside a key change, an unreadable list is still refused.
         let forged_again = document.replace(
             &f.people[1].keys.ml_dsa_public_key.clone().unwrap(),

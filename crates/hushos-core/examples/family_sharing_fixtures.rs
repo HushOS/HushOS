@@ -116,7 +116,7 @@ fn main() {
         item("late", OTHER_NODE, &outsider.user_id, true, &late),
         item("leaver", NODE, &outsider.user_id, true, &by_leaver),
     ];
-    let verified = verify_family_shares(&head, &rosters, AREA, &document, None).unwrap();
+    let verified = verify_family_shares(&head, &rosters, AREA, &document, Some(1)).unwrap();
     assert_eq!(verified, list);
     let report = carry_shares(&head, &rosters, AREA, Some(&verified), Some(&mark), &items).unwrap();
     let mut carried = report.carried.clone();
@@ -554,7 +554,7 @@ fn main() {
         ("past a served version beyond the newest seen", Some(&saw_seen_rows), Some(5), 6),
         ("no mark, a document served", None, Some(4), 5),
     ] {
-        let (text, verified) = replace_family_shares(
+        let (text, verified, _) = replace_family_shares(
             &head,
             AREA,
             case_mark,

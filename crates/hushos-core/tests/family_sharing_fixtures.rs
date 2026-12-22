@@ -349,7 +349,7 @@ fn a_list_written_in_place_of_an_unreadable_one_has_the_web_s_version_and_previo
             )
         });
         let manager = &people[&1];
-        let (document, verified) = replace_family_shares(
+        let (document, verified, _) = replace_family_shares(
             &chain,
             &area,
             mark_of(&case["mark"]).as_ref(),
