@@ -979,6 +979,7 @@ export async function rekeyNode(input: {
                   closer: input.closer,
                   goesBack: input.goesBack || (compared && node.fromBefore),
               });
+    if (ring && undone) ring.fromBefore = true;
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {
         if (!granterUserId || by().userId !== granterUserId)

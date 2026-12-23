@@ -4151,6 +4151,7 @@ export type RingWire = {
     entries: { keyId: string; keyEnvelope: string | null }[];
     closes: { keyId: string; signature: string }[];
     named: { versionId: string; key: { id: string; epoch: number } | null }[];
+    fromBefore?: true;
 };
 const keyName = (value: string) => decodeEnvelope(value, 16);
 const ringInput = (ring: RingWire) => ({
@@ -4169,6 +4170,7 @@ const ringInput = (ring: RingWire) => ({
         versionId,
         key: key && { id: keyName(key.id), epoch: key.epoch },
     })),
+    fromBefore: ring.fromBefore === true,
 });
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
 function rekeyInput(rekey: RekeyWire | null | undefined) {

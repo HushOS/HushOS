@@ -68,6 +68,8 @@ export type Ring = {
     entries: { keyId: string; keyEnvelope: string | null }[];
     closes: { keyId: string; signature: string }[];
     named: { versionId: string; key: { id: string; epoch: number } | null }[];
+    /* Made from the entries of before the running change, which name the lists of then. */
+    fromBefore?: true;
 };
 
 export const digestOf = async (bytes: Uint8Array) =>

@@ -27,7 +27,8 @@ import {
 import { driveOf, partsOf, rowOf, type Item } from '../../db/test/kept-device';
 import { SAVED } from '../../db/test/signed';
 import { db } from '../../db/src/client';
-import { driveReplacedHistory } from '../../db/src/schema';
+import { driveHistoryKeys, driveReplacedHistory } from '../../db/src/schema';
+import { historyListStatement } from '../../db/src/signatures';
 import { family } from '../test/family';
 import { minted, share, type Account } from '../test/fixtures';
 import type * as StorageEnv from '@hushos/env/storage';
@@ -432,13 +433,27 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         const file = await at(id);
         const second = await older(drives, file, f.member.userId);
         if (noise) await unopenable(id);
+        // As a member's change leaves it: a manager's may sign that key's list again.
+        await db.update(driveHistoryKeys).set({ waits: true });
+        const [closed] = await entriesOf(id);
 
         const run = await change(drives, await at(plans.id), f.manager.userId);
         const by = f.member.userId;
         // The folder as well, with the other file still to go: that is how a walk meets dead keys.
         const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
-        const sent = await run.send(file, above.now, { by, dead: true });
-        expect([above.status, sent.status]).toEqual(['ok', 'ok']);
+        const { keyId, listed } = closed!;
+        const statement = historyListStatement({
+            ...{ workspaceId: f.ws, nodeId: id, keyId, listed },
+            signerId: f.manager.userId,
+            signerKeyVersion: 1,
+        });
+        const signature = signerFor(f.manager.userId).sign(statement);
+        const his = await run.send(file, above.now, {
+            by: f.manager.userId,
+            ring: (ring) => ({ ...ring, closes: [...ring.closes, { keyId, signature }] }),
+        });
+        const sent = await run.send(his.now, above.now, { by, dead: true });
+        expect([above.status, his.status, sent.status]).toEqual(['ok', 'ok', 'ok']);
         // And one that nobody has named the key of yet.
         const third = await older(drives, file, f.member.userId, { unnamed: true });
         const { requests } = await walks();
@@ -451,10 +466,9 @@ describe('a file that a member’s app gave a dead key comes back with its past 
     });
 
     test('in the next change, by what was kept of it', async () => {
-        const { f, plans, id, drives, at, save, walks } = await given();
+        const { f, plans, id, drives, at, save, walks, opens } = await given();
         const first = await save();
         const file = await at(id);
-        const { keyEnvelope: wrapped } = await rowOf(id);
         const run = await change(drives, await at(plans.id), f.manager.userId);
         const by = f.member.userId;
         const above = await run.send(await at(plans.id), await at(f.top.id), { by });
@@ -465,14 +479,7 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         const { requests } = await walks();
         expect(requests.some(({ what }) => what === 'freeze')).toBe(false);
         expect(await f.reads(await rowOf(id))).toEqual(['Will']);
-        // The entry of the key before is still under the dead one. The key is kept until that is compared.
-        const [entry] = await entriesOf(id);
-        const { keyEpoch } = await rowOf(id);
-        expect([entry!.keyEpoch < keyEpoch, entry!.waits]).toEqual([true, true]);
-        const { keys } = (await drives.replaced([id])).items[0]!.replaced;
-        expect(keys.some((key) => key.key_envelope.equals(wrapped!))).toBe(true);
-        const [row] = (await versionsOf(id)).filter((version) => version.id === first.id);
-        expect(row!.keyId).toEqual(entry!.keyId);
+        await opens([first]);
     });
 });
 

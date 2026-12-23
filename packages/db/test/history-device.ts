@@ -269,7 +269,8 @@ export async function change(
             const { history } = await work(item.id);
             const had = sending.before ? { ...history!, ...history!.before! } : history;
             const made = file ? await ringOf(drives, item, from, next, had, sending.held) : null;
-            const ring = sending.ring ? await sending.ring(made!) : made;
+            const taken = made && { ...made, fromBefore: !!sending.before };
+            const ring = sending.ring ? await sending.ring(taken!) : taken;
             const [done] = await signed.rotateNodes({
                 ...run,
                 userId: from,

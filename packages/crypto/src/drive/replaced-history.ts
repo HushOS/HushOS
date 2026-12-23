@@ -188,9 +188,16 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
                     continue;
                 }
                 const list = first || input.here(entry.signerId) ? said : null;
-                const upgrade = first?.upgrade ?? null;
-                if (own && equal(own.list, list) && equal(own.upgrade, upgrade)) continue;
-                repair.entries.set(keyId, { key: key.slice(), list, upgrade });
+                const { upgrade, reserved } = first ?? { upgrade: null, reserved: null };
+                // Nobody has cause to change either in an entry that is there, so what it held is right.
+                if (
+                    own &&
+                    equal(own.list, list) &&
+                    equal(own.upgrade, upgrade) &&
+                    equal(own.reserved, reserved)
+                )
+                    continue;
+                repair.entries.set(keyId, { key: key.slice(), list, upgrade, reserved });
                 continue;
             }
             const list = await input.checked(entry);
@@ -221,6 +228,7 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
                 key: key.slice(),
                 list: whole ? list : null,
                 upgrade: null,
+                reserved: null,
             });
         }
 

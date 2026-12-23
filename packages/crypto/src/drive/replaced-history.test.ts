@@ -144,9 +144,10 @@ async function entry(
     under: Key,
     list: Uint8Array | null,
     upgrade: Uint8Array | null = null,
+    reserved: Uint8Array | null = null,
 ) {
     const ctx = { ...at, keyId: decode(of.id), keyEpoch: under.epoch };
-    return encode(await sealHistoryEntry(ctx, under.key, { key: of.key, list, upgrade }));
+    return encode(await sealHistoryEntry(ctx, under.key, { key: of.key, list, upgrade, reserved }));
 }
 /* A member or the manager; `STRANGER` was never on the list of members. */
 const signerNow = (userId: string) =>
@@ -241,7 +242,7 @@ test('what a batch sealed as it was is let go of', async () => {
 
 test('an entry that opens with nothing now is put back from the kept one', async () => {
     const of = await file();
-    of.past.entries[0]!.keyEnvelope = encode(random(136));
+    of.past.entries[0]!.keyEnvelope = encode(random(168));
     const verdict = await judge(of);
     expect([...verdict.repair!.entries.keys()]).toEqual([of.first.id]);
     const { confirms } = await after(of, verdict);
@@ -261,13 +262,17 @@ test.each([
     expect(await confirms(of.versions[0]!, of.first, [])).toBe('confirmed');
 });
 
-test('the digest of what was there before the upgrade goes back with its entry', async () => {
-    const of = await file();
-    const upgrade = random(32);
-    of.past.kept[0]!.keyEnvelope = await entry(of.first, of.old, of.lists[0]!.digest, upgrade);
-    const { opened } = await after(of, await judge(of));
-    expect(opened.get(of.first.id)!.upgrade).toEqual(upgrade);
-});
+test.each(['upgrade', 'reserved'] as const)(
+    'what else an entry held goes back with it: %s',
+    async (part) => {
+        const of = await file();
+        const held = random(32);
+        const parts = part === 'upgrade' ? [held, null] : [null, held];
+        of.past.kept[0]!.keyEnvelope = await entry(of.first, of.old, of.lists[0]!.digest, ...parts);
+        const { opened } = await after(of, await judge(of));
+        expect(opened.get(of.first.id)![part]).toEqual(held);
+    },
+);
 
 test('an entry nobody replaced stays, whoever signed its list', async () => {
     const of = await file();
@@ -282,7 +287,7 @@ async function ended(said: { by?: string; lists?: 'all' | 'none'; seals?: boolea
     const list = await closed(of.old.id, said.lists === 'none' ? [] : [third], said.by ?? MEMBER);
     const row = await of.row(of.old, list, of.present, { waits: true });
     row.rest = encode((await lineOf(third))!);
-    if (said.seals === false) row.keyEnvelope = encode(random(136));
+    if (said.seals === false) row.keyEnvelope = encode(random(168));
     of.past.entries.push(row);
     return { of, third };
 }
@@ -338,7 +343,7 @@ test('a list by a member who has left stays with the entry that names it, and is
     for (const holds of [undefined, null]) {
         const { of, third } = await ended();
         of.past.entries[2]!.keyEnvelope =
-            holds === null ? await entry(of.old, of.present, null) : encode(random(136));
+            holds === null ? await entry(of.old, of.present, null) : encode(random(168));
         const { confirms, ring } = await after(of, await judge(of, gone));
         expect(ring.closes).toHaveLength(1);
         expect(await confirms(third, of.old, [third])).toBe('confirmed');
@@ -359,7 +364,7 @@ test('one from before the last confirmation, by somebody who has left, is lost w
     const lost = async (said: Partial<PastInput>) => {
         const of = await file();
         of.past.kept = [];
-        of.past.entries[0]!.keyEnvelope = encode(random(136));
+        of.past.entries[0]!.keyEnvelope = encode(random(168));
         const had = [of.old, of.first].map(({ key, epoch }) => ({ key, epoch }));
         const { confirms, ring } = await after(of, await judge(of, { had, ...said }));
         expect(ring.closes).toEqual([]);
@@ -375,14 +380,14 @@ test('a list nobody may have signed, with no version under its key any more, is 
     of.past.entries[2]!.rest = '';
     expect(await judge(of)).toEqual({ repair: null, wait: null });
     // The server takes no list for a key with nothing under it: signed again, the change would never end.
-    of.past.entries[2]!.keyEnvelope = encode(random(136));
+    of.past.entries[2]!.keyEnvelope = encode(random(168));
     expect((await after(of, await judge(of))).ring.closes).toEqual([]);
 });
 
 test('a list signed before the last confirmation is never signed again', async () => {
     const of = await file();
     (of.past.entries[0] as Row).signerId = STRANGER;
-    of.past.entries[0]!.keyEnvelope = encode(random(136));
+    of.past.entries[0]!.keyEnvelope = encode(random(168));
     const verdict = await judge(of);
     expect(verdict.repair!.sign.size).toBe(0);
     expect((await after(of, verdict)).ring.closes).toEqual([]);
@@ -412,7 +417,7 @@ test('a version nothing opens loses a wrong name, holds up nothing else, and kee
     const of = await file();
     const lost = await version(3, random(32));
     of.past.versions = [{ ...lost, keyId: of.second.id }];
-    of.past.entries[0]!.keyEnvelope = encode(random(136));
+    of.past.entries[0]!.keyEnvelope = encode(random(168));
     const verdict = await judge(of);
     expect(verdict.wait).toBe('unnamed');
     const { ring, confirms } = await after(of, verdict);
@@ -439,16 +444,16 @@ test('a version nothing kept opens is named by a key this device has from an ear
 test('with a key missing here nothing is written, and nothing let go of', async () => {
     // The first could be put back, but what the second held can't be told here.
     const kept = await file();
-    kept.past.entries[0]!.keyEnvelope = encode(random(136));
-    kept.past.kept[1]!.keyEnvelope = encode(random(136));
+    kept.past.entries[0]!.keyEnvelope = encode(random(168));
+    kept.past.kept[1]!.keyEnvelope = encode(random(168));
     expect(await judge(kept, { missing: true })).toEqual({ repair: null, wait: 'key' });
     // With all that was kept of this file open, a key missing on another way holds up nothing.
     const other = await file();
-    other.past.entries[0]!.keyEnvelope = encode(random(136));
+    other.past.entries[0]!.keyEnvelope = encode(random(168));
     expect((await judge(other, { missing: true })).repair!.entries.size).toBe(1);
     // Nothing is kept of an entry that doesn't open: the missing key may be the very one.
     const lost = await file();
-    lost.past.entries[0]!.keyEnvelope = encode(random(136));
+    lost.past.entries[0]!.keyEnvelope = encode(random(168));
     lost.past.kept = [];
     expect(await judge(lost, { missing: true })).toEqual({ repair: null, wait: 'key' });
     const unnamed = await file();
@@ -497,7 +502,7 @@ test('a past key that stayed under the file’s key before goes under the presen
 
 test('what is kept and opens with nothing, with no key missing, stands in nobody’s way', async () => {
     const of = await file();
-    of.past.kept[0]!.keyEnvelope = encode(random(136));
+    of.past.kept[0]!.keyEnvelope = encode(random(168));
     expect(await judge(of)).toEqual({ repair: null, wait: null });
 });
 
@@ -510,7 +515,7 @@ test('a list whose signer can’t be told waits, and isn’t signed again', asyn
     // Nor is one from before made again without its list meanwhile.
     const before = await file();
     before.past.kept = [];
-    before.past.entries[0]!.keyEnvelope = encode(random(136));
+    before.past.entries[0]!.keyEnvelope = encode(random(168));
     const past = [before.old, before.first].map(({ key, epoch }) => ({ key, epoch }));
     expect(await judge(before, { had: past, checked: async () => 'unchecked' })).toEqual({
         repair: null,

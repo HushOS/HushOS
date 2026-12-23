@@ -295,12 +295,16 @@ export type RingInput = {
     closes: readonly { keyId: Buffer; signature: Buffer }[];
     /* The versions whose key the work didn't name: the one that opens each, or null where none does. */
     named: readonly { versionId: string; key: { id: Buffer; epoch: number } | null }[];
+    /* The device took its entries from before the running change: the lists of then go back with them. */
+    fromBefore?: boolean;
 };
 export type RingPlan = {
     input: RingInput;
     entries: { keyId: Buffer; keyEnvelope: Buffer | null; had: boolean }[];
     closes: Map<string, { listed: Buffer; signature: Buffer }>;
     signerKeyVersion: number;
+    /* Of a file given a key again: its entries are those of before the change. */
+    fromBefore: boolean;
     /* A past key goes along as it is, or a version without a name: what is kept of the file may open it. */
     incomplete: boolean;
 };
@@ -421,6 +425,7 @@ export async function planRing(
         entries: entries.map((entry) => ({ ...entry, had: had.has(named(entry.keyId)) })),
         closes,
         signerKeyVersion,
+        fromBefore: input.since !== null && ring.fromBefore === true,
         incomplete: shut.length + nameless.length > 0,
     };
 }
@@ -544,6 +549,7 @@ export async function writeRing(
                           }
                         : {}),
                     ...(list && { ...firstList, ...list }),
+                    ...(entry.keyEnvelope && !list && plan.fromBefore ? listOfThen : {}),
                     ...(list && waits ? { waits } : {}),
                 })
                 .where(at);
@@ -568,6 +574,13 @@ const firstList = {
     prevSignerId: sql`coalesce(${driveHistoryKeys.prevSignerId}, ${driveHistoryKeys.signerId})`,
     prevSignerKeyVersion: sql`coalesce(${driveHistoryKeys.prevSignerKeyVersion}, ${driveHistoryKeys.signerKeyVersion})`,
     prevSignature: sql`coalesce(${driveHistoryKeys.prevSignature}, ${driveHistoryKeys.signature})`,
+};
+/* An entry of before the change names the list it had then, also where one was signed anew in the change. */
+const listOfThen = {
+    listed: sql`coalesce(${driveHistoryKeys.prevListed}, ${driveHistoryKeys.listed})`,
+    signerId: sql`coalesce(${driveHistoryKeys.prevSignerId}, ${driveHistoryKeys.signerId})`,
+    signerKeyVersion: sql`coalesce(${driveHistoryKeys.prevSignerKeyVersion}, ${driveHistoryKeys.signerKeyVersion})`,
+    signature: sql`coalesce(${driveHistoryKeys.prevSignature}, ${driveHistoryKeys.signature})`,
 };
 const NO_LIST_BEFORE = sql`prev_listed = null, prev_signer = null, prev_signer_key_version = null, prev_signature = null`;
 

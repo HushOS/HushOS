@@ -75,7 +75,9 @@ async function closed(
 }
 async function entry(list: Uint8Array | null) {
     const ctx = { ...at, keyId: await historyKeyId(old), keyEpoch: 2 };
-    return encode(await sealHistoryEntry(ctx, present, { key: old, list, upgrade: null }));
+    return encode(
+        await sealHistoryEntry(ctx, present, { key: old, list, upgrade: null, reserved: null }),
+    );
 }
 beforeEach(async () => {
     await sodium.ready;

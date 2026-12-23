@@ -806,6 +806,7 @@ const ringSchema = t.Object({
         }),
         { maxItems: 1000 },
     ),
+    fromBefore: t.Optional(t.Literal(true)),
 });
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({

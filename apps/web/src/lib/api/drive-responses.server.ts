@@ -595,9 +595,7 @@ export const replacedResponse = t.Object({
                             keyEpoch: t.Integer(),
                         }),
                     ),
-                    versions: t.Array(
-                        t.Object({ id: t.String(), keyId: t.Nullable(t.String()) }),
-                    ),
+                    versions: t.Array(t.Object({ id: t.String(), keyId: t.Nullable(t.String()) })),
                 }),
             ),
         }),
