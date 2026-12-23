@@ -1,0 +1,21 @@
+.github/workflows/try.yml
+  s_19ff629f69ca88::t_14095917d6edcb 1-26
+try/faults.py
+  s_19ff629f69ca88::t_eb7c32b3064c16 1-38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5f68e7ee3115b427cf87bf26f72cc71925ddeab2",
+  "prompts": {},
+  "sessions": {
+    "s_19ff629f69ca88": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af1fd32fa66920c76",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
