@@ -20,6 +20,7 @@ import {
     type IdentityEnvelope,
     type SuccessionLink,
 } from './account/identity';
+import { publicIdentityV3, upgradeToV3 } from './account/identity-v3';
 import { CONTENT_SUITE, openNodeKey, wrapNodeKey, wrapPreviousRootKey } from './drive/drive';
 import { decode, encode } from './primitives/keys';
 import { keyCommitment, type GroupPin } from './trust/pins';
@@ -3145,6 +3146,7 @@ describe('the write version (F9)', () => {
                 granteeUserId: ALICE,
                 granteePublicKey: alice.served.encryptionPublicKey,
                 granteeKemPublicKey: alice.served.kemPublicKey,
+                granteeKeyVersion: alice.served.keyVersion,
             }),
         ).rejects.toThrow(FAMILY_SHARING);
         await expect(
@@ -3193,8 +3195,25 @@ describe('the write version (F9)', () => {
             granteeUserId: CAROL,
             granteePublicKey: carol.served.encryptionPublicKey,
             granteeKemPublicKey: carol.served.kemPublicKey,
+            granteeKeyVersion: carol.served.keyVersion,
             role: 'viewer',
         });
+        // Carol checks who added it. It goes on being Bob's after he moved to version 3 keys, by
+        // the link that says they are his, and not without it.
+        if (f.bob.identity.version !== 2) throw new Error('A version 2 identity.');
+        const bobs = await upgradeToV3(f.bob.root, BOB, f.bob.identity);
+        const addedBy = (sharer: Partial<CryptoRequests['familyShareRecordCheck']['sharer']>) =>
+            carol.call('familyShareRecordCheck', {
+                workspaceId: ws,
+                nodeId: area.root.id,
+                granteeUserId: CAROL,
+                record: sealed.record!,
+                sharer: { userId: BOB, ...f.bob.served, ...sharer },
+            });
+        const now = publicIdentityV3(bobs.identity);
+        expect(await addedBy({})).toEqual({ verified: true });
+        expect(await addedBy({ ...now, upgrade: bobs.link })).toEqual({ verified: true });
+        expect(await addedBy(now)).toEqual({ verified: false });
         const digest = await shareRecordDigest(decode(sealed.record!.statement));
         const { document } = await bob.call('familySharesSign', {
             workspaceId: ws,
@@ -3337,6 +3356,7 @@ describe('the write version (F9)', () => {
             granteeUserId: ALICE,
             granteePublicKey: alice.served.encryptionPublicKey,
             granteeKemPublicKey: alice.served.kemPublicKey,
+            granteeKeyVersion: alice.served.keyVersion,
             role: 'editor',
         });
         const record = parseShareRecord(decode(sealed.record!.statement));

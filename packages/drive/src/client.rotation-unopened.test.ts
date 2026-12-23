@@ -1492,6 +1492,7 @@ describe('a share made while a key change runs', () => {
                 ledger,
                 // As the pin check passes them: the editor's own keys.
                 trustGrantee: async () => ({
+                    keyVersion: theirs.keyVersion,
                     encryptionPublicKey: theirs.encryptionPublicKey,
                     kemPublicKey: theirs.kem.publicKey,
                 }),
