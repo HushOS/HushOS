@@ -1,0 +1,27 @@
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_8198cca7dec1e9 633
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_843e530fe9a404 1151-1156
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_da8ad8e6c954a8 463-464
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ItemOwner.swift
+  s_4677cab5ae2f49::t_2a425b8ddb8bee 1-19
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ItemOwnerTests.swift
+  s_4677cab5ae2f49::t_3aed2b9788e23b 1-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "424bdf024ea54d6cd72105803ed70910965cd7f6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
