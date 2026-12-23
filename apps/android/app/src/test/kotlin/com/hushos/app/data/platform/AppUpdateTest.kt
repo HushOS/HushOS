@@ -43,7 +43,13 @@ class AppUpdateTest {
     private val HttpServer.origin get() = "http://127.0.0.1:${address.port}"
     private fun session(origin: String) = Shared.Session(origin = origin, token = "t", userId = java.util.UUID.randomUUID().toString())
 
-    @Before fun load() = AppUpdate.load(RuntimeEnvironment.getApplication())
+    @Before
+    fun load() {
+        val app = RuntimeEnvironment.getApplication()
+        // No keystore here: the preferences the session is in, unencrypted.
+        Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }.set(null, app.getSharedPreferences("app-update-test", android.content.Context.MODE_PRIVATE))
+        AppUpdate.load(app)
+    }
     @After fun close() = servers.forEach { it.stop(0) }
 
     /*

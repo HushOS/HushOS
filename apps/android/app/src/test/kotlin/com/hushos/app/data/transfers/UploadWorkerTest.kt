@@ -89,6 +89,11 @@ class UploadWorkerTest {
     }
 
     private fun run(worker: UploadWorker): ListenableWorker.Result = runBlocking { worker.doWork() }
+    /* A queued job run to its failure, which WorkManager then has heard of: until it has, a Retry leaves the file to that job. */
+    private fun runToItsFailure(id: UUID) {
+        assertTrue(run(queuedWorker(id)) is ListenableWorker.Result.Failure)
+        WorkManager.getInstance(app).cancelWorkById(id).result.get()
+    }
 
     /*
      * The server serves this version no more while a file waits to go up: it waits for the update with its copy, which may be the
@@ -752,7 +757,7 @@ class UploadWorkerTest {
         server.extraRoutes = { method, segments, query, body ->
             if (method == "POST" && segments == listOf("drive", "uploads")) 400 to org.json.JSONObject().put("message", "Refused.") else inner(method, segments, query, body)
         }
-        assertTrue(run(queuedWorker(id)) is ListenableWorker.Result.Failure)
+        runToItsFailure(id)
         server.extraRoutes = inner
         val sent = begins()
         assertEquals(1, sent)
@@ -779,7 +784,7 @@ class UploadWorkerTest {
         val id = TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, file, replacingVersion = server.node(file).version!!.id)
         server.newVersion(file, "theirs".toByteArray())
         File(app.filesDir, "queue/$id/${SaveRecord.NAME}").writeText("{}")
-        assertTrue(run(queuedWorker(id)) is ListenableWorker.Result.Failure)
+        runToItsFailure(id)
         val row = FailedTransfers.of(app).all().single()
         assertEquals(SaveRecord.UNREADABLE, row.reason)
         val before = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().map { it.id }.toSet()
