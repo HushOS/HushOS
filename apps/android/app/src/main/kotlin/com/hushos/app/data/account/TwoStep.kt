@@ -220,6 +220,8 @@ data class TwoStepFlow(
     val onlyMethod: Boolean = false,
     /* Counts each time the settings must be read again (a lost reply: nothing says what the account now is). */
     val reread: Int = 0,
+    /* The same for a name, or which kind is asked first: the ways there are stand meanwhile. */
+    val edits: Int = 0,
 ) {
     fun started() = copy(pending = true, error = null, refused = null)
 
@@ -228,10 +230,10 @@ data class TwoStepFlow(
      * still out, whose answer has to land, and codes nobody has seen yet: the server made them
      * already, and they are shown nowhere else.
      */
-    fun cleared(): TwoStepFlow = if (pending || codes != null) this else TwoStepFlow(reread = reread)
+    fun cleared(): TwoStepFlow = if (pending || codes != null) this else TwoStepFlow(reread = reread, edits = edits)
 
     /* The codes were shown, and the person is done with them. */
-    fun seen(): TwoStepFlow = TwoStepFlow(reread = reread + 1)
+    fun seen(): TwoStepFlow = TwoStepFlow(reread = reread + 1, edits = edits)
 
     /* The pending app: its key is on screen from here. */
     fun enrolled(app: TotpEnrolment) = copy(pending = false, enrolment = app)

@@ -1337,7 +1337,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         viewModelScope.launch {
             val result = twoStep(request)
             if (session != twoStepSession) return@launch
-            twoStepFlow = twoStepFlow.copy(reread = twoStepFlow.reread + 1)
+            twoStepFlow = twoStepFlow.copy(edits = twoStepFlow.edits + 1)
             // A session that ended is said by sign-in, which is on screen by now.
             if (result.exceptionOrNull() !is NotAuthenticated) done(result.exceptionOrNull()?.let { com.hushos.app.data.platform.Problems.say(it, com.hushos.app.data.platform.Problems.SERVER) })
         }
