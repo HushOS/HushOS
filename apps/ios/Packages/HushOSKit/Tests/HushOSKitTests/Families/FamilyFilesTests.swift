@@ -1450,9 +1450,9 @@ extension OnFakeDrive {
         /*
          * The folder of a file that changed doesn't answer, twice over: the file leaves the location only for the server's own
          * word that the folder is gone, from a family folder it serves. Then the folder answers again, and the file is there.
-         * Fails if a refused family folder, a 404 from something in between, an error or no answer takes the file out of Files.
+         * Fails if a refused family folder, one refused for a moment, a 404 from something in between, an error or no answer takes the file out of Files.
          */
-        @Test(arguments: ["gone", "refused", "no words", "other words", "busy", "no answer"])
+        @Test(arguments: ["gone", "refused", "a moment", "no words", "other words", "busy", "no answer"])
         func aFileLeavesOnlyForTheServersWordAboutItsFolder(answer: String) async throws {
             let s = try await Self.source()
             defer { s.phone.done() }
@@ -1462,6 +1462,7 @@ extension OnFakeDrive {
             let photo = FamilyFileIds.item(f.photo.ref)
             let gone: (Int, Any) = (404, ["code": "not-found", "message": "This item no longer exists."])
             let refusing = OSAllocatedUnfairLock(initialState: false)
+            let moment = OSAllocatedUnfairLock(initialState: answer == "a moment")
             s.server.keptRoute = { method, rest, _, _ in
                 // The feed that names the file is served, and refused from then on.
                 if rest.last == "changes" { return refusing.withLock { $0 } ? gone : nil }
@@ -1472,13 +1473,16 @@ extension OnFakeDrive {
                 case "other words": return (404, ["message": "Not found."])
                 case "busy": return (503, ["message": "Try again."])
                 case "no answer": return (0, [String: Any]())
+                case "a moment": return moment.withLock { defer { $0 = false }; return $0 } ? gone : nil
                 default: return gone
                 }
             }
             for time in 1 ... 2 {
                 refusing.withLock { $0 = false }
                 let changes = try? await s.source.changes(since: anchor)
-                #expect(changes?.deleted.contains(photo) == (answer == "gone" && time == 2 ? true : nil), "\(answer), asked for the \(time). time")
+                // Refused for a moment only, the folder answers the second question of the same batch.
+                let expected: Bool? = answer == "a moment" ? false : answer == "gone" && time == 2 ? true : nil
+                #expect(changes?.deleted.contains(photo) == expected, "\(answer), asked for the \(time). time")
             }
             s.server.keptRoute = nil
             #expect(try #require(try await s.source.changes(since: anchor)).updated.contains { $0.ref == f.photo.ref })

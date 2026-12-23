@@ -726,12 +726,13 @@ class ProviderFamiliesTest {
 
     /*
      * A family folder Files shows doesn't answer the next poll: Files is told that it is gone only for the server's own word,
-     * from a family folder it serves, and is told of nothing for any other answer. Fails if a refused family folder, a 404
-     * from something in between, an error or no answer closes the folder in Files.
+     * from a family folder it serves, and is told of nothing for any other answer. Fails if a refused family folder, one
+     * refused for a moment, a 404 from something in between, an error or no answer closes the folder in Files.
      */
     @Test
     fun aPollTakesAFamilyFolderForGoneOnlyByTheServersWord() {
-        for (answer in listOf("refused", "no words", "other words", "busy", "no answer", "gone")) {
+        for (answer in listOf("refused", "no words", "other words", "busy", "no answer", "a moment", "gone")) {
+            var moment = answer == "a moment"
             val vault = Vault(app, DriveApi(Shared.session(app)!!))
             val families = ProviderFamilies(vault, FamilySync(vault, sweeps = false, tellsFiles = false)) { 0L }
             val top = FamilyDoc.Node(family.groupId, family.workspaceId, family.rootId)
@@ -743,11 +744,12 @@ class ProviderFamiliesTest {
                 when {
                     segments.last() == "changes" && answer == "refused" -> gone
                     segments != listOf("drive", "nodes", family.rootId, "children") -> inner(method, segments, query, body)
+                    answer == "a moment" && !moment -> inner(method, segments, query, body)
                     answer == "no words" -> 404 to org.json.JSONObject()
                     answer == "other words" -> 404 to org.json.JSONObject().put("message", "Not found.")
                     answer == "busy" -> 503 to org.json.JSONObject().put("message", "Try again.")
                     answer == "no answer" -> throw java.io.IOException("dropped")
-                    else -> gone
+                    else -> gone.also { moment = false }
                 }
             }
             val told = try { families.refreshShown(60_000L) } finally { server.extraRoutes = inner }
