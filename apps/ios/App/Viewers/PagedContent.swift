@@ -15,7 +15,7 @@ import HushOSKit
 struct ZoomableImageView: UIViewRepresentable {
     let url: URL
     let name: String
-    /* Said once the picture is on screen. */
+    /* Said when the picture is on screen, and again when the same copy is shown anew. */
     var drawn: () -> Void
     var failed: () -> Void
 
@@ -94,7 +94,12 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
 
     func show(_ url: URL, name: String, drawn: @escaping () -> Void, failed: @escaping () -> Void) {
         picture.accessibilityLabel = name
-        guard url != shown else { return }
+        guard url != shown else {
+            // The same copy asked for again (the viewer's task begun anew): its picture is on screen already. Said after this
+            // update, which may not change the viewer's state.
+            if picture.image != nil { Task { drawn() } }
+            return
+        }
         shown = url
         loading?.cancel()
         picture.image = nil

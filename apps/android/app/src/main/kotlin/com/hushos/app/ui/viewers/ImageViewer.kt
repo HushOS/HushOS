@@ -312,30 +312,44 @@ private fun animation(bytes: ByteArray): PageShown? = runCatching {
 }.getOrNull()
 
 /*
- * The pictures opened last, decoded, so that one opened again is there at once: in memory only, for one vault, gone with it
- * (a sign-out, a lock) and when the app leaves the screen. Up to the largest picture the viewer draws, in all. Each with what
- * its read was held to (ViewerMark), judged again before it is shown.
+ * The person's own pictures opened last, decoded, so that one opened again is there at once: in memory only, for one vault,
+ * gone with it (a sign-out, a lock), with the drive, and when the app leaves the screen. Up to the largest picture the viewer
+ * draws, in all. Only of their own drive: what somebody shares, a family's and a link's may have ended or been replaced
+ * without this phone knowing, which only a read finds out.
  */
-class LastPictures(private val limit: Long = ViewerPages.LONGEST_SIDE.toLong() * ViewerPages.LONGEST_SIDE * 4) {
-    class Held(val image: ImageBitmap, val bytes: Long, val workspace: String, val node: String, val mark: com.hushos.app.data.vault.ViewerMark)
-    private val held = LinkedHashMap<String, Held>()
+class LastPictures<P>(private val limit: Long = ViewerPages.LONGEST_SIDE.toLong() * ViewerPages.LONGEST_SIDE * 4) {
+    /* A read of a picture that may be kept, from before it began. */
+    class Reading internal constructor(internal val key: String, internal val round: Int)
+    private class Held<P>(val picture: P, val bytes: Long)
+    private val held = LinkedHashMap<String, Held<P>>()
+    /* How often everything went: what a read began before that brings is never put in after. */
+    private var round = 0
 
-    private fun key(item: Opened): String? = item.node.currentVersion?.id?.let { "${ViewerPages.key(item)}@$it" }
+    private fun key(item: Opened, own: String?): String? {
+        if (own == null || !item.node.workspaceId.equals(own, ignoreCase = true)) return null
+        return item.node.currentVersion?.id?.let { "${ViewerPages.key(item)}@$it" }
+    }
 
-    fun of(item: Opened): Held? = key(item)?.let { key -> held.remove(key)?.also { held[key] = it } }
+    /* None for a row from before the last save here either: the read says so. */
+    fun of(item: Opened, own: String?): P? {
+        val key = key(item, own) ?: return null
+        if (com.hushos.app.data.vault.SavedHere.behind(item.node)) return null
+        return held.remove(key)?.also { held[key] = it }?.picture
+    }
 
-    fun keep(item: Opened, image: ImageBitmap, bytes: Long, mark: com.hushos.app.data.vault.ViewerMark) {
-        val key = key(item) ?: return
-        held.remove(key)
+    fun reading(item: Opened, own: String?): Reading? = key(item, own)?.let { Reading(it, round) }
+
+    fun keep(reading: Reading, picture: P, bytes: Long) {
+        if (reading.round != round) return
+        held.remove(reading.key)
         if (bytes > limit) return
-        held[key] = Held(image, bytes, item.node.workspaceId, item.id, mark)
+        held[reading.key] = Held(picture, bytes)
         val oldest = held.values.iterator()
         var all = held.values.sumOf { it.bytes }
         while (all > limit) { all -= oldest.next().bytes; oldest.remove() }
     }
 
-    fun dropUnless(stays: (Held) -> Boolean) { held.values.removeAll { !stays(it) } }
-    fun clear() = held.clear()
+    fun clear() { round++; held.clear() }
 }
 
 private sealed interface PageShown {
@@ -550,6 +564,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
     }
     LaunchedEffect(item.id, version, attempt) {
         if (shown is PageShown.Picture) return@LaunchedEffect
+        val reading = if (kind == ViewerPages.Kind.IMAGE) model.readingPicture(item, viewing) else null
         shown = try {
             val bytes = model.viewerBytes(item, viewing)
             var made: PageShown? = null
@@ -562,7 +577,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
                     } ?: PageShown.Undecodable
                 }
                 if (made == PageShown.Undecodable && kind == ViewerPages.Kind.TEXT) unreadable()
-                (made as? PageShown.Picture)?.let { model.keepPicture(item, viewing, it.image) }
+                (made as? PageShown.Picture)?.let { picture -> reading?.let { model.keepPicture(it, picture.image) } }
                 made!!.also { made = null }
             } finally {
                 (made as? PageShown.Pdf)?.document?.close()

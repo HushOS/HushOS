@@ -276,8 +276,17 @@ struct FileViewer: View {
     /* Its copy is still coming down, or its picture isn't drawn yet. */
     private var waiting: Bool {
         if isArchive || (failed && url == nil) { return false }
-        guard url != nil else { return true }
-        return drawnHere.map { $0.kind == .image && pictured != $0.key } ?? false
+        guard let url else { return true }
+        return !asDocument(url) && drawnHere.map { $0.kind == .image && pictured != $0.key } ?? false
+    }
+
+    /*
+     * Whether the copy opens as a Markdown document, whatever else its name says. Past the limit, QuickLook shows it as raw
+     * text. The limit is the opened file's own size: an earlier version's isn't the current one's.
+     */
+    private func asDocument(_ url: URL) -> Bool {
+        guard MarkdownDocument.handles(name: current.name, mime: current.metadata.mime) else { return false }
+        return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { $0 <= MarkdownDocument.limit } ?? false
     }
 
     /* What stands in while it waits: a picture's thumbnail where the picture will be, its progress after a moment; else the file's mark. */
@@ -306,15 +315,12 @@ struct FileViewer: View {
                 // listing or download rows over (a newer row of the same file keeps its id, and its view).
                 .id(current.ref)
         } else if let url {
-            // Markdown as a document (MarkdownView); QuickLook shows it as raw text. Past the limit, QuickLook.
-            // The limit is the opened file's own size: an earlier version's isn't the current one's.
-            if MarkdownDocument.handles(name: current.name, mime: current.metadata.mime),
-               let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= MarkdownDocument.limit {
+            if asDocument(url) {
                 MarkdownView(url: url)
             } else if let (key, kind) = drawnHere, kind == .image {
                 // Drawn here, not by QuickLook (in another process, where a swipe never reaches the app): PagedContent.swift.
                 // A failure is held for the file and version this copy is of, never whatever is on screen when it lands.
-                ZoomableImageView(url: url, name: current.name, drawn: { pictured = key }, failed: { unreadable = key })
+                ZoomableImageView(url: url, name: current.name, drawn: { if pictured != key { pictured = key } }, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .text {
