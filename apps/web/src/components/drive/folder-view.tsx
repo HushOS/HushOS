@@ -125,7 +125,7 @@ import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-end
 import { SHARE_ENDED, sharedRoles } from '@/lib/drive/shared-folder';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
-import { folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
+import { lastChanged, folderColour, tagsOf, type TagRegistry } from '@hushos/drive/client';
 import { trashSelection } from '@/lib/drive/trash-selection';
 import { restoredSeen } from '@/lib/drive/restored';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
@@ -454,7 +454,7 @@ const ListRow = memo(function ListRow({
                 </td>
             )}
             <td className={cn(changedColumn, 'text-[13px] text-muted-foreground tabular-nums')}>
-                {formatWhen(node.metadata?.modified ?? node.updatedAt)}
+                {formatWhen(lastChanged(node))}
             </td>
             <td
                 className={cn(
