@@ -8,6 +8,7 @@ import { HEIF_PLAIN, HEIF_PROPERTIES } from './heif';
 import {
     coordinatesText,
     HEIF_PICTURES,
+    SAMSUNG_WORDS,
     mapAddress,
     PNG_PLAIN,
     PNG_WORDS,
@@ -140,6 +141,7 @@ describe('the lists both readers go by', () => {
             xmp: Object.fromEntries([...XMP_KNOWN].map(([space, names]) => [space, [...names]])),
             pngChunks: [...PNG_PLAIN],
             pngWords: [...PNG_WORDS],
+            samsungWords: [...SAMSUNG_WORDS],
             heifItems: [...HEIF_PICTURES],
             heifBoxes: HEIF_PLAIN,
             heifProperties: HEIF_PROPERTIES,

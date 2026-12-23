@@ -233,6 +233,8 @@ pub(crate) struct Details {
     pub orientation: u16,
     /// Something in it may name a place that isn't in `place` (`Block::place_unread`).
     pub place_unread: bool,
+    /// Its GPS directory has something in it, listed here or not: how high it was taken, say.
+    pub has_gps: bool,
     /// The JPEG in IFD1: empty when it isn't in the block whole.
     pub thumbnail: Option<Vec<u8>>,
     /// Its GPS directory names a datum that isn't WGS 84, or that can't be read.
@@ -247,6 +249,7 @@ impl Default for Details {
             place: Vec::new(),
             orientation: 1,
             place_unread: false,
+            has_gps: false,
             thumbnail: None,
             other_datum: false,
         }
@@ -451,8 +454,7 @@ impl Block<'_> {
     /// list has them: a latitude or longitude that isn't, the area's name, a tag of that directory not
     /// known, a second directory for the first one's, a whole XMP, IPTC or Photoshop block in a tag,
     /// directories of further pictures, or
-    /// the maker's note of a Panasonic, which holds the place its travel mode was told. Any other maker's
-    /// note is taken to hold none: every camera writes one, and nothing would be without a warning.
+    /// a maker's note that may name one (`note_names_place`).
     fn place_unread(&self, [first, exif, gps]: [&Directory; 3], place: &Tags) -> bool {
         let others = |tag: u16| matches!(tag, 0x014A | 0x02BC | 0x83BB | 0x8649 | GPS_POINTER);
         let twice = |tag: u16| first.entries.iter().filter(|entry| entry.tag == tag).count() > 1;
@@ -464,7 +466,10 @@ impl Block<'_> {
             });
         let note = |entry: &Entry| {
             let at = self.u32(entry.at).map_or(0, |at| at as usize);
-            entry.tag == 0x927C && self.bytes.get(at..).is_some_and(|note| note.starts_with(b"Panasonic"))
+            entry.tag == 0x927C
+                && self.bytes.get(at..).is_some_and(|note| {
+                    note_names_place(&note[..note.len().min(entry.count as usize)], self.little)
+                })
         };
         thumbnail
             || twice(GPS_POINTER)
@@ -479,6 +484,45 @@ impl Block<'_> {
                 0x1C => true,
                 tag => tag > 0x1F,
             })
+    }
+}
+
+/// Whether a maker's note may name a place: the travel mode's of a Panasonic, or a Leica made as one, the
+/// nearest known place of a Nikon with GPS and the names of a Samsung camera's. By the tag alone: where its value is
+/// differs by model. One of theirs that can't be read may; any other maker's note is taken to name none, since
+/// every camera writes one and nothing would be without a warning.
+fn note_names_place(note: &[u8], little: bool) -> bool {
+    let named = |at: usize, little: bool, places: &[u16]| {
+        let block = Block { bytes: note, little };
+        let Some(count) = block.u16(at).map(usize::from) else { return true };
+        if count > ENTRIES_MAX || at + 2 + count * 12 > note.len() {
+            return true;
+        }
+        (0..count).any(|index| block.u16(at + 2 + index * 12).is_some_and(|tag| places.contains(&tag)))
+    };
+    const TRAVEL: [u16; 6] = [0x67, 0x69, 0x6B, 0x6D, 0x6F, 0x80];
+    const CAMERA_NAMES: [u16; 2] = [0x30, 0x31];
+    if note.starts_with(b"Panasonic") {
+        return named(12, little, &TRAVEL);
+    }
+    if note.starts_with(b"LEICA\0\0\0") {
+        return named(8, little, &TRAVEL);
+    }
+    if note.starts_with(b"LEICA CAMERA AG\0") {
+        return named(18, little, &TRAVEL);
+    }
+    if note.starts_with(b"Nikon\0\x02") {
+        // A block of its own, with its own order.
+        let own = note.get(10..).and_then(Block::open);
+        return own
+            .and_then(|own| own.u32(4).map(|at| (at as usize, own.little)))
+            .is_none_or(|(at, little)| at.checked_add(10).is_none_or(|at| named(at, little, &[0x39])));
+    }
+    // Its first entry, a version of "0100", tells it from others that begin with a directory.
+    match note.get(2..14) {
+        Some(b"\x01\0\x07\0\x04\0\0\x000100") => named(0, true, &CAMERA_NAMES),
+        Some(b"\0\x01\0\x07\0\0\0\x040100") => named(0, false, &CAMERA_NAMES),
+        _ => false,
     }
 }
 
@@ -503,6 +547,7 @@ pub(crate) fn read(tiff: &[u8]) -> Option<Details> {
     let mut details = Details {
         orientation,
         place_unread: false,
+        has_gps: !gps.entries.is_empty(),
         thumbnail: block.thumbnail(&first),
         other_datum: block.other_datum(&gps),
         image: block.keep(&first, &IMAGE),

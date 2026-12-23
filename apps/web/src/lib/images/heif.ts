@@ -26,11 +26,11 @@ export type HeifExtras = {
     exif: Uint8Array | null;
 };
 
-type Box = { type: string; start: number; end: number };
+export type Box = { type: string; start: number; end: number };
 
 const NONE: HeifExtras = { icc: null, wide: false, exif: null };
 
-function boxes(bytes: Uint8Array, view: DataView, start: number, end: number): Box[] | null {
+export function boxes(bytes: Uint8Array, view: DataView, start: number, end: number): Box[] | null {
     const out: Box[] = [];
     for (let at = start; at < end;) {
         if (out.length >= BOXES_MAX || at + 8 > end) return null;
@@ -219,7 +219,13 @@ export function heifMetadata(
     bytes: Uint8Array,
     from: number,
     size: number,
-): { items: HeifItem[]; exif: HeifItem | null; whole: boolean } | null {
+): {
+    items: HeifItem[];
+    exif: HeifItem | null;
+    whole: boolean;
+    /* Every part of the file that any item is in, those of `spans` among them: null unless all can be told. */
+    extents: Span[] | null;
+} | null {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const meta = boxes(bytes, view, 0, bytes.length)?.find((box) => box.type === 'meta');
     if (!meta || meta.start + 4 > meta.end) return null;
@@ -268,10 +274,11 @@ export function heifMetadata(
     // Where those two kinds are, all of them in one reading of the table.
     const placed = itemSpans(bytes, view, iloc, idat, from, size);
     for (const item of items)
-        if (item.type === 'Exif' || item.type === 'mime') item.spans = placed.get(item.id) ?? null;
+        if (item.type === 'Exif' || item.type === 'mime')
+            item.spans = placed.small.get(item.id) ?? null;
     const exif = items.filter((item) => item.type === 'Exif');
     const id = describing(bytes, view, inner, new Set(exif.map((item) => item.id)), primary);
-    return { items, exif: exif.find((item) => item.id === id) ?? null, whole };
+    return { items, exif: exif.find((item) => item.id === id) ?? null, whole, extents: placed.all };
 }
 
 const latin1 = (bytes: Uint8Array) => {
@@ -385,8 +392,9 @@ function describing(
 
 /*
  * Every item `iloc` places, by its id (the first entry of one), until the table can't be read further: the
- * spans of the file its data is in, in the file itself or in `idat`, at most BLOCK_MAX of them together;
- * null when they can't be told. `from`: where `bytes` is in the file, `size` bytes long.
+ * spans of the file its data is in, in the file itself or in `idat` (`small`: at most BLOCK_MAX of them
+ * together); null when they can't be told. `all`: every item's, null unless each one's can. `from`: where
+ * `bytes` is in the file, `size` bytes long.
  */
 function itemSpans(
     bytes: Uint8Array,
@@ -395,8 +403,10 @@ function itemSpans(
     idat: Box | undefined,
     from: number,
     size: number,
-): Map<number, Span[] | null> {
-    const out = new Map<number, Span[] | null>();
+): { small: Map<number, Span[] | null>; all: Span[] | null } {
+    const small = new Map<number, Span[] | null>();
+    const out: { small: typeof small; all: Span[] | null } = { small, all: null };
+    let all: Span[] | null = [];
     const version = bytes[iloc.start]!;
     if (iloc.start + 4 > iloc.end || version > 2) return out;
     const fields = new Fields(view, iloc.start + 4, iloc.end);
@@ -434,12 +444,14 @@ function itemSpans(
             if (offset === null || length === null) return out;
             const start = origin + base + offset;
             total += length;
-            if (start + length > limit || total > BLOCK_MAX) spans = null;
+            if (start + length > limit) spans = null;
             spans?.push([start, start + length]);
         }
-        if (!out.has(id)) out.set(id, spans);
+        if (spans) all?.push(...spans);
+        else all = null;
+        if (!small.has(id)) small.set(id, total > BLOCK_MAX ? null : spans);
     }
-    return out;
+    return { small, all };
 }
 
 /* Whether an ICC profile's description (`desc`, v2 text or v4 multi-localised) names Display P3. */

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { hasLocation } from '@/lib/images/location';
+import { findsLocation } from '@/lib/images/location';
 import { locationWork, namesNoPlace } from './location';
 
 /*
@@ -23,22 +23,22 @@ const work = (name: string, type: string, from: string | Uint8Array, size?: numb
     return locationWork({ name, type, size: size ?? content.length }, async () => content);
 };
 
-test('a photo with a place is written again without it, one with none stays as it is', async () => {
-    expect(await work('a.jpg', 'image/jpeg', 'gps.jpg')).toBe('clean');
-    expect(await work('a.webp', 'image/webp', 'edit/location/xmp-gps.webp')).toBe('clean');
+test('a photo with a place has it left out, one with none stays as it is', async () => {
+    expect(await work('a.jpg', 'image/jpeg', 'gps.jpg')).toBe('leave-out');
+    expect(await work('a.webp', 'image/webp', 'edit/location/xmp-gps.webp')).toBe('leave-out');
     expect(await work('a.jpg', 'image/jpeg', 'edit/location/xmp-plain.jpg')).toBe('as-it-is');
     // Named and typed by nothing but its ending, as Windows does with an iPhone's photos.
-    expect(await work('IMG_1.JPE', '', 'gps.jpg')).toBe('clean');
+    expect(await work('IMG_1.JPE', '', 'gps.jpg')).toBe('leave-out');
 });
 
-/* None of these is in a place `hasLocation` looks, which says there is none. */
+/* None of these is in a place `findsLocation` looks, which says there is none. */
 test.each([
     'a second EXIF block with a place',
     'a place in Google\u0027s depth photos',
     'XMP in two segments, a place across them',
 ])('%s: never sent as it is', async (name) => {
-    expect(hasLocation(walk(name))).toBe(false);
-    expect(await work('a.jpg', 'image/jpeg', walk(name))).toBe('clean');
+    expect(findsLocation(walk(name))).toBe(false);
+    expect(await work('a.jpg', 'image/jpeg', walk(name))).toBe('leave-out');
 });
 
 /* EXIF put together by hand, and a photo with it at its start. */
@@ -88,9 +88,9 @@ test.each([
     ['a second EXIF block', (block: Uint8Array) => photo(exif(upright), exif(block))],
     ['its thumbnail', (block: Uint8Array) => photo(exif(withThumbnail(photo(exif(block)))))],
     ['Photoshop’s thumbnail', (block: Uint8Array) => photo(photoshop(photo(exif(block))))],
-])('a photo that says only how high it was taken, in %s, is written again', async (_, made) => {
+])('a photo that says only how high it was taken, in %s, goes without', async (_, made) => {
     expect(await work('a.jpg', 'image/jpeg', made(upright))).toBe('as-it-is');
-    expect(await work('a.jpg', 'image/jpeg', made(high))).toBe('clean');
+    expect(await work('a.jpg', 'image/jpeg', made(high))).toBe('leave-out');
 });
 
 /* What this page itself writes is read again with the same reader. */
@@ -125,10 +125,10 @@ test('a GIF goes as it is only while it is nothing but its pictures', async () =
     expect(await work('a.gif', 'image/gif', new Uint8Array([...moving, 1]))).toBe('ask');
 });
 
-test('a place this device can’t take out waits for the person', async () => {
+test('a photo with a place under another kind’s name has it left out all the same', async () => {
     const xmp = 'edit/location/xmp-gps.jpg';
-    expect(await work('a.gif', 'image/gif', xmp)).toBe('ask');
-    expect(await work('photo', 'image/avif', xmp)).toBe('ask');
+    expect(await work('a.gif', 'image/gif', xmp)).toBe('leave-out');
+    expect(await work('photo', 'image/avif', xmp)).toBe('leave-out');
 });
 
 test('what can’t be read for one is never taken to have none, nor read whole', async () => {
