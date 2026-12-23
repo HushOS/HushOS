@@ -97,10 +97,15 @@ export async function hasKeptKey(tx: Tx, nodeId: string) {
 
 /*
  * Kept rows that outlive a key change of their item: it carried a part of it that opened with nothing,
- * while some of what is kept was out of reach. They stay for as long as that part does.
+ * while some of what is kept was out of reach. They stay for as long as that part does. A past key that isn't
+ * sealed under the item's present one (history.ts) is such a part, and an earlier version whose key somebody named
+ * that no manager's device has compared yet.
  */
 const HELD = sql`k.held and (n.metadata_unopened or exists (
-    select 1 from file_versions v where v.node_id = n.id and v.unopened and v.status = 'ready'))`;
+    select 1 from file_versions v where v.node_id = n.id and v.unopened and v.status = 'ready')
+    or exists (select 1 from file_versions v where v.node_id = n.id and v.key_id_waits)
+    or exists (select 1 from drive_history_keys h where h.node_id = n.id
+               and (h.key_envelope is null or h.key_epoch <> n.key_epoch)))`;
 
 type Replacing = {
     workspaceId: string;
@@ -294,6 +299,8 @@ export async function keepName(tx: Tx, input: Replacing): Promise<boolean> {
 /* An id list as one parameter. */
 export const uuids = (ids: readonly string[]) =>
     sql`string_to_array(${ids.join(',')}, ',')::uuid[]`;
+const hexes = (ids: readonly Buffer[]) =>
+    sql`string_to_array(${ids.map((id) => id.toString('hex')).join(',')}, ',')`;
 
 /* Everything kept for items: they are deleted forever, or `settled`: the owner's device found nothing lost. */
 export async function dropKept(
@@ -341,9 +348,18 @@ export async function keepReplaced(
          * with none of the item's keys: until the item is confirmed, as a rename would keep it.
          */
         nameOnly?: boolean;
+        /*
+         * The batch leaves the earlier versions as they are, but for the name of a key it gives one: the past keys
+         * it brings an entry for in place of the one there is (history.ts, keepReplacedHistory).
+         */
+        ring?: { entries: readonly Buffer[] } | null;
     },
 ) {
-    const { workspaceId, nodeId, nameOnly = false } = input;
+    const { workspaceId, nodeId, nameOnly = false, ring = null } = input;
+    // Those it touches: the present one, and those nobody who may has said the key of.
+    const touched = ring
+        ? sql`and (v.superseded_at is null or v.key_id is null or v.key_id_waits)`
+        : sql``;
     const by = nameOnly ? sql`'{}'::uuid[]` : sql`array[${input.writer}::uuid]`;
     const { rows } = await tx.execute<{ added: boolean }>(sql`
         insert into drive_replaced_parts
@@ -368,13 +384,34 @@ export async function keepReplaced(
                v.signer, v.signature, v.origin_envelope, v.origin_key_envelope, v.origin_signer,
                v.origin_signature, v.rekey_signature, v.unopened, ${by}
         from file_versions v join drive_nodes n on n.id = v.node_id
-        where v.node_id = ${nodeId} and v.status = 'ready' and not ${nameOnly}
+        where v.node_id = ${nodeId} and v.status = 'ready' and not ${nameOnly} ${touched}
         on conflict on constraint drive_replaced_parts_once do update
             set replaced_by = drive_replaced_parts.replaced_by || excluded.replaced_by
             where not drive_replaced_parts.replaced_by @> excluded.replaced_by
         returning xmax = 0 as added
     `);
-    if (!rows.some((row) => row.added)) return;
+    /*
+     * The key the batch ends is the only way to an earlier version still under it, and to an entry sealed under it
+     * that is kept with this batch: kept as well where the parts were kept before, until a manager's device has
+     * compared the file.
+     */
+    const ends =
+        ring && !nameOnly
+            ? await tx.execute<{ any: boolean }>(sql`
+                  select exists (
+                      select 1 from file_versions v join drive_nodes n on n.id = v.node_id
+                      where v.node_id = ${nodeId} and v.status = 'ready' and v.superseded_at is not null
+                        and (v.key_id is null or not exists (
+                            select 1 from drive_history_keys h
+                            where h.node_id = v.node_id and h.key_id = v.key_id)))
+                      or exists (
+                      select 1 from drive_history_keys h
+                      where h.node_id = ${nodeId} and h.key_envelope is not null
+                        and encode(h.key_id, 'hex') = any(${hexes(ring.entries)})
+                        and not exists (select 1 from drive_replaced_history r
+                                        where r.node_id = h.node_id and r.key_id = h.key_id)) as any`)
+            : null;
+    if (!rows.some((row) => row.added) && !ends?.rows[0]!.any) return;
     await keepSteps(tx, workspaceId, nodeId, await input.above(), driveReplacedSteps);
     await tx.execute(sql`
         insert into drive_replaced_keys
@@ -391,8 +428,23 @@ export async function keepReplaced(
 }
 
 /*
+ * Whether an earlier version of the file `node` is under a key it has no entry for, as a change named and closed that
+ * one before the file was set aside in it (previousEntriesBack). Until its next new keys only what was kept opens it.
+ */
+export const asideWithPast = (node: SQL) => sql`(
+    exists (select 1 from drive_kept_keys own join drive_nodes at on at.id = own.node_id
+            where own.node_id = ${node} and (own.frozen or own.repaired) and own.key_epoch = at.key_epoch)
+    and exists (select 1 from file_versions past
+                where past.node_id = ${node} and past.status = 'ready' and past.superseded_at is not null
+                  and past.key_id is not null and not exists (
+                      select 1 from drive_history_keys held
+                      where held.node_id = past.node_id and held.key_id = past.key_id)))`;
+
+/*
  * What keepReplaced kept for items: a manager's device has confirmed them, or they are deleted for good.
- * Or of one version alone, deleted for good, with the keys only it was under.
+ * Or of one version alone, deleted for good, with the keys only it was under. A file that carries its past keys
+ * keeps every key until it is confirmed: an earlier version, or an entry that was kept, may need one that no part
+ * was kept with.
  */
 export async function dropReplaced(
     tx: Tx,
@@ -402,6 +454,13 @@ export async function dropReplaced(
 ) {
     if (!nodeIds.length) return;
     const only = versionId === null ? sql`` : sql`and version_id = ${versionId}::uuid`;
+    const carries =
+        versionId === null
+            ? sql``
+            : sql`and not exists (select 1 from drive_history_keys h where h.node_id = k.node_id)
+                  and not exists (select 1 from file_versions v
+                                  where v.node_id = k.node_id and v.status = 'ready' and v.unopened
+                                    and v.key_id is null and v.superseded_at is not null)`;
     const parts = await tx.execute<{ one: number }>(sql`
         with gone as (
             delete from drive_replaced_parts where node_id = any(${uuids(nodeIds)}) ${only} returning 1
@@ -413,6 +472,7 @@ export async function dropReplaced(
         where k.node_id = any(${uuids(nodeIds)})
           and not exists (select 1 from drive_replaced_parts p
                           where p.node_id = k.node_id and p.key_epoch = k.key_epoch)
+          ${carries}
         returning k.parent_id, k.parent_key_epoch
     `);
     await dropSteps(tx, workspaceId, gone.rows, 'replaced');
@@ -446,7 +506,7 @@ export async function hasReplacedIn(tx: Tx, workspaceId: string, nodeId: string)
  * In a family folder a member who doesn't manage the family may run the key change an ended share
  * owes, and so drops what was kept, unchecked by a manager.
  *
- * `hold`: something of it was carried that a key out of reach may open, and all that is kept stays
+ * `hold`: something of it was carried that a key out of reach may open, a past key say, and all that is kept stays
  * (HELD). Called once the item has its new records and marks.
  */
 export async function dropKeptNames(tx: Tx, nodeId: string, hold = false) {

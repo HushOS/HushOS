@@ -358,6 +358,7 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 - **A record locked again never reads as "Verified" by itself.** Its signature says who locked it, and that alone is no answer to who wrote it. So it has a word of its own, and one function gives a reader the three answers together: who wrote it, who locked it, and whether both hold the same thing.
 - **History has only `written`,** and only an account signs it.
 - **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
+- **A version 1 list is signed by Ed25519 alone,** as names and versions are until version 2. The entry that names it is sealed under the file's key.
 - **`unread` is refused on suite 4,** and on any object uploaded by an account on version 3. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
 - **Version 2 says hybrid.** A record with version 2 and one half is not valid. An app can't be talked into the older form: once a record is version 2, or its file is suite 4, version 1 is refused for it.
 - **Who writes in the new form:** every account on version 3, always, and nobody else. There is no other switch, and no server can keep somebody on the older form once they have upgraded.

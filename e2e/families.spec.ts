@@ -814,6 +814,9 @@ async function openFamilyPage(who: Person, path: string, family: string) {
     });
 }
 
+/* A key change's batches, on the wire. The app says with each, in the query, what it knows. */
+const BATCHES = /\/api\/drive\/nodes\/[^/]+\/rotation\/nodes(\?|$)/;
+
 /*
  * Holds a person's key-change walk on the wire (every page of their browser):
  * every batch it sends waits until `release` is called. The walk is what
@@ -825,8 +828,7 @@ async function holdWalk(page: Page) {
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
     let sent = 0;
-    const pattern = '**/api/drive/nodes/*/rotation/nodes';
-    await page.context().route(pattern, async (route) => {
+    await page.context().route(BATCHES, async (route) => {
         sent++;
         await released;
         await route.continue();
@@ -1498,7 +1500,7 @@ test.describe.serial('a member’s moves in a family folder', () => {
         const [drawn, passed, pressed] = [step(), step(), step()];
         // The photo's new key waits for its old row to be drawn, and the news of it for the press.
         let held = false;
-        await maya.page.route(/\/rotation\/nodes$/, async (route) => {
+        await maya.page.route(BATCHES, async (route) => {
             const { nodes } = route.request().postDataJSON() as { nodes: { id: string }[] };
             const file = (id: string) => !photo || id === photo;
             if (nodes.some(({ id }) => file(id))) await drawn.reached;
@@ -1545,15 +1547,14 @@ test.describe.serial('a member’s moves in a family folder', () => {
         await expect(keys).toContainText('Key version 3', { timeout: 60_000 });
         expect(await waiting(maya, 'replaced')).toBe(0);
         // Started by the manager, whose browser is closed before it gives anything a new key.
-        const batches = /\/rotation\/nodes$/;
-        await maya.page.route(batches, (route) => route.abort());
-        const tried = maya.page.waitForRequest(batches);
+        await maya.page.route(BATCHES, (route) => route.abort());
+        const tried = maya.page.waitForRequest(BATCHES);
         await keys.getByRole('button', { name: 'Replace keys' }).click();
         await tried;
         await maya.page.goto('/');
         await maya.page.unrouteAll({ behavior: 'ignoreErrors' });
 
-        const walked = sam.page.waitForResponse((response) => batches.test(response.url()));
+        const walked = sam.page.waitForResponse((response) => BATCHES.test(response.url()));
         await openFamilyFolder(sam, family, 'Family');
         expect((await walked).ok()).toBe(true);
         await expect.poll(() => waiting(maya, 'replaced'), { timeout: 60_000 }).toBeGreaterThan(4);
