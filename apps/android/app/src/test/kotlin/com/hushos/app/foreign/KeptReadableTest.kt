@@ -29,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -279,7 +280,10 @@ class KeptReadableTest {
         assertEquals(emptySet<String>(), KeptReadable.seal(app, store, KeptLists.sealed(app)!!.key))
         assertTrue(file.exists())
         assertEquals(mapOf("plan.txt" to "plan") to listOf("kept-key", "list"), opens() to files())
+        // Nor is there for a copy to open in another app: that gets the file itself.
+        assertEquals(file, runBlocking { phone.openedCopy(Offline.entries(app).single()) { room } })
         room += 4
+        assertNotEquals(file, runBlocking { phone.openedCopy(Offline.entries(app).single()) { room } })
         KeptReadable.seal(app, store, KeptLists.sealed(app)!!.key)
         assertFalse(file.exists())
         assertEquals(mapOf("plan.txt" to "plan"), opens())

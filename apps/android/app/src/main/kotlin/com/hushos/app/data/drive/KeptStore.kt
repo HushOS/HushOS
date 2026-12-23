@@ -41,6 +41,7 @@ import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 
 /*
@@ -263,6 +264,10 @@ internal class KeptStore(private val root: File, private val userId: String, int
             catch (error: KeptUnsure) { KeptPresence.CannotTell(error.doubt) }
     }
 
+    /* The list's file as this store last saw it open: opened again only once it is another, or each of many files would read all of it. */
+    private var listThere: Any? = null
+    private fun listNow(): Any? = try { Files.readAttributes(File(root, LIST).toPath(), BasicFileAttributes::class.java).let { Triple(it.fileKey(), it.lastModifiedTime(), it.size()) } } catch (_: IOException) { null }
+
     /* The list to go on from: refused wherever writing one would lose what is there. */
     private fun current(key: KeptFileKey): KeptList = when (val answer = openList(key)) {
         is KeptPresence.There -> answer.value
@@ -407,7 +412,10 @@ internal class KeptStore(private val root: File, private val userId: String, int
                 is KeptPresence.CannotTell -> if (here.doubt == KeptDoubt.DAMAGED) clear(place) else throw KeptUnsure(here.doubt)
             }
             // The list is there before the first card: a card with no list beside it says that one was lost.
-            if (openList(key) !is KeptPresence.There) save(current(key), key)
+            if (listThere == null || listThere != listNow()) {
+                if (openList(key) !is KeptPresence.There) save(current(key), key)
+                listThere = listNow()
+            }
             val cardMade = File(folder, CARD + PART)
             step("write card")
             cardMade.writeBytes(sealed)

@@ -84,14 +84,16 @@ private fun sealed(context: Context, place: KeptPlace?): KeptFile? {
 
 /*
  * What a kept file is handed on from where only a file will do: a whole copy of it where the copies made to open a file lie, so
- * it goes when they do. Null when it isn't here or doesn't open.
+ * it goes when they do. One still readable opens from where it is while there is no room for a copy: it isn't sealed without
+ * that room either. Null when it isn't here or doesn't open.
  */
-internal suspend fun Vault.openedCopy(entry: Offline.Entry): File? {
+internal suspend fun Vault.openedCopy(entry: Offline.Entry, room: () -> Long = { context.filesDir.usableSpace }): File? {
     val epoch = entry.workspaceId?.let(::familyEpoch) ?: 0L
     val kept = Offline.kept(context, entry) ?: return null
     // Its place is a share's or this account's own: none before the own drive is known, and one still readable opens from where it is.
     val itself = (kept as? KeptFile.Readable)?.file
     if (entry.family == null && ownWorkspaceId == null) attempt { loadWorkspace() }.getOrNull() ?: return itself
+    if (itself != null && room() < kept.size + KeptReadable.SPARE_ROOM) return itself
     val folder = openedCopyFolder(entry.workspaceId ?: return itself, family = entry.family != null) ?: return null
     val file = File(folder, "${entry.id}/${entry.versionId}/${Offline.leaf(entry.name)}")
     // One still readable may be sealed, and gone, before it is copied: then it is copied from that.

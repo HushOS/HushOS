@@ -874,7 +874,7 @@ final class DriveStore {
     /* What an earlier HushOS kept readable, sealed; one the disk doesn't give back comes down again, as a missing one does. */
     private func sealKept(_ vault: Vault) async {
         let again = await vault.sealKept()
-        guard !again.isEmpty, asked === vault else { return }
+        guard !again.isEmpty, self.vault === vault else { return }
         refreshKept(again)
         for groupId in Set(Offline.entries().filter { again.contains($0.id) }.compactMap(\.groupId)) { await followFamilyKept(groupId) }
     }

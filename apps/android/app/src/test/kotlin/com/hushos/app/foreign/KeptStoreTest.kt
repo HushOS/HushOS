@@ -434,6 +434,19 @@ class KeptStoreTest {
         assertTrue(bytes.contentEquals(list.readBytes()))
     }
 
+    /* One store puts many files in their places and reads the list once: a list that goes in between is no list that is there. */
+    @Test
+    fun aListLostBetweenTwoFilesIsNoticedBeforeTheNextCard() {
+        val store = store()
+        keep(place(), "first", store)
+        val next = place()
+        val (card, sealed) = seal("next.txt", "next".toByteArray())
+        store.partial(next, card.content).writeBytes(sealed)
+        assertTrue(root.resolve("list").delete())
+        refused(KeptDoubt.MISSING) { store.place(card, next, key(), control()) }
+        assertFalse(file(next, "card").exists())
+    }
+
     @Test
     fun anOlderListPutBackLosesNoFile() {
         val changed = place()

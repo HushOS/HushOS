@@ -59,13 +59,17 @@ enum KeptLists {
         case unsure(KeptDoubt)
     }
 
-    /* Which file it was, and how it was last written to; nil for none. */
+    /* Which file it was, and how it was last written to; nil for none. One that can't be asked about is like no other, so it is read again. */
     private struct Stamp: Equatable {
         let inode: UInt64, size: Int64, seconds: Int, nanoseconds: Int
 
         init?(_ url: URL) {
             var info = stat()
-            guard stat(url.path, &info) == 0 else { return nil }
+            guard stat(url.path, &info) == 0 else {
+                if errno == ENOENT || errno == ENOTDIR { return nil }
+                (inode, size, seconds, nanoseconds) = (.random(in: 0 ... .max), -1, 0, 0)
+                return
+            }
             (inode, size, seconds, nanoseconds) = (UInt64(info.st_ino), Int64(info.st_size), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
         }
     }

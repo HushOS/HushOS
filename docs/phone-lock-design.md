@@ -174,7 +174,8 @@ It all happens in the same release, once, behind the first screen, as soon as th
 - **Unchanged means the same bytes, never the same date.**
 - **Why not rebuild the server's exact ciphertext?** Encryption here is deterministic, so the phone could. But if one byte of the local copy had changed, that would use the same key and nonce on two different contents, which is the one thing this cipher must never do. A fresh key can't go wrong that way. The cost: a file sealed on the phone can't be checked against the server's future hash. It is replaced by the real object when a new version comes.
 - **An old entry that doesn't say which drive it is from** takes it from the tree on the phone, or waits until that is there. It is never guessed.
-- **Not enough room** (the file's own size and 200 MB): it stays readable, opens, and is tried at the next start.
+- **Not enough room** (the file's own size and 200 MB): it stays readable, opens, and is tried at the next start. On Android another app then gets the file itself instead of a copy, for which there is no room either; the iPhone's file system copies it without taking room.
+- **What it takes:** on an emulator, one film of 1.9 GB took about a minute and 5,000 small files under two, at the same 210 MB of memory throughout. The list of kept files is read again only when it has changed, not for every file.
 - **It gives way.** It asks before every piece and every step whether the session still stands, so a sign-out, another account or a lock stops it anywhere. It uses no network.
 - **A sealed list that is lost half way** takes the files that weren't sealed yet with it: they are no longer kept, and nothing says they are.
 - App lock can't be turned on while one is left readable. It says which, with the choice to stop keeping that file.
