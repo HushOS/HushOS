@@ -118,18 +118,20 @@ extension OnFakeDrive {
      * lists what A holds. Fails if either stays unlisted, or if a folder in the trash is shown, to be moved into again.
      */
     @Test func aRefusedDrivesFoldersComeBackOnlyWhereTheyStillLive() async throws {
-        let feed = try FeedServer()
-        let server = feed.drive
-        let vault = try await CatalogueFeedTests().vault(feed)
+        let suite = CatalogueFeedTests()
+        let drive = try await suite.openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        suite.answers(drive, refusedBy: nil)
+        let vault = try await suite.launched(drive)
         #expect(await vault.buildCatalogue())
-        feed.refusal = 404
+        suite.answers(drive, refusedBy: "feed")
         let refused = await #expect(throws: DriveAPIError.self) { try await vault.sync() }
         #expect(DriveAPIError.refusesDrive(try #require(refused)))
         var owed = OwedListings()
         var order = ListingOrder()
         for id in [server.a, server.b] { owed.interrupted(id, shown: false) }
         feed.trash(server.a, at: 7)
-        feed.refusal = nil
+        suite.answers(drive, refusedBy: nil)
         _ = try #require(try await vault.sync())
         #expect(try await vault.contents(of: server.a).items.map(\.id) == [server.f])
         var shown: [String: [String]] = [:]
