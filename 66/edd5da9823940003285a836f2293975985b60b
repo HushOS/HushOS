@@ -1,0 +1,29 @@
+apps/ios/App/Notices.swift
+  s_4677cab5ae2f49::t_7aeb8ab9340ee6 42-43
+crates/hushos-core/src/tools/photo_said.rs
+  s_4677cab5ae2f49::t_66e92de831734a 136-137,141-149
+crates/hushos-core/src/tools/photo_said/tests.rs
+  s_4677cab5ae2f49::t_41bd501d03e1fe 115-118
+crates/hushos-core/src/tools/video_info/tests.rs
+  s_4677cab5ae2f49::t_0516f4b59b80aa 10-12,130-135,144,147,150-234
+docs/photos-design.md
+  s_4677cab5ae2f49::t_65114b8fe8c075 522
+crates/hushos-core/src/tools/video_info.rs
+  s_4677cab5ae2f49::t_5f577a9c2fc190 35,60-64,66-75,78,82-83,177-184,253-258,280-303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "66edd5da9823940003285a836f2293975985b60b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
