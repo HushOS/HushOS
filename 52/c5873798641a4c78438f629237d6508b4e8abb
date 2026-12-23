@@ -1,0 +1,19 @@
+apps/ios/App/Theme.swift
+  s_47c78b8704aa32::t_61262901399655 314,318,322-325,332
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "52c5873798641a4c78438f629237d6508b4e8abb",
+  "prompts": {},
+  "sessions": {
+    "s_47c78b8704aa32": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a4df-6961-7bf2-b326-cd07a192560c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
