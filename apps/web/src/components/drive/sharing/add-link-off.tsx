@@ -1,7 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2Icon, Link2OffIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
+import { useDrive } from '@/components/drive/drive-shell';
 import {
     addLinksQueryOptions,
     refreshLinks,
@@ -18,7 +19,7 @@ import {
     endedRows,
     endedWhen,
     files,
-    madeApart,
+    tellApart,
     type TitledAddLink,
     whichLink,
 } from '@/components/drive/sharing/add-link-words';
@@ -38,9 +39,10 @@ import {
     displayName,
     driveError,
     driveKeys,
+    onSpacesChanged,
     refuseChange,
-    writableClientFor,
 } from '@/lib/drive/drive';
+import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
 import { cue } from '@/lib/platform/sounds';
 
 /*
@@ -49,20 +51,30 @@ import { cue } from '@/lib/platform/sounds';
  * family no longer lets somebody share but links of theirs still have something to undo.
  */
 
+/*
+ * Why nothing may be undone in a folder now, null where it may. In a folder that isn't in this person's
+ * own drive only its family's yes counts: one that hasn't been checked here yet has given none.
+ */
+function undoRefusal(workspaceId: string, own: string) {
+    if (workspaceId === own) return null;
+    const refused = refuseChange(workspaceId);
+    return refused === undefined ? FAMILY_BEING_CHECKED : refused;
+}
+
 /* Turns one off, with `undo` what it did too, and says how it went. */
 export function useTurnOffAddLink(node: DriveNode) {
     const queryClient = useQueryClient();
+    const { workspaceId } = useDrive();
     return async (linkId: string, undo: AddLinkUndo | null, ended: boolean) => {
         try {
             // To undo is to change the folder, so it is asked for as every change is. Turning a link off never is.
+            const refused = undo && undoRefusal(node.workspaceId, workspaceId);
+            if (refused) throw new Error(refused);
+            const client = clientFor(node.workspaceId);
             const undone = undo
-                ? await writableClientFor(node.workspaceId).undoAddLink(
-                      node.workspaceId,
-                      linkId,
-                      undo.waitingUntil,
-                  )
+                ? await client.undoAddLink(node.workspaceId, linkId, undo.waitingUntil)
                 : null;
-            if (!undone) await clientFor(node.workspaceId).stopAddLink(node.workspaceId, linkId);
+            if (!undone) await client.stopAddLink(node.workspaceId, linkId);
             cue('close');
             toast.add({
                 type: 'success',
@@ -123,7 +135,9 @@ export function TurnOffAddLink({
     });
     const { userId, inFamily, nameOf } = useLinkFamily(node);
     const undo = counted.data?.undo.find((one) => one.linkId === linkId);
-    const refused = refuseChange(node.workspaceId) ?? null;
+    const { workspaceId } = useDrive();
+    const refusal = () => undoRefusal(node.workspaceId, workspaceId);
+    const refused = useSyncExternalStore(onSpacesChanged, refusal, refusal);
     // As the row that was pressed called it.
     const { data: rows } = useQuery({ ...addLinksQueryOptions(node), enabled: false });
     const makerName = (id: string) => (!inFamily ? null : id === userId ? 'you' : nameOf(id));
@@ -137,7 +151,7 @@ export function TurnOffAddLink({
     const which = live
         ? whichLink(live.title, {
               by: live.link.maker ? null : nameOf(live.link.madeById),
-              made: madeApart(live, rows!.links),
+              ...tellApart(live, rows!.links),
           })
         : 'it';
     const over = undo && ended ? endedWhen(undo, makerName(undo.madeById)) : '';
@@ -249,7 +263,8 @@ export function ManageAddLinks({ node }: { node: DriveNode }) {
     const ended = useEndedRows(node, data ? endedOf(data) : []);
     const theirs = ({ link }: TitledAddLink) => link.maker !== null || manager;
     const none = live.length + ended.length === 0;
-    if (none && !open) return null;
+    // Switched off meanwhile, an open question goes too.
+    if (offered === false || (none && !open)) return null;
     return (
         <>
             <button
@@ -367,7 +382,7 @@ function LiveRow({
                 <span className="text-[13px] text-muted-foreground">
                     {describeAddLink(link, Boolean(title), {
                         by: link.maker ? null : nameOf(link.madeById),
-                        made: madeApart(entry, among),
+                        ...tellApart(entry, among),
                     })}
                 </span>
             </span>

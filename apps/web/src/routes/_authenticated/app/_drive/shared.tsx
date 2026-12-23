@@ -20,7 +20,7 @@ import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, RowMenuButton, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
 import { useMyAddLinks } from '@/components/drive/sharing/add-link';
-import { describeAddLink, madeApart, whichLink } from '@/components/drive/sharing/add-link-words';
+import { describeAddLink, tellApart, whichLink } from '@/components/drive/sharing/add-link-words';
 import { describeLink } from '@/components/drive/sharing/link-row';
 import { Preview } from '@/components/drive/viewers/preview';
 import { useListActions } from '@/components/drive/list-actions';
@@ -515,10 +515,13 @@ function ByMe() {
     // without waiting for the feed's next poll.
     const mine = useQuery({ ...mySharingQueryOptions, refetchOnMount: 'always' });
     const capabilities = useQuery(capabilitiesQueryOptions);
-    const adding = useMyAddLinks(capabilities.data?.addLinks === true);
+    const offered = capabilities.data?.addLinks === true;
+    const adding = useMyAddLinks(offered);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const [sharing, setSharing] = useState<DriveNode | null>(null);
-    const [stopping, setStopping] = useState<Stop | null>(null);
+    const [asked, setStopping] = useState<Stop | null>(null);
+    // Switched off meanwhile, a question about a link to add files goes with it.
+    const stopping = asked?.kind === 'add-link' && !offered ? null : asked;
     const [busy, setBusy] = useState<string | null>(null);
 
     /* Its sheet, for the item as its own folder's client opens it: a family's folder may have opened since the list was read. */
@@ -691,7 +694,7 @@ function ByMe() {
                             {stopping?.kind === 'link'
                                 ? `“${displayName(stopping.link.node)}” stops opening for everyone who has this link.`
                                 : stopping?.kind === 'add-link'
-                                  ? `Nobody can add files to “${displayName(stopping.link.node)}” with ${whichLink(stopping.link.title, { made: madeOf(stopping.link, adding.data ?? []) })} any more. What it brought stays.`
+                                  ? `Nobody can add files to “${displayName(stopping.link.node)}” with ${whichLink(stopping.link.title, apartOf(stopping.link, adding.data ?? []))} any more. What it brought stays.`
                                   : stopping
                                     ? `${stopping.share.grantee.name} can’t open “${displayName(stopping.share.node)}” any more. Copies they saved stay with them.`
                                     : ''}
@@ -758,7 +761,7 @@ function OutgoingRow({
             ? `Made ${formatWhen(link.createdAt, { lower: true })} · ${describeLink(link)}`
             : describeLink(link);
     const aboutAdding = (link: OutgoingAddLink) =>
-        describeAddLink(link, true, { made: madeOf(link, adding) });
+        describeAddLink(link, true, apartOf(link, adding));
     const more = [
         [shares.length - NAMED, 'person', 'people'] as const,
         [links.length - listed.length + adding.length - addListed.length, 'link', 'links'] as const,
@@ -917,10 +920,10 @@ function OutgoingRow({
     );
 }
 
-/* When a link to add files was made, where the folder has another of this person's just like it. */
-function madeOf(link: OutgoingAddLink, all: readonly OutgoingAddLink[]) {
+/* What tells a link to add files from another of this person's in the folder just like it. */
+function apartOf(link: OutgoingAddLink, all: readonly OutgoingAddLink[]) {
     const at = (one: OutgoingAddLink) => ({ link: one, title: one.title });
-    return madeApart(at(link), all.filter(({ node }) => node.id === link.node.id).map(at));
+    return tellApart(at(link), all.filter(({ node }) => node.id === link.node.id).map(at));
 }
 
 /* One of the row's menu: the verb, and under it which person or link it is about. */

@@ -31,8 +31,11 @@ const grants = vi.hoisted(() => ({
     /* A folder's links that let people add files, and what they have to undo. */
     adding: [] as unknown[],
     undo: [] as unknown[],
+    /* Whether the server has such links at all. */
+    offered: true,
     /* Why the folder can't be changed on this device, and whether this person manages the family. */
-    refused: null as string | null,
+    // `undefined` while the family hasn't been checked here yet.
+    refused: null as string | null | undefined,
     manager: true,
     /* Items whose shares the server fails to send, this many times more. */
     failShares: {} as Record<string, number>,
@@ -66,10 +69,7 @@ vi.mock('@/lib/drive/drive', () => {
     return {
         clientFor: () => client,
         refuseChange: () => grants.refused,
-        writableClientFor: () => {
-            if (grants.refused) throw new Error(grants.refused);
-            return client;
-        },
+        onSpacesChanged: () => () => {},
         driveKeys: { all: ['drive'], mine: ['drive', 'mine'] },
         driveError: (error: Error) => error.message,
         displayName: (at: DriveNode) => at.name,
@@ -88,7 +88,7 @@ vi.mock('@/lib/drive/drive', () => {
 vi.mock('@/lib/families/families-shell', () => ({
     capabilitiesQueryOptions: queryOptions({
         queryKey: ['capabilities'],
-        queryFn: async () => ({ addLinks: true }),
+        queryFn: async () => ({ addLinks: grants.offered }),
     }),
     familyQueryOptions: () => queryOptions({ queryKey: ['family'], queryFn: async () => null }),
     canManage: () => false,
@@ -97,7 +97,9 @@ vi.mock('@/lib/billing/queries', () => ({
     storageQueryOptions: queryOptions({ queryKey: ['storage'], queryFn: async () => null }),
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
-vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'sam' }) }));
+vi.mock('@/components/drive/drive-shell', () => ({
+    useDrive: () => ({ userId: 'sam', workspaceId: 'sams-own' }),
+}));
 vi.mock('@/components/drive/family-area', () => ({
     useFamilyArea: () => ({ manager: grants.manager, members: { ana: { name: 'Ana Ruiz' } } }),
 }));
@@ -111,6 +113,7 @@ function show(at = file, onShare?: () => void) {
             <FamilyAccess node={at} family="The Lees" {...(onShare ? { onShare } : {})} />
         </QueryClientProvider>,
     );
+    return client;
 }
 /* A live link as the server lists it for Sam: with the maker's part only where it is Sam's own. */
 const live = (id: string, madeById: string) => ({
@@ -134,6 +137,7 @@ afterEach(() => {
         links: {},
         adding: [],
         undo: [],
+        offered: true,
         refused: null,
         manager: true,
     });
@@ -251,17 +255,33 @@ describe('who can open a family folder’s item', () => {
         expect(grants.undo).toHaveLength(1);
     });
 
-    test('it may stop being changeable between the question and the press: nothing is sent', async () => {
+    test.each([
+        ['it may not be changed any more', 'Use Check again on the folder, then try again.'],
+        ['its family isn’t known here any more', undefined],
+    ])('%s between the question and the press: nothing is sent', async (_why, refused) => {
         grants.undo = [ended('one', 'sam')];
         const user = userEvent.setup();
         show(taxes);
         await user.click(await screen.findByRole('button', { name: 'Manage links' }));
         await user.click(await screen.findByRole('button', { name: 'Undo its changes' }));
         await screen.findByText(/Undo deletes 2/);
-        grants.refused = 'Use Check again on the folder, then try again.';
+        grants.refused = refused;
         await user.click(screen.getByRole('button', { name: 'Undo' }));
         await screen.findByRole('button', { name: 'Undo its changes' });
         expect(grants.undo).toHaveLength(1);
+    });
+
+    test('switched off meanwhile, an open question goes', async () => {
+        grants.adding = [live('one', 'sam')];
+        const user = userEvent.setup();
+        const client = show(taxes);
+        await user.click(await screen.findByRole('button', { name: 'Manage links' }));
+        await user.click(await screen.findByRole('button', { name: 'Turn off' }));
+        expect(await screen.findByText('Turn off this link?')).toBeVisible();
+        grants.offered = false;
+        await client.refetchQueries({ queryKey: ['capabilities'] });
+        await waitFor(() => expect(screen.queryByText('Turn off this link?')).toBeNull());
+        expect(screen.queryByRole('button', { name: 'Manage links' })).toBeNull();
     });
 
     test('every member sees a manager’s link, and only its maker or a manager acts on it', async () => {

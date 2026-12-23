@@ -11,6 +11,9 @@ import { formatSpace } from '@/lib/platform/format';
 export type TitledAddLink = { link: AddLinkView; title: string | null };
 export type AddLinkUndo = AddLinksView['undo'][number];
 
+/* Between the facts of a row. It stays at the end of a line, and the next begins with a word. */
+const DOT = '\u00a0· ';
+
 export const files = (count: number) => (count === 1 ? '1 file' : `${count} files`);
 export const capital = (text: string) => text.replace(/^./, (first) => first.toUpperCase());
 
@@ -25,30 +28,45 @@ function exactly(iso: string) {
 const madeWords = (made: string | null | undefined, by: string | null | undefined) =>
     made || by ? ['made', made, by && `by ${by}`].filter(Boolean).join(' ') : null;
 
-/* When a live link was made, where the folder has another by the same maker with the same title or, like it, none. */
-export function madeApart({ link, title }: TitledAddLink, among: readonly TitledAddLink[]) {
-    const alike = among.some(
-        (other) =>
-            other.link.id !== link.id &&
-            other.link.madeById === link.madeById &&
-            (other.title || '') === (title || ''),
-    );
-    return alike ? exactly(link.createdAt) : null;
+/*
+ * What tells a live link from another in the folder by the same maker with the same title or, like it,
+ * none: when each was made, and a number where that reads the same too, the first made first.
+ */
+export type Apart = { made: string | null; number: number | null };
+export function tellApart({ link, title }: TitledAddLink, among: readonly TitledAddLink[]): Apart {
+    const alike = among
+        .filter(
+            (other) =>
+                other.link.madeById === link.madeById && (other.title || '') === (title || ''),
+        )
+        .map((other) => other.link);
+    if (alike.length < 2) return { made: null, number: null };
+    const made = exactly(link.createdAt);
+    const together = alike
+        .filter((other) => exactly(other.createdAt) === made)
+        .sort(
+            (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.id < b.id ? -1 : 1),
+        );
+    const number =
+        together.length > 1 ? together.findIndex((other) => other.id === link.id) + 1 : null;
+    return { made, number };
 }
 
 /*
- * "Can add files · 12 files, 340 MB · used today, 14:08 · ends 22 Jan · password". The kind is left out
+ * "Can add files · 12 files, 340 MB · used today, 14:08 · ends 22 Jan · password", after "Link 2" where
+ * another reads the same. The kind is left out
  * where the row's own heading says it, and how much there is where the link is another member's (`by`).
  */
 export function describeAddLink(
     link: AddLinkView,
     titled: boolean,
-    { by, made }: { by?: string | null; made?: string | null } = {},
+    { by, made, number }: { by?: string | null } & Partial<Apart> = {},
 ) {
     const { maker } = link;
     return capital(
         [
-            titled ? 'Can add files' : null,
+            number ? `link ${number}` : null,
+            titled ? 'can add files' : null,
             madeWords(made, by),
             // A no-break space, so that a narrow row never ends between the number and its unit.
             maker?.files
@@ -61,18 +79,19 @@ export function describeAddLink(
             link.hasPassword ? 'password' : null,
         ]
             .filter(Boolean)
-            .join(' · '),
+            .join(DOT),
     );
 }
 
-/* Which one a question is about, after "with": "“Photos”", "the link made today, 14:08", or "it" where that is plain. */
+/* Which one a question is about, after "with": "“Photos”", "the link made today, 14:08", "link 2, made today, 14:08," or "it" where that is plain. */
 export function whichLink(
     title: string | null,
-    { by, made }: { by?: string | null; made?: string | null },
+    { by, made, number }: { by?: string | null } & Partial<Apart>,
 ) {
     const words = madeWords(made, by);
-    if (title) return words ? `“${title}”, ${words},` : `“${title}”`;
-    return words ? `the link ${words}` : 'it';
+    if (!title && !number) return words ? `the link ${words}` : 'it';
+    const facts = [title && `“${title}”`, number && `link ${number}`, words].filter(Boolean);
+    return facts.length > 1 ? `${facts.join(', ')},` : facts[0]!;
 }
 
 /* What undoing does, from what the server counted just now. It names only what it knows of: a tag counts for nothing there. */
@@ -97,7 +116,7 @@ export const endedOf = ({ links, undo }: { links: TitledAddLink[]; undo: AddLink
 export const endedWhen = (undo: AddLinkUndo, by: string | null) =>
     [undo.endedAt && `ended ${exactly(undo.endedAt)}`, madeWords(null, by)]
         .filter(Boolean)
-        .join(' · ');
+        .join(DOT);
 
 /*
  * A row for each that is over. Those that read the same, as two that a family's setting ends at once
@@ -116,7 +135,7 @@ export function endedRows(
                 undo.waiting ? `${files(undo.waiting)} not added yet` : null,
             ]
                 .filter(Boolean)
-                .join(' · '),
+                .join(DOT),
         ),
     );
     let last = 0;

@@ -2,7 +2,7 @@ import { addPageUrl } from '@hushos/drive/add-links-client';
 import type { DriveNode } from '@hushos/drive/client';
 import { LINK_PASSWORD_MIN_LENGTH } from '@hushos/drive/protocol';
 import { type QueryClient, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { useFamilyArea } from '@/components/drive/family-area';
 import type { TitledAddLink } from '@/components/drive/sharing/add-link-words';
@@ -29,6 +29,7 @@ import {
     formatDay,
     groupOfSpace,
     myAddLinksQueryOptions,
+    onSpacesChanged,
 } from '@/lib/drive/drive';
 import {
     canManage,
@@ -149,10 +150,11 @@ function SpaceField({
     wrong: boolean;
 }) {
     const id = useId();
+    const { workspaceId } = useDrive();
     const { data: storage } = useQuery(storageQueryOptions);
     // Whose storage it takes: somebody's own files draw from their family's too, on its plan.
     const whose =
-        groupOfSpace(node.workspaceId) !== null || storage?.pool
+        node.workspaceId !== workspaceId || storage?.pool
             ? 'the family’s'
             : storage
               ? 'your'
@@ -276,7 +278,7 @@ export function NewLinkForm({
     onMade: (linkId: string, address: string) => Promise<unknown>;
 }) {
     const id = useId();
-    const family = groupOfSpace(node.workspaceId) !== null;
+    const family = node.workspaceId !== useDrive().workspaceId;
     const { data: storage } = useQuery({ ...storageQueryOptions, enabled: !family });
     const [kind, setKind] = useState<'view' | 'add'>('view');
     const [title, setTitle] = useState('');
@@ -549,12 +551,14 @@ export function AddLinkOptionsForm({
 
 /*
  * The item's family, for whose a link is and whether this person may turn off another's: from the page
- * where the folder is shown on one, otherwise (Shared, By me) asked of the server.
+ * where the folder is shown on one, otherwise (Shared, By me) asked of the server, as soon as the
+ * family is known here.
  */
 export function useLinkFamily(node: Pick<DriveNode, 'workspaceId'>) {
-    const { userId } = useDrive();
+    const { userId, workspaceId } = useDrive();
     const area = useFamilyArea();
-    const groupId = groupOfSpace(node.workspaceId);
+    const group = () => groupOfSpace(node.workspaceId);
+    const groupId = useSyncExternalStore(onSpacesChanged, group, group);
     const { data } = useQuery({
         ...familyQueryOptions(userId, groupId ?? ''),
         enabled: !area && groupId !== null,
@@ -563,7 +567,7 @@ export function useLinkFamily(node: Pick<DriveNode, 'workspaceId'>) {
     const me = member(userId);
     return {
         userId,
-        inFamily: groupId !== null,
+        inFamily: node.workspaceId !== workspaceId,
         manager: area ? area.manager : me?.state === 'active' && canManage(me.roles),
         nameOf: (id: string) =>
             (area ? area.members[id]?.name : member(id)?.name) ?? 'someone else',

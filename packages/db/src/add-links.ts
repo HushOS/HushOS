@@ -312,11 +312,17 @@ export function resolveAddLink(tokenHash: Buffer) {
     return db.transaction((tx) => addLinkOpen(tx, eq(driveAddLinks.tokenHash, tokenHash)));
 }
 
-/* A visit, counted at most once a minute a link, as a view link's (touchLink). No visitor is noted. */
+/*
+ * A visit, counted at most once a minute a link, as a view link's (touchLink). No visitor is noted. By
+ * the database's clock, and never back: the last use orders the files that come (sent-files.ts).
+ */
 export async function touchAddLink(linkId: string) {
     await db
         .update(driveAddLinks)
-        .set({ useCount: sql`${driveAddLinks.useCount} + 1`, lastUsedAt: new Date() })
+        .set({
+            useCount: sql`${driveAddLinks.useCount} + 1`,
+            lastUsedAt: sql`date_trunc('milliseconds', now())`,
+        })
         .where(
             and(
                 eq(driveAddLinks.id, linkId),

@@ -56,6 +56,12 @@ const links = vi.fn(async (_node?: DriveNode): Promise<unknown[]> => []);
 const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
 /* A family folder's item, and what this device may do there. */
 const FAMILY_WS = 'w-family';
+/* Whether that folder's family is known here yet, and who hears when it is. */
+const known = vi.hoisted(() => ({ family: true, watchers: new Set<() => void>() }));
+const familyKnown = () => {
+    known.family = true;
+    for (const heard of known.watchers) heard();
+};
 /* What the server says of the photo's versions: whether each is this person's to delete. */
 const versionsNow = vi.fn(async () => [{ mayDelete: true }]);
 const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null => ({
@@ -97,6 +103,7 @@ const createAddLink = vi.fn(async (..._args: unknown[]) => ({
     secret: 's',
 }));
 const updateAddLink = vi.fn(async (..._args: unknown[]) => ({}));
+const stopAddLink = vi.fn(async (..._args: unknown[]) => {});
 const undoAddLink = vi.fn(async (..._args: unknown[]) => ({ trashed: 0, deleted: 1 }));
 vi.mock('@/lib/images/clean-copy', () => ({
     cleanForSharing: (...args: unknown[]) => cleanForSharing(...(args as [never, never])),
@@ -151,7 +158,9 @@ vi.mock('@/lib/drive/backup-here', () => ({
     calledBy: ({ contact, email }: { contact: string | null; email: string }) =>
         contact?.split(' ')[0] ?? email,
 }));
-vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
+vi.mock('@/components/drive/drive-shell', () => ({
+    useDrive: () => ({ userId: 'me', workspaceId: 'w1' }),
+}));
 vi.mock('@/lib/trust/contacts', () => {
     class AccountChangedError extends Error {
         constructor(
@@ -208,18 +217,24 @@ vi.mock('@/lib/drive/drive', () => {
         createAddLink: (...args: unknown[]) => createAddLink(...args),
         updateAddLink: (...args: unknown[]) => updateAddLink(...args),
         undoAddLink: (...args: unknown[]) => undoAddLink(...args),
+        stopAddLink: (...args: unknown[]) => stopAddLink(...args),
     };
     return {
         driveClient,
         // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
         clientFor: () => driveClient,
-        writableClientFor: () => driveClient,
-        refuseChange: () => null,
+        refuseChange: (workspaceId: string) =>
+            workspaceId === FAMILY_WS && known.family ? null : undefined,
+        onSpacesChanged: (heard: () => void) => {
+            known.watchers.add(heard);
+            return () => known.watchers.delete(heard);
+        },
         myAddLinksQueryOptions: queryOptions({
             queryKey: ['drive', 'mine', 'add'],
             queryFn: async () => (await addLinks()) as never,
         }),
-        groupOfSpace: (workspaceId: string) => (workspaceId === FAMILY_WS ? 'family-1' : null),
+        groupOfSpace: (workspaceId: string) =>
+            workspaceId === FAMILY_WS && known.family ? 'family-1' : null,
         familyAccessOf: () => familyAccess(),
         mayShareNow: (node: unknown) => mayShareNow(node),
         familySpaceOf: () => ({ family: 'Okafor family', folder: 'Photos' }),
@@ -278,13 +293,13 @@ const { alreadyOpened, ShareDialog } = await import('./share-dialog');
 const { useFolderAddLinks, useMyAddLinks } = await import('./add-link');
 
 function open(node: DriveNode = item, onOpenChange = vi.fn()) {
-    return render(
-        <QueryClientProvider
-            client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-        >
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sheet = render(
+        <QueryClientProvider client={client}>
             <ShareDialog node={node} open onOpenChange={onOpenChange} />
         </QueryClientProvider>,
     );
+    return { ...sheet, client };
 }
 const dialogs = () => document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
 
@@ -1447,6 +1462,7 @@ describe('links that let people add files', () => {
         workspaceId: 'w1',
         currentVersion: null,
     } as unknown as DriveNode;
+    const theirs = { ...inbox, workspaceId: FAMILY_WS } as DriveNode;
     const GB = 1024n ** 3n;
     const entry = (generation = 1, more = {}) => ({
         id: 'add-1',
@@ -1481,10 +1497,11 @@ describe('links that let people add files', () => {
         capabilities.mockReset().mockResolvedValue({ addLinks: true });
         storage.mockReset().mockResolvedValue({ quotaBytes: (50n * GB).toString(), pool: null });
         addLinks.mockReset().mockResolvedValue({ links: [], undo: [] });
-        for (const call of [createLink, createAddLink, updateAddLink, undoAddLink])
+        for (const call of [createLink, createAddLink, updateAddLink, undoAddLink, stopAddLink])
             call.mockClear();
     });
     afterEach(() => {
+        known.family = true;
         capabilities.mockReset().mockResolvedValue({ addLinks: false });
     });
 
@@ -1588,29 +1605,37 @@ describe('links that let people add files', () => {
         expect(screen.getByText('Turn off this link?')).toBeVisible();
     });
 
-    test('two that read the same say when they were made, in the row and in the question', async () => {
+    test('two that read the same, made in one minute too, have a number each, in the row and in the question', async () => {
         const at = (id: string, createdAt: string) => entry(1, { id, createdAt });
         addLinks.mockResolvedValue({
             links: [
-                at('add-1', '2026-12-01T00:00:00.000Z'),
-                at('add-2', '2026-12-02T00:00:00.000Z'),
+                at('add-2', '2026-12-01T14:08:40.000Z'),
+                at('add-1', '2026-12-01T14:08:20.000Z'),
             ],
             undo: [],
         });
         const user = userEvent.setup();
         open(inbox);
-        expect(await screen.findAllByText(/made today, 14:08/)).toHaveLength(2);
+        // The first made is the first, in whatever order the server lists them.
+        const rows = await screen.findAllByText(/can add files · made today, 14:08/);
+        expect(rows.map((row) => /^Link \d/.exec(row.textContent ?? '')?.[0])).toEqual([
+            'Link 2',
+            'Link 1',
+        ]);
         await user.click(
-            (await screen.findAllByRole('button', { name: 'More for this link' }))[1]!,
+            (await screen.findAllByRole('button', { name: 'More for this link' }))[0]!,
         );
         await user.click(await screen.findByRole('menuitem', { name: 'Turn off link' }));
         expect(
-            await screen.findByText(/with “Photos from the lake”, made today, 14:08, any more/),
+            await screen.findByText(
+                /with “Photos from the lake”, link 2, made today, 14:08, any more/,
+            ),
         ).toBeVisible();
+        await user.click(await screen.findByRole('button', { name: 'Turn off link' }));
+        await vi.waitFor(() => expect(stopAddLink).toHaveBeenCalledWith('w1', 'add-2'));
     });
 
     test('opened where no family is shown around it, a manager is told whose a link is and may turn it off', async () => {
-        const theirs = { ...inbox, workspaceId: FAMILY_WS } as DriveNode;
         addLinks.mockResolvedValue({
             links: [entry(1, { madeById: 'ana', maker: null })],
             undo: [],
@@ -1631,6 +1656,62 @@ describe('links that let people add files', () => {
         await menu(userEvent.setup(), 'Turn off link');
         expect(await screen.findByText(/with the link made by Ana Ruiz any more/)).toBeVisible();
     });
+
+    test('opened before the family is known here, it says whose a link is and offers the rest once it is', async () => {
+        known.family = false;
+        addLinks.mockResolvedValue({
+            links: [entry(1, { madeById: 'ana', maker: null })],
+            undo: [],
+        });
+        family.mockResolvedValue({
+            members: [
+                { userId: 'me', name: 'Maya', state: 'active', roles: ['members'] },
+                { userId: 'ana', name: 'Ana Ruiz', state: 'active', roles: [] },
+            ],
+        });
+        open(theirs);
+        expect(await screen.findByText(/made by someone else/i)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'More for this link' })).toBeNull();
+        act(familyKnown);
+        expect(await screen.findByText(/made by Ana Ruiz/i)).toBeVisible();
+        await menu(userEvent.setup(), 'Turn off link');
+        expect(await screen.findByText('Turn off this link?')).toBeVisible();
+    });
+
+    test('nothing is undone in a family’s folder before the family is known here', async () => {
+        known.family = false;
+        addLinks.mockResolvedValue({ links: [entry()], undo: [told(2, '2026-12-23T10:00:00Z')] });
+        const user = userEvent.setup();
+        open(theirs);
+        await menu(user, 'Turn off link');
+        expect(await screen.findByText(/HushOS is still checking this family\./)).toBeVisible();
+        const both = screen.getByRole('button', { name: 'Turn off and undo' });
+        expect(both).toBeDisabled();
+        act(familyKnown);
+        expect(both).toBeEnabled();
+        expect(screen.queryByText(/still checking this family/)).toBeNull();
+        await user.click(both);
+        expect(undoAddLink).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['New link', 'Change link', 'Turn off link'])(
+        'switched off meanwhile, an open “%s” gives way to the sheet',
+        async (step) => {
+            addLinks.mockResolvedValue({ links: [entry()], undo: [] });
+            const user = userEvent.setup();
+            const { client } = open(inbox);
+            await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+            if (step === 'New link') await user.click(await newLink());
+            else await menu(user, step);
+            await vi.waitFor(() =>
+                expect(screen.queryByRole('button', { name: 'New link' })).toBeNull(),
+            );
+            capabilities.mockResolvedValue({ addLinks: false });
+            await act(() => client.refetchQueries({ queryKey: ['capabilities'] }));
+            expect(await newLink()).toBeVisible();
+            expect(screen.queryByText('Photos from the lake')).toBeNull();
+        },
+    );
 
     test('switched off, what was read of them before is neither shown nor in the way', async () => {
         const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

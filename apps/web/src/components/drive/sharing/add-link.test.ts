@@ -4,7 +4,9 @@ vi.mock('@/lib/drive/drive', () => ({ driveKeys: { all: ['drive'] } }));
 vi.mock('@/lib/families/families-shell', () => ({ capabilitiesQueryOptions: {} }));
 vi.mock('@/lib/billing/queries', () => ({ storageQueryOptions: {} }));
 vi.mock('@/lib/auth/session', () => ({ sessionQueryOptions: {} }));
-vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'm' }) }));
+vi.mock('@/components/drive/drive-shell', () => ({
+    useDrive: () => ({ userId: 'm', workspaceId: 'w1' }),
+}));
 
 const { firstSpace, spaceBytes, spaceChoice } = await import('@/components/drive/sharing/add-link');
 const { describeUndo } = await import('@/components/drive/sharing/add-link-words');

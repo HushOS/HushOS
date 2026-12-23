@@ -15,7 +15,7 @@ import * as links from './add-links';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, driveSentFiles, driveUploads, fileVersions } from './schema';
+import { driveAddLinks, driveNodes, driveSentFiles, driveUploads, fileVersions } from './schema';
 import * as sent from './sent-files';
 import { listUndo, undoLink } from './undo-link';
 
@@ -164,25 +164,29 @@ test('deletes nothing that came after what the person was told of', async () => 
     expect(await d.storage()).toEqual({ used: MB, reserved: 0n });
 });
 
-test('a file that comes later is never at or before the moment told, whatever the clock says', async () => {
+test('a file that comes later is after the moment told, whatever the clock says and whatever was taken in since', async () => {
     const on = await d.link();
     const first = await d.waiting(on);
-    // It came under a clock that ran ahead: the next is there at an earlier hour.
+    // It came under a clock that ran ahead: the next are there at an earlier hour.
     const ahead = new Date(Date.now() + 3_600_000);
+    const next = new Date(ahead.getTime() + 1);
     await db
         .update(driveSentFiles)
         .set({ receivedAt: ahead })
         .where(eq(driveSentFiles.id, first.id));
+    await db.update(driveAddLinks).set({ lastUsedAt: ahead }).where(eq(driveAddLinks.id, on.id));
+    const second = await d.waiting(on);
     const [told] = await offered();
-    expect(told!.waitingUntil).toEqual(ahead);
+    expect(told).toMatchObject({ waiting: 2, waitingUntil: next });
+    // The newest leaves the files that wait, and the one after it still comes later.
+    const taken = await d.takenIn(second);
     const later = await d.waiting(on);
-    const [now] = await offered();
-    expect(now).toMatchObject({ waiting: 2, waitingUntil: new Date(ahead.getTime() + 1) });
 
     expect(await undo(on, told!.waitingUntil)).toMatchObject({ status: 'ok', deleted: 1 });
     expect(await db.select({ id: driveSentFiles.id }).from(driveSentFiles)).toEqual([
         { id: later.id },
     ]);
+    expect(await trashed(taken)).toEqual([true]);
 });
 
 test('a file taken in while it counts is counted where it was', async () => {

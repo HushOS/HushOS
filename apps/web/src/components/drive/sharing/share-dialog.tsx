@@ -44,7 +44,7 @@ import {
     type AddLinkUndo,
     describeAddLink,
     endedOf,
-    madeApart,
+    tellApart,
     type TitledAddLink,
 } from '@/components/drive/sharing/add-link-words';
 import { describeLink, LinkOptionsForm } from '@/components/drive/sharing/link-row';
@@ -240,6 +240,9 @@ type Over =
     /* A phone backs up here, and this lets somebody see what arrives: asked where no name was picked. */
     | { kind: 'backup'; act: Extract<ReplaceAct, { kind: 'new' | 'link' }> };
 
+/* The steps there are only while the server offers links that let people add files. */
+const ADDING: readonly Over['kind'][] = ['new-link', 'add-link-options', 'add-link-off'];
+
 /* Counts the sheet's openings, each with its own answer on what may be replaced (ShareForm). */
 let openings = 0;
 
@@ -273,6 +276,11 @@ function ShareForm({
     useAccountChanges();
     const addLinks = useAddLinksOffered(node);
     const turnOffAddLink = useTurnOffAddLink(node);
+    // Switched off meanwhile, a step of theirs gives way to the sheet.
+    const gone = addLinks.offered === false && over !== null && ADDING.includes(over.kind);
+    useEffect(() => {
+        if (gone) show(null);
+    }, [gone, show]);
     const [chosen, setChosen] = useState<Pin | null>(null);
     const [role, setRole] = useState<ShareRole>('viewer');
     /* 'share' while sealing, else the id of the share whose role is changing. */
@@ -1959,7 +1967,7 @@ function AddLinkCard({
             heading={title || 'Anyone with the link can add files'}
             detail={describeAddLink(link, Boolean(title), {
                 by: link.maker ? null : nameOf(link.madeById),
-                made: madeApart(entry, among),
+                ...tellApart(entry, among),
             })}
             does="add files to"
             optionsLabel="Change link"
