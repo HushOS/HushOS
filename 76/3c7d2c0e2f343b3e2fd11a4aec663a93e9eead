@@ -1,0 +1,41 @@
+apps/ios/AGENTS.md
+  s_85dd97eea71828::t_fd6a5fc5fd19c1 419
+apps/ios/App/Drive/BrowseView.swift
+  s_85dd97eea71828::t_c59035df6e7e78 179-181,184,503
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_feb8939adda73f 161-162,795-799,841-842,973,1563-1564,1566,1595-1596,1724,1726,1731-1735,2880-2881,2887,2902,3360,3376,3387-3388
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionGate.swift
+  s_85dd97eea71828::t_5dc134aab72cd9 140-142
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderRelist.swift
+  s_85dd97eea71828::t_1189289819b9fd 76-77,91
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionGateTests.swift
+  s_4677cab5ae2f49::t_d6fdd38a0aebe6 403-417
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/FolderRelistTests.swift
+  s_4677cab5ae2f49::t_1f620bf201c4e8 113-140
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/ErrorWordsTests.swift
+  s_4677cab5ae2f49::t_ad318edea3ce25 44-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "763c7d2c0e2f343b3e2fd11a4aec663a93e9eead",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_85dd97eea71828": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a05b-1251-7691-ade0-a97029e01012",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
