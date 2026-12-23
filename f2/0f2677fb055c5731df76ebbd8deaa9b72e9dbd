@@ -1,0 +1,43 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptLists.kt
+  s_4677cab5ae2f49::t_21d75cc9bd25ce 123-129,143-145
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptStore.kt
+  s_4677cab5ae2f49::t_45df3cbd8d305e 452-460
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Offline.kt
+  s_4677cab5ae2f49::t_74978ab88c472b 136-145,222-223,225,227,235,243-244,395-396,404-407,409-410,433-435,445
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_bdde97b47b9b33 2292
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_2ee36f3d56a429 208-212
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_6911e009f31842 279-280
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyKeepsTest.kt
+  s_4677cab5ae2f49::t_bbb0ca8d2be4ef 269-367,381-385
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_22017522efd26d 118-119
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptLists.swift
+  s_4677cab5ae2f49::t_9e223dc68fa0ae 70-71,186,189
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptStore.swift
+  s_4677cab5ae2f49::t_e06f38a36724b5 505-513
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_2d86b2b6780c73 233-236,244,263,268,343-354,379-382,384-389,399-400,651-653,669
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_22e583d5a0d163 779,801-875,892-895
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_688e3b7c29d1f1 266
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f20f2677fb055c5731df76ebbd8deaa9b72e9dbd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}

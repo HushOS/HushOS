@@ -1,0 +1,35 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptLists.kt
+  s_4677cab5ae2f49::t_bb532bc531b16c 137
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Offline.kt
+  s_4677cab5ae2f49::t_b7ceec17926006 194,201-202,242-246,248-260,297-298,411-414,420
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyKeepsTest.kt
+  s_4677cab5ae2f49::t_8963d2877c9adb 18,293-296,301-383
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptLists.swift
+  s_4677cab5ae2f49::t_21918633e0a9fa 195-198,200-202
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptStore.swift
+  s_4677cab5ae2f49::t_00e652674c1d55 151-153
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_17bd52da2f2686 162-163,263-269,271-272,275-291,293,386-389,676-679,685,688,791,796-797
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptStoreTests.swift
+  s_4677cab5ae2f49::t_2e8b74b9a9efaa 819-820,831-911
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyKeepTests.swift
+  s_4677cab5ae2f49::t_883ff98d248676 287-362
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_2ec4603b0a0dfb 77,83-84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1e34c8b0a4928043607dc3e4aa10315ced78c41",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
