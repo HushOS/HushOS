@@ -329,7 +329,11 @@ export type TransferManagerOptions = {
      * A replaced file's record with its new version's `photo` value, for the completion (the client's
      * sealPhotoRecord). Undefined where it can't be sealed; without this one no new version brings one.
      */
-    sealPhotoRecord?: (node: DriveNode, photo: string) => Promise<CompletedNameInput | undefined>;
+    sealPhotoRecord?: (
+        node: DriveNode,
+        photo: string,
+        version: Pick<NodeMetadata, 'size' | 'modified'>,
+    ) => Promise<CompletedNameInput | undefined>;
     /* Whether a file's record says when or where its photo was taken and its new bytes don't (the client's). */
     takesOut?: (node: DriveNode, said: Omit<PhotoDetails, 'fingerprint'>) => Promise<boolean>;
     owedPhotos?: OwedPhotos;
@@ -1848,10 +1852,14 @@ export function createTransferManager(options: TransferManagerOptions) {
      * it can't be sealed: the save is refused then. Undefined where this person's goes in later, as a
      * rename (sealPhotoRecord).
      */
-    async function sealOver(replaces: DriveNode, photo: string) {
+    async function sealOver(
+        replaces: DriveNode,
+        photo: string,
+        version: Pick<NodeMetadata, 'size' | 'modified'>,
+    ) {
         if (!replaces.metadata) throw new Error(KEY_MOVED);
         try {
-            return await options.sealPhotoRecord?.(replaces, photo);
+            return await options.sealPhotoRecord?.(replaces, photo, version);
         } catch (error) {
             const waits = isKeyChangePending(error) || isItemChanged(error) || isBehind(error);
             throw waits || isLockError(error) ? error : new Error(RECORD_UNSURE);
@@ -2015,7 +2023,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     // Found out before anything is sent: what was taken out would stay in the record.
                     u.removes =
                         !!details && ((await options.takesOut?.(u.replaces, details)) ?? false);
-                    if (u.removes && u.produced) await sealOver(u.replaces, u.photo!);
+                    if (u.removes && u.produced) await sealOver(u.replaces, u.photo!, metadata);
                     if (u.generation !== generation) return;
                 } else {
                     const from = await takeEpoch(workspaceId);
@@ -2508,7 +2516,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function recordAtEnd(u: Internal, generation: number) {
         const { ending, replaces, photo } = u;
         if (!ending || !photo) return undefined;
-        if (replaces) return recordOver(u, generation, replaces, ending.details, photo);
+        if (replaces) return recordOver(u, generation, replaces, ending, photo);
         try {
             const workspaceId = workspaceOf(u);
             const end = u.hashing ? await photoAtEnd(u, generation, ending.details) : null;
@@ -2546,7 +2554,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u: Internal,
         generation: number,
         replaces: DriveNode,
-        details: Omit<PhotoDetails, 'fingerprint'>,
+        { details, metadata }: NonNullable<Internal['ending']>,
         photo: string,
     ) {
         const refuses = u.removes && !!u.produced;
@@ -2556,8 +2564,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         try {
             if (u.hashing) value = (await photoAtEnd(u, generation, details)).photo;
             record = refuses
-                ? await sealOver(replaces, value)
-                : await options.sealPhotoRecord?.(replaces, value);
+                ? await sealOver(replaces, value, metadata)
+                : await options.sealPhotoRecord?.(replaces, value, metadata);
         } catch (error) {
             if (refuses) throw error;
             unsealed = true;

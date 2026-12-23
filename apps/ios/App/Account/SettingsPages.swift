@@ -214,6 +214,25 @@ struct NotificationsView: View {
     }
 }
 
+/* A page that couldn't be read, or read again: what is said of it, and the way to try. */
+struct NotRead: View {
+    let words: String
+    var colour = Alpine.ink
+    let again: () async -> Void
+    @State private var trying = false
+
+    var body: some View {
+        Section {
+            Text(words).foregroundStyle(colour).alpineRow()
+            Button("Try again") {
+                trying = true
+                Task { await again(); trying = false }
+            }
+            .foregroundStyle(trying ? Alpine.inkMuted : Alpine.primary).disabled(trying).alpineRow()
+        }
+    }
+}
+
 /* MARK: Appearance */
 
 extension Appearance {

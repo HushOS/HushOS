@@ -946,7 +946,10 @@ type BaseRequests = {
         nodeId: string;
         version: DriveVersionEnvelope;
         contentNonce: string;
-        url: string;
+        /* Where it is, or the bytes as they came from there before. */
+        url: string | Uint8Array;
+        /* The bytes as they came are handed back too, still sealed, for this device to keep. */
+        keep?: true;
     };
     /* The sizes sealed in versions of one open node, for a versions list. */
     driveOpenVersions: { workspaceId: string; nodeId: string; versions: DriveVersionEnvelope[] };
@@ -1410,7 +1413,7 @@ type BaseResults = {
         versionSignature: string;
         keyId: string;
     };
-    driveThumbnailFetch: { plaintext: Uint8Array };
+    driveThumbnailFetch: { plaintext: Uint8Array; sealed?: Uint8Array };
     driveOpenVersions: { versions: DriveOpenedVersion[] };
     driveDownloadOpen: { chunkCount: number } & DriveContentInfo;
     driveDownloadChunk: DownloadChunkResult;
@@ -2157,7 +2160,10 @@ export function createCryptoSession() {
         if (thumbnailBytes < 1) throw new CryptoError('This file has no thumbnail.');
         const range = thumbnailRange(suite, plaintextSize, thumbnailBytes);
         const answer = async () => {
-            const read = await readRange(url, range, signal);
+            const read =
+                typeof url === 'string'
+                    ? await readRange(url, range, signal)
+                    : { ok: true as const, bytes: url };
             if (!read.ok)
                 throw new CryptoError(`The thumbnail could not be fetched. ${read.message}`);
             return turn(signal, async () => {
@@ -2175,7 +2181,10 @@ export function createCryptoSession() {
                             thumbnailBytes,
                         },
                     );
-                    return { plaintext: plaintext as Uint8Array };
+                    return {
+                        plaintext: plaintext as Uint8Array,
+                        ...(input.keep && { sealed: read.bytes }),
+                    };
                 } finally {
                     opened.contentKey.fill(0);
                 }
@@ -4940,7 +4949,7 @@ export function createCryptoSession() {
                     slot: slots(CHUNKS_OUT),
                     whole: (opened) => addLinks.proved(file, opened),
                 });
-                return { chunkCount: chunks };
+                return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
                 const { workspaceId, objectId, versionId, node, name, photo } = message.input;

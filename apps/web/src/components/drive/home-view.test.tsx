@@ -109,6 +109,7 @@ vi.mock('@/components/drive/add-menu', () => ({
     AddFirst: () => null,
     DROP_HINT: '',
 }));
+vi.mock('@/components/drive/arrivals', () => ({ ArrivalsLine: () => null }));
 vi.mock('@/components/drive/from-others', () => ({
     useFromOthers: (enabled: boolean) => ({
         nodes: enabled ? world.others : NONE,
@@ -135,7 +136,7 @@ vi.mock('@/components/drive/from-others', () => ({
 }));
 vi.mock('@/components/drive/restored-line', () => ({
     RestoredLine: () => null,
-    RestoredLineWith: () => null,
+    LineWithTags: () => null,
     useRestoredLine: () => ({ restored: null, id: undefined }),
 }));
 vi.mock('@/components/drive/details-panel', () => ({ DetailsPanel: () => null }));

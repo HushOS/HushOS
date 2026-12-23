@@ -2,6 +2,7 @@ import type { DownloadChunkProgress, DownloadChunkResult } from '@hushos/crypto'
 import { CHUNK_SIZE, chunkCount, chunkRange, contentLength } from '@hushos/crypto/drive';
 import type { DriveApi } from './api';
 import {
+    lastChanged,
     contentSize,
     versionEnvelopeOf,
     type DriveNode,
@@ -880,9 +881,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             yield {
                 name: file.name,
                 size: file.size,
-                lastModified: file.node.metadata?.modified
-                    ? new Date(file.node.metadata.modified)
-                    : null,
+                lastModified: new Date(lastChanged(file.node)),
                 input,
             };
         }
@@ -893,12 +892,20 @@ export function createDownloadManager(options: DownloadManagerOptions) {
      * named after the folder, or after the first item when several were picked.
      * The sink is opened first, synchronously with the caller's click when the
      * sink needs that, and the work follows. `asPicked`: the versions the nodes name, though the files
-     * may have newer ones.
+     * may have newer ones. `confirm` is told the very files that are about to be downloaded, folders
+     * walked, before a byte of one is asked for: no, and the download is gone. It answers at once
+     * where there is nothing to ask, so a sink that needs the click still has it.
      */
     function download(
         nodes: DriveNode[],
         zipName?: string,
-        { asPicked = false }: { asPicked?: boolean } = {},
+        {
+            asPicked = false,
+            confirm = () => true,
+        }: {
+            asPicked?: boolean;
+            confirm?: (files: DriveNode[]) => boolean | Promise<boolean>;
+        } = {},
     ) {
         if (!nodes.length) return null;
         const single = nodes.length === 1 && nodes[0]!.kind === 'file' ? nodes[0]! : null;
@@ -934,6 +941,20 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         order.push(id);
         emit();
         ticker ??= setInterval(tick, 750);
+        /* Asks about these. Not of one that was cancelled while they were looked for. */
+        function ask(files: DriveNode[]) {
+            if (d.cancelled) throw new Error('Cancelled.');
+            return confirm(files);
+        }
+        /* Whether it goes on with these: not when the answer was no, or it was cancelled meanwhile. */
+        async function refused(answer: Promise<boolean>) {
+            const yes = await answer;
+            if (d.cancelled) throw new Error('Cancelled.');
+            if (yes) return false;
+            await cancel(id);
+            remove(id);
+            return true;
+        }
         void (async () => {
             try {
                 const current = asPicked ? undefined : options.current;
@@ -941,8 +962,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     const asked = current?.(single) ?? single;
                     const file = asked instanceof Promise ? await asked : asked;
                     if (!file.currentVersion) throw new Error('This file has no content yet.');
-                    if (file !== single) set(d, { size: contentSize(file) ?? 0 });
-                    const sink = await options.openSink({ name, size: d.item.size });
+                    // Saved under the name it is asked about.
+                    if (file !== single) set(d, { name: file.name, size: contentSize(file) ?? 0 });
+                    const answer = ask([file]);
+                    if (answer !== true && (await refused(Promise.resolve(answer)))) return;
+                    const sink = await options.openSink({ name: file.name, size: d.item.size });
                     d.sink = sink;
                     set(d, { status: 'downloading' });
                     await pump(d, fileStream(d, file), sink);
@@ -956,6 +980,8 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                         ? await Promise.all(nodes.map(async (node) => current(node)))
                         : nodes;
                     const files = await plan(picked, '', []);
+                    const answer = ask(files.map(({ node }) => node));
+                    if (answer !== true && (await refused(Promise.resolve(answer)))) return;
                     await mintUrls(d, files);
                     const list = files.map((file) => ({ name: file.name, size: file.size }));
                     const total = list.reduce((sum, file) => sum + file.size, 0);

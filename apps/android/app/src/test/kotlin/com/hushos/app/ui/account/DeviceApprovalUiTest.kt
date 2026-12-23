@@ -206,8 +206,8 @@ class DeviceApprovalUiTest {
         // Where the first answer went, what came back, and the words the screen already has for it.
         val failures = listOf(
             Triple(dead, 0 to "", Problems.OFFLINE),
-            Triple(live, 503 to refusal("Authentication is temporarily unavailable. Please try again."), StepWords.LOST_STEP),
-            Triple(live, 502 to "<html>Bad gateway</html>", StepWords.LOST_STEP),
+            Triple(live, 503 to refusal("Authentication is temporarily unavailable. Please try again."), StepWords.LOST_SIGN_IN),
+            Triple(live, 502 to "<html>Bad gateway</html>", StepWords.LOST_SIGN_IN),
             Triple(live, 429 to refusal(limit), limit),
         )
         for ((origin, reply, words) in failures) {

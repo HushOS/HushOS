@@ -38,8 +38,8 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
     public var write: AreaWrite = .readOnly
     /* The key change route 25 names running here; one that doesn't read is `rotating` and never walked. */
     public var rotation: SpaceList.Rotation? = nil
-    /* The folder's place in its change feed at this check: the server moves it for every item given new keys. */
-    public var changeSeq = 0
+    /* The folder's place in its change feed at this check: the server moves it for every item given new keys. Nil where it gave none. */
+    public var changeSeq: Int? = nil
     public var id: String { workspaceId }
 
     /*
@@ -60,12 +60,12 @@ public struct FamilyArea: Sendable, Equatable, Identifiable {
      */
     public var itemWalkTarget: WalkTarget? {
         guard let rotation, let root, opened, rotation.nodeId.lowercased() != root.id.lowercased() else { return nil }
-        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
+        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch, changeSeq: changeSeq)
     }
 
     public var walkTarget: WalkTarget? {
         guard ownReasonToWalk, let rotation else { return nil }
-        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch)
+        return WalkTarget(workspaceId: workspaceId, rotationId: rotation.id, nodeId: rotation.nodeId, targetEpoch: rotation.targetEpoch, changeSeq: changeSeq)
     }
 
     /* What its row says under its name, in the web's words (s/$groupId/index.tsx, areaLine): only something out of the ordinary. */
@@ -145,7 +145,7 @@ public struct FamilyView: Sendable, Equatable {
      * as its item gets new keys, which moves the folder's `changeSeq`, or with the member list. The end of a key change takes
      * none away and moves nothing.
      */
-    public var sharesAsOf: [String] { [groupId, rosterDigest] + areas.map { "\($0.workspaceId):\($0.changeSeq)" }.sorted() }
+    public var sharesAsOf: [String] { [groupId, rosterDigest] + areas.map { "\($0.workspaceId):\($0.changeSeq ?? 0)" }.sorted() }
 }
 
 /* The hard warning's technical details: what was shown differently, at which version, and where each side came from. */
@@ -332,6 +332,8 @@ public actor FamilySync: FamilyJudge {
     }
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
+    /* By run: the folder's change number when only a newer version of the app could finish it (`leftForUpdate`). */
+    var outdatedWalks: [String: Int] = [:]
     /* Families accepted in this process and not refused, forked or wiped since (lowercase): whose proven folders' copies may stay. */
     private var acceptedFamilies: Set<String> = []
     /* Families whose latest check ended accepted (lowercase): not one that got no answer since, which leaves what is open open. */
@@ -531,16 +533,10 @@ public actor FamilySync: FamilyJudge {
     }
 
     func reconcile(listed: [GroupSummary]) async -> (removed: [String], failed: [String: String]) {
-        let shown = Set(listed.map { $0.id.lowercased() })
-        settledUnlisted.subtract(shown)
-        var held = Set(records.groups(userId: userId))
-        held.formUnion(groupsOf.values.map { $0.lowercased() })
-        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
-        held.formUnion(Offline.keptFamilies())
-        held.subtract(settledUnlisted)
+        settledUnlisted.subtract(listed.map { $0.id.lowercased() })
         var wiped: [String] = []
         var failed: [String: String] = [:]
-        for groupId in held.subtracting(shown).sorted() where FamilyRecords.valid(groupId) {
+        for groupId in unlisted(listed).sorted() {
             switch await checkUnlisted(groupId) {
             case .kept: break
             case .wiped:
@@ -555,6 +551,18 @@ public actor FamilySync: FamilyJudge {
         // pass, still in its session, lets it go (backgroundPass).
         if listed.contains(where: { $0.state == "active" }) || !unsettled(listed).isEmpty || !failed.isEmpty { wantWork(true) }
         return (wiped, failed)
+    }
+
+    /*
+     * The families this phone knows that `listed` doesn't name, but for those the server said this account isn't in. Any left
+     * once they were asked about (`listReconciling`) may still hold what is looked for.
+     */
+    public func unlisted(_ listed: [GroupSummary]) -> Set<String> {
+        var held = Set(records.groups(userId: userId))
+        held.formUnion(groupsOf.values.map { $0.lowercased() })
+        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
+        held.formUnion(Offline.keptFamilies())
+        return held.filter(FamilyRecords.valid).subtracting(settledUnlisted).subtracting(listed.map { $0.id.lowercased() })
     }
 
     private enum Unlisted: Sendable { case kept, wiped, failed(String) }
@@ -1179,7 +1187,7 @@ public actor FamilySync: FamilyJudge {
         for area in family {
             // The top folder is set only once it proved to be this area's own (below): a refused one is never handed out.
             var folder = OpenedFolder(area: FamilyArea(workspaceId: area.workspaceId, root: nil, rotating: area.rotation != nil, rotation: area.rotation,
-                                                       changeSeq: area.changeSeq ?? 0))
+                                                       changeSeq: area.changeSeq))
             do {
                 guard let seed = area.idSeed else {
                     out.append(folder)

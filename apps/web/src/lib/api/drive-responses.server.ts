@@ -69,6 +69,7 @@ const versionFields = {
     signature: t.Nullable(t.String()),
     rekey,
     originDropped: dropped,
+    byLink: t.Optional(t.Literal(true)),
 };
 const version = t.Object(versionFields);
 const visitorVersion = t.Object(visitorVersionFields);
@@ -172,6 +173,7 @@ const linkFields = {
     hasPassword: t.Boolean(),
     kdfVersion: t.Integer(),
     expiresAt: t.Nullable(t.String()),
+    ended: t.Optional(t.Literal(true)),
     useCount: t.Integer(),
     lastUsedAt: t.Nullable(t.String()),
     createdAt: t.String(),
@@ -795,6 +797,7 @@ export const capabilitiesResponse = t.Object({
     identityV3: t.Optional(t.Literal(true)),
     filesV4: t.Optional(t.Literal(true)),
     addLinks: t.Optional(t.Literal(true)),
+    photos: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */
@@ -1151,6 +1154,8 @@ export const waitingFilesResponse = t.Object({
             generation: t.Integer(),
             record: t.String(),
             ended: t.Boolean(),
+            path: t.Array(t.String()),
+            trashed: t.Array(t.String()),
         }),
     ),
     files: t.Array(

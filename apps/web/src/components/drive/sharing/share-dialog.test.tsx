@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, queryOptions } from '@tanstack/react-
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import type { Pin } from '@/lib/trust/contacts';
 
 /*
@@ -39,6 +39,7 @@ const item = {
     name: 'notes.md',
     kind: 'file',
     parentId: 'root',
+    workspaceId: 'w1',
     metadata: { mime: 'text/markdown' },
     currentVersion: { id: 'v1', objectStatus: 'ready' },
 } as unknown as DriveNode;
@@ -57,7 +58,11 @@ const nodeShares = vi.fn(async (_node: DriveNode): Promise<unknown[]> => []);
 /* A family folder's item, and what this device may do there. */
 const FAMILY_WS = 'w-family';
 /* Whether that folder's family is known here yet, and who hears when it is. */
-const known = vi.hoisted(() => ({ family: true, watchers: new Set<() => void>() }));
+const known = vi.hoisted(() => ({
+    family: true,
+    refused: null as string | null,
+    watchers: new Set<() => void>(),
+}));
 const familyKnown = () => {
     known.family = true;
     for (const heard of known.watchers) heard();
@@ -68,7 +73,30 @@ const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null =>
     writable: true,
     waiting: false,
 }));
-const revokeLink = vi.fn(async () => ({ listed: true }));
+/* The write gate: behind until the feed somebody waits for is in, and what is stopped meanwhile is refused, unheard. */
+const feed = { behind: true, in: () => {} };
+const awaitFeed = () =>
+    new Promise<void>((resolve) => {
+        feed.in = () => {
+            feed.behind = false;
+            resolve();
+        };
+    });
+const atHead =
+    <T,>(stop: (...args: unknown[]) => Promise<T>) =>
+    async (...args: unknown[]) => {
+        if (feed.behind) throw new Error('Still catching up.');
+        feed.behind = true;
+        return stop(...args);
+    };
+/* Turning a link off waits for the feed, and reaches the server once that is in. */
+async function stopsOnceIn(stop: { mock: { calls: unknown[][] } }, args: unknown[]) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stop).not.toHaveBeenCalled();
+    feed.in();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(...args));
+}
+const revokeLink = vi.fn(async (..._args: unknown[]) => ({ listed: true }));
 const rotateAfterRevoke = vi.fn();
 type Bound = { versionId?: string; signal?: AbortSignal; onSend?: () => void };
 const createLink = vi.fn(async (node: DriveNode, _input?: unknown, _bound?: Bound) => ({
@@ -207,7 +235,8 @@ vi.mock('@/lib/drive/drive', () => {
     const driveClient = {
         nodeShares: (at: DriveNode) => nodeShares(at),
         nodeLinks: (at: DriveNode) => links(at),
-        revokeLink: (...args: unknown[]) => revokeLink(...(args as [])),
+        awaitFeed: () => awaitFeed(),
+        revokeLink: (...args: unknown[]) => atHead(revokeLink)(...args),
         share: (...args: unknown[]) => share(...(args as [])),
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),
         upgradeShares: async () => ({ resealed: 0, refused: 0 }),
@@ -217,14 +246,17 @@ vi.mock('@/lib/drive/drive', () => {
         createAddLink: (...args: unknown[]) => createAddLink(...args),
         updateAddLink: (...args: unknown[]) => updateAddLink(...args),
         undoAddLink: (...args: unknown[]) => undoAddLink(...args),
-        stopAddLink: (...args: unknown[]) => stopAddLink(...args),
+        stopAddLink: (...args: unknown[]) => atHead(stopAddLink)(...args),
     };
     return {
         driveClient,
         // My files' own client: the sheet asks for the item's folder's (a family folder has its own).
         clientFor: () => driveClient,
-        refuseChange: (workspaceId: string) =>
-            workspaceId === FAMILY_WS && known.family ? null : undefined,
+        refusedIn: (workspaceId: string, own: string) => {
+            if (workspaceId === own) return null;
+            const told = workspaceId === FAMILY_WS && known.family;
+            return told ? known.refused : 'HushOS is still checking this family. Try again.';
+        },
         onSpacesChanged: (heard: () => void) => {
             known.watchers.add(heard);
             return () => known.watchers.delete(heard);
@@ -356,7 +388,7 @@ describe('the share sheet', () => {
         expect(await screen.findByText('Turn off this link?')).toBeVisible();
         expect(dialogs()).toHaveLength(1);
         await user.click(screen.getByRole('button', { name: 'Turn off link' }));
-        await vi.waitFor(() => expect(revokeLink).toHaveBeenCalledWith(item, LINK));
+        await stopsOnceIn(revokeLink, [item, LINK]);
         await vi.waitFor(() => expect(rotateAfterRevoke).toHaveBeenCalledTimes(1));
         expect(await screen.findByText('Who can open this?')).toBeVisible();
         expect(dialogs()).toHaveLength(1);
@@ -1632,7 +1664,7 @@ describe('links that let people add files', () => {
             ),
         ).toBeVisible();
         await user.click(await screen.findByRole('button', { name: 'Turn off link' }));
-        await vi.waitFor(() => expect(stopAddLink).toHaveBeenCalledWith('w1', 'add-2'));
+        await stopsOnceIn(stopAddLink, ['w1', 'add-2']);
     });
 
     test('opened where no family is shown around it, a manager is told whose a link is and may turn it off', async () => {
@@ -1692,6 +1724,50 @@ describe('links that let people add files', () => {
         expect(screen.queryByText(/still checking this family/)).toBeNull();
         await user.click(both);
         expect(undoAddLink).toHaveBeenCalledTimes(1);
+    });
+
+    test('no link is made in a family’s folder before the family is known here', async () => {
+        known.family = false;
+        const user = userEvent.setup();
+        open(theirs);
+        const make = async (kind: 'Can view' | 'Can add files') => {
+            await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+            await user.click(await newLink());
+            await user.click(await screen.findByRole('radio', { name: kind }));
+            await user.click(screen.getByRole('button', { name: 'Make link' }));
+        };
+        await make('Can view');
+        await make('Can add files');
+        expect(await screen.findByText(/HushOS is still checking this family\./)).toBeVisible();
+        expect(createLink).not.toHaveBeenCalled();
+        expect(createAddLink).not.toHaveBeenCalled();
+        act(familyKnown);
+        await user.click(screen.getByRole('button', { name: 'Make link' }));
+        await vi.waitFor(() => expect(createAddLink).toHaveBeenCalledTimes(1));
+        await make('Can view');
+        await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
+    });
+
+    test('no link is made once the family refuses changes, before it is asked for or while it is made', async () => {
+        onTestFinished(() => void (known.refused = null));
+        const user = userEvent.setup();
+        open(theirs);
+        await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+        await user.click(await newLink());
+        await user.click(await screen.findByRole('radio', { name: 'Can add files' }));
+        known.refused = 'This folder is read-only here.';
+        const make = () => user.click(screen.getByRole('button', { name: 'Make link' }));
+        await make();
+        expect(await screen.findByText('This folder is read-only here.')).toBeVisible();
+        expect(createAddLink).not.toHaveBeenCalled();
+        known.refused = null;
+        createAddLink.mockImplementationOnce(async (_node, _choices, beforeSend) => {
+            known.refused = 'The keys of this folder changed.';
+            (beforeSend as () => void)();
+            throw new Error('It was sent.');
+        });
+        await make();
+        expect(await screen.findByText('The keys of this folder changed.')).toBeVisible();
     });
 
     test.each(['New link', 'Change link', 'Turn off link'])(

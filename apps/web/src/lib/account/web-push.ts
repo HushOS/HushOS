@@ -337,33 +337,34 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 url: familyWaitingUrl(notification.data.groupId, notification.data.waitingUserId),
                 about: `family-waiting:${notification.data.groupId}`,
             };
-        // Links that let people add files. Opening the folder comes with the page that makes them.
+        // Links that let people add files: the folder, whose name this tab could read but a lock screen
+        // needn't show.
         case 'link-files':
             return {
                 title: 'New files',
                 body: 'New files came through a link.',
-                url: '/app',
+                url: await linkFolderUrl(notification.data),
                 about: 'link-files',
             };
         case 'link-quarter':
             return {
                 title: 'Storage',
                 body: 'A link has used a quarter of the storage.',
-                url: '/app',
+                url: await linkFolderUrl(notification.data),
                 about: 'link-quarter',
             };
         case 'link-half':
             return {
                 title: 'Storage',
                 body: 'A link has used half of the storage.',
-                url: '/app',
+                url: await linkFolderUrl(notification.data),
                 about: 'link-half',
             };
         case 'link-full':
             return {
                 title: 'Storage',
                 body: 'A link had no room for a file.',
-                url: '/app',
+                url: await linkFolderUrl(notification.data),
                 about: 'link-full',
             };
     }
@@ -377,6 +378,22 @@ async function noticeFor(id: string): Promise<Notice | null> {
  */
 export function familyWaitingUrl(groupId: string, waitingUserId: string | undefined) {
     return `/app/family?letIn=${waitingUserId ?? 'next'}&group=${groupId}`;
+}
+
+/* The folder a link is on: a family's opens on the family's page, one of one's own under My files. */
+export async function linkFolderUrl({
+    workspaceId,
+    nodeId,
+}: {
+    workspaceId: string;
+    nodeId: string;
+}) {
+    const { driveClient, groupOfSpace } = await import('@/lib/drive/drive');
+    if (groupOfSpace(workspaceId)) return `/app/family/folders/${nodeId}`;
+    // A family folder that isn't open here yet: Home, not a page of My files that can't show it.
+    return workspaceId === driveClient.drawnWorkspace?.workspaceId
+        ? `/app/drive/f/${nodeId}`
+        : '/app';
 }
 
 /* The account this page answers for, and its router; the listener reads them when a message comes. */

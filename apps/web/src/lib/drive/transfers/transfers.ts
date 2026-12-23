@@ -288,7 +288,8 @@ export const transfers = createTransferManager({
     keyChangePause,
     thumbnail: (file, mime) => renderThumbnail(file, mime),
     readPhoto,
-    sealPhotoRecord: (node, photo) => clientFor(node.workspaceId).sealPhotoRecord(node, photo),
+    sealPhotoRecord: (node, photo, version) =>
+        clientFor(node.workspaceId).sealPhotoRecord(node, photo, version),
     takesOut: (node, said) => clientFor(node.workspaceId).takesOut(node, said),
     owedPhotos,
     onPublished: (node, parentId) => {
