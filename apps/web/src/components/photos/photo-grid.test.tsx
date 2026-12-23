@@ -163,6 +163,39 @@ describe('photos that come in above', () => {
         window.dispatchEvent(new Event('pointerup'));
     });
 
+    test('the one pressed stays where it is, not the one with the focus: by its check too', () => {
+        for (const check of [false, true]) {
+            const { rerender, unmount } = render(grid(month(0), null));
+            act(() => tile('a').focus());
+            const [first, stood] = [place('a'), place('e')];
+            const pressed = check ? tile('e').parentElement!.querySelector('input')! : tile('e');
+            fireEvent.pointerDown(pressed);
+            // The first of the row stays in it; the last goes to the next.
+            rerender(grid(month(3), null));
+            expect(place('e')).toBe(stood);
+            expect(place('a')).toBeLessThan(first);
+            window.dispatchEvent(new Event('pointerup'));
+            unmount();
+            scrolled = TOP;
+        }
+    });
+
+    test('a drag begins at the one pressed, though it is in another column by then', () => {
+        const begin = vi.fn();
+        const over = {
+            selection: { begin, setDragging: () => {}, rangeTo: () => {} },
+        } as unknown as Parameters<typeof grid>[3];
+        const { rerender } = render(grid(month(0), null, true, over));
+        const check = tile('b').parentElement!.querySelector('input')!;
+        const [x, y] = [150, place('b') + 10];
+        const pointer = { pointerId: 1, isPrimary: true, button: 0, pointerType: 'mouse' };
+        fireEvent.pointerDown(check, { ...pointer, clientX: x, clientY: y });
+        rerender(grid(month(2), null, true, over));
+        fireEvent.pointerMove(check, { ...pointer, clientX: x, clientY: y + 20 });
+        expect(begin).toHaveBeenCalledExactlyOnceWith('b');
+        fireEvent.pointerUp(check, pointer);
+    });
+
     test('the one with the focus stays where it is when those beside it move on by a row', () => {
         const { rerender } = render(grid(month(0), null));
         act(() => tile('e').focus());

@@ -117,11 +117,13 @@ export function PhotoGrid({
     const focusing = useRef(false);
     /*
      * The photo that stays where it is as others come in above it, how far past its top the screen began,
-     * and where that was: the one last given the focus, or else the first on the screen. The same one until
-     * somebody scrolls: what came in above it is the first then, and isn't looked at.
+     * and where that was: the one last pressed or given the focus, or else the first on the screen. The same
+     * one until somebody scrolls: what came in above it is the first then, and isn't looked at.
      */
     const held = useRef<{ id: string; past: number; top: number } | null>(null);
     const latest = useRef({ photos, layout });
+    /* A finger or a button is down, and on which photo: the one a drag is over by now. */
+    const pressed = useRef<{ id: string | null } | null>(null);
 
     useLayoutEffect(() => {
         const element = list.current!;
@@ -145,13 +147,20 @@ export function PhotoGrid({
             Math.abs(now.top - top) < step && now.height === height ? now : { top, height },
         );
         handle.current?.at(top, height);
+        const onScreen = (id: string) => {
+            const photo = current.indexOf(id);
+            const from = photo < 0 ? -Infinity : placeOf(laid, photo).top;
+            return from < top + height && from + laid.tile > top;
+        };
+        const under = pressed.current?.id;
+        const one = focused ?? (under && onScreen(under) ? under : undefined);
         const still = held.current !== null && Math.abs(held.current.top - top) < 1;
-        if (still && !focused) return;
+        if (still && (!one || held.current!.id === one)) return;
         // Above the first month is the page's title.
         const from = Math.max(0, top);
         const [first] = shownBetween(laid, from, from + 1);
-        const photo = focused
-            ? current.indexOf(focused)
+        const photo = one
+            ? current.indexOf(one)
             : first
               ? Math.min(first.from, laid.count - 1)
               : -1;
@@ -160,7 +169,6 @@ export function PhotoGrid({
                 ? { id: current.idAt(photo), past: top - placeOf(laid, photo).top, top }
                 : null;
     }, []);
-    const pressed = useRef(false);
     useEffect(() => {
         const element = list.current!;
         const onFocus = ({ target }: FocusEvent) => {
@@ -170,8 +178,14 @@ export function PhotoGrid({
             setActive(photo);
             look(scrollerOf(element), photo);
         };
-        const press = () => void (pressed.current = true);
-        const release = () => void (pressed.current = false);
+        const press = ({ target }: PointerEvent) => {
+            // By its check too, which isn't in the photo's own button.
+            const tile = (target as Element).closest('[data-tile]');
+            const id = tile?.querySelector<HTMLElement>('[data-photo]')!.dataset.photo ?? null;
+            pressed.current = { id };
+            look(scrollerOf(element));
+        };
+        const release = () => void (pressed.current = null);
         element.addEventListener('focusin', onFocus);
         element.addEventListener('pointerdown', press);
         window.addEventListener('pointerup', release);
@@ -197,7 +211,9 @@ export function PhotoGrid({
         const scroller = scrollerOf(list.current);
         const at = held.current;
         const begun =
-            busy.current || pressed.current || list.current.contains(document.activeElement);
+            busy.current ||
+            pressed.current !== null ||
+            list.current.contains(document.activeElement);
         const holds = at && before.layout && (at.top > 0 || begun);
         const photo = holds ? photos.indexOf(at.id) : -1;
         held.current = null;
@@ -379,13 +395,22 @@ export function PhotoGrid({
             const { left, top } = list.current!.getBoundingClientRect();
             return photos.idAt(photoNear(layout, x - left, y - top));
         },
-        onBegin(id) {
+        onBegin(under) {
+            // The one that was pressed: others may have come in since, and moved it along its row.
+            const { id: down } = pressed.current ?? {};
+            const id = down && photos.indexOf(down) >= 0 ? down : under;
             // Kept drawn while it scrolls away: a finger's drag is its check's.
             setActive(id);
             selection.setDragging(true);
             selection.begin(id);
         },
-        onReach: selection.rangeTo,
+        onReach(id) {
+            if (pressed.current) {
+                pressed.current.id = id;
+                look(scrollerOf(list.current!));
+            }
+            selection.rangeTo(id);
+        },
         onEnd(id) {
             selection.setDragging(false);
             if (photos.indexOf(id) >= 0) focusOn(id);

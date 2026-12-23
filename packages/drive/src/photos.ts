@@ -356,17 +356,19 @@ function createRun(
      * open, doesn't have it, as with an index this device kept.
      */
     async function look() {
-        const files = await client.newestFiles(workspaceId);
-        const photos = files.filter(({ node }) => kindOf(node.name, node.metadata?.mime ?? null));
+        const newest = await client.newestFiles(workspaceId, () => !over);
+        if (!newest) return;
+        const photos = newest.files.filter(({ node }) =>
+            kindOf(node.name, node.metadata?.mime ?? null),
+        );
         const said: (OpenedPhoto | null)[] = [];
-        for (let at = 0; at < photos.length; at += OPEN_BATCH)
-            said.push(
-                ...(await client.openPhotos(
-                    photos.slice(at, at + OPEN_BATCH).map(({ node }) => node),
-                )),
-            );
-        // The tree is opening already: it says all of this itself.
-        if (over || !photos.length || client.catalogueState.phase !== 'pulling') return;
+        for (let at = 0; at < photos.length; at += OPEN_BATCH) {
+            const batch = photos.slice(at, at + OPEN_BATCH).map(({ node }) => node);
+            said.push(...(await client.openPhotos(batch)));
+            // The tree opens now, and says all of this itself.
+            if (!newest.early()) return;
+        }
+        if (!photos.length) return;
         const folders = backupFolders();
         for (const [index, { node, above }] of photos.entries()) {
             const photo = node as Photo;

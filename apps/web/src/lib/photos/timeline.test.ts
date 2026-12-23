@@ -303,11 +303,18 @@ describe('a photo the index still has', () => {
         at.mine.file(1);
         const row = at.mine.rows.get(id(1))!;
         at.mine.rows.clear();
-        at.mine.settled.clear();
+        // The client says so of any row it doesn't have, once the feed is in: one deleted meanwhile, too.
+        expect(at.mine.client.rowSettled(id(1))).toBe(true);
         const { ahead } = at.indexes.own.spies;
         ahead.set(id(1), row);
         expect(photos(at)).toMatchObject({ early: true });
         expect([photos(at).row(0)?.id, photos(at).settled(0)]).toEqual([id(1), null]);
+        // Loading failed: they stay, and no more are on their way.
+        at.mine.says('failed');
+        expect(photos(at)).toMatchObject({ early: false, count: 1 });
+        expect(photos(at).row(0)?.id).toBe(id(1));
+        at.mine.says('pulling');
+        expect(photos(at).early).toBe(true);
         // The tree's own row has the last word.
         at.mine.rows.set(id(1), { ...row, trashedAt: '2026-12-01T00:00:00.000Z' });
         expect(photos(at).row(0)).toBeNull();

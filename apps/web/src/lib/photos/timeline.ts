@@ -221,7 +221,8 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         settled(photo: number): DriveNode | null {
             const { client } = those[source[photo]!]!;
             const node = this.row(photo);
-            return node && client.rowSettled(node.id) ? node : null;
+            // Never on one drawn ahead of the tree: it may be gone from there.
+            return node && client.catalogued(node.id) && client.rowSettled(node.id) ? node : null;
         },
         /*
          * Photos with what stands hidden behind each: a Live Photo's video, a JPEG's RAW (`halfOf`). What
@@ -237,8 +238,8 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             });
         },
         clients: those.map(({ client }) => client),
-        /* Only the newest of some are drawn yet, on a device that held nothing. */
-        early: those.some(({ index }) => index.isEarly),
+        /* Only the newest of some are drawn yet, on a device that held nothing, and the rest is on its way. */
+        early: those.some(({ index, read }) => index.isEarly && read === 'pending'),
         /* Whether a space's photos are among these: no more, once it closed. */
         holds: (workspaceId: string) => those.some((space) => space.workspaceId === workspaceId),
         /*

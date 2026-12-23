@@ -1896,8 +1896,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a pull still on its way must not write the tree back. Where another tab signed out and this
      * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
-    /* The first page of a pull from nothing, while that pull goes on (`newestFiles`). */
-    let firstPage: { of: number; page: ChangeFeed } | null = null;
+    /* The first page of a pull from nothing and the next, on its way, while that pull goes on (`newestFiles`). */
+    let firstPages: { of: number; page: ChangeFeed; next: Promise<ChangeFeed> } | null = null;
     /* The mirror's database the last pull wrote to. */
     let pulledInto: DatabaseId | undefined;
     /* What the workspace's own feed last said of it; unset until it did. */
@@ -1995,9 +1995,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
-                if (cursor === 0) firstPage = { of: startedIn, page };
                 if (page.hasMore)
                     ahead = { from: page.nextCursor, page: askAhead(page.nextCursor) };
+                if (cursor === 0 && ahead) firstPages = { of: startedIn, page, next: ahead.page };
                 const written = await mirror.apply(
                     workspaceId,
                     cursor,
@@ -2033,16 +2033,34 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * What a device that holds nothing yet can show of a space before its whole feed is in (photos.ts):
      * the files its newest changes name, with the folders above each, where none of them is in the Trash.
      * Opened and checked as a listing's rows are, and filed nowhere: the feed brings them again, in order.
-     * Empty where there is nothing to be early for.
+     * `early`: whether it still is, asked before each step: no more once that pull has ended, or a lock.
+     * Null where it isn't, or there is nothing to be early for.
      */
-    async function newestFiles(
-        workspaceId: string,
-    ): Promise<{ node: DriveNode; above: string[] }[]> {
+    async function newestFiles(workspaceId: string, wanted: () => boolean) {
         const startedIn = generation;
-        const first = firstPage?.of === startedIn ? firstPage.page : null;
-        if (!first?.hasMore || !first.head || catalogueWorkspace !== workspaceId) return [];
-        const since = Math.max(first.nextCursor, first.head - FEED_PAGE);
-        const newest = await api.changes(workspaceId, since, FEED_PAGE);
+        const pulling = firstPages;
+        if (pulling?.of !== startedIn || catalogueWorkspace !== workspaceId) return null;
+        const { page: first, next } = pulling;
+        if (!first.head) return null;
+        const early = () => wanted() && generation === startedIn && firstPages === pulling;
+        const since = first.head - FEED_PAGE;
+        let newest: ChangeFeed;
+        try {
+            // The pull's own next page, where that is the last: it is on its way already.
+            newest = await (since <= first.nextCursor
+                ? next
+                : api.changes(workspaceId, since, FEED_PAGE));
+        } catch (error) {
+            // Refused, as a page of the pull may be: what this device holds of it is withdrawn.
+            if (
+                accessRefused(error) &&
+                generation === startedIn &&
+                catalogueWorkspace === workspaceId
+            )
+                await withdraw(workspaceId, error);
+            throw error;
+        }
+        if (!early()) return null;
         const rows = new Map<string, NodeView>();
         for (const change of [...first.changes, ...newest.changes])
             if (change.kind === 'node') rows.set(change.node.id, change.node);
@@ -2055,14 +2073,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const unknown = new Map<string, number>();
         for (const { parentId } of files) {
             let at = parentId;
-            for (let row = at && rows.get(at); row; row = at && rows.get(at)) at = row.parentId;
+            // The pages are of two moments: a folder moved between them may stand in one of its own.
+            const passed = new Set<string>();
+            for (let row = at && rows.get(at); row; row = at && rows.get(at)) {
+                passed.add(row.id);
+                at = row.parentId;
+                if (at && passed.has(at)) at = null;
+            }
             if (at) unknown.set(at, (unknown.get(at) ?? 0) + 1);
         }
         const most = [...unknown].sort(([, a], [, b]) => b - a).slice(0, 2);
         const found = await Promise.allSettled(
             most.map(([folderId]) => api.children(workspaceId, folderId)),
         );
-        if (generation !== startedIn) return [];
+        if (!early()) return null;
         for (const listing of found) {
             if (listing.status === 'rejected') continue;
             for (const row of [...listing.value.ancestors, listing.value.folder])
@@ -2077,12 +2101,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const shown = new Set(files.map(({ id }) => id).filter((id) => above.has(id)));
         const needed = new Set([...shown].flatMap((id) => [id, ...above.get(id)!]));
         const opened = await decorate(ordered.filter(({ id }) => needed.has(id)));
-        if (generation !== startedIn) return [];
-        return opened.flatMap((node) =>
+        const newestOpen = opened.flatMap((node) =>
             shown.has(node.id) && node.openError === null
                 ? [{ node, above: above.get(node.id)! }]
                 : [],
         );
+        return early() ? { files: newestOpen, early } : null;
     }
 
     function holdBack(rows: NodeView[]) {
@@ -3060,7 +3084,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (!held) {
                     setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
                     const from = startCatchUp();
-                    const pulled = await pullFeed(workspaceId).finally(() => (firstPage = null));
+                    const pulled = await pullFeed(workspaceId).finally(() => (firstPages = null));
                     if (generation !== startedIn) return;
                     // The feed keeps what opens from here current: writes go by it from now on.
                     gating = true;
