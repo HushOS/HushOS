@@ -158,6 +158,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
     - Never bound the sheet's own modifier: it sits ahead of Material's anchors and would open a full sheet at the top of the window.
     - Everywhere else `Sheet` bounds its content to the space below the status bar, and takes no top inset: Material's grows the sheet as it rises under the bar, its anchor moves with it, and no press lands. Device test: `SheetDeviceTest`.
     - With the keyboard up the limit is the status bar again (`sheetLimit`).
+    - A sheet that opens while the keyboard is up or leaving never rests half way: that place goes with the keyboard, and Material throws.
 - Continuity across a configuration change:
     - sheet and dialog targets, typed passwords and links, and upload questions are `retain`ed (Compose runtime-retain: kept in memory, never written to the saved-state bundle);
     - ids and choices without names are `rememberSaveable`.
