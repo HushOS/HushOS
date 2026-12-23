@@ -432,19 +432,18 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         await walks();
         const file = await at(id);
         const second = await older(drives, file, f.member.userId);
+        const by = f.member.userId;
         if (noise) await unopenable(id);
-        // As a member's change leaves it: somebody who manages the family may sign that key's list again.
-        await db.update(driveHistoryKeys).set({ waits: true });
-        await setTestMember({
-            groupId: f.groupId,
-            userId: f.member.userId,
-            state: 'active',
-            roles: ['members'],
-        });
+        else {
+            // Somebody who manages the family may sign a list again that a member's change left. Nothing is kept
+            // of what their batch replaced, so only a look can put the file right.
+            await db.update(driveHistoryKeys).set({ waits: true });
+            const roles = ['members' as const];
+            await setTestMember({ groupId: f.groupId, userId: by, state: 'active', roles });
+        }
         const [closed] = await entriesOf(id);
 
         const run = await change(drives, await at(plans.id), f.manager.userId);
-        const by = f.member.userId;
         // The folder as well, with the other file still to go: that is how a walk meets dead keys.
         const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
         const { keyId, listed } = closed!;
@@ -456,15 +455,16 @@ describe('a file that a member’s app gave a dead key comes back with its past 
             signerId: by,
             signerKeyVersion: 1,
         });
-        const signature = signerFor(by).sign(statement);
+        const signature = Buffer.from(signerFor(by).sign(statement));
+        const closes = noise ? [] : [{ keyId, signature }];
         const sent = await run.send(file, above.now, {
             by,
             dead: true,
-            ring: (ring) => ({ ...ring, closes: [...ring.closes, { keyId, signature }] }),
+            ring: (ring) => ({ ...ring, closes: [...ring.closes, ...closes] }),
         });
         expect([above.status, sent.status]).toEqual(['ok', 'ok']);
-        const again = (await entriesOf(id)).find((entry) => entry.keyId.equals(keyId));
-        expect(again!.signature).toEqual(Buffer.from(signature));
+        const now = (await entriesOf(id)).find((entry) => entry.keyId.equals(keyId))!;
+        expect(now.signature.equals(signature)).toBe(!noise);
         // And one that nobody has named the key of yet.
         const third = await older(drives, file, f.member.userId, { unnamed: true });
         const { requests } = await walks();
