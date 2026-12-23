@@ -3082,6 +3082,37 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * this vault's session ends or, for a family's file, its folder is let go of.
+     */
+    internal fun readThrough(item: Opened, versionId: String, take: (ByteArray) -> Unit) {
+        val ws = item.node.workspaceId.lowercase()
+        val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
+        val epoch = familyEpochs[ws]?.first ?: 0L
+        val v = openVersion(item)
+        if (!v.versionId.equals(versionId, ignoreCase = true)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        var url = api.versionUrl(v.versionId, item.node.workspaceId)
+        for (index in 0uL until v.layout.chunkCount) {
+            val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
+                val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
+                val sealed = api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                if (sealed.size.toULong() != range.end - range.start + 1uL) throw Unreachable()
+                chunkDecrypt(v.content, index, sealed)
+            }
+            // Under the locks `download` writes under, and for its reasons: a forget, a session's end or an account's wipe comes
+            // after this piece, or nothing more is handed over.
+            synchronized(familyCopiesLock) {
+                if (closed) throw SessionEnded()
+                // Not under a key its family let go of, nor under a share's once the folder is proven a family's.
+                if (family) requireFamilyEpoch(ws, epoch) else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                Reservations.whileAccount(ledgerGeneration) { take(piece) } ?: throw SessionEnded()
+            }
+        }
+    }
+
+    /*
      * This vault's session ended (a sign-out, the account deleted, a lost session, another sign-in): no download of it
      * writes again, and every family folder it knew is let go of. `deleteCopies` when the account's copies were wiped
      * before this (deletion): what a download wrote between the wipe and now goes too.

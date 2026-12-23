@@ -76,7 +76,7 @@ Toolchain on this Mac:
 
 Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folders.
 
-- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `editor`, `platform` (app links, notifications, problems).
+- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `photos` (which of the phone's photos still have to go up), `editor`, `platform` (app links, notifications, problems).
 - `ui/` by surface: `account`, `drive`, `sharing`, `viewers`, `families`; shared pieces (`Components`, `Theme`, `Adaptive`, `Screens`, `HushOSApp`) stay in `ui/`.
 - `TransferQueue.kt`, `FamilyWalkWork.kt`, `PushTokens.kt` and `TransferNotices.kt` stay in `data/` (package `com.hushos.app.data`): the manifest names `RetryReceiver` and `PushService` by class, and WorkManager stores its workers' class names on the phone, so moving them would drop queued work on update.
 - Tests mirror the packages under `app/src/test/kotlin/com/hushos/app/`.
@@ -89,6 +89,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/Offline.kt`                                    | Keep downloaded: private storage, one folder per version                                              |
 | `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk                                                                         |
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
+| `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |
@@ -591,6 +592,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - a refill lets go of a row the whole feed no longer names, unless that row changed after where the feed stands: it is kept, and judged again at each pull's end until the feed is past it (`ahead`);
     - rows the disk wouldn't delete are owed (`rowsOwed`): the record that names their folder stays until `rowsGone` says none is left, so the next check tries again;
     - search leaves an indexed folder's cached listings out (`searchableRows`' `indexed`), and `FamiliesModel.rejudge` judges Recent's rows and Search's hits (`showing`) again too;
+    - photo backup (`PhotoFinder.thereNow`) asks for more: this vault's own ledger has the folder open (`acceptedCheck` is shared by every vault of the session, the keys aren't), and every row the feed has at its head is told, those in a folder the feed never named among them (`areaHeld`). What doesn't open is never left out in silence: a photo of about its length isn't sent (`PhotoFound.MayBeThere`);
     - only the openable folders of families accepted now, or still shown after no answer (`FamiliesModel.indexable`);
     - an index stands only while its folder's invalidation count is the one it was built under (a removal, fork or refusal moves it) and the session is open;
     - Recent collapses own and family rows together (`catalogueRecents(families = true)`); the Files app's Recent stays personal;

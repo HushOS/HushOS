@@ -263,9 +263,12 @@ class FakeDrive : AutoCloseable {
         /* A key change took it along as it was: nothing opened it. */
         var unopened: Boolean = false,
     ) {
+        /* How many bytes the store has of it; not served where nobody said. */
+        var stored: Int? = null
         fun json(): JSONObject = JSONObject().put("id", id).put("objectId", objectId).put("contentKeyEnvelope", contentKeyEnvelope).put("status", "ready")
             .put("contentSuite", suite.toInt()).put("chunkCount", chunkCount).put("contentNonce", contentNonce).put("plaintextSize", JSONObject.NULL)
             .put("signer", JSONObject().put("id", signer)).put("signature", signature.ifEmpty { null } ?: JSONObject.NULL).put("rekey", rekey ?: JSONObject.NULL)
+            .apply { stored?.let { put("ciphertextSize", "$it") } }
     }
 
     class Node(
@@ -319,6 +322,8 @@ class FakeDrive : AutoCloseable {
 
     /* The object store's answer to a request, when this gives one (a status with no body): a download refused for good. */
     @Volatile var storeStatus: ((method: String, path: String) -> Int?)? = null
+    /* What the store sends of the bytes it was asked for, when set: an answer something on the way cut short. */
+    @Volatile var storeSends: ((ByteArray) -> ByteArray)? = null
     /* Runs after a request was handled, before its reply: true drops the reply (the work is done, the answer lost). */
     @Volatile var dropReply: ((method: String, path: String) -> Boolean)? = null
     private val workers = java.util.concurrent.Executors.newCachedThreadPool()
@@ -497,7 +502,7 @@ class FakeDrive : AutoCloseable {
         objects[objectId] = out.toByteArray()
         val signature = versionSign(owners.getValue(ws).keys.signingSeed, VersionStatement(ws, id, versionId, objectId, suite), sealed.envelope)
         node.version = Version(versionId, objectId, base64urlEncode(sealed.envelope), suite, sealed.layout.chunkCount.toLong(), base64urlEncode(nonce),
-            owners.getValue(ws).id, base64urlEncode(signature))
+            owners.getValue(ws).id, base64urlEncode(signature)).also { it.stored = out.size() }
         if (bumped) bump(node)
     }
 
@@ -856,7 +861,7 @@ class FakeDrive : AutoCloseable {
             method == "GET" && parts[0] == "objects" -> {
                 val bytes = objects.getValue(parts[1])
                 val (start, end) = exchange.requestHeaders.getFirst("Range")!!.removePrefix("bytes=").split("-").map { it.toInt() }
-                val slice = bytes.copyOfRange(start, minOf(end + 1, bytes.size))
+                val slice = bytes.copyOfRange(start, minOf(end + 1, bytes.size)).let { storeSends?.invoke(it) ?: it }
                 exchange.sendResponseHeaders(206, slice.size.toLong())
                 exchange.responseBody.use { it.write(slice) }
             }
@@ -1190,7 +1195,7 @@ class FakeDrive : AutoCloseable {
                 val copy = Node(n.getString("id"), body.getString("workspaceId"), n.getString("parentId"), "file", n.getLong("keyEpoch"), n.getLong("parentKeyEpoch"),
                     n.getString("keyEnvelope"), 1L, n.getString("metadataEnvelope"), userId, n.getString("metadataSignature"), changeSeq = changeSeq++)
                 copy.version = Version(body.getString("versionId"), from.objectId, body.getString("contentKeyEnvelope"), from.suite, from.chunkCount, from.contentNonce,
-                    userId, body.getString("versionSignature"))
+                    userId, body.getString("versionSignature")).also { it.stored = from.stored }
                 nodes[copy.id] = copy
                 ok(JSONObject().put("node", copy.json()))
             }
@@ -1233,7 +1238,7 @@ class FakeDrive : AutoCloseable {
                         return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
                             .put("data", JSONObject().put("move", true))
                     if (moveSourceChangesAfterBegin) source.version = source.version!!.let { v ->
-                        Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature)
+                        Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature).also { it.stored = v.stored }
                     }
                 }
                 begins.add(JSONObject(body.toString()))
@@ -1275,7 +1280,7 @@ class FakeDrive : AutoCloseable {
                 val objectId = b.getString("objectId")
                 objects[objectId] = bytes.toByteArray()
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
-                    b.getString("contentNonce"), userId, b.getString("versionSignature"))
+                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size() }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))
                     val expected = if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")

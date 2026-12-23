@@ -481,6 +481,10 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - The Files extension never reads the mirror's feed. It reads the server's from its own anchor (`changes(since:)`), where `resync` on any page is right: it answers `syncAnchorExpired`, and the anchor after re-enumerating is the head. Whether it moves to the crate is still to be decided.
 - Tests: `CatalogueFeedTests` (the device-first ones use `setAfterOpenBatch`, which runs between two batches, and `pickRecent`). The family stub's sequence mode (`feedBySequence`) serves pages the crate accepts; its default mode, which pages by row index, does not.
 
+### Which photos still have to go up
+
+`HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault; every write to them goes through the session's gate (`Vault.copyGate`). Fingerprints are kept there only under a random key made on this phone, in its Keychain. That key names its account and is made only while the account is signed in, under the wipe's own lock. Files read to compare them go through `Vault.readThrough` and are never written to disk. `Vault.photoTree` is the one place that says what a folder has: nil unless it was brought up to date now and is whole by this vault's own keys. Rows that didn't open, or wait for a folder that never came, are in its `shut`, and a photo of about their length isn't sent (`PhotoFound.mayBeThere`): never leave such a row out in silence.
+
 ## Sync, sharing state and Info
 
 ### Signalling Files

@@ -357,6 +357,29 @@ extension Vault {
     /* Rows whose sealed bodies are read together: more, and the mirror reads through every row it has of any folder (`Mirror.bodies`). */
     private static let bodiesAtOnce = 500
 
+    /*
+     * What a family folder holds as the server has it, in the Trash and inside it too: the rows open here, and those that
+     * aren't, nil for one this app can't read. Its feed is read to the end now, under a check this process saw accepted; never
+     * what was only kept. Nil when it can't be said.
+     */
+    func areaHeld(_ workspaceId: String) async throws -> (open: [Opened], shut: [NodeView?])? {
+        _ = try await pullArea(workspaceId)
+        guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], index.pulled else { return nil }
+        let ids = [HushOSClient.Standing.live, .trashed, .inTrash, .waiting].flatMap { index.feed.all(standing: $0) }
+        var open: [Opened] = [], shut: [String] = []
+        for id in ids {
+            if !waits(index, workspaceId, id), let row = trustedRow(NodeRef(workspaceId: workspaceId, nodeId: id)) { open.append(row) } else { shut.append(id) }
+        }
+        let decoder = JSONDecoder()
+        var rows: [NodeView?] = []
+        for start in stride(from: 0, to: shut.count, by: Self.bodiesAtOnce) {
+            let part = Array(shut[start ..< min(start + Self.bodiesAtOnce, shut.count)])
+            guard let kept = areaMirror()?.bodies(workspaceId, part) else { return nil }
+            rows += part.map { id in kept[id]?.body.flatMap { try? decoder.decode(NodeView.self, from: $0) } }
+        }
+        return (open, rows)
+    }
+
     /* The live rows of a family folder that came and don't open here. One another process has moved on is only on its way. */
     func unopened(_ workspaceId: String) -> [NodeView] {
         guard let index = areaIndexes[workspaceId], !index.waiting.isEmpty else { return [] }

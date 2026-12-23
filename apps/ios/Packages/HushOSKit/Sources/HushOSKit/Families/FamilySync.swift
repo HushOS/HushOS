@@ -532,6 +532,12 @@ public actor FamilySync: FamilyJudge {
         }
     }
 
+    /* Route 5 asked about a family the list leaves out: true only on the server's not-member; any answer but that and the family itself is thrown. */
+    func notMember(_ groupId: String) async throws -> Bool {
+        do { _ = try await api.rosters(groupId, after: 0) } catch let error as GroupsAPIError where error.isNotMember { return true }
+        return false
+    }
+
     /*
      * Families this phone holds (a device record, or a chain accepted this session) that route 2 no
      * longer lists: each asked about once (route 5 from the record's version). Only the server's
