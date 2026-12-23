@@ -26,6 +26,7 @@ export * as restoreRepository from './restore';
 export * as rotationsRepository from './rotations';
 export * as twoStepRepository from './two-step';
 export type { NameBefore, NodeRow, UploadRow, VersionRow } from './drive';
+export type { PastPage } from './history';
 export { APP_TABLES, LATEST_MIGRATION, missingTablePrivileges, schemaState } from './readiness';
 export type { SchemaState } from './readiness';
 export * as notificationsRepository from './notifications';

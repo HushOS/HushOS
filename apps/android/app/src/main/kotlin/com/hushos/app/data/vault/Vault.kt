@@ -23,6 +23,7 @@ import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.EmptyTrashResult
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.FilesRoots
+import com.hushos.app.data.drive.FolderGone
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
@@ -647,6 +648,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     companion object {
         fun fromShared(context: Context): Vault? = Shared.session(context)?.let { of(context, it) }
+
+        /* Asks for what is shared with an account (listShares), one after another in this process. */
+        private val sharesAsked = java.util.concurrent.atomic.AtomicInteger()
 
         /* The vault of `session`, or null when the account was wiped since that snapshot was read. */
         fun of(context: Context, session: Shared.Session): Vault? = try {
@@ -2111,6 +2115,27 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return gone()
     }
 
+    /*
+     * What stopped a new file on its way into `folder`: `error`, or that the folder is gone or in the Trash, by the server's own
+     * answers now, never by a row held here. A family's is asked about beside `root`, its drive's top folder as its check just
+     * found it: a drive refused as a whole answers 404 for everything in it. No certain answer: `error`, which may be tried again.
+     * Told meanwhile that this version is no longer served (426): that, and nothing more is asked.
+     */
+    fun intoFolder(error: Exception, workspaceId: String, folder: String, root: String? = null): Exception {
+        val asked = error is NotFound || error is ApiError && (error.status == 500 || error.code == "trashed" || error.code == "parent-trashed")
+        var tooOld: ApiError? = null
+        val gone = asked && said {
+            try {
+                if (root == null) saidGone(workspaceId, folder, folder = true)
+                else answersGone(workspaceId, folder, folder = true) && !answersGone(workspaceId, root, folder = true) && answersGone(workspaceId, folder, folder = true)
+            } catch (refused: ApiError) {
+                if (refused.status == 426) tooOld = refused
+                throw refused
+            }
+        }
+        return tooOld ?: if (gone) FolderGone() else error
+    }
+
     /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */
     private fun <T> answer(ask: () -> T): T = try {
         ask()
@@ -2132,17 +2157,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /*
-     * Whether the server says a file kept out of a share can't be reached any more, asked as `keptGone` asks. A row held here
-     * is only as the share was last listed, so it doesn't decide.
+     * How a file kept out of a share, or something open out of one, stopped being shared, asked as `keptGone` asks; null while
+     * the server doesn't say so. A row held here is only as the share was last listed, so it doesn't decide: it may be shared by
+     * itself and with a folder above it. In its owner's Trash no share opens it either, but a file's versions are served from
+     * there: with `trash`, asked what is in it, the server says so.
      */
-    fun sharedFileGone(entry: Offline.Entry): Boolean = entry.workspaceId?.let { said { saidGone(it, entry.id, folder = false) } } == true
+    fun sharedItemEnd(workspaceId: String, id: String, folder: Boolean, trash: Boolean = true): SharedEnd? = when {
+        said { saidGone(workspaceId, id, folder) } -> SharedEnd.GONE
+        trash && !folder && said { inTrash(workspaceId, id) } -> SharedEnd.TRASHED
+        else -> null
+    }
 
-    /*
-     * The same for something open out of a share, which may be shared by itself and with a folder above it. In its owner's
-     * Trash no share opens it either, but a file's versions are served from there: asked what is in it, the server says so.
-     */
-    fun sharedItemGone(workspaceId: String, id: String, folder: Boolean): Boolean =
-        said { saidGone(workspaceId, id, folder) } || !folder && said { inTrash(workspaceId, id) }
+    /* How an item stopped being shared: `TRASHED`, its owner may bring it back, and what is kept of it stays. */
+    enum class SharedEnd { GONE, TRASHED }
 
     /* Only the server's own 409: a file that is there is answered 404, as no folder. */
     private fun inTrash(workspaceId: String, id: String): Boolean = try {
@@ -2450,9 +2477,44 @@ class Vault(internal val context: Context, val api: DriveApi) {
     data class ShareMount(val share: ShareView, val root: Opened?, val error: String?, val trust: GranterTrust? = null, val explained: Boolean = false,
         val familyVerified: Boolean? = null)
 
-    fun mountShares(): List<ShareMount> {
+    /* What is shared with this account, by when it was asked for: `number` counts every ask of this process, whichever session's. */
+    class ShareList(val number: Int, val mounts: List<ShareMount>)
+
+    /* A list being taken in, or taken in: whoever has an older one waits for it, never the other way round. */
+    private class Taking(val number: Int) { val list = java.util.concurrent.CompletableFuture<ShareList>() }
+    private class Overtaken : Exception()
+    private val sharesLock = Any()
+    /* The newest list answered. Guarded by `sharesLock`. */
+    private var sharesTaken: Taking? = null
+
+    fun mountShares(): List<ShareMount> = listShares().mounts
+
+    /*
+     * The shares, asked for now and taken in, in the order they were asked for. One that a later one overtook, on its way or
+     * while its people are looked up, puts none of its rows or keys here from then on: whoever asked for it gets the later list,
+     * which says more than it asked. The later one waits for nothing of it.
+     */
+    fun listShares(): ShareList {
+        val mine = Taking(sharesAsked.incrementAndGet())
         val shares = api.sharedWithMe()
-        if (shares.isEmpty()) return emptyList<ShareMount>().also { shareRoles = emptyList() }
+        synchronized(sharesLock) { if ((sharesTaken?.number ?: 0) < mine.number) sharesTaken = mine }
+        val list = runCatching {
+            try {
+                ShareList(mine.number, takeIn(shares, mine))
+            } catch (_: Overtaken) {
+                val newer = synchronized(sharesLock) { sharesTaken!! }
+                try { newer.list.get() } catch (error: java.util.concurrent.ExecutionException) { throw error.cause ?: error }
+            }
+        }
+        list.fold(mine.list::complete, mine.list::completeExceptionally)
+        return list.getOrThrow()
+    }
+
+    /* `change` to what this vault holds of the shares, while no later list than `mine` is here. */
+    private fun <T> asNewest(mine: Taking, change: () -> T): T = synchronized(sharesLock) { if (sharesTaken !== mine) throw Overtaken() else change() }
+
+    private fun takeIn(shares: List<ShareView>, mine: Taking): List<ShareMount> {
+        if (shares.isEmpty()) return emptyList<ShareMount>().also { asNewest(mine) { shareRoles = emptyList() } }
         val own = workspaceId
         val identities = identities()
         // The settings read once for the whole list, and one verdict per granter and the full identity served (MountPass).
@@ -2496,7 +2558,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val kept = synchronized(familyCopiesLock) {
                     if (closed) throw SessionEnded()
                     if (shareIntoFamily(target)) throw ShareRefused("This share could not be checked.")
-                    nodes.adoptShare(share, own, row, key, before)
+                    asNewest(mine) { nodes.adoptShare(share, own, row, key, before) }
                 }
                 // A family's share: its maker's record checked against them as this phone trusts them (never the key it carries).
                 val verified = share.family?.let { family ->
@@ -2509,10 +2571,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 }
                 ShareMount(share, kept, null, familyVerified = verified)
             }.getOrElse {
-                if (it is NotAuthenticated || it is Unreachable) throw it
+                if (it is NotAuthenticated || it is Unreachable || it is Overtaken) throw it
                 ShareMount(share, null, it.message ?: "This share could not be opened.", it as? GranterTrust, explained = it is Refused)
             }
-        }.also { mounts -> shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } }
+        }.also { mounts -> asNewest(mine) { shareRoles = mounts.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }.sortedBy { it.second != "viewer" } } }
     }
 
     fun item(id: String): Opened? = nodes.find(id)

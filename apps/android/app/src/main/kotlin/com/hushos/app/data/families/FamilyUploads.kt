@@ -64,6 +64,12 @@ object FamilyUploads {
      * in the family's workspace so its row opens through the ledger.
      */
     fun open(vault: Vault, groupId: String, workspaceId: String, folderId: String?) {
+        openFamily(vault, groupId, workspaceId)
+        folderId?.let { vault.listChildren(it, workspaceId) }
+    }
+
+    /* The id of that workspace's top folder, as the check found it. */
+    private fun openFamily(vault: Vault, groupId: String, workspaceId: String): String? {
         val sync = vault.jobFamilies
         val summary = transient { sync.list() }.firstOrNull { it.id.equals(groupId, ignoreCase = true) } ?: run {
             // Not listed: asked about as the app asks (route 5); only not-member is a removal. A family route 2 skipped
@@ -75,8 +81,8 @@ object FamilyUploads {
             if (transient { sync.notMember(groupId) }) throw FamilyFailure.notInFamily
             throw Unreachable()
         }
-        when (val state = sync.sync(summary)) {
-            is FamilyState.Accepted -> Unit
+        val areas = when (val state = sync.sync(summary)) {
+            is FamilyState.Accepted -> state.view.areas
             FamilyState.Wiped -> throw FamilyFailure.notInFamily
             // No answer, a timeout, throttling or a server error anywhere in the sync (route 2, 5, 6, 25): the network's.
             is FamilyState.Failed -> if (state.transient || state.words == FamilyWords.NO_ANSWER) throw Unreachable() else throw FamilyFailure(state.words)
@@ -85,7 +91,7 @@ object FamilyUploads {
         if (!vault.isFamilyWorkspace(workspaceId) || vault.familyOf(workspaceId)?.equals(groupId, ignoreCase = true) != true) {
             throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         }
-        folderId?.let { vault.listChildren(it, workspaceId) }
+        return areas.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }?.root?.id
     }
 
     /*
@@ -97,12 +103,19 @@ object FamilyUploads {
      */
     fun upload(vault: Vault, groupId: String, workspaceId: String, file: File, name: String, mime: String?, folderId: String, replacingId: String?,
                job: String, chosen: (Opened) -> Unit = {}, onBegun: (String) -> Unit = {}, progress: (Float) -> Unit): Opened {
-        open(vault, groupId, workspaceId, folderId.takeIf { replacingId == null })
-        val replacing = replacingId?.let { id ->
+        val root = openFamily(vault, groupId, workspaceId)
+        if (replacingId == null) return try {
+            vault.listChildren(folderId, workspaceId)
+            vault.upload(file, name, mime, folderId, null, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+        } catch (error: Exception) {
+            // Not asked without its top folder, or of it: nothing served would tell one folder gone from the whole drive refused.
+            throw if (root == null || root.equals(folderId, ignoreCase = true)) error else vault.intoFolder(error, workspaceId, folderId, root)
+        }
+        val replacing = replacingId.let { id ->
             val last = vault.item(workspaceId, id)?.node?.parentId
             listedIn(vault, workspaceId, last, id) ?: listedIn(vault, workspaceId, folderId.takeIf { it != last }, id)
                 ?: relocated(vault, workspaceId, id) ?: throw NotFound("This item no longer exists.")
-        }?.also(chosen)
+        }.also(chosen)
         return vault.upload(file, name, mime, folderId, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
     }
 

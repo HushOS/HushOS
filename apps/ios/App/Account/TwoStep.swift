@@ -1469,8 +1469,9 @@ struct RenameKeySheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Security key", text: Binding(get: { name }, set: { name = $0; error = "" }))
-                        .autocorrectionDisabled().disabled(pending).submitLabel(.done).onSubmit { save() }.alpineRow()
+                    PromptField(text: Binding(get: { name }, set: { name = $0; error = "" }), original: method.name ?? "",
+                                placeholder: "Security key", selectStem: false, invalid: !error.isEmpty, submit: save)
+                        .disabled(pending).alpineRow()
                 } header: {
                     FieldLabel("Name")
                 } footer: {

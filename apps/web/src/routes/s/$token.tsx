@@ -555,6 +555,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                 current={previewing}
                 onChange={setPreviewing}
                 onDownload={(node) => void downloadAsShown(node)}
+                unasked
             />
         </div>
     );

@@ -20,6 +20,8 @@ import {
 } from '../drive/drive';
 import { readName } from '../drive/kept';
 import type { ListSigner } from '../drive/history';
+import { openPastKey } from '../drive/past-versions';
+import type { PastRepair } from '../drive/replaced-history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
@@ -258,6 +260,10 @@ export type PutBackRecords = {
     /* At the item's own metadata version, or an earlier one, which goes back as a new name. */
     name: (PutBackRecord & { metadataVersion: number; signAs: SignatureForm }) | null;
     versions: ReadonlyMap<string, PutBackRecord>;
+    /* Those of them that are earlier ones of a file with past keys, as they are now: sealed under its new key again. */
+    earlier?: readonly RotateNodeInput['versions'][number][];
+    /* Of its past keys (drive/replaced-history.ts), in a change that carries them. */
+    past?: PastRepair | null;
 };
 export type RotatedNode =
     | {
@@ -270,6 +276,8 @@ export type RotatedNode =
           metadataFromKept?: number;
           /* The name a member's batch replaced, that did, by its metadata version. */
           metadataFromReplaced?: number;
+          /* What was found of its past keys went into `ring` (PutBackRecords `past`). */
+          pastFromReplaced?: true;
           hold?: true;
           /* Its key wrapped as it should have been before: kept as its previous envelope (area-ledger). */
           prevKeyEnvelope?: string;
@@ -329,9 +337,10 @@ async function signVersion(
 }
 
 /*
- * Opens a version's envelope under an open node key: the content key, the
- * plaintext size (from the envelope under suite 2, from the row under suite 1)
- * and the trailer's length. The caller owns the key it gets back.
+ * Opens a version's envelope under an open node key, or the past key it is
+ * served with (past-versions.ts): the content key, the plaintext size (from
+ * the envelope under suite 2, from the row under suite 1) and the trailer's
+ * length. The caller owns the key it gets back.
  */
 export async function openVersionUnder(
     nodeKey: Uint8Array,
@@ -343,14 +352,21 @@ export async function openVersionUnder(
     // A key change found that no key opened it: none is tried, whatever the file's is by now.
     if (version.unopened)
         throw new UnopenedError('This item could not be opened. It may be damaged.', version.id);
-    const opened = await openVersion(
-        decode(
-            version.contentKeyEnvelope,
-            suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
-        ),
-        nodeKey,
-        { workspaceId, nodeId, versionId: version.id, objectId: version.objectId, suite },
-    );
+    const open = (key: Uint8Array) =>
+        openVersion(
+            decode(
+                version.contentKeyEnvelope,
+                suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
+            ),
+            key,
+            { workspaceId, nodeId, versionId: version.id, objectId: version.objectId, suite },
+        );
+    const opened = await open(nodeKey).catch(async (error: unknown) => {
+        if (!version.pastKey || !(error instanceof CryptoError)) throw error;
+        const past = await openPastKey({ workspaceId, nodeId }, nodeKey, version.pastKey);
+        if (!past) throw error;
+        return open(past.key).finally(() => past.key.fill(0));
+    });
     const plaintextSize = opened.plaintextSize ?? version.plaintextSize;
     if (plaintextSize === null || !Number.isSafeInteger(plaintextSize) || plaintextSize < 0) {
         opened.contentKey.fill(0);
@@ -869,7 +885,8 @@ export async function rekeyNode(input: {
     }
     const metadata = await rekeyName();
     const versions: RotatedVersion[] = [];
-    for (const version of node.versions) {
+    const earlier = node.history === undefined ? [] : (input.replaced?.earlier ?? []);
+    for (const version of [...node.versions, ...earlier]) {
         const suite = version.contentSuite;
         const { id, contentKeyEnvelope } = version;
         const nothing = { signature: null, rekey: null, carried: true as const };
@@ -942,8 +959,12 @@ export async function rekeyNode(input: {
         });
     }
     // A key from before the running change goes with what the file had then: whatever a batch made since was undone.
-    const undone = node.fromBefore || input.goesBack ? node.history?.before : undefined;
-    const hadEpoch = undone?.keyEpoch ?? node.keyEpoch;
+    const had = node.fromBefore || input.goesBack ? node.history?.before : undefined;
+    const hadEpoch = had?.keyEpoch ?? node.keyEpoch;
+    // But for what a manager's device puts right, which it found in the entries as they are. Not with a key from a
+    // look: a comparison that left the key to it wasn't through, and is asked for again.
+    const back = node.fromBefore ? null : (input.replaced?.past ?? null);
+    const undone = back ? undefined : had;
     const ring =
         node.history === undefined
             ? null
@@ -959,10 +980,13 @@ export async function rekeyNode(input: {
                   keyEpoch: hadEpoch,
                   fresh,
                   targetEpoch,
+                  back,
+                  leave: earlier,
                   signer: by(),
                   closer: input.closer,
                   goesBack: input.goesBack,
               });
+    if (ring && undone) ring.fromBefore = true;
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {
         if (!granterUserId || by().userId !== granterUserId)
@@ -1057,6 +1081,7 @@ export async function rekeyNode(input: {
         metadataSignature: metadata.signature,
         metadataRekey: metadata.rekey,
         ...(ring ? { ring } : {}),
+        ...(ring && back ? { pastFromReplaced: true as const } : {}),
         ...(metadata.dropOrigin ? { metadataDropOrigin: true as const } : {}),
         versions,
         shares,

@@ -11,7 +11,7 @@ import {
     type Tx,
     type Walk,
 } from './drive';
-import { confirmHistory, pastWaits, type PastKeys } from './history';
+import { confirmHistory, pastPage, pastWaits, type PastKeys } from './history';
 import { asideWithPast, dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
 
 /*
@@ -696,6 +696,8 @@ export type ReplacedVersionRow = RecordRow & {
     id: string;
     object_id: string;
     content_suite: number;
+    /* Not the file's present one. */
+    earlier: boolean;
     /* What opens the stored file itself, which decides between two records that both open. */
     content_nonce: Buffer;
     plaintext_size: string | null;
@@ -711,7 +713,7 @@ export type EarlierGrantRow = {
 
 /*
  * The items of a page by id, or those of `items` that have anything: each as listKept has it, with its
- * versions' records as they are now, and with the keys and records a batch replaced; the folders above;
+ * versions' records as they are now, with the keys and records a batch replaced, and with a file's past keys; the folders above;
  * and every step above any of those keys. `grants`: this person's own grants of the family folder's
  * earlier keys that those steps name, since the one they are served has only the present key. All of one
  * moment. Items in the Trash are in it, and those inside a folder deleted forever are not.
@@ -748,6 +750,7 @@ export async function listReplaced(input: {
                             keys: replaced?.keys.get(item.node.id) ?? [],
                             parts: replaced?.parts.get(item.node.id) ?? [],
                         },
+                        past: replaced?.past.get(item.node.id) ?? null,
                     }));
                     return {
                         status: 'ok' as const,
@@ -782,7 +785,7 @@ async function replacedOf(
         from drive_replaced_keys where node_id = any(${own}) order by replaced_seq`);
     const { rows: versions } = await tx.execute<ReplacedVersionRow>(sql`
         select v.id, v.node_id, v.object_id, o.content_suite, o.content_nonce, o.plaintext_size,
-               n.key_epoch,
+               n.key_epoch, v.superseded_at is not null as earlier,
                v.content_key_envelope as envelope, v.signer, v.signature, v.origin_envelope,
                v.origin_key_envelope, v.origin_signer, v.origin_signature, v.rekey_signature, v.unopened
         from file_versions v join drive_objects o on o.id = v.object_id
@@ -823,13 +826,16 @@ async function replacedOf(
                   order by g.workspace_key_version, g.grantee_key_version desc`)
           ).rows
         : [];
+    const past = await pastPage(tx, ids);
+    const pastKeys = [...past.values()].reduce((sum, { entries }) => sum + entries.length, 0);
     return {
         parts: byNode(parts),
         keys: byNode(keys),
         versions: byNode(versions),
         steps,
         grants,
-        cut: steps.length + keys.length > most,
+        past,
+        cut: steps.length + keys.length + pastKeys > most,
     };
 }
 

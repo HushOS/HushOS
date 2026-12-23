@@ -4,6 +4,7 @@ import {
     type CryptoRequests,
     type CryptoResults,
     type FamilySharesMark,
+    type GroupWriter,
 } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity, openIdentitySigningKey, publicIdentity } from '@hushos/crypto/identity';
@@ -381,6 +382,8 @@ export async function family() {
             holder: true,
             /* False while the server doesn't give the members' keys (see `judging` in rotationTrust). */
             membersKeys: true,
+            /* Who else this device knows, by their pins and served keys. */
+            writers: [] as GroupWriter[],
         };
         const asked = <T>(what: string, ids: string[], answer: Promise<unknown>) => {
             requests.push({ what, ids });
@@ -394,6 +397,8 @@ export async function family() {
         const api = {
             children: (_ws: string, id: string, after?: string) =>
                 asked('children', [id], server.listChildren(by, ws, id, after)),
+            history: (_ws: string, id: string, after?: string) =>
+                asked('history', [id], server.listHistory(by, ws, id, after, pastKeys)),
             startRotation: (
                 _ws: string,
                 id: string,
@@ -416,7 +421,7 @@ export async function family() {
                 asked(
                     'compared',
                     items.map((item) => item.id),
-                    server.confirmReplaced(by, ws, items),
+                    server.confirmReplaced(by, ws, items, pastKeys),
                 ),
             downloadUrls: (_ws: string, versions: string[]) =>
                 asked('urls', versions, server.downloadUrls(by, ws, versions)),
@@ -489,7 +494,7 @@ export async function family() {
                 (await call('groupVerify', { groupId, workspaceId, writers: [], nodes })).nodes,
             rotationTrust: async (judging) => {
                 if (judging && !hooks.membersKeys) throw new Error(RECORD_UNSURE);
-                return { groupId, staged: null, writers: [] };
+                return { groupId, staged: null, writers: hooks.writers };
             },
             view: async () => ({
                 workspaceId: ws,
@@ -671,19 +676,20 @@ export async function family() {
             });
         },
     };
+    /* The record of one version of a file, or of the one it has. */
+    async function recordOf(nodeId: string, versionId?: string) {
+        const rows = await recordRowsOf(nodeId);
+        return versionId ? rows.find(({ id }) => id === versionId)! : rows[0]!;
+    }
     /* The content key the item's record has now, or the kept one of it. */
-    async function contentKeyOf(nodeId: string) {
-        const [{ id, objectId, suite, envelope }] = (await recordRowsOf(nodeId)) as [
-            Awaited<ReturnType<typeof recordRowsOf>>[number],
-        ];
+    async function contentKeyOf(nodeId: string, versionId?: string) {
+        const { id, objectId, suite, envelope } = await recordOf(nodeId, versionId);
         const at = { workspaceId: ws, nodeId, versionId: id, objectId, suite };
         return (await openVersion(envelope, await keyOf(nodeId), at)).contentKey;
     }
     /* A record under the item's key that says another content key than the file has. */
-    async function wrongRecord(nodeId: string, key: Uint8Array) {
-        const [{ id, objectId, suite }] = (await recordRowsOf(nodeId)) as [
-            Awaited<ReturnType<typeof recordRowsOf>>[number],
-        ];
+    async function wrongRecord(nodeId: string, key: Uint8Array, versionId?: string) {
+        const { id, objectId, suite } = await recordOf(nodeId, versionId);
         return Buffer.from(
             await sealVersion(
                 { contentKey: generateKey(), plaintextSize: 1000, thumbnailBytes: 0 },

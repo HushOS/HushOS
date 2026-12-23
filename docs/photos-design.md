@@ -373,6 +373,8 @@ Today the whole tree is on the device, sealed, and is opened in the background. 
 - It is a copy of what the tree holds. If it is missing, damaged or from another version, it is thrown away and built again. Fast open's plan said "not now" to a sealed snapshot of the whole tree; this is a small part of one, for one page, and settles nothing about the rest.
 - **It never brings anything back.** Until the tree is open a photo from it is only drawn. What the tree doesn't have goes from it then: deleted, in the Trash, or in a family's folder this person can't open any more.
 - **The first time** the photos are read a few at a time, the newest first, and shown as they come.
+- **A device that holds nothing yet** needs the whole list of files first, which takes seconds. So with the list's first page it also asks for the last 500 changes, and draws the photos among them whose folders it knows. They are checked like every other and only drawn: nothing is done with one until the list has it. A refusal of that request counts as one of the list's own, and it stops with a lock or once the list is in.
+- **What comes in above moves nothing that is looked at, on every client.** At the very top with nothing begun, the page stays at the top and the new ones appear there. Once somebody has scrolled away from it, opened a photo (closing it again too), selected one, has the focus on one, or has a menu open or a finger or button down, the place is held: that of the photo pressed or with the focus, else of the first on the screen.
 - The grid keeps only the rows on screen. Months are counted in the index, so jumping to 2014 reads nothing in between.
 
 **Thumbnails**
@@ -398,18 +400,21 @@ Measured on the web's index, 23 December 2026: 50,000 photos and 5,000 other fil
 
 The web's page the same day, on the built app: 50,000 photos in the real database and mirror, a small picture 40 ms away.
 
-|                                                               |                                   |
-| ------------------------------------------------------------- | --------------------------------- |
-| First rows, from the kept index                               | 0.4 s after the page is asked for |
-| Every picture on the screen                                   | 1.4 s                             |
-| Ten years on, by the handle: rows, then every picture         | 0.02 s, 0.9 s                     |
-| Frames while scrolling: half of them within, 95%, the longest | 17, 21 and 47 ms                  |
-| Photos in the page at once                                    | 115                               |
-| Selecting one, then all 50,000                                | 0.03 s, 0.07 s                    |
-| Frames while dragging over photos: half of them within, 95%   | 17, 22 ms                         |
-| **First rows on a device that holds nothing yet**             | **14 to 33 s**                    |
+|                                                                          |                                   |
+| ------------------------------------------------------------------------ | --------------------------------- |
+| First rows, from the kept index                                          | 0.4 s after the page is asked for |
+| Every picture on the screen                                              | 1.4 s                             |
+| Ten years on, by the handle: rows, then every picture                    | 0.02 s, 0.9 s                     |
+| Frames while scrolling: half of them within, 95%, the longest            | 17, 21 and 47 ms                  |
+| Photos in the page at once                                               | 115                               |
+| Selecting one, then all 50,000                                           | 0.03 s, 0.07 s                    |
+| Frames while dragging over photos: half of them within, 95%              | 17, 22 ms                         |
+| **On a device that holds nothing yet:** the first photos, their pictures | 0.5 s, 0.9 s                      |
+| The rest of them, of 5,000, 10,000 and 50,000                            | 2 to 3 s, 4 s, 17 s               |
 
-The last one misses the budget of 2 seconds. A new device reads the whole list of files, 118 MB in 100 requests one after the other, before it opens the first. My files' search and Home's Recent wait for the same.
+The last two were measured together, from the first request for the list. Without asking for the newest beside it, the first photos came after 2 to 2.5 s at 5,000 and 10,000, and after 5.5 to 7 s at 50,000 (14 to 33 s on a busy computer).
+
+The 17 seconds are the whole list, before anything else can be done with it: 5 s to fetch 114 MB in 101 requests one after the other, 9 s to open and check 50,000 files, and 3 s to read what their records say of the photos. My files' search and Home's Recent wait for the first two as well.
 
 ### 4.3 Albums are folders
 
@@ -514,7 +519,7 @@ It costs one more opening per file, which the photo index then saves. The bytes,
 
 ### 5.3 Photos already in HushOS
 
-- A phone or browser reads each photo's beginning, not the whole file, and writes the value. Where the details sit elsewhere (some HEIC, most videos) it reads that part, and gives up after a few MB. Then the place is "not known", never "none".
+- A phone or browser reads each photo's beginning, not the whole file, and writes the value. Where the details sit elsewhere (some HEIC, most videos) it reads that part, and gives up after a few MB. Then the place is "not known", never "none". The web reads a video's length before it is sent, along with its small picture: how long the whole file plays, the longest of its tracks, from its header or at most 8 MB of it, and else it is not known. Its time and place it doesn't read yet.
 - It runs on Wi-Fi, on a charging phone or with the web page open, a few hundred at a time. Search says "12,300 of 41,000 photos checked for places" until it is done.
 - **A new, quiet kind of write:** it changes only sealed details and leaves the file's changed date alone, so Recent stays as it was. _Built on the server 2026-12-22: a rename may say `quiet`. The other devices still hear of it. Someone the file was shared with can't write quietly, or they could rename it without its owner's Recent showing it. The server can't read what was changed, so it can't tell a quiet rename by a family member from added details._
 - **Which files a device fills in:** its person's own, and in a family folder those they manage or whose name they sealed last. The server keeps every name anyone else replaces, for the owner to look into, and has room for a hundred per file.

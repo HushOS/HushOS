@@ -4,6 +4,8 @@ import type {
     DriveContentInfo,
     DriveSignedNode,
     DriveSignedVersion,
+    Listed,
+    PastKey,
     DriveSigners,
     DriveVersionEnvelope,
     FamilyListEntry,
@@ -165,8 +167,10 @@ export type DriveNode = NodeView & {
     integrity: NodeIntegrity | Pending | null;
 };
 
+/* A version as Versions lists it: an earlier one with the past key it is under, where the server names one. */
+type ListedVersion = VersionView & { pastKey?: PastKey };
 /* The version as the worker wants it: envelope, suite, and suite 1's row size. */
-export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
+export function versionEnvelopeOf(version: ListedVersion): DriveVersionEnvelope {
     return {
         id: version.id,
         objectId: version.objectId,
@@ -175,6 +179,7 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
         plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
         // A key change carried it as it was: the worker tries no key on it.
         ...(version.unopened ? { unopened: true } : {}),
+        ...(version.pastKey ? { pastKey: version.pastKey } : {}),
     };
 }
 
@@ -285,11 +290,26 @@ export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeRep
         signature: record.signature,
         rekey: servedRekeyOf(record.rekey),
     });
+    const recordOf = (version: ReplacedPage['items'][number]['versions'][number]) => ({
+        id: version.id,
+        objectId: version.objectId,
+        contentSuite: version.contentSuite,
+        contentKeyEnvelope: version.contentKeyEnvelope,
+        plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
+        ...(version.unopened ? { unopened: true } : {}),
+    });
     return {
         ...page,
-        items: page.items.map(({ node, versions, replaced, ...item }) => ({
+        items: page.items.map(({ node, versions, replaced, past, ...item }) => ({
             ...item,
             node,
+            past: past && {
+                ...past,
+                versions: past.versions.flatMap(({ id, keyId }) => {
+                    const version = versions.find((each) => each.id === id);
+                    return version ? [{ ...recordOf(version), ...signed(version), keyId }] : [];
+                }),
+            },
             kind: node.kind,
             name: {
                 signer: node.metadataSigner?.id ?? null,
@@ -297,13 +317,9 @@ export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeRep
                 rekey: servedRekeyOf(node.metadataRekey),
             },
             versions: versions.map((version) => ({
-                id: version.id,
-                objectId: version.objectId,
-                contentSuite: version.contentSuite,
-                contentKeyEnvelope: version.contentKeyEnvelope,
-                plaintextSize:
-                    version.plaintextSize === null ? null : Number(version.plaintextSize),
-                ...(version.unopened ? { unopened: true } : {}),
+                ...recordOf(version),
+                ...signed(version),
+                ...(version.earlier ? { earlier: true as const } : {}),
             })),
             replaced: {
                 keys: replaced.keys,
@@ -334,7 +350,7 @@ export function signedNodeOf(node: NodeView, versions: VersionView[]): DriveSign
         versions: versions.map(signedVersionOf),
     };
 }
-function signedVersionOf(version: VersionView): DriveSignedVersion {
+function signedVersionOf(version: ListedVersion): DriveSignedVersion {
     return {
         id: version.id,
         objectId: version.objectId,
@@ -343,6 +359,7 @@ function signedVersionOf(version: VersionView): DriveSignedVersion {
         signer: version.signer?.id ?? null,
         signature: version.signature ?? null,
         rekey: servedRekeyOf(version.rekey),
+        ...(version.pastKey ? { pastKey: version.pastKey } : {}),
     };
 }
 
@@ -491,6 +508,8 @@ export type VerifiedRecords = {
         integrity: RecordIntegrity;
         via: string | null;
         rekey?: RekeyChecked | null;
+        /* Of one under a past key: whether it is on the list that closed the key. */
+        listed?: Listed;
     }[];
 }[];
 export type RekeyChecked = { rekeyer: RecordIntegrity; via: string | null; bound: boolean | null };
@@ -1009,6 +1028,7 @@ const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Refused by the gate, unsent, for a key change of this tab's own alone. */
 const heldByKeys = (error: unknown) => isBehind(error) && isKeysPending(error);
+const FILE_CHANGED = 'This file changed. Try again.';
 /* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
 function keyMoved(error: unknown) {
     if (error instanceof DriveApiError) return error.code === 'stale';
@@ -1057,6 +1077,7 @@ const NOT_SERVED: Partial<Record<DriveApiError['code'], number>> = {
     unsupported: 501,
 };
 const notServed = ({ code, status }: DriveApiError) => NOT_SERVED[code] === status;
+const noSuchRoute = (error: DriveApiError) => error.code === 'unsupported' && notServed(error);
 
 /* What `open` answers: the workspace drawn, its top folder, and the change it stands at. */
 export type OpenedDrive = { workspaceId: string; root: NodeView; changeSeq: number };
@@ -1073,25 +1094,128 @@ const NEVER_WAITS: ReadonlySet<string> = new Set([
     'driveRotateDrop',
 ]);
 /*
- * What the client asks of the worker that wraps a key or signs for a write: asked of the write
- * gate first, as the request it prepares will be (`writeRefusal`), so nothing is sealed while the
- * feed is behind and then sent once it has caught up (docs/fast-open-design.md, rule 9).
+ * What each of the worker's operations for a drive is to the client. Each has to be here, and as what it takes and
+ * gives says (`KindOf`), so that a new one doesn't come without what the others like it have.
+ *
+ * - `seals`: wraps a key or signs for a write. Asked of the write gate first, as the request it prepares will be
+ *   (`writeRefusal`), so nothing is sealed while the feed is behind and then sent once it has caught up
+ *   (docs/fast-open-design.md, rule 9). What signs somebody's record again (`signAs`) is asked only after a check
+ *   that could run (`checkToSign`, `lastBeforeSeal`).
+ * - `seals-row`: and its write names the item's change number: it takes that row's envelope (`seenRow`), and the
+ *   number is named only where the key it seals under is the one in there.
+ * - `upload`: only the uploads', which wait for the drive themselves (transfers.ts, `Sealing`).
+ * - `own`: seals what only this account reads, or somebody with no account sends: nothing under an item's key.
+ * - `reads`: opens, checks or compares, or lets go.
+ *
+ * A refusal for a signature opens the account's keys again wherever the server says it (`unwrapDrive` in the web
+ * app's drive-api.ts), so an operation has nothing of its own to do for that.
  */
-const SEALS: ReadonlySet<string> = new Set([
-    'driveCopyFile',
-    'driveCreateNodes',
-    'driveResealLink',
-    'driveRewrapNode',
-    'driveRotateNodes',
-    'driveSealDocument',
-    'driveSealLink',
-    'driveSealMetadata',
-    'driveSealReport',
-    'driveSealShare',
-    'driveSentTakeIn',
-    'familySharesRepair',
-    'familySharesSign',
-]);
+type DriveOperation = Extract<keyof CryptoRequests, `drive${string}` | `familyShare${string}`>;
+type Sealed =
+    | 'contentKeyEnvelope'
+    | 'linkEnvelope'
+    | 'metadataEnvelope'
+    | 'metadataSignature'
+    | 'secretEnvelope'
+    | 'shareEnvelope'
+    | 'versionSignature';
+type NamesRow<K extends DriveOperation> = 'row' extends keyof CryptoRequests[K]
+    ? CryptoRequests[K] extends { row?: { parentKeyEpoch: number } }
+        ? true
+        : false
+    : false;
+type KindOf<K extends DriveOperation> =
+    NamesRow<K> extends true
+        ? 'seals-row'
+        : 'signAs' extends keyof CryptoRequests[K]
+          ? 'seals' | 'upload'
+          : Extract<keyof CryptoResults[K], Sealed> extends never
+            ? 'seals' | 'upload' | 'own' | 'reads'
+            : 'seals' | 'upload';
+const OPERATIONS: { [K in DriveOperation]: KindOf<K> } = {
+    driveRestoreVersion: 'seals-row',
+    driveRewrapNode: 'seals-row',
+    driveSealMetadata: 'seals-row',
+    driveCopyFile: 'seals',
+    driveCreateNodes: 'seals',
+    driveResealLink: 'seals',
+    driveRotateNodes: 'seals',
+    driveSealDocument: 'seals',
+    driveSealLink: 'seals',
+    driveSealReport: 'seals',
+    driveSealShare: 'seals',
+    driveSentTakeIn: 'seals',
+    familySharesRepair: 'seals',
+    familySharesSign: 'seals',
+    driveUploadDigest: 'upload',
+    driveUploadEncrypt: 'upload',
+    driveUploadHash: 'upload',
+    driveUploadPhoto: 'upload',
+    driveUploadPrepare: 'upload',
+    driveUploadReopen: 'upload',
+    driveUploadRewrap: 'upload',
+    driveAddLinkChange: 'own',
+    driveAddLinkMake: 'own',
+    driveChangeBackup: 'own',
+    driveDraftSeal: 'own',
+    driveLinkNoteSeal: 'own',
+    drivePhotoIndexSeal: 'own',
+    driveSealPageReport: 'own',
+    driveSentPrepare: 'own',
+    driveStashSeal: 'own',
+    driveAddLinkSecret: 'reads',
+    driveAddLinkTitles: 'reads',
+    driveAddPageOpen: 'reads',
+    driveDownloadChunk: 'reads',
+    driveDownloadClose: 'reads',
+    driveDownloadOpen: 'reads',
+    driveDraftOpen: 'reads',
+    driveDraftSlot: 'reads',
+    driveDraftWorkspaceTag: 'reads',
+    driveExportKeys: 'reads',
+    driveJudgeKept: 'reads',
+    driveJudgeReplaced: 'reads',
+    driveLinkNotesOpen: 'reads',
+    driveLinkSecret: 'reads',
+    driveLookNodes: 'reads',
+    driveOpenDocument: 'reads',
+    driveOpenLink: 'reads',
+    driveOpenNodes: 'reads',
+    driveOpenPageReport: 'reads',
+    driveOpenPhotos: 'reads',
+    driveOpenReport: 'reads',
+    driveOpenShare: 'reads',
+    driveOpenVersions: 'reads',
+    driveOpenWorkspace: 'reads',
+    driveOwnSigner: 'reads',
+    drivePhotoIndexOpen: 'reads',
+    driveReadBackup: 'reads',
+    driveReplacedReach: 'reads',
+    driveRotateCommit: 'reads',
+    driveRotateDrop: 'reads',
+    driveSentForget: 'reads',
+    driveSentOpen: 'reads',
+    driveSentRead: 'reads',
+    driveSettleReplaced: 'reads',
+    driveSourceAppend: 'reads',
+    driveSourceAttach: 'reads',
+    driveSourceRelease: 'reads',
+    driveSourceTrim: 'reads',
+    driveStashOpen: 'reads',
+    driveThumbnailFetch: 'reads',
+    driveUploadCancel: 'reads',
+    driveUploadForget: 'reads',
+    driveUploadSend: 'reads',
+    driveVerify: 'reads',
+    driveVerifyAs: 'reads',
+    familyShareRecordCheck: 'reads',
+    familySharesCheck: 'reads',
+};
+const SEALS: ReadonlySet<string> = new Set(
+    Object.entries(OPERATIONS).flatMap(([operation, kind]) =>
+        kind === 'seals' || kind === 'seals-row' ? [operation] : [],
+    ),
+);
 /*
  * The server's answers that only read: everything else the client asks of the server changes
  * something, and waits for `ready` (a request this list doesn't know of waits too).
@@ -1486,10 +1610,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // still being confirmed would otherwise vouch for what they wrote.
         await trustedSigners();
         await ready(workspaceId);
+        const closed = nodes.some((node) => node.versions?.some((version) => version.pastKey));
+        const owner = closed ? await ownerOf(workspaceId) : undefined;
         const { nodes: verified } = await rpc('driveVerify', {
             workspaceId,
             signers: await trustedSigners(),
             nodes,
+            ...(owner ? { owner } : {}),
         });
         return verified.map((node) => ({
             id: node.id,
@@ -1501,9 +1628,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 integrity: version.integrity,
                 via: null,
                 rekey: version.rekey ? { ...version.rekey, via: null } : null,
+                ...(version.listed ? { listed: version.listed } : {}),
             })),
         }));
     }
+    /* Whose drive a shared item is in, who closes its files' past keys: undefined for one's own. */
+    async function ownerOf(workspaceId: string) {
+        if (workspaceId === ownWorkspaceId()) return undefined;
+        const mount = (await mountShares()).find(({ node }) => node.workspaceId === workspaceId);
+        return mount?.granter.id;
+    }
+    /* Neither this account's own drive nor a family folder: what is open there, somebody shared. */
+    const inOthersDrive = (workspaceId: string) => {
+        const own = ownWorkspaceId();
+        return !options.view && own !== undefined && workspaceId !== own;
+    };
+    /* Whether somebody shared this very item, not a folder it is in. */
+    const sharedAlone = async (nodeId: string) =>
+        (await mountShares()).some(({ node }) => node.id === nodeId);
     /* The trust set, or a refusal: nothing is checked or re-signed against a guess. */
     async function trustedSigners() {
         if (!options.signers) throw new Error('HushOS couldn’t load the people you trust.');
@@ -1896,6 +2038,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * a pull still on its way must not write the tree back. Where another tab signed out and this
      * one hasn't heard, the write is refused and the pull fails (TreeMirror.apply).
      */
+    /* The first page of a pull from nothing and the next, on its way, while that pull goes on (`newestFiles`). */
+    let firstPages: { of: number; page: ChangeFeed; next: Promise<ChangeFeed> } | null = null;
     /* The mirror's database the last pull wrote to. */
     let pulledInto: DatabaseId | undefined;
     /* What the workspace's own feed last said of it; unset until it did. */
@@ -1995,6 +2139,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     if (change.kind === 'node') remember([change.node]);
                 if (page.hasMore)
                     ahead = { from: page.nextCursor, page: askAhead(page.nextCursor) };
+                if (cursor === 0 && ahead) firstPages = { of: startedIn, page, next: ahead.page };
                 const written = await mirror.apply(
                     workspaceId,
                     cursor,
@@ -2024,6 +2169,86 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             (error: unknown) => refused ?? Promise.reject(error),
         );
         return Promise.race([ended, refusal]);
+    }
+
+    /*
+     * What a device that holds nothing yet can show of a space before its whole feed is in (photos.ts):
+     * the files its newest changes name, with the folders above each, where none of them is in the Trash.
+     * Opened and checked as a listing's rows are, and filed nowhere: the feed brings them again, in order.
+     * `early`: whether it still is, asked before each step: no more once that pull has ended, or a lock.
+     * Null where it isn't, or there is nothing to be early for.
+     */
+    async function newestFiles(workspaceId: string, wanted: () => boolean) {
+        const startedIn = generation;
+        const pulling = firstPages;
+        if (pulling?.of !== startedIn || catalogueWorkspace !== workspaceId) return null;
+        const { page: first, next } = pulling;
+        if (!first.head) return null;
+        const early = () => wanted() && generation === startedIn && firstPages === pulling;
+        const since = first.head - FEED_PAGE;
+        let newest: ChangeFeed;
+        try {
+            // The pull's own next page, where that is the last: it is on its way already.
+            newest = await (since <= first.nextCursor
+                ? next
+                : api.changes(workspaceId, since, FEED_PAGE));
+        } catch (error) {
+            // Refused, as a page of the pull may be: what this device holds of it is withdrawn.
+            if (
+                accessRefused(error) &&
+                generation === startedIn &&
+                catalogueWorkspace === workspaceId
+            )
+                await withdraw(workspaceId, error);
+            throw error;
+        }
+        if (!early()) return null;
+        const rows = new Map<string, NodeView>();
+        for (const change of [...first.changes, ...newest.changes])
+            if (change.kind === 'node') rows.set(change.node.id, change.node);
+        const files = newest.changes.flatMap((change) =>
+            change.kind === 'node' && change.node.kind === 'file' && change.node.currentVersion
+                ? [change.node]
+                : [],
+        );
+        // A folder made between those two pages is in neither: the two that hold most are asked for.
+        const unknown = new Map<string, number>();
+        for (const { parentId } of files) {
+            let at = parentId;
+            // The pages are of two moments: a folder moved between them may stand in one of its own.
+            const passed = new Set<string>();
+            for (let row = at && rows.get(at); row; row = at && rows.get(at)) {
+                passed.add(row.id);
+                at = row.parentId;
+                if (at && passed.has(at)) at = null;
+            }
+            if (at) unknown.set(at, (unknown.get(at) ?? 0) + 1);
+        }
+        const most = [...unknown].sort(([, a], [, b]) => b - a).slice(0, 2);
+        const found = await Promise.allSettled(
+            most.map(([folderId]) => api.children(workspaceId, folderId)),
+        );
+        if (!early()) return null;
+        for (const listing of found) {
+            if (listing.status === 'rejected') continue;
+            for (const row of [...listing.value.ancestors, listing.value.folder])
+                if (!rows.has(row.id)) rows.set(row.id, row);
+        }
+        const above = new Map<string, string[]>();
+        const { ordered } = parentsFirst([...rows.values()]);
+        for (const { id, parentId, trashedAt } of ordered) {
+            const over = parentId === null ? [] : above.get(parentId);
+            if (over && !trashedAt) above.set(id, parentId === null ? [] : [parentId, ...over]);
+        }
+        const shown = new Set(files.map(({ id }) => id).filter((id) => above.has(id)));
+        const needed = new Set([...shown].flatMap((id) => [id, ...above.get(id)!]));
+        const opened = await decorate(ordered.filter(({ id }) => needed.has(id)));
+        const newestOpen = opened.flatMap((node) =>
+            shown.has(node.id) && node.openError === null
+                ? [{ node, above: above.get(node.id)! }]
+                : [],
+        );
+        return early() ? { files: newestOpen, early } : null;
     }
 
     function holdBack(rows: NodeView[]) {
@@ -3001,7 +3226,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (!held) {
                     setCatalogueState({ phase: 'pulling', pulled: 0, opened: 0, error: null });
                     const from = startCatchUp();
-                    const pulled = await pullFeed(workspaceId);
+                    const pulled = await pullFeed(workspaceId).finally(() => (firstPages = null));
                     if (generation !== startedIn) return;
                     // The feed keeps what opens from here current: writes go by it from now on.
                     gating = true;
@@ -3812,9 +4037,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     const checkToSign = async (node: NodeView): Promise<NodeIntegrity | null> =>
         (await checkAllToSign([node])).get(node.id) ?? null;
-    async function checkAllToSign(nodes: NodeView[]) {
+    const checkAllToSign = (nodes: NodeView[]) => surely(() => verify(nodes, true));
+    async function surely<T>(check: () => Promise<T>) {
         try {
-            return await verify(nodes, true);
+            return await check();
         } catch (error) {
             // A lock and a refusal worded already are said as they are.
             const plain =
@@ -3888,7 +4114,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * with no number (someone else's share), which names none.
      */
     function seenRow(node: NodeView) {
-        if (node.changeSeq === null) return undefined;
+        return node.changeSeq === null ? undefined : keyOfRow(node);
+    }
+    function keyOfRow(node: NodeView) {
         const { parentKeyEpoch, keyEnvelope } = node;
         return { parentId: parentRef(node), parentKeyEpoch, keyEnvelope };
     }
@@ -3901,8 +4129,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         listings?: Map<string, Promise<FolderListing>>,
     ): Promise<DriveNode | undefined> {
         // A file shared on its own has no folder here to list: its share says what it is now.
-        const own = ownWorkspaceId();
-        if (!options.view && own !== undefined && node.workspaceId !== own) {
+        if (inOthersDrive(node.workspaceId)) {
             const mount = (await mountShares(true)).find((each) => each.node.id === node.id);
             if (mount) return mount.node;
         }
@@ -4473,6 +4700,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             versionIdSeed,
             contentKeyEnvelope: sealed.contentKeyEnvelope,
             versionSignature: sealed.versionSignature,
+            keyId: sealed.keyId,
         });
         return (await decorate([result.node]))[0]!;
     }
@@ -4530,48 +4758,62 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * from each version's envelope, opened here; a version that will not open
      * lists without one.
      */
-    async function versions(node: DriveNode) {
+    async function versions(
+        asked: DriveNode,
+        /* For what is signed by it: a check that can't run is thrown, and never read as one that settled nothing. */
+        sure = false,
+    ) {
+        let node = asked;
         const link = viaLink(node.workspaceId);
-        let listed = await versionsNow(node);
+        let { listed } = await listVersions(node);
         if (!listed.length)
-            return [] as (VersionListView & {
+            return [] as (VersionListView & { pastKey?: PastKey } & {
                 content: DriveContentInfo | null;
                 integrity: RecordIntegrity | null;
                 rekeyed: RekeyNote | null;
+                listed?: Listed;
             })[];
-        const open = async () =>
-            (
-                await rpc('driveOpenVersions', {
-                    workspaceId: node.workspaceId,
-                    nodeId: node.id,
-                    versions: listed.map(versionEnvelopeOf),
-                })
-            ).versions;
-        let opened = await open();
+        const open = () =>
+            rpc('driveOpenVersions', {
+                workspaceId: node.workspaceId,
+                nodeId: node.id,
+                versions: listed.map(versionEnvelopeOf),
+            });
+        let { keyEpoch, versions: opened } = await open();
         // This device may hold the file's key from before a key change, or the list from before it: both again.
         if (opened.some(({ error }) => error === KEY_UNOPENED)) {
-            if (await lookAgain(node).catch(() => undefined)) {
-                listed = await versionsNow(node);
-                opened = await open();
+            const now = await lookAgain(node).catch(() => undefined);
+            if (now) {
+                node = now;
+                ({ listed } = await listVersions(node));
+                ({ keyEpoch, versions: opened } = await open());
             }
         }
         // Each version on its own: an earlier one may have been added by someone else.
         const checked = new Map<string, VerifiedRecords[number]['versions'][number]>();
         if (!link) {
-            try {
-                const nodes = await checkRecords(node.workspaceId, [signedNodeOf(node, listed)]);
-                for (const version of nodes[0]?.id === node.id ? nodes[0].versions : [])
-                    checked.set(version.id, version);
-            } catch {
-                /* Unchecked: every version below says so. */
-            }
+            // Under the key that opened them, which may be a later one than the row's: a record a key change sealed
+            // again names the epoch it is under, and with another key a past one would pass for the present one.
+            const at = signedNodeOf({ ...node, keyEpoch }, listed);
+            const check = () => checkRecords(node.workspaceId, [at], sure);
+            // Not known now: every version below says so.
+            const nodes = await (sure ? surely(check) : check().catch(() => []));
+            for (const version of nodes[0]?.id === node.id ? nodes[0].versions : [])
+                checked.set(version.id, version);
         }
         return listed.map((version, index) => {
             const result = opened[index]!;
             const check = checked.get(version.id);
             return {
                 ...version,
-                integrity: link ? null : (check?.integrity ?? 'unchecked'),
+                ...(check?.listed ? { listed: check.listed } : {}),
+                // One under a past key is what its writer signed, and there when the key ended: with only
+                // the first known, nobody can say that it is as old as it says.
+                integrity: link
+                    ? null
+                    : check && (check.listed ?? 'listed') === 'listed'
+                      ? check.integrity
+                      : 'unchecked',
                 rekeyed: link
                     ? null
                     : rekeyNoteOf(version.rekey, version.signer ?? null, check?.rekey),
@@ -4585,9 +4827,90 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         });
     }
+    /*
+     * An earlier version as a new one on top (docs/version-history-design.md 5): the same stored bytes, its record
+     * sealed again under the file's present key. After a key change that came between, the file is read again and it
+     * goes once more, as long as the version it takes the place of is the one the person saw.
+     */
     async function restoreVersion(node: DriveNode, versionId: string) {
-        const result = await api.restoreVersion(node.workspaceId, versionId);
-        return (await decorate([result.node]))[0]!;
+        const startedIn = session;
+        const { id, seed } = await newId('version', node.workspaceId);
+        for (let again = true; ; again = false) {
+            await pastKeyChange(node.workspaceId, startedIn);
+            try {
+                return await restoreOnce(node, versionId, { id, seed }, startedIn);
+            } catch (error) {
+                if (!again || !keyMoved(error)) throw error;
+            }
+        }
+    }
+    async function restoreOnce(
+        node: DriveNode,
+        versionId: string,
+        made: { id: string; seed: string },
+        startedIn: number,
+    ) {
+        const ws = node.workspaceId;
+        await ready(ws);
+        const now = await lookAgain(node);
+        const present = now?.currentVersion?.id;
+        if (!present || present !== node.currentVersion?.id)
+            throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        // One shared by itself opens by its share: no folder's key here opens the row's.
+        const alone = inOthersDrive(ws) && (await sharedAlone(now.id));
+        const from = await lastBeforeSeal(ws, startedIn, async () =>
+            (await versions(now, true)).find((version) => version.id === versionId),
+        );
+        if (!from) {
+            // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
+            if (!(await versionsNow(now)))
+                throw new DriveApiError(
+                    'You do not have permission to do that here.',
+                    'forbidden',
+                    403,
+                );
+            throw new DriveApiError('This version no longer exists.', 'not-found', 404);
+        }
+        // Who closed its key can't be told now: signed so, it would keep the mark for good.
+        if (from.listed === 'unchecked') throw new Error(RECORD_UNSURE);
+        const sealed = await rpc('driveRestoreVersion', {
+            workspaceId: ws,
+            nodeId: now.id,
+            keyEpoch: now.keyEpoch,
+            row: alone ? undefined : keyOfRow(now),
+            version: versionEnvelopeOf(from),
+            versionId: made.id,
+            signAs: signatureFormFor(from.integrity),
+        });
+        const file = {
+            nodeId: now.id,
+            keyEnvelope: now.keyEnvelope,
+            fromVersionId: versionId,
+            expectedVersionId: present,
+            versionId: made.id,
+            versionIdSeed: made.seed,
+            ...sealed,
+        };
+        const check = () => {
+            if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        };
+        const send = () => server.restoreVersions(ws, [file]);
+        let results;
+        try {
+            ({ results } = await sendAdmitted(ws, undefined, send, { check }));
+        } catch (error) {
+            // A server that keeps no past keys hasn't got it: there the version itself takes the present one's place.
+            if (!(error instanceof DriveApiError) || !noSuchRoute(error)) throw error;
+            const put = () => server.restoreVersion(ws, versionId);
+            const { node: back } = await sendAdmitted(ws, undefined, put, { check });
+            return (await decorate([back]))[0]!;
+        }
+        const [result] = results;
+        if (result?.status === 'restored') return (await decorate([result.node]))[0]!;
+        if (!result) throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        // Read again and sent once more, as one a key change came between (keyMoved).
+        const code = result.reason === 'rotating' ? 'stale' : result.code;
+        throw new DriveApiError(result.message, code, 409);
     }
     /*
      * A copy this device made and didn't share, gone only while `versionId`, the version it saved, is
@@ -6581,7 +6904,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     }
                     if (
                         result.metadataFromReplaced ||
-                        result.versions.some((version) => version.fromReplaced)
+                        result.versions.some((version) => version.fromReplaced) ||
+                        result.pastFromReplaced
                     )
                         putting.add(source.id);
                     const signed = result.metadataSignature || result.metadataRekey;
@@ -7089,8 +7413,33 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
+    async function listVersions(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
+        const listed: (VersionListView & { pastKey?: PastKey })[] = [];
+        let whole = true;
+        for (let after: string | undefined; ;) {
+            const page = await api.history(node.workspaceId, node.id, after);
+            whole &&= page.whole === true;
+            for (const { keyId, keyEpoch: ofEpoch, ...version } of page.versions) {
+                const past = page.pastKeys.find((each) => each.keyId === keyId);
+                if (!past) {
+                    listed.push(version);
+                    continue;
+                }
+                const { signer, ...entry } = past;
+                const by = { signerId: signer.id, signerKeyVersion: signer.keyVersion };
+                listed.push({ ...version, pastKey: { ...entry, ...by, ofEpoch } });
+            }
+            if (!page.nextCursor) return { listed, whole };
+            after = page.nextCursor;
+        }
+    }
+    /*
+     * Every version a file has now, none opened; null where the server doesn't tell this account of all of them.
+     * What is decided by a version not being there any more is decided from this alone, never from `versions`.
+     */
     async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
-        return (await api.versions(node.workspaceId, node.id)).versions;
+        const { listed, whole } = await listVersions(node);
+        return whole ? listed : null;
     }
 
     /*
@@ -7687,6 +8036,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         copyFile,
         photoOf,
         openPhotos,
+        newestFiles,
         keptPhotoIndex,
         keepPhotoIndex,
         takesOut,

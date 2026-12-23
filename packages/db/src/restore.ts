@@ -25,8 +25,11 @@ export type RestoreInput = {
     workspaceId: string;
     userId: string;
     nodeId: string;
-    /* The file as the device read it: a key change, or a move that gave it another key, raised this since. */
-    changeSeq: number;
+    /*
+     * The file's key as the device was served it: wrapped anew by a key change, and by a move, which may give the
+     * file another key at the same epoch. Everybody who can open the file is served it, unlike its change number.
+     */
+    keyEnvelope: Buffer;
     /* The version restored, and the one it is to take the place of. */
     fromVersionId: string;
     expectedVersionId: string;
@@ -61,7 +64,7 @@ export async function restoreAsNew(input: RestoreInput) {
         const [node] = await tx
             .select({
                 currentVersionId: driveNodes.currentVersionId,
-                changeSeq: driveNodes.changeSeq,
+                keyEnvelope: driveNodes.keyEnvelope,
                 keyEpoch: driveNodes.keyEpoch,
             })
             .from(driveNodes)
@@ -71,7 +74,7 @@ export async function restoreAsNew(input: RestoreInput) {
         if (!node || presentId === null) return { status: 'not-found' as const };
         if (
             presentId !== input.expectedVersionId ||
-            node.changeSeq !== input.changeSeq ||
+            !node.keyEnvelope?.equals(input.keyEnvelope) ||
             (await isPastKey(tx, nodeId, version.keyId))
         )
             return { status: 'stale' as const, currentVersionId: presentId };
