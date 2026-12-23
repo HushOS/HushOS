@@ -10,7 +10,7 @@ import {
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { fingerprint, hexBytes, keyDigest } from '@hushos/crypto/fingerprint';
 import { createIdentity, publicIdentity, type IdentityEnvelope } from '@hushos/crypto/identity';
-import type { GroupContext, GroupSettings } from './context';
+import { groupWriteLock, type GroupContext, type GroupSettings } from './context';
 
 /*
  * Real accounts for the families data layer's tests that run against the
@@ -24,6 +24,12 @@ export const bytes = (value: string) =>
     Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), (char) =>
         char.charCodeAt(0),
     );
+
+/* A browser of its own: the app's lock on a family, held by its tabs and by nobody else's. */
+export function browserLock(): GroupContext['lock'] {
+    const browser = crypto.randomUUID();
+    return (name, work) => groupWriteLock(`${browser}:${name}`, work);
+}
 
 type Call = <K extends keyof CryptoRequests>(
     operation: K,

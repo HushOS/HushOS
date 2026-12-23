@@ -125,7 +125,8 @@ export function whoCouldHaveIt(who: WhoCanOpen | null | undefined): string | nul
 }
 
 export type VersionsClient = {
-    versions(node: DriveNode): Promise<readonly { id: string; current: boolean }[]>;
+    /* Every version there is, or null where this account isn't told of all of them. */
+    versionsNow(node: DriveNode): Promise<readonly { id: string; current: boolean }[] | null>;
     /* `whileCurrent`: the server deletes only while that version is still current (409 `stale` otherwise). */
     discardVersion(node: DriveNode, versionId: string, whileCurrent: string): Promise<void>;
     /* Waits until the file's place takes writes again (DriveClient): its news first, or a key change. */
@@ -140,6 +141,8 @@ export type Purged =
      * current part way, and the rest were kept); they are still in the file's history.
      */
     | { status: 'partial'; deleted: number; left: number; moved?: boolean }
+    /* What the file's history holds can't be told, by somebody who may only read it by now: nothing was deleted. */
+    | { status: 'unknown' }
     /* The current version isn't the one this save made: nothing was deleted. */
     | { status: 'not-current' }
     /* A sign-out started, or the device locked, part way: nothing more was asked, and nobody is told. */
@@ -158,7 +161,7 @@ export type Purged =
  * server from before such deletes (404 on their route) stops it too, nothing deleted. Each earlier
  * version is deleted on its own; one that fails for any other reason leaves the rest to go on, and
  * then the history is read again: a delete that landed with its answer lost counts as done, so
- * only `saved` left, and current, is a purge. `stands` is asked before every request, the listings
+ * only `saved` left, and current, is a purge, by a list that has every version. `stands` is asked before every request, the listings
  * included (lib/account/device-session.ts `sessionNow`, taken as the save began): a confirmed deletion
  * never goes on into a sign-out, or for whoever signs in next. Each waits for the file's place to take
  * writes: news from elsewhere that moment would otherwise leave the original in the history. `stop`, once aborted, ends it before the
@@ -172,7 +175,8 @@ export async function purgeEarlierVersions(
     stop?: AbortSignal,
 ): Promise<Purged> {
     if (!stands()) return { status: 'over' };
-    const listed = await client.versions(file);
+    const listed = await client.versionsNow(file);
+    if (!listed) return { status: 'unknown' };
     const current = listed.find((version) => version.current);
     if (!current || current.id !== saved) return { status: 'not-current' };
     const earlier = listed.filter((version) => !version.current && version.id !== saved);
@@ -200,7 +204,7 @@ export async function purgeEarlierVersions(
     if (stop?.aborted) return { status: 'partial', deleted, left };
     if (!stands()) return { status: 'over' };
     // A failure may be a delete that landed and lost its answer: what the history holds now decides.
-    const now = await client.versions(file).catch(() => null);
+    const now = await client.versionsNow(file).catch(() => null);
     if (now?.length === 1 && now[0]!.id === saved && now[0]!.current)
         return { status: 'purged', deleted: earlier.length };
     return { status: 'partial', deleted, left };

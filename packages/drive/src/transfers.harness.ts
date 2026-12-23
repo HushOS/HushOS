@@ -136,6 +136,7 @@ export function harness(
         openNodes?: TransferManagerOptions['openNodes'];
         inShare?: TransferManagerOptions['inShare'];
         readPhoto?: TransferManagerOptions['readPhoto'];
+        thumbnail?: TransferManagerOptions['thumbnail'];
         sealPhotoRecord?: TransferManagerOptions['sealPhotoRecord'];
         takesOut?: TransferManagerOptions['takesOut'];
         owedPhotos?: TransferManagerOptions['owedPhotos'];
@@ -387,6 +388,7 @@ export function harness(
                 return {
                     contentNonce: 'n',
                     contentKeyEnvelope: `c-${calls.filter((call) => call === operation).length}`,
+                    keyId: `key-of-${(input as CryptoRequests['driveUploadPrepare']).nodeId}`,
                     chunkCount: chunks,
                     ciphertextSize: plaintextSize + 16 * chunks,
                     thumbnail: null,
@@ -458,7 +460,10 @@ export function harness(
                 refuseOtherEpoch(input as CryptoRequests['driveUploadRewrap']);
                 signed.push({ operation, signAs });
                 await options.rewrapHold?.();
-                return { contentKeyEnvelope: `rewrapped-under-${nodeId}` } as CryptoResults[K];
+                return {
+                    contentKeyEnvelope: `rewrapped-under-${nodeId}`,
+                    keyId: `key-of-${nodeId}`,
+                } as CryptoResults[K];
             }
             default:
                 throw new Error(`unexpected ${operation}`);
@@ -654,6 +659,7 @@ export function harness(
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
         inShare: options.inShare,
         readPhoto: options.readPhoto,
+        thumbnail: options.thumbnail,
         sealPhotoRecord: options.sealPhotoRecord,
         takesOut: options.takesOut,
         owedPhotos: options.owedPhotos,

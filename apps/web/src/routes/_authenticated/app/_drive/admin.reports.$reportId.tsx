@@ -516,6 +516,7 @@ function Contents({
                     current={previewing}
                     onChange={setPreviewing}
                     onDownload={(node) => void downloadAsShown(node)}
+                    unasked
                 />
             )}
         </section>

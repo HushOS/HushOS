@@ -46,8 +46,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +84,9 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.tagColour
 import com.hushos.tokens.AlpineRadius
 import com.hushos.tokens.AlpineSpace
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 /*
  * The furniture Home and Files share, as the board draws it: the search bar, the
@@ -122,6 +135,46 @@ fun PillField(
         ),
         modifier = modifier.heightIn(min = FieldHeight).then(if (alpine.high) Modifier.border(1.dp, alpine.field, CircleShape) else Modifier),
     )
+}
+
+/*
+ * The field of a dialog that renames: it opens with the keyboard up and the name selected, a file's (`isFile`) without
+ * its extension, as on the iPhone. `name` is the name as its owner holds it, and `onName` hears what is typed. The
+ * keyboard's tick is the dialog's Save: the same `onSave`, and only where the button could be pressed (`canSave`).
+ */
+@Composable
+fun NameField(
+    name: String,
+    onName: (String) -> Unit,
+    error: String?,
+    canSave: Boolean,
+    onSave: () -> Unit,
+    isFile: Boolean = false,
+    enabled: Boolean = true,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.Unspecified,
+) {
+    // Names stay in memory: saved state is written outside the app.
+    var field by retain { mutableStateOf(TextFieldValue(name, TextRange(0, if (isFile) stemLength(name) else name.length))) }
+    // The owner's text wins, as with a plain string: it may cut or refuse what was typed.
+    var heard by remember(name) { mutableStateOf(name) }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    OutlinedTextField(
+        value = field.copy(text = name),
+        onValueChange = { next -> field = next; if (next.text != heard) { heard = next.text; onName(next.text) } },
+        modifier = Modifier.focusRequester(focus), singleLine = true, label = { Text("Name") }, enabled = enabled,
+        isError = error != null, supportingText = error?.let { { Text(it) } },
+        keyboardOptions = KeyboardOptions(capitalization = capitalization, imeAction = ImeAction.Done),
+        // Left up, the keyboard covers the list the new name lands in.
+        keyboardActions = KeyboardActions(onDone = { if (canSave) { keyboard?.hide(); onSave() } }),
+    )
+}
+
+/* How much of a file's name comes before its extension: all of ".gitignore", "notes." and "v1.2 draft", as on the iPhone. */
+private fun stemLength(name: String): Int {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0 && dot < name.lastIndex && ' ' !in name.substring(dot)) dot else name.length
 }
 
 /* Home's header: a pill that opens search, white in the light as PillField is. */
@@ -400,6 +453,20 @@ fun WordBadge(text: String, modifier: Modifier = Modifier, good: Boolean = false
     val alpine = Alpine.colors
     Text(text, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = if (good) alpine.success else alpine.onTint, maxLines = 1,
         modifier = modifier.background(if (good) alpine.successSoft else alpine.tint, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+}
+
+/* A page's one way to add: Files' round button, with its words. */
+@Composable
+fun AddButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    val alpine = Alpine.colors
+    val shape = RoundedCornerShape(16.dp)
+    androidx.compose.material3.ExtendedFloatingActionButton(
+        onClick = onClick, shape = shape, containerColor = alpine.tint, contentColor = alpine.onTint,
+        elevation = if (alpine.high) androidx.compose.material3.FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else androidx.compose.material3.FloatingActionButtonDefaults.elevation(),
+        // The name is the icon's: the button hides its text from TalkBack.
+        icon = { Icon(icon, text) }, text = { Text(text) },
+        modifier = Modifier.padding(bottom = LocalFootBars.current).then(if (alpine.high) Modifier.border(2.dp, alpine.edge, shape) else Modifier),
+    )
 }
 
 /* A plain meter, as the board draws storage: a rounded track and its filled part, no stop dot, no gap. */

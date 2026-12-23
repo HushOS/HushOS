@@ -102,7 +102,8 @@ data class CarryTally(val carried: Int = 0, val ended: Int = 0, val fromRemoved:
     /* The report's words: "{N} shares kept.", the removed people's, "{K} shares ended." */
     fun lines(): List<String> = buildList {
         add("$carried ${if (carried == 1) "share" else "shares"} kept.")
-        if (fromRemoved > 0) add("$fromRemoved ${if (fromRemoved == 1) "was" else "were"} made by people no longer in the family. Check them in Shared outside the family.")
+        if (fromRemoved == 1) add("1 was made by someone no longer in the family. Check it in Shared outside the family.")
+        else if (fromRemoved > 1) add("$fromRemoved were made by people no longer in the family. Check them in Shared outside the family.")
         if (ended > 0) add("$ended ${if (ended == 1) "share" else "shares"} ended.")
         if (listUnreadable) add(LIST_UNREADABLE_WORDS)
     }
