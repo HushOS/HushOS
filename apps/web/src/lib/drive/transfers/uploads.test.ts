@@ -201,9 +201,9 @@ test('a name in another spelling is the same name, there already or dropped twic
     const [composed, apart] = ['caf\u00e9.txt', 'cafe\u0301.txt'];
     world.now.A = [fileNode(composed)];
     world.answers = [{ action: 'skip', all: false }];
-    await enqueueDropped(new QueryClient(), folderNode('A'), dropped(apart));
+    await enqueueDropped(new QueryClient(), folderNode('A'), dropped(apart), [fileNode(composed)]);
     expect(world.asked).toHaveLength(1);
     world.now.A = [];
-    await enqueueDropped(new QueryClient(), folderNode('A'), dropped(composed, apart));
+    await enqueueDropped(new QueryClient(), folderNode('A'), dropped(composed, apart), []);
     expect(went()).toEqual([`A/${composed}`, 'A/cafe\u0301 (2).txt']);
 });
