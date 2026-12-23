@@ -1,0 +1,199 @@
+package com.hushos.app.ui.photos
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.hushos.app.R
+import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Meter
+import com.hushos.app.ui.Sheet
+import com.hushos.app.ui.account.AccountPage
+import com.hushos.app.ui.account.SettingsGroup
+import com.hushos.app.ui.account.SettingsRow
+import com.hushos.app.ui.account.settingsRow
+import com.hushos.app.ui.raised
+import com.hushos.tokens.AlpineSpace
+
+/*
+ * Photo backup's screens (docs/photos-design.md 3): turning it on, and Settings › Photos, which says how it is doing.
+ * They only draw what they are given (`BackupCard`, `BackupRows`) and hand every press back: nothing opens them yet,
+ * and no photo is read or sent from here. The iPhone's are BackupViews.swift, with the same words.
+ */
+
+/* What it does, before anything is asked or counted. */
+@Composable
+internal fun BackupIntroScreen(onContinue: () -> Unit, onBack: () -> Unit) {
+    AccountPage("Back up photos", onBack) {
+        Box(Modifier.padding(vertical = AlpineSpace.S8).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Picture(R.drawable.backup_lake, Modifier.offset(x = (-78).dp).rotate(-9f))
+            Picture(R.drawable.backup_snow, Modifier.offset(x = 78.dp).rotate(9f))
+            Picture(R.drawable.backup_tram)
+        }
+        Text("New photos and videos on this phone are saved to HushOS, encrypted.", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Normal,
+            color = Alpine.colors.ink, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6).fillMaxWidth())
+        Actions(BackupAction("Continue", onContinue))
+    }
+}
+
+/* One drawn photo of the three: not this person's, whose photos HushOS can't see yet. */
+@Composable
+private fun Picture(id: Int, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(16.dp)
+    Image(painterResource(id), null, modifier.size(150.dp, 176.dp).raised(shape).background(Color.White, shape).padding(5.dp).clip(RoundedCornerShape(11.dp)), contentScale = ContentScale.Crop)
+}
+
+/* The choices, with what it takes against the room there is. Backup begins at Turn on, and leaving here leaves it off. */
+@Composable
+internal fun BackupChoicesScreen(rows: BackupRows, size: BackupSize, press: BackupPresses, onTurnOn: () -> Unit, onPlan: () -> Unit, onBack: () -> Unit) {
+    AccountPage("Back up photos", onBack) {
+        Choices(rows, press, on = null)
+        SettingsGroup {
+            for ((label, value, short) in size.lines()) SizeRow(label, value, short)
+        }
+        if (size.fits) Actions(BackupAction("Turn on", onTurnOn))
+        else Actions(BackupAction("Turn on from today", onTurnOn), BackupAction("Storage and plan", onPlan))
+    }
+}
+
+/* Settings › Photos: how backup is doing or what it waits for, then its settings. */
+@Composable
+internal fun BackupStatusScreen(card: BackupCard, rows: BackupRows, press: BackupPresses, actions: List<BackupAction>, onBack: () -> Unit) {
+    AccountPage("Photos", onBack) {
+        StatusCard(card, press.onFolder)
+        Actions(*actions.toTypedArray())
+        Choices(rows, press, on = rows.on)
+    }
+}
+
+/* Everyone who can open the folder new photos go to. */
+@Composable
+internal fun BackupWhoScreen(folder: String, people: List<BackupPerson>, onFolder: () -> Unit, onBack: () -> Unit) {
+    AccountPage("Who can see them", onBack) {
+        SettingsGroup(folder) { for (one in people) SettingsRow(one.name, one.can) }
+        Actions(BackupAction("Choose another folder", onFolder), first = false)
+    }
+}
+
+/* Asked once, when the older photos on this phone have been compared with HushOS. Put away, it waits on the status page. */
+@Composable
+internal fun BackupOlderSheet(count: Int, onAll: () -> Unit, onNew: () -> Unit, dismiss: () -> Unit) {
+    val alpine = Alpine.colors
+    Sheet(onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S4)) {
+            Text(BackupWords.older(count), style = MaterialTheme.typography.titleLarge, color = alpine.ink, modifier = Modifier.semantics { heading() })
+            Text("Some may be photos you deleted there.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S1, bottom = AlpineSpace.S4))
+            Button(onClick = onAll, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Back up all") }
+            OutlinedButton(onClick = onNew, modifier = Modifier.padding(top = AlpineSpace.S2).fillMaxWidth().heightIn(min = 48.dp)) { Text("Only new ones") }
+        }
+    }
+}
+
+/* The rows both pages share. `on` is null before backup was ever turned on: there is no switch for it then. */
+@Composable
+private fun Choices(rows: BackupRows, press: BackupPresses, on: Boolean?) = SettingsGroup {
+    if (on != null) SwitchLine("Backup", on, press.onBackup)
+    SettingsRow("What to back up", rows.what, onClick = press.onWhat)
+    // Who can see them stands with the folder, always, until backup runs; then it has a row of its own while others can.
+    SettingsRow("Where", rows.where, note = if (on == null) rows.who else null, onClick = press.onFolder)
+    if (on == null) SettingsRow("Start from", if (rows.fromToday) "Today" else "All photos", onClick = press.onStart)
+    else rows.others?.let { SettingsRow("Who can see them", it, onClick = press.onWho) }
+    SwitchLine("Videos", rows.videos, press.onVideos)
+    SwitchLine("Use mobile data", rows.mobileData, press.onMobileData)
+}
+
+@Composable
+private fun StatusCard(card: BackupCard, onFolder: () -> Unit) {
+    val alpine = Alpine.colors
+    SettingsGroup {
+        Row(Modifier.settingsRow().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+            Icon(card.mark.icon(), null, tint = if (card.mark == BackupMark.FULL) alpine.danger else alpine.primary)
+            Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = AlpineSpace.S1, bottom = AlpineSpace.S1), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(card.title, style = MaterialTheme.typography.titleMedium, color = alpine.ink)
+                card.line?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
+                card.progress?.let { Meter(it, Modifier.padding(top = AlpineSpace.S2, bottom = AlpineSpace.S1)) }
+            }
+        }
+        // The folder a question is about, with who can open it: pressed, another one can be chosen.
+        card.folder?.let { (name, who) -> SettingsRow(name, note = who, onClick = onFolder) }
+        for (reason in card.reasons) SettingsRow(reason)
+    }
+}
+
+/* A size against the room for it. The row stays a fact, never a press; one that is too small says so in red. */
+@Composable
+private fun SizeRow(label: String, value: String, short: Boolean) {
+    val alpine = Alpine.colors
+    Row(Modifier.settingsRow().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, modifier = Modifier.weight(1f, fill = false).padding(end = AlpineSpace.S3))
+        Text(value, style = MaterialTheme.typography.bodyLarge, color = if (short) alpine.danger else alpine.inkMuted, textAlign = TextAlign.End)
+    }
+}
+
+@Composable
+private fun SwitchLine(title: String, checked: Boolean, onChange: (Boolean) -> Unit) = Row(
+    Modifier.settingsRow(Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange)), verticalAlignment = Alignment.CenterVertically,
+) {
+    Text(title, style = MaterialTheme.typography.bodyLarge, color = Alpine.colors.ink, modifier = Modifier.weight(1f).padding(end = AlpineSpace.S4))
+    // The row takes the tap; the switch only shows the state.
+    Switch(checked = checked, onCheckedChange = null)
+}
+
+/* What can be done about it, across the page: the first is the blue one, unless `first` is false. */
+@Composable
+private fun Actions(vararg actions: BackupAction, first: Boolean = true) {
+    if (actions.isEmpty()) return
+    Column(Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S2, bottom = AlpineSpace.S6).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+        actions.forEachIndexed { index, action ->
+            val wide = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            if (index == 0 && first && !action.quiet) Button(onClick = action.act, modifier = wide) { Text(action.label) }
+            else OutlinedButton(onClick = action.act, modifier = wide) { Text(action.label) }
+        }
+    }
+}
+
+private fun BackupMark.icon(): ImageVector = when (this) {
+    BackupMark.DONE -> Icons.Outlined.CloudDone
+    BackupMark.SENDING -> Icons.Outlined.CloudUpload
+    BackupMark.WAITING -> Icons.Outlined.Schedule
+    BackupMark.PEOPLE -> Icons.Outlined.PeopleOutline
+    BackupMark.TRASH -> Icons.Outlined.DeleteOutline
+    BackupMark.PROBLEM, BackupMark.FULL -> Icons.Outlined.CloudOff
+}

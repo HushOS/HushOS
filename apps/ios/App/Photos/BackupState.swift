@@ -1,0 +1,169 @@
+import Foundation
+
+/*
+ * What photo backup's screens show (docs/photos-design.md 3), and every word of it, in one place: Android's
+ * BackupState.kt says the same. Nothing here knows how backup works; whoever runs it says which of these it is.
+ */
+enum BackupStatus {
+    /* Nothing is outstanding: said only then. */
+    case done(last: String, photos: Int)
+    /* It ended, and some photos aren't in HushOS or no longer are. */
+    case partly(done: Int, photos: Int, lost: [BackupLoss])
+    /* `reopened`: the last run was cut off and has just begun again, that being the day of the one before. */
+    case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false)
+    /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
+    case checking(done: Int, photos: Int)
+    /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
+    case older(photos: Int)
+    case waitingForWifi(photos: Int, size: String)
+    /* App lock is on, and HushOS is locked. */
+    case locked
+    case full(photos: Int)
+    /* Only the photos the person chose may be seen. */
+    case somePhotos(photos: Int)
+    /* The folder new photos go to needs an answer, or word of who can open it. */
+    case folder(name: String, matter: BackupMatter)
+}
+
+/* Why new photos for the folder wait; all but `joined`, which only tells. */
+enum BackupMatter {
+    /* Somebody can open it whom the person hasn't said yes to. `by`: who shared it, when that is known. */
+    case morePeople(with: String, by: String?)
+    /* This phone has just met what the others keep: asked once, naming everyone who can open it. */
+    case newPhone(who: String)
+    case joined(name: String, family: String)
+    case inTrash
+    case gone
+    /* Still there to look at, and nothing can be added. */
+    case cannotAdd
+    case cannotOpen
+    /* Who can open it couldn't be read: nobody's fault, and nothing to press. */
+    case unchecked
+    /* The person's other devices keep it in a form this version can't read. */
+    case needsUpdate
+}
+
+/* Photos that were in HushOS and no longer are as they were sent. */
+enum BackupLoss {
+    case removed(photos: Int, folder: String)
+}
+
+enum BackupMark {
+    case done, sending, waiting, people, trash, problem, full
+
+    var symbol: String {
+        switch self {
+        case .done: "checkmark.icloud"
+        case .sending: "icloud.and.arrow.up"
+        case .waiting: "clock"
+        case .people: "person.2"
+        case .trash: "trash"
+        case .problem, .full: "exclamationmark.icloud"
+        }
+    }
+}
+
+struct BackupCard {
+    var mark: BackupMark
+    var title: String
+    var line: String?
+    var progress: Double?
+    /* The folder a question is about, and who can open it. */
+    var folder: (name: String, who: String)?
+    var reasons: [String] = []
+}
+
+struct BackupAction: Identifiable {
+    let label: String
+    /* Never the blue button, where keeping on is what most people want. */
+    var quiet = false
+    let act: () -> Void
+    var id: String { label }
+}
+
+struct BackupPerson: Identifiable {
+    let name: String
+    let can: String?
+    var id: String { name }
+}
+
+/* The settings as they stand. */
+struct BackupRows {
+    var what: String
+    var place: String
+    /* Who can see the folder's photos: "Only you" only when that is known. */
+    var who: String
+    /* The same, while others can. */
+    var others: String?
+    var on = true
+    var fromToday = false
+    var videos = true
+    var mobileData = false
+}
+
+/* What it takes, against the room there is. */
+struct BackupSize {
+    var photos: Int
+    var size: String
+    var free: String
+    var fits: Bool
+    /* How many new photos fit, where all of them don't. */
+    var room: Int?
+
+    /* Each line's label, its value, and whether it falls short. */
+    var lines: [(label: String, value: String, short: Bool)] {
+        if fits { return [("Photos and videos", photos.formatted(), false), ("Size", "About \(size)", false), ("Space left", free, false)] }
+        return [("All your photos", "About \(size)", false), ("Space left", free, true)] + (room.map { [("Room for", "About \($0.formatted()) new photos", false)] } ?? [])
+    }
+}
+
+enum BackupWords {
+    private static let waiting = "New photos are waiting."
+
+    static func older(_ photos: Int) -> String { photos == 1 ? "1 photo isn’t in HushOS" : "\(photos.formatted()) photos aren’t in HushOS" }
+
+    static func card(_ status: BackupStatus) -> BackupCard {
+        switch status {
+        case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: "\(last) · \(items(photos))")
+        case .partly(let done, let photos, let lost):
+            BackupCard(mark: .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up", reasons: lost.map(loss))
+        case .sending(let done, let photos, let reopened, let wasClosed):
+            BackupCard(mark: .sending, title: "Backing up", line: ["\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
+                                                                    wasClosed ? "HushOS was closed. Open it now and then." : nil].compactMap { $0 }.joined(separator: "\n"),
+                       progress: part(done, photos))
+        case .checking(let done, let photos): BackupCard(mark: .sending, title: "Checking older photos", line: "\(done.formatted()) of \(photos.formatted())", progress: part(done, photos))
+        case .older(let photos): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.")
+        case .waitingForWifi(let photos, let size): BackupCard(mark: .waiting, title: "Waiting for Wi-Fi", line: "\(photos.formatted()) waiting, \(size)")
+        case .locked: BackupCard(mark: .waiting, title: "Waiting until you unlock HushOS")
+        case .full(let photos): BackupCard(mark: .full, title: "HushOS is full", line: photos == 1 ? "1 photo or video isn’t backed up." : "\(items(photos)) aren’t backed up.")
+        case .somePhotos: BackupCard(mark: .problem, title: "Only the photos you chose", line: "New photos won’t be backed up.")
+        case .folder(let name, let matter): folder(name, matter)
+        }
+    }
+
+    private static func folder(_ name: String, _ matter: BackupMatter) -> BackupCard {
+        switch matter {
+        case .morePeople(let with, let by): BackupCard(mark: .people, title: "More people can see \(name)", line: "\(by ?? "Someone") shared it with \(with). \(waiting)")
+        case .newPhone(let who):
+            BackupCard(mark: .people, title: "Keep backing up to this folder?", line: "\(waiting) The people below will see them, with location and time.", folder: (name, who))
+        case .joined(let person, let family): BackupCard(mark: .people, title: "\(person) can now see \(name)", line: "New in \(family).")
+        case .inTrash: BackupCard(mark: .trash, title: "Your backup folder is in the Trash", line: waiting)
+        case .gone: BackupCard(mark: .problem, title: "Your backup folder is gone", line: waiting)
+        case .cannotAdd: BackupCard(mark: .problem, title: "You can’t add to \(name) any more", line: waiting)
+        case .cannotOpen: BackupCard(mark: .problem, title: "You can’t open \(name) any more", line: waiting)
+        case .unchecked: BackupCard(mark: .waiting, title: "Couldn’t check who can open \(name)", line: "New photos wait until HushOS can.")
+        case .needsUpdate: BackupCard(mark: .waiting, title: "Update HushOS", line: "To keep backing up to \(name).")
+        }
+    }
+
+    private static func loss(_ loss: BackupLoss) -> String {
+        switch loss {
+        case .removed(let photos, let folder):
+            photos == 1 ? "1 backed-up photo was deleted or changed in \(folder). It’s still on this phone."
+                : "\(photos.formatted()) backed-up photos were deleted or changed in \(folder). They’re still on this phone."
+        }
+    }
+
+    private static func items(_ photos: Int) -> String { photos == 1 ? "1 photo or video" : "\(photos.formatted()) photos and videos" }
+    private static func part(_ done: Int, _ all: Int) -> Double { all <= 0 ? 0 : Double(done) / Double(all) }
+}
