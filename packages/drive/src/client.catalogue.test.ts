@@ -2999,12 +2999,133 @@ describe('the write gate', () => {
         expect(snapshots).toBe(4);
         const before = await head(s);
         s.rename('b.md', 'b-renamed.md');
+        // A deletion takes the mirror's rows to say what is left.
+        s.purge('notes.md');
         await client.changesSince(WS, before);
         await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
         expect(snapshots).toBe(6);
         checks.release();
         await building;
         expect(client.search('b-renamed')).toHaveLength(1);
+    });
+
+    /* A tab whose tree is open while its last checks are awaited, and which then hears of `change`. */
+    async function drainingTab(
+        s: Server,
+        change: (client: ReturnType<typeof tab>, base: DriveApi) => void | Promise<void>,
+        options: { mirror?: TreeMirror; worker?: Rpc } = {},
+    ) {
+        const checks = gated<void>();
+        const { client, base } = gatedTab(s, options.mirror ?? createMemoryMirror(), {
+            worker: options.worker ?? worker(),
+            verify: async (ws, nodes) => (await checks.held, allVerified(ws, nodes)),
+        });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        const before = await head(s);
+        await change(client, base);
+        await client.changesSince(WS, before);
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        const names = (id: string) =>
+            client
+                .localListing(id)
+                ?.children.map(({ name }) => name)
+                .sort();
+        return { client, names, finish: () => (checks.release(), building) };
+    }
+
+    test('news that names what it changed is taken in by itself while the last checks are awaited', async () => {
+        const base = createMemoryMirror();
+        let whole = 0;
+        const s = shelves();
+        const { client, names, finish } = await drainingTab(
+            s,
+            () => {
+                s.rename('b.md', 'b-renamed.md');
+                s.move('a.md', 'photos');
+                s.trash('p1');
+                s.folder('new', 'root');
+                s.file('inside', 'new');
+                // Named after what is in it now.
+                s.rename('new', 'renamed');
+            },
+            {
+                mirror: {
+                    ...base,
+                    // The whole copy, read again, takes longer than anybody waits.
+                    snapshot: (ws) => (++whole === 1 ? base.snapshot(ws) : new Promise(() => {})),
+                },
+            },
+        );
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        expect(client.catalogueState.phase).toBe('opening');
+        expect(names('docs')).toEqual(['b-renamed.md']);
+        expect(names('photos')).toEqual(['a.md', 'p0', 'p2', 'p3', 'p4']);
+        await expect.poll(() => names('new')).toEqual(['inside']);
+        await finish();
+        expect(client.catalogueState.phase).toBe('ready');
+    });
+
+    test('what the news doesn’t name is taken in from the whole copy, also while the last checks are awaited', async () => {
+        const gone = shelves();
+        const first = await drainingTab(gone, () => gone.purge('docs'));
+        await first.finish();
+        expect(first.client.search('a.md')).toHaveLength(0);
+
+        // Out of a folder that is gone for good, with what is in it, which nothing names.
+        const back = shelves();
+        back.folder('outer', 'root');
+        back.move('docs', 'outer');
+        back.purge('outer');
+        const second = await drainingTab(back, () => back.move('docs', 'photos'));
+        await second.finish();
+        expect(second.names('docs')).toEqual(['a.md', 'b.md']);
+
+        // Into a folder this device never heard of.
+        const missed = shelves();
+        const third = await drainingTab(missed, () => {
+            missed.folder('missed', 'root');
+            missed.rows.get('missed')!.node.changeSeq = 1;
+            missed.file('late.md', 'missed');
+        });
+        await third.finish();
+        expect(third.names('missed')).toEqual(['late.md']);
+    });
+
+    test('a folder listed before the news of its new key waits to open again, also while the last checks are awaited', async () => {
+        const s = shelves();
+        const holding = { on: false };
+        const reopened = gated<void>();
+        const opener = worker() as unknown as (o: string, i: never) => Promise<unknown>;
+        const { client, finish } = await drainingTab(
+            s,
+            async (client, base) => {
+                s.folder('new', 'root');
+                const listed = s.rows.get('new')!.node;
+                (base as { children?: unknown }).children = async () => ({
+                    folder: listed,
+                    ancestors: [s.rows.get('root')!.node],
+                    children: [],
+                    nextCursor: null,
+                });
+                // Its key is with the worker, its own check still out.
+                void client.listFolder('root');
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                s.rekey('new');
+                holding.on = true;
+            },
+            {
+                worker: (async (operation: string, input: never) => {
+                    if (holding.on) await reopened.held;
+                    return opener(operation, input);
+                }) as unknown as Rpc,
+            },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        reopened.release();
+        await expect.poll(() => client.writeRefusal(WS, null)).toBeNull();
+        await finish();
     });
 
     test('a build whose last catch-up gave up ends behind, and the next poll puts it right', async () => {

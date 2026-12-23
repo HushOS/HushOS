@@ -1470,6 +1470,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             for (const entry of sent) inFlight.splice(inFlight.indexOf(entry), 1);
         });
         const results = new Map(known.map((node, index) => [node, opened[index]!]));
+        // The worker holds these now, however long their check takes. Not after a lock: it forgot every key then.
+        if (generation === startedIn)
+            for (const node of known)
+                if (!results.get(node)!.error)
+                    openedNodes.set(node.id, {
+                        epoch: node.keyEpoch,
+                        previous: node.prevKeyEnvelope ? (node.prevKeyEpoch ?? null) : null,
+                    });
         const open = nodes.filter((node) => !results.get(node)?.error);
         // A link's rows are never checked: nothing is pending there.
         const pending = defer && open.length > 0 && !linked;
@@ -1480,12 +1488,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     ? NOT_OPEN_YET
                     : 'Made by a newer HushOS. Update to open it.',
             };
-            // Not after a lock: the worker forgot every key then.
-            if (!result.error && generation === startedIn)
-                openedNodes.set(node.id, {
-                    epoch: node.keyEpoch,
-                    previous: node.prevKeyEnvelope ? (node.prevKeyEpoch ?? null) : null,
-                });
             const metadata = 'metadata' in result ? (result.metadata ?? null) : null;
             const row: DriveNode = {
                 ...node,
@@ -2593,6 +2595,16 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
 
+    /* What a pull changed, parents first; null when it takes the mirror's rows to say what is left, and where. */
+    function placed(arrived: NodeChange[]) {
+        const rows = arrived.flatMap((change) => (change.kind === 'node' ? [change.node] : []));
+        if (rows.length < arrived.length || rows.some((row) => heldBack.has(row.id))) return null;
+        const here = new Set(rows.map((row) => row.id));
+        const known = (id: string) => here.has(id) || Boolean(catalogue.get(id));
+        return rows.every((row) => row.parentId === null || known(row.parentId))
+            ? parentsBefore(rows)
+            : null;
+    }
     /*
      * What a pull during the build brought, taken in from the mirror, as `ingestNow` refiles: what
      * is gone leaves at once, and so does a row moved or trashed since (it comes back where it
@@ -2603,6 +2615,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * next page may hold what its last one waits on), the catalogue's when it is behind (another
      * tab cleared it). Without it (a pull that broke off), whatever the mirror holds past the
      * catalogue is filed. Null once filed, or when there was nothing to file.
+     *
+     * With every row open as the server had it, news that names all it changed (`placed`) is taken in by
+     * itself, as once the tree stands: writes wait for it, and the whole copy may be 50,000 rows to read again.
      */
     async function refileFrom(
         workspaceId: string,
@@ -2612,6 +2627,31 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     ): Promise<number | null> {
         if (!arrived.length && !refile) {
             filedThrough(Math.max(catalogueCursor, cursor));
+            return null;
+        }
+        const reopens = (row: NodeView) => {
+            const held = catalogue.get(row.id);
+            return !held || held.changeSeq !== row.changeSeq || held.openError !== null;
+        };
+        const makesWay = (node: DriveNode, row: NodeView) => {
+            if (row.changeSeq === node.changeSeq) return false;
+            // Drawn as it was: written against only once it has opened again as it now is.
+            reopening.add(node.id);
+            if (row.parentId === node.parentId && !row.trashedAt) return false;
+            return catalogue.remove(node.id);
+        };
+        const whole = shownAtHead && plan?.todo.size === 0;
+        const named = whole && throughPull && !refile ? placed(arrived) : null;
+        if (named) {
+            let removed = false;
+            for (const row of named) {
+                const node = catalogue.get(row.id);
+                if (node) removed = makesWay(node, row) || removed;
+            }
+            plan = planFrom(named, reopens);
+            waitForStaleKeys(plan);
+            filedThrough(Math.max(catalogueCursor, cursor));
+            if (removed) setCatalogueState({});
             return null;
         }
         const snapshot = await options.mirror!.snapshot(workspaceId);
@@ -2624,18 +2664,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         let removed = false;
         for (const node of catalogue.values()) {
             const row = now.get(node.id);
-            // Drawn as it was: written against only once it has opened again as it now is.
-            if (row && row.changeSeq !== node.changeSeq) reopening.add(node.id);
-            const left =
-                !row ||
-                (row.changeSeq !== node.changeSeq &&
-                    (row.parentId !== node.parentId || Boolean(row.trashedAt)));
-            if (left) removed = catalogue.remove(node.id) || removed;
+            removed = (row ? makesWay(node, row) : catalogue.remove(node.id)) || removed;
         }
-        plan = planFrom(ordered, (row) => {
-            const held = catalogue.get(row.id);
-            return !held || held.changeSeq !== row.changeSeq || held.openError !== null;
-        });
+        plan = planFrom(ordered, reopens);
         // A row purged, or no longer changed, waits for nothing.
         pruneReopening(plan.todo);
         waitForStaleKeys(plan);
