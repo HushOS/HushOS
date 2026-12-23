@@ -26,9 +26,10 @@ extension OnFakeDrive {
         /* Runs as the record's nth read, or write, arrives. */
         var onGet: ((Int) throws -> Void)?
         var onPut: ((Int) throws -> Void)?
-        /* Every read of the record, or of a folder's sharing, is refused with this. */
+        /* Every read of the record is refused with this. */
         var recordDown: Int?
-        var sharingDown: Int?
+        /* Which of a folder's two lists gets no answer: "shares" or "links". */
+        var sharingDown: String?
 
         init(_ drive: FakeDrive) {
             self.drive = drive
@@ -55,7 +56,7 @@ extension OnFakeDrive {
         private func answer(_ method: String, _ parts: [String], _ body: [String: Any]) throws -> (Int, Any)? {
             if parts.suffix(2) == ["documents", "backup"] { return try method == "GET" ? get() : put(body) }
             guard method == "GET", parts.count == 5, parts[2] == "nodes", let kind = parts.last, kind == "shares" || kind == "links" else { return nil }
-            if let sharingDown { return (sharingDown, ["message": "Down."]) }
+            if sharingDown == kind { return (503, ["message": "Down."]) }
             return lock.withLock { (200, [kind: (kind == "shares" ? sharesOf : linksOf)[parts[3]] ?? []]) }
         }
         private func get() throws -> (Int, Any) {
@@ -339,6 +340,10 @@ extension OnFakeDrive {
         #expect(try await phone.vault.backupPlaces() == [to])
         _ = try await phone.vault.backupCheck([BackupSpot(place: to)])
         #expect(try phone.served.reading().devices().first?.to == [to])
+        // With the record out of reach it is the new one that counts as this phone's: the old one would be put back from here.
+        phone.served.recordDown = 503
+        #expect(try await phone.vault.backupPlaces() == [to])
+        phone.served.recordDown = nil
         // Changed here next: made on the entry as it is now.
         let third = phone.place(phone.drive.root)
         #expect(try await phone.vault.chooseBackup(name: "Maya’s iPhone") { $0.append(third) } == .saved)
@@ -398,13 +403,17 @@ extension OnFakeDrive {
         let check = try await phone.vault.backupCheck([BackupSpot(place: phone.summer)])
         #expect(check.restartedBy == "Tablet" && check.decisions.values.first == .ask)
         #expect(try phone.served.reading().devices().first { $0.id == Self.phone }?.to == [phone.summer])
+        // "Choose again" pressed here too, on a screen from before: done already, not a question to ask once more.
+        let puts = phone.served.puts
+        #expect(try await phone.vault.startBackupAgain(name: "Maya’s iPhone") == .saved)
+        #expect(try phone.served.puts == puts && phone.served.reading().asked().record == Self.tablet)
     }
 
-    /* Who can open it couldn't be asked: not "nobody". */
-    @Test func anUnansweredSharingListIsNotNobody() async throws {
+    /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */
+    @Test(arguments: ["shares", "links"]) func anUnansweredSharingListIsNotNobody(list: String) async throws {
         defer { done() }
         let phone = try await phone()
-        phone.served.sharingDown = 503
+        phone.served.sharingDown = list
         await #expect(throws: (any Error).self) { _ = try await phone.decision() }
     }
 

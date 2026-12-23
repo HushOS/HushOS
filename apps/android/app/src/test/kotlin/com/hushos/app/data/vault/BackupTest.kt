@@ -70,7 +70,8 @@ class BackupTest {
     private var onRead: (Int) -> Unit = {}
     private var onPut: (Int) -> Unit = {}
     @Volatile private var recordDown = false
-    @Volatile private var sharingDown = false
+    /* Which of a folder's two lists gets no answer: "shares" or "links". */
+    @Volatile private var sharingDown: String? = null
 
     @Before
     fun signIn() {
@@ -90,7 +91,7 @@ class BackupTest {
                     if (body.getInt("version") != (stored?.first ?: 0)) 409 to JSONObject().put("code", "stale").put("message", "Changed.")
                     else 200 to JSONObject().put("document", view(((stored?.first ?: 0) + 1 to body.getString("envelope")).also { stored = it }))
                 }
-                method == "GET" && path.size == 4 && path[1] == "nodes" && path[3] in listOf("shares", "links") -> if (sharingDown) down else
+                method == "GET" && path.size == 4 && path[1] == "nodes" && path[3] in listOf("shares", "links") -> if (sharingDown == path[3]) down else
                     200 to JSONObject().put(path[3], JSONArray((if (path[3] == "shares") shares else links).filter { it.first == path[2] }.map { it.second }))
                 else -> null
             }
@@ -341,6 +342,10 @@ class BackupTest {
         assertEquals(listOf(to), vault.backup.places())
         vault.backup.check(listOf(BackupSpot(to)))
         assertEquals(listOf(to), reading().devices().single().to)
+        // With the record out of reach it is the new one that counts as this phone's: the old one would be put back from here.
+        recordDown = true
+        assertEquals(listOf(to), vault.backup.places())
+        recordDown = false
         // Changed here next: made on the entry as it is now.
         val third = BackupPlace(server.workspace, server.root)
         assertEquals(BackupSaved.Saved, vault.backup.choose("Maya’s Pixel") { it + third })
@@ -398,14 +403,20 @@ class BackupTest {
         val check = vault.backup.check(listOf(BackupSpot(summer)))
         assertEquals("Tablet" to listOf<BackupDecision>(BackupDecision.Ask), check.restartedBy to check.decisions.values.toList())
         assertEquals(listOf(summer), reading().devices().single { it.id == phone }.to)
+        // "Choose again" pressed here too, on a screen from before: done already, not a question to ask once more.
+        val before = puts
+        assertEquals(BackupSaved.Saved, vault.backup.startAgain("Maya’s Pixel"))
+        assertEquals(before to tablet, puts to reading().asked().record)
     }
 
-    /* Who can open it couldn't be asked: not "nobody". */
+    /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */
     @Test
     fun anUnansweredSharingListIsNotNobody() {
         chosen()
-        sharingDown = true
-        assertThrows(Exception::class.java) { decision() }
+        for (list in listOf("shares", "links")) {
+            sharingDown = list
+            assertThrows(list, Exception::class.java) { decision() }
+        }
     }
 
     /* The server leaves out the folder that is shared: what it answered doesn't lead to the top, or skips one. */
