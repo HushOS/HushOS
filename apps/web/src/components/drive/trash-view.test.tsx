@@ -1,4 +1,5 @@
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
+import { ROW_UNSETTLED } from '@hushos/drive/write-gate';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -69,6 +70,9 @@ let client: QueryClient;
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
 let after: () => void;
 let restoreTo: (node: DriveNode) => void;
+/* The wait for the feed before a run starts, and the rows another device changed by its end. */
+let feed: () => Promise<void>;
+let elsewhere: Set<string>;
 beforeEach(() => {
     toasts.length = 0;
     refetch.now = async () => {};
@@ -76,6 +80,8 @@ beforeEach(() => {
     sent = [];
     after = () => {};
     restoreTo = () => {};
+    feed = async () => {};
+    elsewhere = new Set();
     spaces = createSpaceRegistry<never>(() => {
         throw new Error('never this account’s own client');
     });
@@ -86,6 +92,15 @@ beforeEach(() => {
             client: {
                 close() {},
                 knows: () => false,
+                awaitFeed: async () => {
+                    await feed();
+                    return true;
+                },
+                changedSince: (at: string, shown: DriveNode[]) => {
+                    return new Set(
+                        shown.flatMap(({ id }) => (elsewhere.has(`${at} ${id}`) ? [id] : [])),
+                    );
+                },
                 listFolder: async (id: string) => ({ folder: { id, workspaceId, keyEpoch: 1 } }),
                 restore: async (node: DriveNode) => restoreTo(node),
                 purgeMany: async (at: string, ids: string[]) => {
@@ -190,6 +205,29 @@ test('Try again restores a row as the list has it since the refusal, not as it w
     await user.keyboard('{Enter}');
     await user.click(await screen.findByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(sentAt).toEqual([3, 9]));
+});
+
+test('restored in the first moments of the page: it waits for the feed, and stays if another device changed it', async () => {
+    const restored: string[] = [];
+    restoreTo = ({ id }) => void restored.push(id);
+    let arrive = () => {};
+    feed = () => new Promise((resolve) => (arrive = resolve));
+    const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'house', 'Deed.pdf')]);
+    await user.click(screen.getByRole('button', { name: 'Restore “Lease.pdf”' }));
+    expect(restored).toEqual([]);
+    arrive();
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    expect(restored).toEqual(['a']);
+
+    elsewhere = new Set(['house b']);
+    feed = async () => {};
+    await user.click(screen.getByRole('button', { name: 'Restore “Deed.pdf”' }));
+    await vi.waitFor(() => expect(toasts).toHaveLength(2));
+    expect(toasts[1]).toMatchObject({
+        title: 'Couldn’t restore “Deed.pdf”',
+        description: ROW_UNSETTLED,
+    });
+    expect(restored).toEqual(['a']);
 });
 
 test('what someone else added can be restored, and only a member’s own is deleted', async () => {
