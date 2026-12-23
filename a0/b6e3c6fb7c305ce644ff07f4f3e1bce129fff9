@@ -1,0 +1,25 @@
+apps/web/src/lib/api/key-change-refused.db.test.ts
+  s_4677cab5ae2f49::t_bd547163813a10 288-295,310,321-338,360-372
+docs/drive-design.md
+  s_4677cab5ae2f49::t_e24a122c71da39 1640,1643
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_8253cfe39af181 406
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_325db6f7889889 4052-4053,4055-4057,4063-4065
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a0b6e3c6fb7c305ce644ff07f4f3e1bce129fff9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
