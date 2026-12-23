@@ -2,6 +2,7 @@ import type { DownloadChunkProgress, DownloadChunkResult } from '@hushos/crypto'
 import { CHUNK_SIZE, chunkCount, chunkRange, contentLength } from '@hushos/crypto/drive';
 import type { DriveApi } from './api';
 import {
+    lastChanged,
     contentSize,
     versionEnvelopeOf,
     type DriveNode,
@@ -880,9 +881,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             yield {
                 name: file.name,
                 size: file.size,
-                lastModified: file.node.metadata?.modified
-                    ? new Date(file.node.metadata.modified)
-                    : null,
+                lastModified: new Date(lastChanged(file.node)),
                 input,
             };
         }
