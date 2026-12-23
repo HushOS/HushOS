@@ -27,6 +27,7 @@ struct ArchiveScreen: View {
     /* The kept copy's size and type, from its offline record: what the large-file card says, and which reader. */
     var keptSize: UInt64?
     var keptMime: String?
+    var keptEntry: Offline.Entry?
     let name: String
     /*
      * Hears of the row the archive opened when it is newer than `item` (a family's file another
@@ -71,15 +72,22 @@ struct ArchiveScreen: View {
         self.adopted = adopted
     }
 
-    init(kept url: URL, name: String, workspace: String? = nil, node: String? = nil, family: String? = nil, size: UInt64? = nil, mime: String? = nil) {
+    init(kept url: URL, entry: Offline.Entry) {
         item = nil
         kept = url
-        self.name = name
-        keptWorkspace = workspace
-        keptNode = node
-        keptFamily = family
-        keptSize = size
-        keptMime = mime
+        name = entry.name
+        keptWorkspace = entry.workspaceId
+        keptNode = entry.id
+        keptFamily = entry.groupId
+        keptSize = entry.size
+        keptMime = entry.mime
+        keptEntry = entry
+    }
+
+    /* What an item of it goes as: it came as the archive did. */
+    private func leaving(_ entry: ArchiveEntry) async -> Leaving? {
+        let whole: Leaving? = if let keptEntry { Leaving(keptEntry, row: await store.vault.row(of: keptEntry.keptID)) } else { (archive?.row ?? item).map { Leaving($0) } }
+        return whole?.holding(entry.saveName, at: entry.index)
     }
 
     private var title: String { archive?.row?.name ?? name }
@@ -234,9 +242,9 @@ struct ArchiveScreen: View {
                isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
             Button(ArchiveWords.cancel, role: .cancel) { asking = nil }
             Button(ArchiveWords.download) {
-                saving = asking
+                let entry = asking
                 asking = nil
-                picking = true
+                if let entry { pick(entry) }
             }
         }
     }
@@ -336,8 +344,18 @@ struct ArchiveScreen: View {
             asking = entry
             return
         }
-        saving = entry
-        picking = true
+        pick(entry)
+    }
+
+    /* Where to save it, once asked where it came through a link and can run. */
+    private func pick(_ entry: ArchiveEntry) {
+        Task {
+            guard let leaving = await leaving(entry) else { return }
+            store.handOver(leaving, .download) {
+                saving = entry
+                picking = true
+            }
+        }
     }
 
     /*

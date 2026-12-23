@@ -421,4 +421,30 @@ class ImageEditSaveTest {
         eventually("the version was never saved: ${edit.failure}") { server.node(still.id).version!!.id != before && !edit.busy }
         assertEquals(still.id, edit.target.id)
     }
+
+    /*
+     * Save to My files, and the folder turns out to be theirs to change again while it saves: the picture goes where the button
+     * said, never into the folder everyone in it sees, and a copy of it after that stays there too. Fails if where a save goes is
+     * asked again once it runs, or goes by the photo the editor was opened from.
+     */
+    @Test
+    fun aPictureMeantForMyFilesNeverLandsInTheSharedFolder() {
+        fun place(id: String) = server.node(id).parentId
+        val edit = editing()
+        edit.mayChange(false, "They can only view it")
+        edit.save()
+        edit.mayChange(true, null)
+        eventually("the copy was never saved: ${edit.failure}") { edit.target.id != photo.id && !edit.busy }
+        val copy = edit.target.id
+        assertEquals(server.root, place(copy))
+
+        server.newVersion(copy, "theirs".encodeToByteArray())
+        edit.add(ImageEditOp.Flip(true))
+        edit.save()
+        eventually("the save was never stale: ${edit.failure}") { edit.stale != null && !edit.busy }
+        edit.saveAsCopy()
+        eventually("the second copy was never saved: ${edit.failure}") { edit.target.id != copy && !edit.busy }
+        assertEquals(server.root, place(edit.target.id))
+        assertEquals(listOf(photo.id), server.children(trip).map { it.id })
+    }
 }

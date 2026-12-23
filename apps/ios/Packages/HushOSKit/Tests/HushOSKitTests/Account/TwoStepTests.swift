@@ -1242,6 +1242,37 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * The device list and the two-step settings wait for this phone's registration, and another session is stored
+         * meanwhile, or while the server answers. Fails if either is asked for under that session, or shown to it.
+         */
+        @Test func aReadIsOneSessionsFromTheWaitToTheAnswer() async throws {
+            let server = StepServer(200, json: ["on": false, "methods": [], "backupCodesLeft": 0, "devices": []])
+            serve(server)
+            defer { done() }
+            let first = try #require(Auth.testSession)
+            let next = SharedKeychain.Session(origin: origin, token: "another-token", userId: "v")
+            for read in [{ _ = try await Devices.list() }, { _ = try await TwoStep.status() }] as [@Sendable () async throws -> Void] {
+                Auth.testSession = first
+                let (answer, gate) = AsyncStream.makeStream(of: Void.self)
+                let registering = await DeviceRegistrations.shared.begin(first.tag) { for await _ in answer { break } }
+                let reading = Task { try await read() }
+                // Until it waits: it found the session before that.
+                try await Task.sleep(for: .milliseconds(200))
+                Auth.testSession = next
+                gate.yield()
+                try await registering.value
+                await #expect(throws: CancellationError.self) { try await reading.value }
+                #expect(server.requests.isEmpty, "asked under the session that took its place")
+            }
+            Auth.testSession = first
+            await #expect(throws: CancellationError.self) {
+                try await DeviceRegistrations.shared.reading(as: nil) { _ in Auth.testSession = next }
+            }
+            // A vault's own session is its caller's to judge.
+            try await DeviceRegistrations.shared.reading(as: first) { #expect($0.tag == first.tag) }
+        }
+
         @Test func confirmingTheAppIsOnlyEverOneOfTheServersTwoAnswers() async throws {
             serve(StepServer(200, json: ["backupCodes": ["7KQ2M-9XD4P", "AAAAA-BBBBB"]]))
             defer { done() }

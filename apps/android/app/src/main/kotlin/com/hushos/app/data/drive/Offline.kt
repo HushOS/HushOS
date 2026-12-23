@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.vault.sentBy
 import android.content.Context
 import com.hushos.app.data.families.FamilyRecords
 import com.hushos.app.data.vault.Opened
@@ -55,6 +56,8 @@ object Offline {
         val behind: Boolean = false,
         /* Its file is sealed (KeptStore); without it, readable in `offline/`, where an earlier version put it. */
         val sealed: Boolean = false,
+        /* Somebody sent this version through a link (SentBy); null where an earlier version of the app kept it and didn't write that down. */
+        val byLink: Boolean? = null,
     ) {
         val key get() = Key(id, workspaceId, family?.groupId)
     }
@@ -91,11 +94,12 @@ object Offline {
     // Each record as JSON and back: in this list, and in the sealed one (KeptStore).
 
     internal fun entry(json: JSONObject) = Entry(json.getString("id"), json.getString("name"), json.getString("versionId"), if (json.isNull("size")) null else json.getLong("size"),
-        json.text("mime"), json.getString("keptAt"), json.text("workspaceId"), json.text("via"), json.family(), json.optInt("seq"), json.optBoolean("behind"), json.optBoolean("sealed"))
+        json.text("mime"), json.getString("keptAt"), json.text("workspaceId"), json.text("via"), json.family(), json.optInt("seq"), json.optBoolean("behind"), json.optBoolean("sealed"),
+        if (json.has("byLink")) json.getBoolean("byLink") else null)
 
     internal fun json(e: Entry): JSONObject = JSONObject().put("id", e.id).put("name", e.name).put("versionId", e.versionId)
         .put("size", e.size ?: JSONObject.NULL).put("mime", e.mime ?: JSONObject.NULL).put("keptAt", e.keptAt)
-        .put("workspaceId", e.workspaceId ?: JSONObject.NULL).put("via", e.via ?: JSONObject.NULL).put(e.family, e.seq).put("behind", e.behind).put("sealed", e.sealed)
+        .put("workspaceId", e.workspaceId ?: JSONObject.NULL).put("via", e.via ?: JSONObject.NULL).put(e.family, e.seq).put("behind", e.behind).put("sealed", e.sealed).putOpt("byLink", e.byLink)
 
     internal fun folder(json: JSONObject) = Folder(json.getString("id"), json.getString("name"), json.getString("keptAt"), json.getString("workspaceId"),
         json.text("shareRoot")?.ifEmpty { null }, json.family(), json.optInt("seq"))
@@ -265,7 +269,7 @@ object Offline {
         if (copy.name != leaf(item.name)) copy.renameTo(File(copy.parentFile, leaf(item.name)))
         copy.parentFile?.parentFile?.listFiles()?.filter { it.name != versionId }?.forEach { it.deleteRecursively() }
         val now = Entry(item.id, item.name, versionId, item.size, item.metadata.mime, earlier?.keptAt ?: Instant.now().toString(),
-            item.node.workspaceId, via ?: earlier?.via, family?.copy(name = family.name ?: earlier?.family?.name), reached)
+            item.node.workspaceId, via ?: earlier?.via, family?.copy(name = family.name ?: earlier?.family?.name), reached, byLink = item.sentBy != null)
         if (earlier != now) write(context, list.filterNot(key::names) + now)
     }
 

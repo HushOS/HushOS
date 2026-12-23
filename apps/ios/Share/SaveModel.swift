@@ -21,10 +21,12 @@ final class SaveModel {
         var name: String
         var size: Int64?
         var mime: String?
-        /* The copy in the app group; nil until it is read, or when it couldn't be. */
-        var copy: URL?
-        var unreadable = false
+        /* The copy in the app group. */
+        var copy = StagedSave.Copy.reading
     }
+
+    /* Every file read, or known not to be readable, and at least one to save. */
+    var canSave: Bool { StagedSave.ready(items.map(\.copy))?.isEmpty == false }
 
     var phase: Phase = .opening
     var items: [Item] = []
@@ -133,9 +135,8 @@ final class SaveModel {
                     group.addTask { await Self.copy(entry.0, type: entry.1, to: target).map { (index, $0.url, $0.size, $0.name) } ?? (index, nil, nil, nil) }
                 }
                 for await (index, url, size, name) in group {
-                    items[index].copy = url
+                    items[index].copy = url.map { .here($0) } ?? .unreadable
                     items[index].size = size
-                    items[index].unreadable = url == nil
                     // A file shared from Files keeps its own name; a photo's suggested name gets its type's extension.
                     if let name, items[index].name.hasPrefix("Shared file") { items[index].name = name }
                 }
@@ -151,7 +152,7 @@ final class SaveModel {
         guard let saved else { return }
         let target = staging.appendingPathComponent(UUID().uuidString)
         let written = (try? Data(saved.body.utf8).write(to: target)) != nil
-        items = [Item(name: saved.name, size: Int64(saved.body.utf8.count), mime: "text/plain", copy: written ? target : nil, unreadable: !written)]
+        items = [Item(name: saved.name, size: Int64(saved.body.utf8.count), mime: "text/plain", copy: written ? .here(target) : .unreadable)]
         note = saved.link ? "Saves the link as a file." : "Saves the text as a file."
     }
 
@@ -228,7 +229,7 @@ final class SaveModel {
      * the app, which shows them in the transfers list and finishes them.
      */
     func save() async {
-        guard let vault, let targets, let target = folder else { return }
+        guard canSave, let vault, let targets, let target = folder else { return }
         phase = .saving
         problem = nil
         // Signed out or another account mid-sheet: nothing is sealed, and nothing is offered.
@@ -251,7 +252,7 @@ final class SaveModel {
         var sent: Set<UUID> = []
         let uploads = ShareUploads.shared
         for item in items {
-            guard let copy = item.copy else { continue }
+            guard case .here(let copy) = item.copy else { continue }
             let name = Self.freeName(item.name, taken: taken)
             let id = UUID()
             do {

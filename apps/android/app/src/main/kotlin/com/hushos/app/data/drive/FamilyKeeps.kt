@@ -35,14 +35,15 @@ internal sealed interface FamilyStanding {
 
 internal fun Vault.familyStanding(index: AreaIndex, id: String): FamilyStanding {
     // What waits for a key is newer than any row held of it: nothing is said by the older one.
-    if (index.pending.containsKey(id)) return FamilyStanding.Unknown
+    if (waits(index, id)) return FamilyStanding.Unknown
     if (id in index.tombstones) return FamilyStanding.Gone
-    val row = item(index.ids[id] ?: return FamilyStanding.Omitted, id) ?: return FamilyStanding.Unknown
+    // One the feed has under a folder that isn't here, or is gone, was never opened: it isn't left out.
+    val row = item(index.ids[id] ?: return if (index.feed.place(id) == null) FamilyStanding.Omitted else FamilyStanding.Unknown, id) ?: return FamilyStanding.Unknown
     var at: Opened = row
     repeat(256) {
         if (at.node.trashedAt != null) return FamilyStanding.Gone
         val above = at.node.parentId ?: return FamilyStanding.Here(row)
-        if (index.pending.containsKey(above)) return FamilyStanding.Unknown
+        if (waits(index, above)) return FamilyStanding.Unknown
         if (above in index.tombstones) return FamilyStanding.Gone
         at = index.ids[above]?.let { item(it, above) } ?: return FamilyStanding.Unknown
     }
@@ -100,7 +101,7 @@ internal class FamilyReading(val index: AreaIndex, private val folderId: String,
         val row = index.ids[id]?.let { vault.item(it, id) }
         val parent = row?.node?.parentId
         val answer = when {
-            index.pending.containsKey(id) -> null
+            vault.waits(index, id) -> null
             id in index.tombstones -> false
             row == null || depth >= 256 -> null
             row.node.trashedAt != null || parent == null -> false
@@ -110,13 +111,13 @@ internal class FamilyReading(val index: AreaIndex, private val folderId: String,
         return answer
     }
 
-    val files: List<Opened> = index.ids.entries.filter { (id, _) -> !index.pending.containsKey(id) }.mapNotNull { (id, ws) -> vault.item(ws, id) }
+    val files: List<Opened> = index.ids.entries.filter { (id, _) -> !vault.waits(index, id) }.mapNotNull { (id, ws) -> vault.item(ws, id) }
         .filter { !it.isFolder && it.node.currentVersion != null && it.node.trashedAt == null && it.node.parentId?.let { parent -> under(parent) } == true }
         .sortedBy { it.name.lowercase() }
 
     /* What its feed brought that doesn't open here (yet), where it is known to be in the folder. */
-    val unread: List<NodeView> = index.pending.values.filter { node ->
-        node.trashedAt == null && node.id !in index.tombstones && (node.isFolder || node.currentVersion != null) && node.parentId?.let { under(it) } == true
+    val unread: List<NodeView> = vault.unopened(index).filter { node ->
+        (node.isFolder || node.currentVersion != null) && node.parentId?.let { under(it) } == true
     }
 
     /* Whether a file kept with the folder is no longer in it: moved out, trashed or deleted. */

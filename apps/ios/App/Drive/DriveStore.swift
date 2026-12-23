@@ -108,9 +108,13 @@ final class DriveStore {
     var trash: [TrashRow] { trashes[.mine]?.list.rows ?? [] }
 
     struct TrashState {
-        var list = TrashList()
+        /* The server's list, or until it is read this phone's copy to look at (`showTrashFromDevice`). */
+        var read = TrashRead()
+        var list: TrashList { read.list }
+        /* What is on screen. */
+        var rows: [TrashRow] { read.rows }
         /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
-        var loaded = false
+        var loaded: Bool { read.loaded }
         var problem: String?
         /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"): each shows it is under way. */
         var working: Set<String> = []
@@ -118,7 +122,7 @@ final class DriveStore {
         /* A batch restore where some came back and some didn't: stays on screen until dismissed or retried. */
         var restoreProblem: RestoreProblem?
 
-        mutating func drop(_ ids: Set<String>) { list.rows.removeAll { ids.contains($0.id) } }
+        mutating func drop(_ ids: Set<String>) { read.drop(ids) }
     }
 
     struct RestoreProblem {
@@ -194,6 +198,8 @@ final class DriveStore {
     @ObservationIgnored private let sharingReady = SharingReadiness<Vault>()
     /* Moves when what `/shares/mine` lists changed (`SharingRefresh.listing`): an open By me reads its list again then. */
     var sharingVersion = 0
+    /* Links that let people add files, made, changed or ended here: By me reads its list again. */
+    var addLinkChanges = 0
     @ObservationIgnored private var listed: Set<String>?
     /* When `sharing` is asked again: on start, a pull, the share sheet, reconnecting, every restore and syncs with changes (at most every 10 s). */
     @ObservationIgnored private lazy var sharingLoads = SharingRefresh { [weak self] in await self?.loadSharing() }
@@ -237,24 +243,24 @@ final class DriveStore {
     @ObservationIgnored let imageWork = EditorParking<Vault, ImageEditorWork>()
 
     /*
-     * Whether the editor's held work may stay, and be saved (EditAccess), asked of the work's own file, never of a
+     * Whether the editor's held work may stay, and be saved (EditAccess), asked of the file being written, never of a
      * viewer's page. A family folder's file: its family removed is a loss; otherwise the folder's write verdict now,
-     * the one that offers Edit (not writable here right now: the text stays, saves stop). A file in another's
+     * the one that offers Edit (one this device may only read is like a viewer's share). A file in another's
      * workspace: the share that let this person edit it, as the last listing that answered has it; once that ended,
      * what is unsaved stays and saves stop. Only a loss empties the text; a refresh that couldn't tell keeps it.
      */
     func editAccess(_ work: EditorWork) -> EditAccess {
         // A draft still offered is unsaved text too.
-        editAccess(file: work.file, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
     }
 
     /* The same for the image editor's held work. */
     func imageAccess(_ work: ImageEditorWork) -> EditAccess {
-        editAccess(file: work.file, grant: work.grant, unsaved: work.state?.unsaved ?? false)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false)
     }
 
     private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
-        if isFamily(file) { return .family(removed: familyRemoved(file), writable: familyWritable(file)) }
+        if isFamily(file) { return .family(removed: familyRemoved(file), write: familyWrite(workspace: file.node.workspaceId)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil
@@ -317,7 +323,7 @@ final class DriveStore {
     func parkedEditorDropped(_ work: EditorWork) {
         // Its family removed: its draft goes too, as nothing may offer that text in the file again. Let go for any other
         // reason (a share that ended, another session), the draft stays: it may be the only copy of the text.
-        if editAccess(work) == .lost { dropFamilyDraft(of: work.state?.target ?? work.file) }
+        if editAccess(work) == .lost { dropFamilyDraft(of: work.target) }
         work.box.forget()
         holdForEditor(nil)
         editorClosed()
@@ -410,6 +416,9 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
+    /* What came through this person's links, taken into their folders (Arrivals.swift), and what they agreed to of files that can run. */
+    let takingIn = TakingIn()
+    var runAgreed = RunAgreed()
     /* Items this phone put right after someone's move or rename, said on their rows and in Info until they are looked at. */
     private(set) var restoredMarks: RestoredMarks
     @ObservationIgnored private var loadingSigners: Session?
@@ -431,6 +440,11 @@ final class DriveStore {
     @ObservationIgnored var listingOrder = ListingOrder()
     /* Family work and folder listings kept to the session they began in (`inSession`, `resetFamilies`). */
     @ObservationIgnored let sessionGate = SessionGate<Vault>()
+    /* What is handed to the queue from now on belongs to it: taken once here, so nothing late of this drive counts as the next account's. */
+    @ObservationIgnored private(set) var queueSession: QueueSession
+    /* Its session is over (AppModel.sessionClosed): what is still being copied for the queue is all that goes on from here. */
+    @ObservationIgnored private(set) var closed = false
+    func close() { closed = true }
     /* An operation's session, taken once at its outermost entry and passed down (SessionGate). */
     typealias Session = SessionGate<Vault>.Token
     /* Each family's name as route 2 last listed it, kept after it stops listing one (a removal's page names it). */
@@ -576,6 +590,8 @@ final class DriveStore {
     /* What the list that counts leaves open, asked of the server: no list waits for the answer. */
     @ObservationIgnored private let shareQuestions = ShareQuestions()
     @ObservationIgnored private var mountsAt = Date.distantPast
+    /* When the list that counts was asked for: what a link followed since goes by (`seek`). Nil before the first. */
+    @ObservationIgnored private(set) var mountsAsked: ContinuousClock.Instant?
     var busy = false
     /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
     @ObservationIgnored let pendingFolders = PendingFolders()
@@ -744,6 +760,7 @@ final class DriveStore {
     func adopt(_ next: Vault) async {
         guard next !== vault else { return }
         vault = next
+        closed = false
         restoredMarks = RestoredMarks(next)
         // Folders made under the last session are this one's to list again, never to know from memory.
         createdFolders.reset()
@@ -751,6 +768,7 @@ final class DriveStore {
         keyChanges.reset()
         shareQuestions.reset()
         incomingFiles.account = AccountOwner(next.api.session)
+        queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(next.api.session))
         // An open editor's text belonged to the last session: emptied, not handed to this one.
         editorWork.drop()?.box.forget()
         imageWork.drop()?.box.forget()
@@ -787,6 +805,7 @@ final class DriveStore {
 
     init(vault: Vault) {
         self.vault = vault
+        queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(vault.api.session))
         restoredMarks = RestoredMarks(vault)
         sessionGate.session = { [weak self] in self?.vault }
         keyChanges.settled = { NoticeCenter.shared.settled($0) }
@@ -1051,6 +1070,7 @@ final class DriveStore {
         recents = []
         recentsRead = false
         latest = []
+        dropUnconfirmed()
         for id in Array(folders.keys) where !isFamilyFolder(id) {
             let drive = workspace(ofFolder: id)
             if drive == nil || drive?.lowercased() == myWorkspace?.lowercased() {
@@ -1265,6 +1285,7 @@ final class DriveStore {
         guard let session = beginSession() else { return nil }
         // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
         let here = Self.sharesHere()
+        let asked = ContinuousClock.now
         var settling: Task<Void, Never>?
         do {
             settling = try await shareLists.list {
@@ -1275,7 +1296,7 @@ final class DriveStore {
             } show: { seen, found in
                 let places = Set(found.map(\.place))
                 sharesEnded = sharesEnded.union(mounts.map(\.place)).subtracting(places)
-                (mounts, mountsError, mountsSeen, mountsAt) = (found, nil, seen, Date())
+                (mounts, mountsError, mountsSeen, mountsAt, mountsAsked) = (found, nil, seen, Date(), asked)
                 let look = SharesLook(session: session, seen: seen, mounts: found, here: here)
                 clearingUp = Task { await dropUnshared(look) }
             } settle: { [weak self] seen, found in
@@ -1777,11 +1798,17 @@ final class DriveStore {
      * The tag list of `workspace` (nil: My files): a family folder's is its own, sealed under its key and shared
      * with the family. Read again for the place a screen shows; a family folder's list goes with its family.
      */
-    /* True once the list was read and is the one shown (a sheet that edits it waits for that). */
+    /* True once the server gave the list and it is the one shown (a sheet that edits it waits for that); this phone's copy isn't. */
     @discardableResult
     func refreshTags(in workspace: String? = nil) async -> Bool {
         guard let session = beginSession() else { return false }
         let mark = tagMark(workspace)
+        // My files' as this phone kept them, while the server is asked; a change waits for its answer (`tagsRead`).
+        let ticket = listingOrder.begin()
+        if workspace == nil, !tagLists.holds(nil), let kept = try? await inSession(session, { await $0.tagsFromDevice() }), let kept, current(session), !unloaded,
+           listingOrder.admits(ticket, of: Self.keptTags) {
+            tagLists.showKept(kept)
+        }
         do {
             guard let read = try await inSession(session, { try await $0.tags(in: workspace) }) else { return false }
             return publishTags(read, in: workspace, session: session, mark: mark)
@@ -1808,6 +1835,17 @@ final class DriveStore {
         }
     }
 
+    /* Rename, colour, remove or tick a tag that is listed: never from this phone's copy, whose names and numbers may be old. */
+    func changeTag(in workspace: String?, _ change: @escaping @Sendable (inout TagRegistry) throws -> Void) async {
+        if tagsRead(in: workspace) { await editTags(in: workspace, change) }
+    }
+
+    /* Removes a tag the question said is on `count` items. On more by now, nothing is removed: said, and the list read again. */
+    func removeTag(_ id: String, count: Int, in workspace: String?) async {
+        await changeTag(in: workspace) { try $0.remove(id, count: count) }
+        if registry(in: workspace).standing(id) != nil { await refreshTags(in: workspace) }
+    }
+
     /* The family a list's folder is in, as it stands when a read or save of it starts (nil for My files). */
     private func tagMark(_ workspace: String?) -> FamilyListings.Mark {
         familyListings.mark(workspace.flatMap { familyAreaGroups[$0.lowercased()] })
@@ -1818,13 +1856,14 @@ final class DriveStore {
      * stands as it did then: a clear (a removal, a fork, a refusal) that landed meanwhile keeps the list out, as a
      * folder listing that was out is kept out (refresh(folder:)). familyAreaGroups only grows, so it can't say this alone.
      */
-    private func publishTags(_ list: (registry: TagRegistry, version: Int), in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
+    private func publishTags(_ list: TagList, in workspace: String?, session: Session, mark: FamilyListings.Mark) -> Bool {
         guard current(session) else { return false }
         if let workspace {
             guard familyAreaGroups[workspace.lowercased()] != nil, familyListings.admits(mark, states: familyStates) else { return false }
         }
-        tagLists.show(list.registry, version: list.version, in: workspace)
-        return true
+        // This phone's copy, for want of an answer, is shown and nothing more: not over a drive refused meanwhile either.
+        if list.fromServer || !unloaded { tagLists.show(list, in: workspace) }
+        return list.fromServer
     }
 
     /* The family workspace whose list an item's tags are in; nil for My files (and a share's item, which has none here). */
@@ -1976,6 +2015,8 @@ final class DriveStore {
         let mark = familyListings.mark(place.groupId)
         let ticket = listingOrder.begin()
         func stands() -> Bool { current(session) && familyListings.admits(mark, states: familyStates) && listingOrder.admits(ticket, of: "trash:\(place)") }
+        // Beside the read, never before it: a large drive's copy may open after the server has answered.
+        if place == .mine, trashes[.mine]?.loaded != true { Task { await showTrashFromDevice(session) } }
         do {
             let list: TrashList
             if let groupId = place.groupId {
@@ -1996,8 +2037,7 @@ final class DriveStore {
                 list = read
             }
             guard stands() else { return }
-            trashes[place, default: TrashState()].list = list
-            trashes[place, default: TrashState()].loaded = true
+            trashes[place, default: TrashState()].read.show(list)
             trashes[place, default: TrashState()].problem = nil
         } catch {
             guard stands(), !ErrorWords.isCancellation(error), !staleRefusal(error) else { return }
@@ -2005,6 +2045,27 @@ final class DriveStore {
             // Rows already shown stay, and the failure is said as any is; with nothing to show, the place says why.
             if trashes[place]?.loaded != true, !isSessionEnd(error) { trashes[place, default: TrashState()].problem = FamilyWords.error(error) } else { report(error) }
         }
+    }
+
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at, so nothing is done to them (`TrashRead`). */
+    private func showTrashFromDevice(_ session: Session) async {
+        let ticket = listingOrder.begin()
+        guard let held = try? await inSession(session, { await $0.trashFromDevice() }), let held, current(session), !unloaded,
+              listingOrder.admits(ticket, of: Self.keptTrash) else { return }
+        trashes[.mine, default: TrashState()].read.showKept(held)
+    }
+
+    /* What of this phone's copies `listingOrder` numbers, beside the server's own lists. */
+    private static let keptTags = "kept:tags", keptTrash = "kept:trash"
+
+    /*
+     * The lists shown from this phone's copy alone, let go of with it (the drive refused, the session out, a server too old),
+     * and none asked for before now shows after it.
+     */
+    private func dropUnconfirmed() {
+        tagLists.dropKept()
+        trashes[.mine]?.read.dropKept()
+        for kept in [Self.keptTags, Self.keptTrash] { listingOrder.close(kept) }
     }
 
     private func familyProblem(_ state: FamilyState) -> String {
@@ -2463,7 +2524,7 @@ final class DriveStore {
         guard !missing.isEmpty else { return out }
         if own {
             // Fetched by iOS like a single keep: it finishes with the app in the background, or closed.
-            BackgroundTransfers.shared.keep(missing, folder: id, named: name)
+            BackgroundTransfers.shared.keep(missing, folder: id, named: name, in: queueSession)
             return out
         }
         // A share's files come down in the foreground, as a single file from a share does.
@@ -2511,10 +2572,10 @@ final class DriveStore {
         guard Offline.keeps(family: groupId), let session = session ?? beginSession(),
               let look = (try? await inFamily(session, { await $0.followKept(groupId, pulling: pulling) })) ?? nil, current(session) else { return }
         if look.changed { offlineVersion += 1 }
-        for item in look.fetch.filter({ $0.folder == nil }).map(\.item) { BackgroundTransfers.shared.keep(item, family: familyPlace(of: item)) }
+        for item in look.fetch.filter({ $0.folder == nil }).map(\.item) { BackgroundTransfers.shared.keep(item, family: familyPlace(of: item), in: queueSession) }
         for (id, files) in Dictionary(grouping: look.fetch.filter { $0.folder != nil }, by: { $0.folder!.id }) {
             guard let first = files.first, let folder = first.folder else { continue }
-            BackgroundTransfers.shared.keep(files.map(\.item), folder: id, named: folder.name, family: familyPlace(of: first.item))
+            BackgroundTransfers.shared.keep(files.map(\.item), folder: id, named: folder.name, family: familyPlace(of: first.item), in: queueSession)
         }
     }
 
@@ -2713,11 +2774,11 @@ final class DriveStore {
     func setKeptDownloaded(_ item: Opened, _ keep: Bool) async {
         if keep, let family = familyPlace(of: item) {
             // Queued too, and fetched through its family alone (FamilyKeeps).
-            BackgroundTransfers.shared.keep(item, family: family)
+            BackgroundTransfers.shared.keep(item, family: family, in: queueSession)
         } else if keep, !isReceived(item), let parent = item.node.parentId, await ownDrive(parent) {
             // A shared file's folder isn't known here, and an unknown one counts as this drive's: its own row says whose it is.
             // Queued like an upload: fetched by iOS, whether or not the app is open.
-            BackgroundTransfers.shared.keep(item)
+            BackgroundTransfers.shared.keep(item, in: queueSession)
         } else if keep {
             let at = keptID(item)
             guard !keeping.contains(at) else { return }
@@ -3070,6 +3131,7 @@ final class DriveStore {
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone.
             if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }
             // A share's kept folders aren't in this drive's feed: they are listed again every half minute.
@@ -3138,7 +3200,7 @@ final class DriveStore {
     private static let copyNotSaved = "Couldn’t save a copy. Try again."
 
     /*
-     * Save a copy to my files: something shared with this account, read through the share's key and
+     * Save a copy to My files: something shared with this account, read through the share's key and
      * uploaded again into the top folder under this account's own keys, under a name free there.
      */
     func saveCopy(_ item: Opened) async {
@@ -3269,9 +3331,13 @@ final class DriveStore {
         return Set(run.back.compactMap { moved.contains($0.id) ? trashTop($0).id ?? rootId : $0.item.node.parentId })
     }
 
+    private func takingTrash(_ rows: [TrashRow], in place: TrashPlace) -> [TrashRow] {
+        trashes[place].map { $0.read.taking(rows, working: $0.working) } ?? []
+    }
+
     /* Restores one row, or several: one that fails is said in a notice; of several, those that didn't come back stay in the banner. */
     func restore(_ rows: [TrashRow], in place: TrashPlace) async {
-        let rows = rows.filter { trashes[place]?.working.contains($0.id) != true }
+        let rows = takingTrash(rows, in: place)
         guard !rows.isEmpty, let run = beginTrash(place) else { return }
         trashes[place]?.restoreProblem = nil
         trashes[place]?.working.formUnion(rows.map(\.id))
@@ -3301,7 +3367,7 @@ final class DriveStore {
 
     /* Deletes rows forever, one or several; what sits inside a picked folder goes with it, so it is not asked for twice. */
     func purge(_ rows: [TrashRow], in place: TrashPlace) async {
-        let rows = rows.filter { trashes[place]?.working.contains($0.id) != true }
+        let rows = takingTrash(rows, in: place)
         guard !rows.isEmpty, let run = beginTrash(place) else { return }
         trashes[place]?.working.formUnion(rows.map(\.id))
         let result = await TrashRuns.purge(rows, send: { row in await self.sendTrash(row, run) { try await $0.purge(row.item, from: run.place, allowed: $1) } }, landed: { ids in
@@ -3324,11 +3390,19 @@ final class DriveStore {
     /*
      * Empty Trash: the rows this phone may delete go one at a time (what sits inside a trashed folder goes with it), so the
      * bar can say "4 of 12" and only the row going spins. In My files the server's batches then take whatever the list
-     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here.
+     * didn't show, until nothing is left or nothing moves; in the family's nothing is asked for that isn't listed here, nor
+     * that the question didn't count (`counted`). Before My files' list was read (the storage-full sheet asks too), those
+     * batches take all of it: this phone's copy says nothing of what to delete. Whether nothing is left; what is, and why, is said.
      */
-    func emptyTrash(in place: TrashPlace = .mine) async {
-        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return }
-        let plan = EmptyTrashPlan(trashes[place]?.list ?? TrashList(), refused: trashRefused)
+    @discardableResult
+    func emptyTrash(in place: TrashPlace = .mine, counted: [TrashRow]? = nil) async -> Bool {
+        guard trashes[place]?.emptying == nil, let run = beginTrash(place) else { return false }
+        var list = trashes[place]?.list ?? TrashList()
+        if place != .mine, let counted {
+            let ids = Set(counted.map(\.id))
+            list = TrashList(rows: list.rows.filter { ids.contains($0.id) }, unopened: list.unopened, unread: list.unread)
+        }
+        let plan = EmptyTrashPlan(list, refused: trashRefused)
         // What My files' list doesn't show goes last, with the server's batches.
         let unseen = place == .mine ? plan.unread.count : 0
         trashes[place, default: TrashState()].emptying = (0, TrashRuns.tops(plan.going).count + unseen)
@@ -3341,29 +3415,32 @@ final class DriveStore {
             self.restoredMarks.remove(Set(plan.going.filter { ids.contains($0.id) }.map(\.item.ref)))
         })
         trashes[place]?.working = []
-        if result.stopped { return }
+        if result.stopped { return false }
         var left = result.gone.count < plan.going.count
         if place == .mine, !left {
             left = true
             let here: @Sendable () async -> Bool = { [weak self] in await self?.stands(run) ?? false }
             do {
-                while let step = try await inSession(run.session, { try await $0.emptyTrash(allowed: here) }) {
-                    left = step.remaining > 0
-                    if !left || step.purged == 0 { break }
-                }
+                left = try await !TrashRuns.drain { try await inSession(run.session) { try await $0.emptyTrash(allowed: here) } }
             } catch {
                 report(error)
             }
         }
-        guard stands(run) else { return }
+        guard stands(run) else { return false }
+        // Said by the server, so it stands before anything is read again, and if that fails: no list asked for before now shows over it.
+        if place == .mine, !left {
+            trashes[place, default: TrashState()].read.emptied()
+            for list in ["trash:\(place)", Self.keptTrash] { listingOrder.close(list) }
+        }
         await settleTrash(run)
-        guard stands(run) else { return }
+        guard stands(run) else { return false }
         // Done, or what is left and why; offline, the offline line already says why.
         if place == .mine {
             if !left { notify("Trash emptied") } else if !offline { notify("Some items are still in the Trash. Try again.") }
         } else if !left || !offline {
             notify(TrashWords.emptied(plan, gone: result.gone))
         }
+        return !left
     }
 
     /* Every earlier version in this drive, in batches until none are left. Files keep their current version. */
@@ -3422,35 +3499,78 @@ final class DriveStore {
     /*
      * Picked files, each uploaded in turn with its thumbnail. Every one comes with its own name
      * and answer already settled (two picked files can share a name), so nothing is looked up by name here.
+     * `session`: the one the files were picked in (`queueSession` then), looked at again after every wait. `picked`: where the
+     * folder was then, which a store closed since (`closed`) can't tell any more.
      */
-    func upload(_ items: [Outgoing], to folder: String) async {
+    func upload(_ items: [Outgoing], to folder: String, picked: UploadPlace? = nil, in session: QueueSession) async {
         holdBackground()
         defer { releaseBackground() }
-        for item in items {
+        for (at, item) in items.enumerated() {
+            // The files still to go, listed only when they don't: this runs for every one of them.
+            func rest() -> [URL] { items[at...].map(\.file.url) }
+            guard session.stands else { _ = session.keeps(rest()); return }
             let mime = item.file.type?.preferredMIMEType
+            var place = closed ? picked : nil
+            if place == nil {
+                let now = await uploadPlace(folder)
+                // Closed meanwhile: what it would say now is only what's left of the session.
+                place = closed ? picked ?? now : now
+            }
+            switch place ?? .shared {
             // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
             // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
-            if let groupId = familyGroup(ofFolder: folder), let workspace = (try? await vault.workspaceId(of: folder)), familyFolderWritable(folder) {
+            case .family(let family):
+                guard let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
+                                                                 family: family,
+                                                                 replacingVersionId: item.replacing?.node.currentVersion?.id, in: session) else { continue }
                 // Where Save to HushOS adds next, with its family (which Save to HushOS checks again; the quick actions keep to your own drive).
-                if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: groupId, workspaceId: workspace.lowercased())) }
-                let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                           family: .init(groupId: groupId, workspaceId: workspace),
-                                                           replacingVersionId: item.replacing?.node.currentVersion?.id)
+                if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: family.groupId, workspaceId: family.workspaceId.lowercased())) }
                 pendingUpload(id, item, in: folder)
-                continue
-            }
-            if await ownDrive(folder) {
+            case .own:
+                // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
+                guard let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
+                                                                 replacingVersionId: item.replacing?.node.currentVersion?.id, in: session) else { continue }
                 // Where Save to HushOS and the quick actions add next.
                 Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
-                // Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it.
-                let id = BackgroundTransfers.shared.upload(fileURL: item.file.url, name: item.name, mime: mime, folderId: folder, replacingId: item.replacing?.id,
-                                                           replacingVersionId: item.replacing?.node.currentVersion?.id)
                 pendingUpload(id, item, in: folder)
-                continue
+            case .shared:
+                guard session.stands else { _ = session.keeps(rest()); return }
+                // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
+                if closed { return sayStopped(dropping: rest(), in: session) }
+                if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing))) {
+                    if closed { sayStopped(dropping: rest(), in: session) }
+                    return
+                }
             }
-            // A shared folder lives in someone else's drive: uploaded here and now, as before.
-            if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing))) { break }
         }
+    }
+
+    /* Where an upload into a folder goes: through the queue, to a family's folder or this account's own, or into somebody's share from here. */
+    enum UploadPlace {
+        case family(BackgroundTransfers.Record.Family), own, shared
+    }
+
+    func uploadPlace(_ folder: String) async -> UploadPlace {
+        // All that a session's end empties (`resetFamilies`) is read before anything waits.
+        if let groupId = familyGroup(ofFolder: folder), familyFolderWritable(folder), let workspace = try? await vault.workspaceId(of: folder) {
+            return .family(.init(groupId: groupId, workspaceId: workspace))
+        }
+        return await ownDrive(folder) ? .own : .shared
+    }
+
+    /* Picked files whose session ended by itself before the queue could have them: said, as nothing else will. After a sign-out, nothing is. */
+    func sayStopped(dropping copies: [URL], in session: QueueSession) {
+        for copy in copies { try? FileManager.default.removeItem(at: copy) }
+        if session.stands { notify(Self.stopped, untilRead: true) }
+    }
+
+    static let stopped = "An upload stopped when you were signed out. Add it again."
+
+    /* Failed uploads into somebody's share, whose rows go with this store (the 401 that ends the session among what fails one): whether there were any. */
+    func dropUnsent() -> Bool {
+        for upload in pendingUploads.values { try? FileManager.default.removeItem(at: upload.url) }
+        defer { pendingUploads = [:] }
+        return !pendingUploads.isEmpty
     }
 
     /* A new file queued here: its folder draws it from the queue at once (a replacement's own row stands). */
@@ -3641,6 +3761,7 @@ final class DriveStore {
     private func refusedDrive(_ error: Error) -> Bool {
         guard DriveAPIError.refusesDrive(error) else { return false }
         unloaded = true
+        dropUnconfirmed()
         trashes[.mine] = nil
         // A read of the Trash already on its way says what was there before: it shows nothing when it lands.
         listingOrder.close("trash:\(TrashPlace.mine)")

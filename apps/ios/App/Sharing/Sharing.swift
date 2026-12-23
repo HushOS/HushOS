@@ -28,6 +28,17 @@ struct ShareItemSheet: View {
     @State private var sharing = false
     @State private var person: ShareView?
     @State private var making = false
+    /*
+     * Links that let people add files (AddLinks.swift). `offered` is nil until the server has said whether it has them: a new
+     * link would otherwise be one to view, to somebody who wants to be sent files. A file has none.
+     */
+    @State private var offered: Bool?
+    @State private var offeredFailed = false
+    @State private var adding = FolderAddLinks()
+    @State private var asksNewLink = false
+    @State private var changingLink: TitledAddLink?
+    @State private var turningOff: AddLinkQuestion?
+    @State private var ending: String?
     /* Review or Check it's Maya, in the sheet's place; the act a changed account stopped, and whether Review settled it. */
     @State private var step: ContactStep?
     @State private var interrupted: Interrupted?
@@ -265,11 +276,21 @@ struct ShareItemSheet: View {
                     sectionTitle("People")
                 }
                 Section {
-                    if loaded && links.isEmpty {
+                    let people = AddLinkPeople(store: store, folder: item)
+                    let over = people.ended(adding)
+                    if offeredFailed {
+                        VStack(alignment: .leading, spacing: Alpine.Space.s1) {
+                            Text("Couldn’t check which links this folder can have.").font(Theme.Text.callout).foregroundStyle(Alpine.danger)
+                            Button("Try again") { Task { await load(people: false) } }
+                                .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
+                        }
+                        .padding(.vertical, Alpine.Space.s2).alpineRow()
+                    }
+                    if loaded && links.isEmpty && adding.links.isEmpty && over.isEmpty {
                         // On the first line's baseline at the text's size, as the sign-in banner's icon.
                         HStack(alignment: .firstTextBaseline, spacing: Alpine.Space.s3) {
                             Image(systemName: "link").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
-                            Text(linkedAbove == nil ? "No links yet. Anyone with a link can view “\(item.name)”." : "No links of its own.")
+                            Text(linkedAbove != nil ? "No links of its own." : offered == true ? "No links yet." : "No links yet. Anyone with a link can view “\(item.name)”.")
                                 .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                         }
                         .padding(.vertical, Alpine.Space.s2).alpineRow()
@@ -278,13 +299,21 @@ struct ShareItemSheet: View {
                         LinkCard(item: item, link: link, url: urls[link.id]) { await load(people: false) }
                             .alpineRow()
                     }
+                    ForEach(adding.links) { entry in
+                        AddLinkCard(folder: item, entry: entry, among: adding.links, url: urls[entry.id], working: ending == entry.id,
+                                    change: { changingLink = entry }, turnOff: { turningOff = AddLinkQuestion(linkId: entry.id, live: entry) })
+                            .alpineRow()
+                    }
+                    ForEach(over) { row in
+                        EndedAddLinkRow(row: row, working: ending == row.id) { turningOff = AddLinkQuestion(linkId: row.id, number: row.number) }.alpineRow()
+                    }
                 } header: {
                     HStack {
                         sectionTitle("Links")
                         Spacer()
-                        Button { newLink(choice: choiceNow) } label: { Label(making ? "Making…" : "New link", systemImage: "link.badge.plus") }
+                        Button { if offered == true { asksNewLink = true } else { newLink(choice: choiceNow) } } label: { Label(making ? "Making…" : "New link", systemImage: "link.badge.plus") }
                             .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary)
-                            .disabled(busy || !loaded)
+                            .disabled(busy || !loaded || offered == nil)
                             .textCase(nil)
                     }
                 }
@@ -301,12 +330,6 @@ struct ShareItemSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .contactSteps($step) { settled = true }
             .onChange(of: step) { _, now in if now == nil { flowDone() } }
-            .sheet(item: $person) { share in
-                PersonAccessSheet(item: item, share: share, pin: pins.first { $0.userId.lowercased() == share.grantee.id.lowercased() },
-                                  changed: changed.contains(share.grantee.id.lowercased()),
-                                  settledChange: { changed.remove(share.grantee.id.lowercased()) }) { await load(people: false) }
-                    .environment(store)
-            }
             .task { await load() }
             .task(id: "\(clean) \(version ?? "")") { await checkVersions() }
             .alert(replacing.map { _ in "Replace “\(item.name)” and delete the original?" } ?? "",
@@ -330,6 +353,39 @@ struct ShareItemSheet: View {
                 closed.now = true
                 if workCleans { work?.cancel() }
             }
+            }
+            // On the reader, not the list in it: there iOS 27 closes a sheet, with what was typed, as the theme, text size or rotation changes.
+            .sheet(item: $person) { share in
+                PersonAccessSheet(item: item, share: share, pin: pins.first { $0.userId.lowercased() == share.grantee.id.lowercased() },
+                                  changed: changed.contains(share.grantee.id.lowercased()),
+                                  settledChange: { changed.remove(share.grantee.id.lowercased()) }) { await load(people: false) }
+                    .environment(store)
+            }
+            .sheet(item: $changingLink) { entry in
+                AddLinkOptionsSheet(folder: item, opened: entry, turnOff: {
+                    changingLink = nil
+                    turningOff = AddLinkQuestion(linkId: entry.id, live: entry)
+                }) { await load(people: false) }
+                .environment(store)
+            }
+            .sheet(isPresented: $asksNewLink) {
+                NewLinkSheet(folder: item, view: { password, expiresAt in newLink(choice: choiceNow, password: password, expiresAt: expiresAt) }) { link, url in
+                    urls[link.id] = url
+                    await load(people: false)
+                }
+                .environment(store)
+            }
+            .sheet(item: $turningOff) { asked in
+                TurnOffAddLinkSheet(folder: item, question: asked, among: adding.links) { undo in
+                    ending = asked.linkId
+                    let folder = item
+                    Task {
+                        await store.endAddLink(asked.linkId, of: folder, undo: undo, ended: asked.live == nil)
+                        await load(people: false)
+                        if ending == asked.linkId { ending = nil }
+                    }
+                }
+                .environment(store)
             }
         }
         .presentationDetents([.large])
@@ -442,6 +498,7 @@ struct ShareItemSheet: View {
         cleanMode = .copy
         shares = []
         links = []
+        (adding, offered) = (FolderAddLinks(), false)
         chosen = nil
     }
 
@@ -558,6 +615,7 @@ struct ShareItemSheet: View {
         item = folder
         shares = []
         links = []
+        (adding, offered) = (FolderAddLinks(), nil)
         urls = [:]
         loaded = false
         chosen = nil
@@ -584,6 +642,13 @@ struct ShareItemSheet: View {
             links = try await store.vault.links(for: item).sorted { $0.createdAt < $1.createdAt }
             var found: [String: URL] = [:]
             for link in links { if let url = try? await store.vault.linkURL(link, for: item) { found[link.id] = url } }
+            // Those of the links to view stand whatever becomes of the others.
+            urls.merge(found) { _, read in read }
+            offered = await adds()
+            adding = offered == true ? try await store.vault.addLinks(of: item) : FolderAddLinks()
+            for entry in adding.links where entry.link.maker != nil {
+                if let url = try? await store.vault.addLinkURL(entry.link, in: item.node.workspaceId) { found[entry.id] = url }
+            }
             urls = found
             error = ""
         } catch {
@@ -592,6 +657,16 @@ struct ShareItemSheet: View {
         loaded = true
         await store.refreshSharing()
         if store.isFamily(item) { await store.loadFamilyGrants(item.node.workspaceId) }
+    }
+
+    /* Whether this folder can have links that let people add files; nil when the server didn't say, which is said. */
+    private func adds() async -> Bool? {
+        offeredFailed = false
+        guard item.isFolder else { return false }
+        do { return try await store.vault.addLinksOffered() } catch {
+            if !ErrorWords.isCancellation(error) { offeredFailed = true }
+            return offered
+        }
     }
 
     /* Which of `pins` have an account that changed, three lookups at a time; the first failure, if any. */
@@ -720,8 +795,8 @@ struct ShareItemSheet: View {
         }
     }
 
-    /* A link with no password and no end date, as the web makes it; Password and end date change it after. */
-    private func newLink(choice: CleanChoice, confirmed: Bool = false) {
+    /* A link to view: with no password and no end date unless they were asked for (NewLinkSheet); Password and end date change it after. */
+    private func newLink(choice: CleanChoice, confirmed: Bool = false, password: String? = nil, expiresAt: Date? = nil) {
         guard !busy else { return }
         if choice == .replace && !confirmed { return askReplace(.link) }
         making = true
@@ -735,7 +810,7 @@ struct ShareItemSheet: View {
                 // Before anything is cleaned or replaced, as a person is checked for a share.
                 let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.requireMayShare(source) }) { _, target, version in
                     do {
-                        made = try await store.vault.createLink(for: target, password: nil, expiresAt: nil, expectedVersionId: version)
+                        made = try await store.vault.createLink(for: target, password: password, expiresAt: expiresAt, expectedVersionId: version)
                     } catch let link as GrantUnrecorded<MadeLink> {
                         // Made: kept, with its address, and the failure said after.
                         made = (link.granted.link, link.granted.url)
@@ -840,6 +915,7 @@ private struct LinkCard: View {
             }
         }
         .padding(.vertical, Alpine.Space.s2)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }  // Else it starts at the button's words.
         .sheet(isPresented: $options) {
             LinkOptionsSheet(item: item, link: link, turnOff: { options = false; confirmOff = true }, changed: changed).environment(store)
         }

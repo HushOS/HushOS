@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.only
@@ -376,8 +377,12 @@ fun Sheet(onDismissRequest: () -> Unit, full: Boolean = false, secure: Boolean =
     val contentMax = sheetContentMax(limit, with(density) { sheetPx.toDp().value }, with(density) { contentPx.toDp().value })
     // `full`: a sheet with its own header and long content opens at full height, not half way.
     val holding = androidx.compose.runtime.rememberUpdatedState(stayOpen)
+    // Nor half way over a keyboard that is still up, or leaving: it makes the sheet taller than half the window, and once it
+    // is gone there is no half way to rest at, which Material throws on. Settled as the sheet opens.
+    val overKeyboard = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(density) > 0
+    val opensWhole = remember { overKeyboard }
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
-        skipPartiallyExpanded = full || belowFold != null,
+        skipPartiallyExpanded = full || opensWhole || belowFold != null,
         confirmValueChange = { value -> value != androidx.compose.material3.SheetValue.Hidden || holding.value?.invoke() != true },
     )
     androidx.compose.material3.ModalBottomSheet(

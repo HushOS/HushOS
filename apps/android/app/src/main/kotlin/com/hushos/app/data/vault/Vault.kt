@@ -412,11 +412,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private var workspaceKey: ByteArray? = null
     /* The tree mirror on disk and the catalogue built from it (see Catalogue.kt); nothing is written once the account left (Mirror.write). */
     internal val mirror = Mirror.forAccount(context, api.session.generation)
+    /* The family folders' part of it. */
+    internal val familyMirror = com.hushos.app.data.drive.FamilyMirror(mirror)
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). Under `familyCopiesLock`. */
+    internal val rowsOwed = HashSet<String>()
     @Volatile internal var catalogueState: CatalogueState = CatalogueState.IDLE
     /* The most a rotation request's body weighs here (`rotationParts`); tests lower it to send each node alone. */
     internal var rotationPartBytes = ROTATION_REQUEST_BYTES
-    /* The catalogue holds what the server sent this session, not only what the phone had: a node missing from it is gone. */
+    /*
+     * Set while the catalogue holds everything the feed brought, read to its head in this session: null from the moment a
+     * page brings a change until that is filed, and another object after each filing, so a list read across one is told.
+     */
+    @Volatile internal var catalogueFiled: Any? = null
+    /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
     @Volatile internal var cataloguePulled = false
+    /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
+    internal val emptyings = java.util.concurrent.atomic.AtomicInteger()
     /* Where this vault's catalogue stands in the feed: its own, since other vaults in this process share the mirror. */
     @Volatile internal var catalogueCursor = 0
     /* The mirror generation that cursor was taken under (Mirror.FeedState): 0, none, until the catalogue is built. */
@@ -531,6 +542,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Each opened under the account key, which proves it is this account's own, not one the server added.
         history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
     )
+    /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
+    internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    internal val sentAsked = ConcurrentHashMap<String, TakenAsk>()
     /* The settings key, opened under the account key once the server served it (or this device made it). */
     private var settingsKey: ByteArray? = null
     /* The envelope `settingsKey` came out of, as the server keeps it: kept beside the rollback marks. */
@@ -886,6 +900,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     workspaceConfirmed = false
                     catalogueState = CatalogueState.FAILED
                     // Nothing was served by this drive any more: a row missing here never reads as one that is gone.
+                    catalogueFiled = null
                     cataloguePulled = false
                     catalogueCursor = 0
                     catalogueGeneration = 0L
@@ -979,11 +994,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         base64urlEncode(versionSignature(identityKeys().signingSeed, VersionStatement(workspaceId, nodeId, versionId, objectId, suite), envelope, prior))
 
     /* A copy's signature over its new metadata envelope, by where it came from (Prior). */
-    private fun signCopiedMetadata(workspaceId: String, nodeId: String, kind: NodeKind, envelope: ByteArray, copy: Prior): String =
+    internal fun signCopiedMetadata(workspaceId: String, nodeId: String, kind: NodeKind, envelope: ByteArray, copy: Prior): String =
         base64urlEncode(copyMetadataSignature(identityKeys().signingSeed, MetadataStatement(workspaceId, nodeId, kind, 1uL), envelope, copy))
 
     /* A copy's signature over its new content-key envelope. */
-    private fun signCopiedVersion(workspaceId: String, nodeId: String, versionId: String, objectId: String, suite: UInt, envelope: ByteArray, copy: Prior): String =
+    internal fun signCopiedVersion(workspaceId: String, nodeId: String, versionId: String, objectId: String, suite: UInt, envelope: ByteArray, copy: Prior): String =
         base64urlEncode(copyVersionSignature(identityKeys().signingSeed, VersionStatement(workspaceId, nodeId, versionId, objectId, suite), envelope, copy))
 
     /* The links the owner made for this item. */
@@ -1179,9 +1194,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         api.discardVersion(version.id, item.node.workspaceId, whileCurrent)
     }
 
-    /* Files a report on an item shared with this account; the session names the reporter. */
+    /* Files a report on an item shared with this account, or on a file somebody sent it through a link; the session names the reporter. */
     fun report(item: Opened, category: String, reason: String, email: String?): Boolean {
-        refuseFamilyWrite(item.node.workspaceId)
+        // Never for a family folder's own items: there is nobody's share to report through, and the item is the family's.
+        if (!item.mayReportSent) refuseFamilyWrite(item.node.workspaceId)
         val nodeKey = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val operators = PublicApi(api.session.origin).operators()
         return api.fileReport(Reports.body(operators, item, nodeKey, category, reason, email, JSONObject().put("share", true)))
@@ -1201,7 +1217,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * under the account key (it does until a master-key rotation), else the one this vault opened, else the server's
      * (`served` when the caller has just read it). With `create`, an account with none gets one; without, null.
      */
-    private fun marksKey(kept: com.hushos.core.SettingsKeyEnvelope?, create: Boolean, served: Auth.StoredSettings?): MarksKey? {
+    internal fun marksKey(kept: com.hushos.core.SettingsKeyEnvelope?, create: Boolean, served: Auth.StoredSettings?): MarksKey? {
         if (kept != null) runCatching { settingsKeyOpen(api.session.userId, unlockAccount(), kept) }.getOrNull()?.let { return MarksKey(it, kept) }
         val cached = settingsKey
         val cachedEnvelope = settingsKeyEnvelope
@@ -2759,7 +2775,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun NodeView.keepingVersionOf(held: Opened): NodeView =
         if (currentVersion != null || kind != "file") this else copy(currentVersion = held.node.currentVersion)
 
-    private fun adoptWritten(node: NodeView, key: ByteArray, metadata: NodeMetadata, workspaceId: String, nodeId: String): Opened {
+    internal fun adoptWritten(node: NodeView, key: ByteArray, metadata: NodeMetadata, workspaceId: String, nodeId: String): Opened {
         checkWritten(node, workspaceId, nodeId)
         return adopt(node, key, metadata)
     }
@@ -3046,13 +3062,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* This account's own Trash, with what in it doesn't open here said to be missing (`unread`), as a family's is. */
     fun ownTrash(): TrashList {
-        catalogueTrash()?.let { return TrashList(it, unread = catalogueUnreadTrash()) }
+        // Only once this vault read the feed to its end and filed what it brought, and only if nothing more came while the list
+        // was made: Empty Trash deletes everything the server holds, what was trashed on another device since among it.
+        catalogueFiled?.let { at ->
+            val list = catalogueTrash()?.let { TrashList(it, unread = catalogueUnreadTrash()) }
+            if (list != null && catalogueFiled === at) return list
+        }
         val ws = workspaceId
         var after: String? = null
         val result = ArrayList<TrashItem>()
         val unread = ArrayList<UnreadTrash>()
         do {
-            val page = api.trashListing(ws, after)
+            val page = askingDrive(ws) { api.trashListing(ws, after) }
             for (entry in page.items) {
                 // Another workspace's row is none of this Trash's, whatever the server lists: deleting it from here would
                 // delete it there (a family's file, for everyone in it).
@@ -3724,8 +3745,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         remove(ws, item.id)
     }
 
-    /* One batch of this account's own Trash; `gate` as purge's. */
-    fun emptyTrash(gate: TrashGate): EmptyTrashResult = api.emptyTrash(workspaceId) { requireAllowed(gate) }
+    /* One batch of this account's own Trash; `gate` as purge's. The catalogue lists what went until the feed says so: the server is asked meanwhile. */
+    fun emptyTrash(gate: TrashGate): EmptyTrashResult = try { api.emptyTrash(workspaceId) { requireAllowed(gate) } } finally {
+        emptyings.incrementAndGet()
+        catalogueFiled = null
+    }
 
     /*
      * An earlier version made current again: one swap on the server, nothing sealed. In a family folder as the family's

@@ -622,7 +622,7 @@ test.describe.serial('two people', () => {
             'Move to Trash',
         ])
             await expect(item(offered)).toBeVisible();
-        for (const absent of ['Share', 'Report', 'Save a copy to my files'])
+        for (const absent of ['Share', 'Report', 'Save a copy to My files'])
             await expect(item(absent)).toHaveCount(0);
         // Download, the bytes Maya uploaded.
         const [download] = await Promise.all([

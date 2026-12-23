@@ -17,6 +17,8 @@ public enum PushOpening: Sendable, Equatable {
     case families
     /* The family's page, Let them in open for `waiting` (nil: whoever has waited longest). */
     case letIn(groupId: String, waiting: String?)
+    /* A folder a link brought files to. */
+    case folder(id: String)
     case app
 
     /* Where `notice` goes, from the event it was written from (none for the fallback). */
@@ -26,6 +28,7 @@ public enum PushOpening: Sendable, Equatable {
         case .account: self = .account
         case .shared: self = .shared
         case .app: self = .app
+        case .folder: self = (event?.nodeId?.lowercased().nilUnlessId).map { .folder(id: $0) } ?? .app
         case .families:
             if let event, event.kind == .familyWaiting, let group = event.groupId?.lowercased(), FamilyRecords.valid(group) {
                 self = .letIn(groupId: group, waiting: event.waitingUserId?.lowercased().nilUnlessId)
@@ -42,6 +45,7 @@ public enum PushOpening: Sendable, Equatable {
         case .account: return ["push": "account"]
         case .shared: return ["push": "shared"]
         case .families: return ["push": "families"]
+        case .folder(let id): return ["push": "folder", "folder": id]
         case .app: return ["push": "app"]
         case .letIn(let group, let waiting):
             var info = ["push": "families", "group": group]
@@ -56,6 +60,7 @@ public enum PushOpening: Sendable, Equatable {
         case "devices": self = .devices
         case "account": self = .account
         case "shared": self = .shared
+        case "folder": self = ((userInfo["folder"] as? String)?.nilUnlessId).map { .folder(id: $0) } ?? .app
         case "families":
             if let group = (userInfo["group"] as? String)?.nilUnlessId {
                 self = .letIn(groupId: group, waiting: (userInfo["waiting"] as? String)?.nilUnlessId)
