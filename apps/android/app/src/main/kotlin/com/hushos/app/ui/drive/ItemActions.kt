@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldHeight
 import com.hushos.app.ui.LocalInfo
@@ -412,7 +413,8 @@ fun FolderColourDialog(folders: List<Opened>, onPick: (String?) -> Unit, onDismi
 /* Rename: one field, the same clash message as iOS and the web. */
 @Composable
 fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf(item.name) }
+    // Names stay in memory: saved state is written outside the app.
+    var name by retain { mutableStateOf(item.name) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val clean = name.trim()
     val siblings = item.node.parentId?.let { state.folders[it] }.orEmpty()
@@ -426,11 +428,7 @@ fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss
         onDismissRequest = dismiss,
         title = { Text("Rename") },
         text = {
-            OutlinedTextField(
-                value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, isError = error != null,
-                supportingText = error?.let { { Text(it) } },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { if (error == null) save() }),
-            )
+            NameField(name, { name = it }, error, canSave = error == null, onSave = save, isFile = !item.isFolder)
         },
         confirmButton = { TextButton(enabled = error == null, onClick = save) { Text("Rename") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },

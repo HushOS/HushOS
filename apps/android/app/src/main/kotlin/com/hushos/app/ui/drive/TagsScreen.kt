@@ -68,6 +68,7 @@ import com.hushos.app.data.drive.TagRegistry
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.AddButton
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.ColourDialog
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
@@ -216,14 +217,15 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag,
             var draft by retain { mutableStateOf(tag.name) }
             val others = (if (place.workspace == null) state.tags else state.tagsIn(place.workspace))?.tags.orEmpty().filter { it.id != tag.id }
             val problem = nameProblem(draft, others)
+            val ready = draft.isNotBlank() && problem == null
+            val save: () -> Unit = { done(); model.editTags(place.workspace) { it.rename(tag.id, draft) } }
             AlertDialog(
                 onDismissRequest = done,
                 title = { Text("Rename tag") },
                 text = {
-                    OutlinedTextField(value = draft, onValueChange = { draft = it }, singleLine = true, label = { Text("Name") },
-                        isError = problem != null, supportingText = problem?.let { { Text(it) } })
+                    NameField(draft, { draft = it }, problem, canSave = ready, onSave = save)
                 },
-                confirmButton = { TextButton(enabled = draft.isNotBlank() && problem == null, onClick = { done(); model.editTags(place.workspace) { it.rename(tag.id, draft) } }) { Text("Rename") } },
+                confirmButton = { TextButton(enabled = ready, onClick = save) { Text("Rename") } },
                 dismissButton = { TextButton(onClick = done) { Text("Cancel") } },
             )
         }
