@@ -74,6 +74,7 @@ class Backup internal constructor(private val vault: Vault) {
         val others = if (met) entry(reading)?.to.orEmpty().filter { place -> wanted.none { it.place == place } }.map { BackupSpot(it) } else emptyList()
 
         val shown = reading.asked()
+        // An answer saved while this look runs counts from the next: a batch has one before it begins and one before it is finished.
         val kept = kept()
         val decisions = LinkedHashMap<BackupSpot, BackupDecision>()
         val folders = ArrayList<BackupQuestion.Folder>()

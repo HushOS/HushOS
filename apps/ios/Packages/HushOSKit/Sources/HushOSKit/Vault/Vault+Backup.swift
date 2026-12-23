@@ -43,6 +43,7 @@ extension Vault {
         if met { spots += (backupEntry(in: reading)?.to ?? []).filter { place in !asked.contains { $0.place == place } }.map { BackupSpot(place: $0) } }
 
         let shown = reading.asked()
+        // An answer saved while this look runs counts from the next: a batch has one before it begins and one before it is finished.
         let kept = backupKept()
         var decisions: [BackupSpot: BackupDecision] = [:]
         var folders: [BackupQuestion.Folder] = []
