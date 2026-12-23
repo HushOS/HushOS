@@ -1,4 +1,4 @@
-import type { DriveNode } from '@hushos/drive/client';
+import { lastChanged, type DriveNode } from '@hushos/drive/client';
 import { OFFICE_LIMIT, officeKind } from '@/lib/viewers/office';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -171,8 +171,10 @@ export type ViewerVersion = {
 export function Preview({
     files,
     current,
+    place,
     onChange,
     onEnded,
+    onOpen,
     onDownload,
     onShare,
     onInfo,
@@ -182,6 +184,8 @@ export function Preview({
 }: {
     files: DriveNode[];
     current: DriveNode | null;
+    /* Which of how many `current` is, where `files` are only those near it in a longer list (Photos). */
+    place?: { at: number; of: number } | null;
     onChange: (node: DriveNode | null) => void;
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
@@ -189,6 +193,8 @@ export function Preview({
      * is open. One that does stays until the person closes it.
      */
     onEnded?: () => void;
+    /* Whether the viewer is open, each time that changes. */
+    onOpen?: (open: boolean) => void;
     onDownload: (node: DriveNode) => void;
     /* Where the person may share the file, Share in the header. */
     onShare?: (node: DriveNode) => void;
@@ -232,6 +238,7 @@ export function Preview({
             ? files[index + 1]
             : undefined;
     const open = shown !== null;
+    useEffect(() => onOpen?.(open), [onOpen, open]);
     useStepKey('ArrowLeft', previous, open, onChange);
     useStepKey('ArrowRight', next, open, onChange);
     // On a touch screen, a swipe across the body does what the arrows do.
@@ -454,11 +461,9 @@ export function Preview({
                                         ? version.meta
                                         : [
                                               formatBytes(nodeSize(shown)),
-                                              formatWhen(
-                                                  shown.metadata?.modified ?? shown.updatedAt,
-                                              ),
+                                              formatWhen(lastChanged(shown)),
                                               files.length > 1 && !editing
-                                                  ? `${index + 1} of ${files.length}`
+                                                  ? `${(place?.at ?? index) + 1} of ${place?.of ?? files.length}`
                                                   : null,
                                           ]
                                               .filter(Boolean)

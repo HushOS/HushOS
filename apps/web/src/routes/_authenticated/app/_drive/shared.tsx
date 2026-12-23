@@ -545,7 +545,9 @@ function ByMe() {
     async function stopAdding({ node, id }: OutgoingAddLink) {
         setBusy(id);
         try {
-            await clientFor(node.workspaceId).stopAddLink(node.workspaceId, id);
+            const client = clientFor(node.workspaceId);
+            await client.awaitFeed(node.workspaceId);
+            await client.stopAddLink(node.workspaceId, id);
             cue('close');
             toast.add({ type: 'success', title: 'Link turned off' });
         } catch (cause) {
@@ -568,6 +570,7 @@ function ByMe() {
         try {
             // Through the item's own folder's client: a family folder's keeps its list of shares.
             const client = clientFor(node.workspaceId);
+            await client.awaitFeed(node.workspaceId);
             const ended =
                 target.kind === 'share'
                     ? await client.revokeShare(node, target.share)

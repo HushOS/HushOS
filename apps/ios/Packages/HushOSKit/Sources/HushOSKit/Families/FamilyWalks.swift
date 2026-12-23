@@ -28,6 +28,8 @@ public struct WalkTarget: Sendable, Equatable, Hashable {
     public let rotationId: String?
     public let nodeId: String
     public let targetEpoch: UInt64
+    /* The folder's change number when it was named; nil where the server gave none, and then nothing is remembered by it. */
+    public var changeSeq: Int?
 
     /* The run's identity: its id, or its top folder and target when the server gave none. */
     public var key: String { "\(workspaceId.lowercased()):" + (rotationId ?? "\(nodeId.lowercased())@\(targetEpoch)") }
@@ -49,6 +51,11 @@ public struct WalkStopped: Error, LocalizedError, Equatable, Sendable {
     public static let couldNotSign = WalkStopped(message: "The rotation could not sign what it sealed. Try again.")
     public static let shared = WalkStopped(message: "An item in this family folder has a share or link this device couldn’t check, so its keys weren’t changed. End it in Shared outside the family, then the key change finishes.")
     public static let notCarried = WalkStopped(message: "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes.")
+    /*
+     * Everything else has its new keys: what is left the server takes only from a newer version of the app. Not walked again by itself
+     * until that runs, or something in the folder changed (`leftForUpdate`).
+     */
+    public static let outdated = WalkStopped(message: "Some keys haven’t changed yet. \(AppUpdate.toFinish)")
     /*
      * Everything got its new keys but items with a share or link, which wait for the folder's list of shares to be written
      * again (the web's RotationWaitsError): no failure, and nothing of it ended. `listWaitsHere`: this device can write it,
@@ -123,11 +130,12 @@ public enum FamilyLocks {
 extension FamilySync {
     /*
      * Walks `target` to its end, unless route 25 no longer names it (another device finished it).
-     * `progress`: the nodes this walk re-keyed so far. Throws why it stopped short.
+     * `progress`: the nodes this walk re-keyed so far. `byItself`: nobody asked for this one, so one left for an update is left,
+     * with nothing asked of the server (`leftForUpdate`). Throws why it stopped short.
      */
-    public func walk(_ groupId: String, _ target: WalkTarget, progress: @escaping @Sendable (Int) -> Void = { _ in },
+    public func walk(_ groupId: String, _ target: WalkTarget, byItself: Bool = false, progress: @escaping @Sendable (Int) -> Void = { _ in },
                      checkStop: @escaping @Sendable () throws -> Void = {}) async throws -> WalkOutcome {
-        try await walk(groupId, target, endUnvouched: false, progress: progress, checkStop: checkStop)
+        try await walk(groupId, target, byItself: byItself, endUnvouched: false, progress: progress, checkStop: checkStop)
     }
 
     /*
@@ -142,12 +150,13 @@ extension FamilySync {
         }
     }
 
-    private func walk(_ groupId: String, _ target: WalkTarget, endUnvouched: Bool, progress: @escaping @Sendable (Int) -> Void = { _ in },
+    private func walk(_ groupId: String, _ target: WalkTarget, byItself: Bool = false, endUnvouched: Bool, progress: @escaping @Sendable (Int) -> Void = { _ in },
                       checkStop: @escaping @Sendable () throws -> Void = {}) async throws -> WalkOutcome {
         // However far it got, the folder's keys moved: a pass's folder listing from before it is asked for again.
         defer { landings &+= 1 }
         return try await FamilyLocks.walks.holding(target.workspaceId) {
             try checkStop()
+            if byItself, leftForUpdate(target) { throw WalkStopped.outdated }
             guard Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) else { return .endedElsewhere }
             do {
                 return .walked(try await vault.walkFamilyFolder(target, endUnvouched: endUnvouched, progress: progress, checkStop: checkStop))
@@ -155,9 +164,17 @@ extension FamilySync {
                 // "No rotation is running here": finished meanwhile, unless route 25 still names it.
                 if !Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) { return .endedElsewhere }
                 throw DriveAPIError.notFound(words)
+            } catch let stopped as WalkStopped where stopped == .outdated {
+                leave(target)
+                throw stopped
             }
         }
     }
+
+    /* Whether only a newer version of the app finishes `target`: a walk here ended so, and nothing in the folder changed since. */
+    func leftForUpdate(_ target: WalkTarget) -> Bool { target.changeSeq != nil && outdatedWalks[target.key] == target.changeSeq }
+
+    func leave(_ target: WalkTarget) { outdatedWalks[target.key] = target.changeSeq }
 
     /* Whether route 25 still names the run in the family's folder. */
     static func stillRunning(_ spaces: [SpaceList.Entry], groupId: String, target: WalkTarget) -> Bool {
@@ -256,7 +273,7 @@ extension Vault {
                         continue
                     }
                     if !cursor.next(applied: 0, of: work) {
-                        guard try await setOwnItemAside(&look) else { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                        guard try await setOwnItemAside(&look) else { throw try await stopped(look, shared: shared, notCarried: notCarried, waits: waits) }
                         cursor = WorkCursor()
                     }
                     continue
@@ -273,10 +290,16 @@ extension Vault {
                 let inWork = Set(work.nodes.map { $0.node.id.lowercased() })
                 for parent in Set(work.nodes.compactMap { $0.node.parentId?.lowercased() }).sorted()
                     where !inWork.contains(parent) && !waiting.contains(parent) && areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent).map({ $0.epoch < epoch }) ?? true {
-                    try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
+                    let served = try await openWalkParent(parent, in: workspaceId, checkStop: checkStop)
                     // Its folder is what doesn't open, though this phone may still hold the key it had before. The top's own folder has its old key all along.
                     let held = areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parent)?.epoch
                     let below = work.nodes.contains { $0.node.parentId?.lowercased() == parent && $0.node.id.lowercased() != rootId.lowercased() }
+                    // It opens, and the server hasn't taken its new key: what is in it waits with it.
+                    if below, held != nil, let served, served < epoch {
+                        waiting.insert(parent)
+                        waitBelow()
+                        continue
+                    }
                     if below, held.map({ $0 < epoch }) ?? true { look.owes(parent) } else if held == nil { look.shut(parent) }
                 }
                 var candidates = work.nodes.filter { $0.shares.isEmpty && $0.links.isEmpty }
@@ -351,7 +374,7 @@ extension Vault {
                     continue
                 }
                 if !cursor.next(applied: kept.count, of: work) {
-                    guard try await setOwnItemAside(&look) else { throw Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                    guard try await setOwnItemAside(&look) else { throw try await stopped(look, shared: shared, notCarried: notCarried, waits: waits) }
                     cursor = WorkCursor()
                 }
             }
@@ -468,6 +491,13 @@ extension Vault {
         if shared { return .shared }
         if notCarried { return .notCarried }
         return .couldNotFinish
+    }
+
+    /* Why a walk with nothing more to do stopped. The wait for the folder's list first: once that stands, more of the work may go. */
+    private func stopped(_ look: WalkLook, shared: Bool, notCarried: Bool, waits: Bool?) async throws -> WalkStopped {
+        let why = Self.stuck(shared: shared, notCarried: notCarried, waits: waits)
+        if why.waiting { return why }
+        return try await updateFinishes(look) ? .outdated : why
     }
 
     /*
@@ -589,6 +619,8 @@ extension Vault {
         var refused = Set<String>()
         for part in try rotationParts(workspaceId: workspaceId, nodes: batch, limit: rotationPartBytes) {
             let results = try await api.rotateNodes(workspaceId: workspaceId, nodeId: rootId, nodes: part)
+            // One that something was to go back of is sent again without that first.
+            look.answered(results.filter { result in !goingBack.contains { $0.id.lowercased() == result.id.lowercased() } }, of: sending)
             kept.formUnion(results.filter { $0.status == "ok" || $0.status == "already" }.map { $0.id.lowercased() })
             refused.formUnion(results.map { $0.id.lowercased() }.filter { !kept.contains($0) })
         }
@@ -638,10 +670,11 @@ extension Vault {
      * found with every folder above it through the folder's change feed, read from its start with no
      * page cap, and opened from the top down. A row that won't open leaves its children to wait.
      */
-    func openWalkParent(_ parentId: String, in workspaceId: String, checkStop: @Sendable () throws -> Void) async throws {
+    @discardableResult
+    func openWalkParent(_ parentId: String, in workspaceId: String, checkStop: @Sendable () throws -> Void) async throws -> UInt64? {
         do {
             try await openFolderChain(parentId, in: workspaceId)
-            return
+            return areaLedger.nodeKey(workspaceId: workspaceId, nodeId: parentId)?.epoch
         } catch {
             if case DriveAPIError.notAuthenticated = error { throw error }
             if FamilySync.transient(error) { throw error }
@@ -669,7 +702,7 @@ extension Vault {
             } catch {
                 if case DriveAPIError.notAuthenticated = error { throw error }
                 if FamilySync.transient(error) { throw error }
-                return
+                return nil
             }
             for change in page.changes {
                 if let node = change.node, node.workspaceId.lowercased() == workspaceId.lowercased() { rows[node.id.lowercased()] = node }
@@ -678,6 +711,7 @@ extension Vault {
             cursor = page.nextCursor
         }
         for row in line() ?? [] { _ = try? open(row, replacing: true) }
+        return rows[parentId.lowercased()]?.keyEpoch
     }
 
     /* A work node as the core re-keys it (RotatingNode), wrapped under its folder's key at the epoch `under`. */

@@ -15,6 +15,8 @@ const world = vi.hoisted(() => ({
     above: {} as Record<string, { id: string }[]>,
     dialogs: {} as Record<string, string[]>,
     downloaded: [] as string[],
+    /* What was picked for the trash, and what goes there. */
+    trashed: [] as string[][],
 }));
 /* The app's own registry of family folders, which each test starts afresh. */
 let spaces: ReturnType<typeof createSpaceRegistry<never>>;
@@ -47,11 +49,28 @@ vi.mock('@/lib/drive/transfers/downloads', () => ({
     downloadNodes: (nodes: DriveNode[]) => (world.downloaded = idsOf(nodes)),
 }));
 vi.mock('@/lib/drive/runs/tool-run-rows', () => ({ toolRunRows: { epoch: () => 0 } }));
-vi.mock('@/lib/drive/trash-selection', () => ({ trashSelection: async () => {} }));
+vi.mock('@/lib/drive/trash-selection', () => ({
+    trashSelection: async (
+        _queries: unknown,
+        nodes: DriveNode[],
+        view: { along: (nodes: DriveNode[]) => DriveNode[] },
+    ) => {
+        world.trashed = [idsOf(nodes), idsOf(view.along(nodes))];
+    },
+}));
 vi.mock('@/lib/drive/save-copy', () => ({ saveCopy: async () => 0 }));
 vi.mock('@/components/drive/dialogs/move-dialog', () => ({
-    MoveDialog: ({ nodes, mode = 'move' }: { nodes: DriveNode[] | null; mode?: string }) => {
+    MoveDialog: ({
+        nodes,
+        picked,
+        mode = 'move',
+    }: {
+        nodes: DriveNode[] | null;
+        picked?: DriveNode[];
+        mode?: string;
+    }) => {
         world.dialogs[mode] = idsOf(nodes);
+        world.dialogs[`${mode} says`] = idsOf(picked ?? null);
         return null;
     },
 }));
@@ -88,11 +107,16 @@ const node = (id: string, kind: 'file' | 'folder', workspaceId = 'mine') =>
 const letters = node('letters', 'folder');
 const deep = node('deep', 'file');
 const apart = node('apart', 'file');
+const behind = node('behind', 'file');
 const picked = [letters, deep, apart];
 
 let list: ReturnType<typeof useListActions>;
 function List() {
-    const actions = useListActions({ onOpen: () => {} });
+    const actions = useListActions({
+        onOpen: () => {},
+        // The file `apart` has another behind it, as a Live Photo has its video.
+        along: (nodes) => nodes.flatMap((at) => (at.id === 'apart' ? [at, behind] : [at])),
+    });
     useEffect(() => {
         list = actions;
     });
@@ -112,11 +136,14 @@ beforeEach(() => {
 });
 
 test('a file inside a selected folder goes with it when moved, copied or downloaded, from the bar, a menu or a key', async () => {
-    const both = ['letters', 'apart'];
+    const both = ['letters', 'apart', 'behind'];
     await act(async () => list.barFor(picked).onMove!());
     expect(world.dialogs.move).toEqual(both);
     await act(async () => list.barFor(picked).onCopy!());
     expect(world.dialogs.copy).toEqual(both);
+    // What goes along isn't one the person picked.
+    expect(world.dialogs['move says']).toEqual(['letters', 'apart']);
+    expect(world.dialogs['copy says']).toEqual(['letters', 'apart']);
     list.barFor(picked).onDownload();
     expect(world.downloaded).toEqual(both);
 
@@ -138,6 +165,11 @@ test('a file inside a selected folder goes with it when moved, copied or downloa
     expect(world.dialogs.move).toEqual(both);
     await act(async () => void list.copy(picked));
     expect(world.dialogs.copy).toEqual(both);
+});
+
+test('what is behind a file goes to the trash with it, and is no item picked', async () => {
+    await act(async () => list.barFor([apart]).onTrash!());
+    expect(world.trashed).toEqual([['apart'], ['apart', 'behind']]);
 });
 
 test('tags go on everything selected, a file inside a selected folder too', async () => {

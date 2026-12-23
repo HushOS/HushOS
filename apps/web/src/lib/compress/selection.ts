@@ -1,6 +1,6 @@
 import type { NodeView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
-import { contentSize } from '@hushos/drive/client';
+import { lastChanged, contentSize } from '@hushos/drive/client';
 import type { ResultSource } from '@hushos/drive/trust';
 import { clientFor } from '@/lib/drive/drive';
 import {
@@ -54,7 +54,7 @@ function readable(node: DriveNode) {
 }
 
 function modifiedOf(node: DriveNode) {
-    const millis = Date.parse(node.metadata?.modified ?? node.updatedAt);
+    const millis = Date.parse(lastChanged(node));
     return Number.isFinite(millis) ? millis : null;
 }
 

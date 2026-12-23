@@ -312,14 +312,15 @@ describe('the record sent with a completion', () => {
         const [record] = h.server.records;
         return record && { ...record, ...(JSON.parse(record.metadataEnvelope) as Sealed) };
     };
+    type Version = Pick<NodeMetadata, 'size' | 'modified'>;
     type Sealed = { metadata: NodeMetadata; metadataVersion: number; nodeId: string };
     const saidBy = (sealed: Sealed | null | undefined): Said =>
         JSON.parse(sealed!.metadata.attributes!.photo!) as Said;
     /* The client's sealPhotoRecord, in the clear, and what it was asked for. */
     function sealer() {
-        const asked: { id: string; photo: string }[] = [];
-        const sealPhotoRecord = async (of: DriveNode, photo: string) => {
-            asked.push({ id: of.id, photo });
+        const asked: { id: string; photo: string; version: Version }[] = [];
+        const sealPhotoRecord = async (of: DriveNode, photo: string, version: Version) => {
+            asked.push({ id: of.id, photo, version });
             return {
                 metadataVersion: of.metadataVersion,
                 keyEpoch: of.keyEpoch,
@@ -440,7 +441,15 @@ describe('the record sent with a completion', () => {
             h.manager.enqueue([{ file, parent: node('root', null), replaces }]);
             await settle(5_000);
             expect(h.server.records[0]).toMatchObject({ metadataVersion: 6, keyEpoch: 1 });
-            expect(asked).toEqual([{ id: 'doc', photo: h.server.records[0]!.metadataEnvelope }]);
+            // With the size and the date of the file that was sent, not of the one it replaces.
+            const modified = new Date(file.lastModified).toISOString();
+            expect(asked).toEqual([
+                {
+                    id: 'doc',
+                    photo: h.server.records[0]!.metadataEnvelope,
+                    version: expect.objectContaining({ size: file.size, modified }) as Version,
+                },
+            ]);
             const value = JSON.parse(asked[0]!.photo) as Said;
             expect(value.objectId).toBe(h.server.begins[0]!.objectId);
             expect(value.hash).not.toBeNull();
@@ -558,8 +567,8 @@ describe('the record sent with a completion', () => {
         const { kept, owedPhotos, takesOut, save } = owing();
         let asked = 0;
         const { sealPhotoRecord: sealed } = sealer();
-        const sealPhotoRecord = (of: DriveNode, photo: string) =>
-            asked++ ? unsure() : sealed(of, photo);
+        const sealPhotoRecord = (of: DriveNode, photo: string, version: Version) =>
+            asked++ ? unsure() : sealed(of, photo, version);
         const h = harness({ readPhoto, sealPhotoRecord, takesOut, owedPhotos });
         const id = save(h, 2);
         await settle(5_000);

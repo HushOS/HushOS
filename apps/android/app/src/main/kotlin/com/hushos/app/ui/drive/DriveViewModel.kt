@@ -1844,15 +1844,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var saidTooOld = false
     private fun resealIfDue() = viewModelScope.launch {
         // A rotation that stopped (no trust set, no network) is finished first: its shares are sealed as part of it.
-        var waits: KeysNeedUpdate? = null
-        val finished = quietly { try { it.finishRotations() } catch (old: KeysNeedUpdate) { waits = old; old.finished } }
-        if (finished != null && finished > 0) afterRotation()
-        // Only an update helps, and nothing else on this phone says so: once each time the app runs.
-        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it.names)) }
+        finishRotations()
         if (state.value.resealing != null || quietly { it.resealDue() } != true) return@launch
         val result = quietly { vault -> vault.resealLedgerShares { done, total -> _state.update { it.copy(resealing = done to total) } } }
         _state.update { it.copy(resealing = null) }
         if (result != null && result.skipped.isNotEmpty()) notify("Some shares weren’t sealed again. " + result.skipped.joinToString(" "))
+    }
+
+    /* Key changes still owed (Vault.finishRotations). `again`: after a sync, those due for another try; mostly there are none. */
+    private suspend fun finishRotations(again: Boolean = false) {
+        var waits: KeysNeedUpdate? = null
+        val finished = quietly { if (again && !it.rotationsDue()) 0 else try { it.finishRotations(again) } catch (old: KeysNeedUpdate) { waits = old; old.finished } }
+        if (finished != null && finished > 0) afterRotation()
+        // Only an update helps, and nothing else on this phone says so: once each time the app runs.
+        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it.names)) }
     }
 
     /* Rounds of `liveSync` in this run; main thread only. */
@@ -1918,6 +1923,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         indexFamilies()
         // Behind everything, and only once a sync reached the server.
         if (touched != null) {
+            viewModelScope.launch { finishRotations(again = true) }
             // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
             viewModelScope.launch { quietly { it.payOwedPhotos() } }
             settleKept()
@@ -2890,7 +2896,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * and it still isn't there. `looking`: told once that takes asking.
      */
     private suspend fun seek(id: String, since: Long, looking: () -> Unit): Sought {
-        item(id)?.let { held(id) }?.let { return it }
+        held(id, asking = false)?.let { return it }
         looking()
         loadRoot().join()
         held(id)?.let { return it }
@@ -2904,16 +2910,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return if (item(id) != null || vault?.holdsClosed(id) != false) Sought.Unknown(null) else Sought.Nowhere
     }
 
-    /* An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here. */
-    private suspend fun held(id: String): Sought? {
+    /*
+     * An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here.
+     * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
+     */
+    private suspend fun held(id: String, asking: Boolean = true): Sought? {
         val root = state.value.rootId
         return quietly { vault ->
             fun row(id: String, workspaceId: String? = null): Opened? {
                 fun here() = if (workspaceId == null) vault.item(id) else vault.item(workspaceId, id)
-                return here() ?: runCatching { vault.resolve(id) }.getOrNull()?.let { here() }
+                return here() ?: if (asking) runCatching { vault.resolve(id) }.getOrNull()?.let { here() } else null
             }
             val item = row(id) ?: return@quietly null
             val ws = item.node.workspaceId
+            // In the Trash or taken away, itself or with a folder above it, whether or not that folder opens here.
+            if (vault.liveItem(id, ws) == null) return@quietly if (vault.holds(id, ws)) Sought.Trashed else null
             val above = ArrayList<Opened>()
             var lowest = item
             while (lowest.node.trashedAt == null) {
@@ -4027,6 +4038,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 TriedAgain.OPENED -> "It opens again"
                 TriedAgain.BUSY -> "HushOS is busy with this drive. Try again in a moment."
                 TriedAgain.SHUT, TriedAgain.UNSURE -> "It still doesn’t open"
+                TriedAgain.OUTDATED -> com.hushos.app.data.families.WALK_OUTDATED
             })
             if (outcome == TriedAgain.OPENED) afterRotation() else settle(setOfNotNull(node.parentId))
         } finally { tryingAgain.remove(node.id) }

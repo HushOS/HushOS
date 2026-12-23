@@ -2,7 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
-import { createIdentity } from '@hushos/crypto/identity';
+import {
+    createIdentity,
+    openIdentityEncryptionKey,
+    openIdentityKemKey,
+} from '@hushos/crypto/identity';
+import { openShareKey } from '@hushos/crypto/shares';
 import { generateKey, openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import { db } from '../../db/src/client';
@@ -21,11 +26,13 @@ import { DriveApiError } from './api';
 import {
     createDriveClient,
     restBetweenLooks,
+    RotationOutdatedError,
     RotationUnopenedError,
     type DriveClientOptions,
     type Rpc,
     type SharingLedger,
 } from './client';
+import { createMemoryMirror } from './mirror';
 import { MAX_FOLDER_BATCH } from './protocol';
 import * as server from './server';
 import { WriteRefused } from './write-gate';
@@ -491,6 +498,133 @@ describe('an item that fails otherwise', () => {
                 items: [{ id: report.id, parentId: shared.id, what }],
             });
         }
+    });
+});
+
+describe('an item the server doesn’t take from this version of the app', () => {
+    /* `ids` go out in a form the server takes in no drive of one's own, the first `times` times. */
+    function outdated(
+        { api, hooks }: Awaited<ReturnType<typeof browser>>,
+        ids: string[],
+        times = Infinity,
+    ) {
+        const sent: string[] = [];
+        const batches: string[][] = [];
+        hooks.beforeBatch = async (batch) => void batches.push(batch);
+        const rotate = api.rotateNodes.bind(api);
+        api.rotateNodes = (ws, id, nodes) =>
+            rotate(
+                ws,
+                id,
+                nodes.map((node) => {
+                    if (!ids.includes(node.id) || !node.rotated) return node;
+                    sent.push(node.id);
+                    if (sent.filter((each) => each === node.id).length > times) return node;
+                    const { metadataSignature: signature, ...rotated } = node.rotated;
+                    const metadataRekey = {
+                        originKeyEnvelope: node.keyEnvelope,
+                        signature: signature!,
+                    };
+                    return { ...node, rotated: { ...rotated, metadataRekey } } as typeof node;
+                }),
+            );
+        return { batches };
+    }
+
+    test('is said to wait for an update, not to be shut, and holds up nothing beside it', async () => {
+        const refused = await folder(shared, 'Refused');
+        const inside = await folder(refused, 'Inside');
+        const deep = await folder(inside, 'Deep');
+        const others = await Promise.all(['A', 'B', 'C'].map((name) => folder(shared, name)));
+        const here = await browser(await unlocked(), { look: true });
+        const { batches } = outdated(here, [refused.id]);
+
+        const stopped = await changeKeys(here.client);
+
+        expect(stopped).toBeInstanceOf(RotationOutdatedError);
+        // By what a page tells it again as Drive opens (apps/web lib/drive/rotation.ts).
+        const { nodeId, targetEpoch } = (await server.getWorkspace(owner.userId)).rotation!;
+        expect(stopped).toMatchObject({ nodeId, targetEpoch });
+        expect(await rekeyed(shared, ...others)).toEqual(['Project', 'A', 'B', 'C']);
+        // Nothing in it goes out before it does.
+        expect(batches.flat()).not.toContain(inside.id);
+        // Set aside by nobody: it opens.
+        expect(here.requests.map(({ what }) => what)).not.toContain('freeze');
+        // It is all still there to be opened, on a device that saw nothing of this.
+        const fresh = await browser(await unlocked());
+        for (const [at, child] of [
+            [shared, refused],
+            [refused, inside],
+            [inside, deep],
+        ] as const) {
+            const { children } = await fresh.client.listFolder(at.id);
+            const row = children.find(({ id }) => id === child.id);
+            expect(row?.openError).toBeFalsy();
+        }
+    });
+
+    test('taken at a later try, the change finishes with everything in it', async () => {
+        const refused = await folder(shared, 'Refused');
+        const inside = await folder(refused, 'Inside');
+        const here = await browser(await unlocked(), { look: true });
+        outdated(here, [refused.id], 1);
+        expect(await changeKeys(here.client)).toMatchObject({ rotated: 3 });
+        expect(await rekeyed(shared, refused, inside)).toEqual(['Project', 'Refused', 'Inside']);
+    });
+
+    test('changed after its last answer, it isn’t said to wait for an update', async () => {
+        const refused = await folder(shared, 'Refused');
+        const here = await browser(await unlocked(), { look: true });
+        outdated(here, [refused.id]);
+        const send = here.api.rotateNodes.bind(here.api);
+        // It changes as each of its answers is on the way.
+        here.api.rotateNodes = async (...args) => {
+            const answer = await send(...args);
+            await db.$client.query(
+                `with next as (
+                     update workspaces set change_seq = change_seq + 1
+                     where id = (select workspace_id from drive_nodes where id = $1)
+                     returning change_seq
+                 )
+                 update drive_nodes set change_seq = next.change_seq from next where id = $1`,
+                [refused.id],
+            );
+            return answer;
+        };
+        const stopped = await changeKeys(here.client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationOutdatedError);
+    });
+
+    test('beside one that doesn’t open, an update alone isn’t said to finish it', async () => {
+        await plant(shared, 1);
+        const refused = await folder(shared, 'Refused');
+        const here = await browser();
+        outdated(here, [refused.id]);
+        const stopped = await changeKeys(here.client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationOutdatedError);
+    });
+
+    test('beside one that nothing here can seal, the walk isn’t said to wait for an update', async () => {
+        const refused = await folder(shared, 'Refused');
+        const other = await folder(shared, 'Other');
+        const here = await browser(await unlocked(), { look: true });
+        outdated(here, [refused.id]);
+        const { answer } = here.worker;
+        here.worker.answer = async (operation, input) => {
+            const result = (await answer(operation, input)) as { nodes: { id: string }[] };
+            if (operation !== 'driveRotateNodes') return result;
+            const failed = { id: other.id, error: 'This item could not be rotated.' };
+            return {
+                ...result,
+                nodes: result.nodes.map((node) => (node.id === other.id ? failed : node)),
+            };
+        };
+        const stopped = await changeKeys(here.client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationOutdatedError);
+        expect(stopped).not.toBeInstanceOf(RotationUnopenedError);
     });
 });
 
@@ -974,6 +1108,68 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect((await keyNow(inPlans.id)).length).toBe(32);
     });
 
+    /* The owner's client whose walk of `shared` broke off, half of it re-keyed. */
+    async function brokenOff(options: Partial<DriveClientOptions> = {}) {
+        const plans = await folder(shared, 'Plans');
+        const at = await browser(mine, { client: options });
+        let reached = false;
+        at.hooks.beforeBatch = async () => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = true;
+        };
+        expect(await changeKeys(at.client)).toMatchObject({ message: 'Failed to fetch' });
+        at.hooks.beforeBatch = async () => {};
+        return { ...at, plans };
+    }
+
+    /*
+     * Else a page left open re-keys the whole folder once more, after each change another tab ended,
+     * or walks the one that tab has begun since of something else.
+     */
+    test('taken up again once another tab has finished it, nothing is started over', async () => {
+        const { client, requests, plans } = await brokenOff();
+        await (await browser(await unlocked())).client.resumeRotation();
+        await server.startRotation(owner.userId, owner.workspaceId, plans.id);
+        const target = await lastTarget();
+        requests.length = 0;
+        // An item of another drive isn't called finished on the word of this one.
+        await expect(client.resumeRotationOf(editor.workspaceId, shared.id)).rejects.toThrow();
+        expect(await client.resumeRotationOf(owner.workspaceId, shared.id)).toBeNull();
+        expect(requests).toEqual([]);
+        expect(await lastTarget()).toBe(target);
+    });
+
+    /* The drive was opened before the change began: gone by that answer, it would pass for finished. */
+    test('taken up again on the page that began it, it finishes', async () => {
+        const { client, plans } = await brokenOff();
+        await client.resumeRotationOf(owner.workspaceId, shared.id);
+        expect(await running()).toBeNull();
+        expect(await rekeyed(shared, plans)).toEqual(['Project', 'Plans']);
+    });
+
+    /* Else the page takes a drive refused for a while for one with nothing left to do. */
+    test('taken up again after the drive was refused and served, it finishes', async () => {
+        const { client, api, plans } = await brokenOff({ mirror: createMemoryMirror() });
+        let served = false;
+        const ask = api.workspace.bind(api);
+        const refuse = async () => {
+            throw new DriveApiError('Not found.', 'not-found', 404);
+        };
+        api.workspace = async () => (served ? ask() : refuse());
+        api.changes = refuse;
+        await client.buildCatalogue(owner.workspaceId);
+        // What it held of the drive is withdrawn with the refusal.
+        expect(client.workspace).toBeFalsy();
+        await expect(client.resumeRotationOf(owner.workspaceId, shared.id)).rejects.toThrow(
+            'Not found.',
+        );
+        expect(await running()).not.toBeNull();
+        served = true;
+        await client.resumeRotationOf(owner.workspaceId, shared.id);
+        expect(await running()).toBeNull();
+        expect(await rekeyed(shared, plans)).toEqual(['Project', 'Plans']);
+    });
+
     test('a walk that can’t look ends as before, and the owner’s next one finishes it', async () => {
         await plant(shared, 3);
         const { client } = await browser();
@@ -1110,6 +1306,95 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         expect([now.name, now.frozen, now.openError]).toEqual(['Item', undefined, null]);
         expect(inside.map((node) => [node.name, node.keyEpoch])).toEqual([['Inner', now.keyEpoch]]);
         expect(inner.id).toBe(inside[0]!.id);
+    });
+
+    /*
+     * Locked while the server is still answering. Fails if a change is started for a session that is
+     * over: nobody here walks it, and it holds up every other of the drive.
+     */
+    test.each([
+        ['whether it is still kept', 'kept', false],
+        ['what the item looks like now', 'lookAt', false],
+        ['to start one', 'startRotation', true],
+        ['which other change runs', 'workspace', true],
+        ['whether that one did it', 'kept', true],
+    ] as const)(
+        'sends nothing more once locked while it is asked %s, though unlocked again by then',
+        async (_what, asked, behind) => {
+            const item = await folder(shared, 'Item');
+            await server.moveNode(editor.userId, owner.workspaceId, item.id, {
+                parentId: shared.id,
+                parentKeyEpoch: shared.keyEpoch,
+                keyEnvelope: b64(randomBytes(72)),
+            });
+            await frozenInPassing(item);
+            const { client, api } = await browser(await unlocked(), { look: true });
+            const { children } = await client.listFolder(shared.id);
+            const row = children.find((node) => node.id === item.id)!;
+            if (behind) {
+                const other = await folder(top, 'Other');
+                await server.startRotation(owner.userId, owner.workspaceId, other.id);
+            }
+            const before = await lastTarget();
+            const sent: string[] = [];
+            let locked = false;
+            for (const name of [
+                'kept',
+                'lookAt',
+                'workspace',
+                'startRotation',
+                'rotateNodes',
+                'rotationWork',
+            ] as const) {
+                const call = (api[name] as (...input: never[]) => Promise<unknown>).bind(api);
+                Object.assign(api, {
+                    [name]: async (...input: never[]) => {
+                        if (locked) sent.push(name);
+                        try {
+                            return await call(...input);
+                        } finally {
+                            if (name === asked && !locked) {
+                                locked = true;
+                                client.close();
+                                await client.open(owner.userId);
+                                sent.length = 0;
+                            }
+                        }
+                    },
+                });
+            }
+            const tried =
+                asked === 'lookAt' ? client.tryAgain(row) : client.changeKeptKeys(row, !behind);
+            await expect(tried).rejects.toThrow('Unlock your account first.');
+            expect(locked).toBe(true);
+            expect(sent).toEqual([]);
+            expect(await lastTarget()).toBe(before);
+        },
+    );
+
+    /* Else what another tab has just finished is walked, and everybody's keys below it replaced, once more. */
+    test('one given its new keys while this device waited isn’t given them again', async () => {
+        const item = await folder(shared, 'Item');
+        await server.moveNode(editor.userId, owner.workspaceId, item.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        await frozenInPassing(item);
+        const { client: waiting } = await browser(await unlocked(), { look: true });
+        const { children } = await waiting.listFolder(shared.id);
+        const row = children.find((node) => node.id === item.id)!;
+        // Still to be done: the wait alone doesn't answer for it.
+        const { client: first } = await browser(await unlocked(), { look: true });
+        const before = await lastTarget();
+        expect(await first.changeKeptKeys(row, true)).toBe('rekeyed');
+        const given = await lastTarget();
+        expect(given).toBeGreaterThan(before);
+
+        expect(await waiting.changeKeptKeys(row, true)).toBe('already');
+        expect(await waiting.tryAgain(row)).toBe('opened');
+        expect(await lastTarget()).toBe(given);
+        expect(await running()).toBeNull();
     });
 
     test('a frozen item whose key and name are both kept gets both back, with new keys', async () => {
@@ -1578,5 +1863,180 @@ describe('a share made while a key change runs', () => {
             [made],
         );
         expect(found.rows[0]).toEqual({ revoked_at: null, key_epoch: await lastTarget() });
+    });
+});
+
+/*
+ * A change gives a folder its new key and seals it to everyone who still has a share, then goes on
+ * below. Whoever is stopped after that holds the key it gave, so it doesn't answer for their stop.
+ */
+describe('a change begun before a stop', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+
+    const stopped = () => ({ started: false });
+
+    /*
+     * The editor is stopped, and the change breaks off below the folder: Sam, who stays, has its new
+     * key. Then Sam is stopped.
+     */
+    async function samStopped() {
+        const plans = await folder(shared, 'Plans');
+        const sam = await createTestAccount();
+        await createTestIdentity(sam.userId);
+        const secret = crypto.getRandomValues(new Uint8Array(32));
+        const theirs = await createIdentity(secret, sam.userId);
+        if (theirs.version !== 2) throw new Error('a version 2 identity');
+        await share(owner, shared, sam, 'viewer');
+        const shares: Record<string, string[]> = { [shared.id]: [sam.userId] };
+        const at = await browser(mine, {
+            client: {
+                ledger: {
+                    read: async () => ({ shares: structuredClone(shares), links: {} }),
+                    addShare: async () => {},
+                    removeShare: async () => {},
+                    addLink: async () => {},
+                    removeLink: async () => {},
+                },
+                trustGrantee: async () => ({
+                    keyVersion: theirs.keyVersion,
+                    encryptionPublicKey: theirs.encryptionPublicKey,
+                    kemPublicKey: theirs.kem.publicKey,
+                }),
+            },
+        });
+        const stop = async (who: Account) => {
+            const [row] = (
+                await db.$client.query<{ id: string }>(
+                    'select id from drive_shares where grantee_user_id = $1 and revoked_at is null',
+                    [who.userId],
+                )
+            ).rows;
+            await server.revokeShare(owner.userId, owner.workspaceId, row!.id);
+        };
+        await stop(editor);
+        const plansFail = { on: true };
+        at.hooks.beforeBatch = async (ids) => {
+            if (plansFail.on && ids.includes(plans.id)) throw new TypeError('Failed to fetch');
+        };
+        await expect(at.client.rotateSince(shared, stopped())).rejects.toThrow('Failed');
+        const { share_envelope: envelope, key_epoch: keyEpoch } = (
+            await db.$client.query<{ share_envelope: Buffer; key_epoch: number }>(
+                'select share_envelope, key_epoch from drive_shares where grantee_user_id = $1',
+                [sam.userId],
+            )
+        ).rows[0]!;
+        expect(keyEpoch).toBe(await lastTarget());
+        const key = await openShareKey(
+            envelope,
+            {
+                signingPublicKey: bytes(identity.signingPublicKey),
+                mlDsaPublicKey: bytes(identity.mlDsa!.publicKey),
+            },
+            {
+                privateKey: await openIdentityEncryptionKey(secret, sam.userId, theirs),
+                kemSecretKey: (await openIdentityKemKey(secret, sam.userId, theirs))!.secretKey,
+            },
+            {
+                workspaceId: owner.workspaceId,
+                nodeId: shared.id,
+                keyEpoch,
+                granteeUserId: sam.userId,
+                granterUserId: owner.userId,
+            },
+        );
+        expect(key).toEqual(await keyNow(shared.id));
+        delete shares[shared.id];
+        await stop(sam);
+        /* What is in the folder now, opened with the key Sam was given. */
+        const opens = async () => {
+            const row = await rowNow(plans.id);
+            return openNodeKey(row.key_envelope, key, {
+                workspaceId: owner.workspaceId,
+                nodeId: plans.id,
+                parentId: shared.id,
+                parentKeyEpoch: row.parent_key_epoch,
+                keyEpoch: row.key_epoch,
+            });
+        };
+        return { ...at, plans, plansFail, opens, given: keyEpoch };
+    }
+
+    test('doesn’t answer for it: it is finished, another follows, and the key it gave opens nothing', async () => {
+        const { client, plansFail, opens, given } = await samStopped();
+        plansFail.on = false;
+        await client.rotateSince(shared, stopped());
+        expect(await running()).toBeNull();
+        expect(await lastTarget()).toBeGreaterThan(given);
+        await expect(opens()).rejects.toThrow();
+        expect(await rekeyed(shared)).toEqual(['Project']);
+    });
+
+    test('leaves the stop owed while it fails, and when another device finishes it', async () => {
+        const { client, plansFail, opens, given } = await samStopped();
+        const stop = stopped();
+        await expect(client.rotateSince(shared, stop)).rejects.toThrow('Failed');
+        expect(stop.started).toBe(false);
+        await (await browser(await unlocked())).client.resumeRotation();
+        expect(await lastTarget()).toBe(given);
+        await opens();
+        plansFail.on = false;
+        await client.rotateSince(shared, stop);
+        await expect(opens()).rejects.toThrow();
+        expect(await running()).toBeNull();
+    });
+
+    test('is told from the one started for the stop, which is taken up, and not made twice', async () => {
+        const { client, hooks, plansFail, opens, plans } = await samStopped();
+        plansFail.on = false;
+        const stop = stopped();
+        // Finished, and the stop's own breaks off once the folder has its key.
+        const given = await lastTarget();
+        hooks.beforeBatch = async (ids) => {
+            if (ids.includes(plans.id) && (await lastTarget()) !== given)
+                throw new TypeError('Failed to fetch');
+        };
+        await expect(client.rotateSince(shared, stop)).rejects.toThrow('Failed');
+        expect(stop.started).toBe(true);
+        const own = await lastTarget();
+        hooks.beforeBatch = async () => {};
+        expect(await client.rotateSince(shared, stop)).not.toBeNull();
+        expect(await running()).toBeNull();
+        await expect(opens()).rejects.toThrow();
+        // Over: asked once more, as after another tab finished it, there is nothing left to do.
+        expect(await client.rotateSince(shared, stop)).toBeNull();
+        expect(await lastTarget()).toBe(own);
+    });
+
+    /* Left half-way by a tab that closed, and the server starts none beside it. */
+    test('of another item is finished first too', async () => {
+        const [plans, trips] = [await folder(shared, 'Plans'), await folder(shared, 'Trips')];
+        const left = await browser(await unlocked());
+        left.hooks.beforeBatch = async () => {
+            throw new TypeError('Failed to fetch');
+        };
+        await expect(left.client.rotate(plans)).rejects.toThrow('Failed');
+        const before = await lastTarget();
+        const { client } = await browser(await unlocked());
+        await client.rotateSince(trips, stopped());
+        expect(await running()).toBeNull();
+        expect(await lastTarget()).toBeGreaterThan(before);
+        expect(await rekeyed(plans)).toEqual([]);
+        expect((await rowNow(plans.id)).key_epoch).toBe(before);
+        expect((await rowNow(trips.id)).key_epoch).toBe(await lastTarget());
+    });
+
+    /* Else the person is sent to look for what doesn't open in the folder they stopped sharing. */
+    test('of another item, stopped by what doesn’t open in that one, is named with it', async () => {
+        const [plans, trips] = [await folder(shared, 'Plans'), await folder(shared, 'Trips')];
+        await plant(plans, 1);
+        const { client } = await browser(await unlocked());
+        await expect(client.rotate(plans)).rejects.toMatchObject({ nodeId: plans.id });
+        const stop = stopped();
+        await expect(client.rotateSince(trips, stop)).rejects.toMatchObject({
+            name: 'RotationUnopenedError',
+            nodeId: plans.id,
+        });
+        expect(stop.started).toBe(false);
+        expect(client.pendingRotation()?.nodeId).toBe(plans.id);
     });
 });

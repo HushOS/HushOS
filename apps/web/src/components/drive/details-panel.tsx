@@ -1,4 +1,4 @@
-import { contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
+import { lastChanged, contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
 import { integrityIssues, shownIntegrity, type IntegrityIssue } from '@hushos/drive/trust';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDownIcon, DownloadIcon, PackageIcon, XIcon } from 'lucide-react';
@@ -453,11 +453,11 @@ export function ItemDetails({
                 )}
                 {/*
                  * Two events on two clocks: Changed is the file's own last change, as the
-                 * uploader's device dated it (sealed with its name); Added is when it reached
+                 * device that sent it dated it (lastChanged); Added is when it first reached
                  * HushOS, on the server's clock. Not "Created": the content usually changed
                  * before it was added.
                  */}
-                <Fact label="Changed">{formatWhen(node.metadata?.modified ?? node.updatedAt)}</Fact>
+                <Fact label="Changed">{formatWhen(lastChanged(node))}</Fact>
                 <Fact label="Added">{formatWhen(node.createdAt)}</Fact>
                 {location && <Fact label="Folder">{location}</Fact>}
                 {/* Only when something did not verify: a verified item says nothing about it. */}

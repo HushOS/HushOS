@@ -64,6 +64,7 @@ extension OnFakeDrive {
                         }
                         return (200, page)
                     case ("POST", ["workspaces", family.workspaceId, "kept", "look"]):
+                        server.rotations.looks += 1
                         if notManager.value { return (403, ["code": "forbidden", "message": "Only the owner can do this."]) }
                         return (200, (try? shelf.look(at: sent["items"] as? [String] ?? [], of: server.tree)) ?? [:])
                     case ("POST", ["workspaces", family.workspaceId, "epochs"]):
@@ -455,6 +456,27 @@ extension OnFakeDrive {
             #expect(asked.withLock { $0 } <= 99)
             #expect(server.lock.withLock { server.rotations.batches.filter { $0.contains(docs) }.count } == 1)
             #expect(server.running(b.family.rootId) && server.node(b.deep.id)?.frozen != true)
+        }
+
+        /*
+         * A folder that opens, and whose new key the server doesn't take, with what is in it on a later page of the work: it is
+         * neither looked at nor set aside, the change stays open, and a member's phone, which gets no look, says as a manager's does
+         * that an update finishes it where that is so. Fails if a key the server didn't take counts as a folder that doesn't open.
+         */
+        @Test(arguments: [false, true], [false, true]) func aFolderThatOpensWaitsForItsKeyToBeTaken(newer: Bool, manages: Bool) async throws {
+            let b = try await bench()
+            defer { b.phone.done() }
+            let (server, docs) = (b.server, b.family.docs.id)
+            try server.replaceKeys()
+            notManager.set(!manages)
+            server.lock.withLock {
+                server.rotations.rotationBatch = 1
+                if newer { server.rotations.untaken = [docs] } else { server.rotations.refuses = [docs] }
+            }
+            let target = try await FamilyWalkTests.dueWalk(b.phone, b.family)
+            await #expect(throws: newer ? WalkStopped.outdated : .couldNotFinish) { _ = try await b.phone.sync.walk(b.family.groupId, target) }
+            #expect(server.lock.withLock { server.rotations.looks == 0 && server.rotations.freezes.isEmpty })
+            #expect(server.node(docs)?.frozen != true && server.running(b.family.rootId))
         }
 
         /* The folder given a dead key, its other one refused each time it is sent, and nothing left in it once that began. */

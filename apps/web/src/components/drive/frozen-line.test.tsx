@@ -39,15 +39,17 @@ vi.mock('@/lib/drive/drive', () => ({
     driveError: (error: Error) => error.message,
     clientFor: () => ({
         opensNowhere: () => look.nowhere,
-        tryAgain: async () => {
-            asked.push('try');
-            return look.outcome;
-        },
         deleteShut: async () => {
             asked.push('delete');
             return look.deleted;
         },
     }),
+}));
+vi.mock('@/lib/drive/kept-items', () => ({
+    tryAgain: async () => {
+        asked.push('try');
+        return look.outcome;
+    },
 }));
 window.matchMedia ??= () =>
     ({ matches: false, addEventListener() {}, removeEventListener() {} }) as never;
@@ -152,4 +154,8 @@ test('Try again says what became of it', async () => {
     look.outcome = 'opened';
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(toasts.at(-1)).toBe('It opens again'));
+    // It opens, and only an update finishes its key change.
+    look.outcome = 'outdated';
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(toasts.at(-1)).toBe('Some keys haven’t changed yet'));
 });

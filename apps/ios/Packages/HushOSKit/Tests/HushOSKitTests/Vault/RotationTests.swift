@@ -435,6 +435,8 @@ final class FakeDrive: @unchecked Sendable {
     var failRotationSends: Set<Int> = []
     /* Nodes a test wrapped under a key their label doesn't name: no key before them opens. */
     var planted: Set<String> = []
+    /* Items taken only from a newer version of the app, and for how many more sends. */
+    var untaken: [String: Int] = [:]
     private var rotationSends = 0
     /* The ids each rotation send carried, in order. */
     var rotationBatches: [[String]] = []
@@ -1205,6 +1207,11 @@ final class FakeDrive: @unchecked Sendable {
                 }
                 if inFrozen(nodeId, but: thawing.contains(id) ? id : nil) {
                     results.append(["id": nodeId, "status": "stale"])
+                    continue
+                }
+                if let more = untaken[nodeId], more > 0 {
+                    untaken[nodeId] = more - 1
+                    results.append(["id": nodeId, "status": "unsupported"])
                     continue
                 }
                 let rotated = wire["rotated"] as? [String: Any]
