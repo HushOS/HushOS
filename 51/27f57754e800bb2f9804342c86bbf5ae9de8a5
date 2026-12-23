@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_6d2ca79e9688f0::t_7ce451b8cf01a1 779
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5127f57754e800bb2f9804342c86bbf5ae9de8a5",
+  "prompts": {},
+  "sessions": {
+    "s_6d2ca79e9688f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a400d9ad64d5966b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
