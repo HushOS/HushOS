@@ -260,6 +260,57 @@ class StoppedAccessTest {
     }
 
     /*
+     * A key change that doesn't finish, with a sync every ten seconds: tried with the next one, then after 30 seconds, two
+     * minutes and every ten. One the server says no to is tried once more, ten minutes on. Fails if whoever was stopped keeps
+     * a key for as long as the app runs, or if every sync asks the server for what it just refused.
+     */
+    @Test
+    fun anOwedKeyChangeIsTriedAgainWithTheSyncs() {
+        assertEquals(listOf(0, 10, 40, 160, 760, 1360, 1960), triesWithin(2000, 500))
+        vault = vault()
+        assertEquals(listOf(0, 600), triesWithin(2000, 400))
+        // Another person stopped since: theirs waits for none of that.
+        val item = vault.also { it.listChildren(server.root) }.item(file)!!
+        vault.revokeShare(vault.share(item, vault.contacts().single(), "viewer").share, item)
+        assertTrue(vault.rotationsDue())
+        val before = server.node(file).keyEpoch
+        assertEquals(1, vault.finishRotations(again = true))
+        assertTrue("new keys", server.node(file).keyEpoch > before)
+        assertEquals(emptyList<Pair<String, String>>(), owed())
+    }
+
+    /* The seconds at which a sync every ten seconds had the file's key change asked for, each answered with `status`. */
+    private fun triesWithin(seconds: Int, status: Int): List<Int> {
+        if (owed().isEmpty()) PendingRotations.of(app).add(server.workspace, file)
+        var now = 0
+        val tries = ArrayList<Int>()
+        vault.owedClock = { now * 1000L }
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "POST" && segments == listOf("drive", "nodes", file, "rotation")) { tries.add(now); status to JSONObject().put("message", "No") } else null
+        }
+        try {
+            while (now < seconds) {
+                if (vault.rotationsDue()) runCatching { vault.finishRotations(again = true) }
+                now += 10
+            }
+        } finally { server.extraRoutes = null }
+        return tries
+    }
+
+    /* A sync ends while the start's own run is still out. Fails if a second run queues behind it, to ask for the same again. */
+    @Test
+    fun owedKeyChangesAreFinishedInOneRunAtATime() {
+        PendingRotations.of(app).add(server.workspace, file)
+        val other = java.util.concurrent.Executors.newSingleThreadExecutor()
+        var second: Int? = null
+        server.beforeAnswer = { method, path ->
+            if (method == "POST" && path.endsWith("rotation") && second == null) second = other.submit<Int> { vault.finishRotations(again = true) }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        try { assertEquals(1, vault.finishRotations()) } finally { server.beforeAnswer = null; other.shutdown() }
+        assertEquals(0, second)
+    }
+
+    /*
      * The folder's keys change for Grace's stop: its own new key goes out, sealed to Henry too, and the app loses the server
      * before the batch with what is in it. Henry is stopped then. Asked for a key change, the server hands back the one still
      * running, which already gave him the folder's key: it is finished, and a new one follows, whether in the same run of the

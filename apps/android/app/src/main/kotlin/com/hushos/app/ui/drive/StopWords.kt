@@ -7,7 +7,7 @@ import com.hushos.app.data.vault.RotationStuck
 
 /*
  * What is said of a stop that didn't go all the way, in the iPhone's words (RotationsOwed.swift) as far as they are true here:
- * a key change still owed is finished at the next Drive open, never by itself before. `who`: the people, null for a link.
+ * a key change still owed is tried again after the syncs, and at the next Drive open at the latest. `who`: the people, null for a link.
  */
 object StopWords {
     /* DONE: the caller says so. SAID: everything there is to say was said. FAILED: something wasn't stopped. */

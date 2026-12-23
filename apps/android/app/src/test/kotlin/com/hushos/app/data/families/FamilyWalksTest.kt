@@ -412,6 +412,25 @@ class FamilyWalksTest {
     }
 
     /*
+     * The hourly check finds the app's own vault open behind it, and a file of My files owed new keys: they change then. Fails
+     * if they wait until the app is next on screen. A check with a vault of its own leaves them to the app.
+     */
+    @Test
+    fun theBackgroundCheckChangesTheKeysTheOpenAppOwes() {
+        val vault = Vault(app, DriveApi(Shared.session(app)!!))
+        val file = server.file(server.root, "plan.txt", "plan".toByteArray())
+        val before = server.node(file).keyEpoch
+        val owed = com.hushos.app.data.vault.PendingRotations.of(app)
+        owed.add(server.workspace, file)
+        assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(app, vault, stop = {}))
+        assertEquals(listOf(server.workspace to file), owed.all())
+        com.hushos.app.data.LiveVaults.app = vault
+        try { assertEquals(FamilyWalkWork.Outcome.DONE, FamilyWalkWork.run(app, vault, stop = {})) } finally { com.hushos.app.data.LiveVaults.app = null }
+        assertEquals(emptyList<Pair<String, String>>(), owed.all())
+        assertTrue(server.node(file).keyEpoch > before)
+    }
+
+    /*
      * The server is briefly unwell: a 503 from route 2, then (route 2 answering) a 503 from the member list. Either way the
      * background pass asks to run again rather than spending the job. Fails if only a missing answer counts as passing.
      */
