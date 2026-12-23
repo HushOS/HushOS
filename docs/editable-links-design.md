@@ -98,7 +98,7 @@ When one of the maker's devices is unlocked with HushOS open, it takes each file
 2. Makes a **fresh node key**, wraps the content key under it, and publishes it as attach does for an upload that lost a race: a new file in the folder, no bytes moved. The sender keeps only the content key of the bytes they sent, which tells them nothing new. They can't rename the file or follow what happens to it.
 3. Signs both records with the existing saved form, so shipped apps already read it (they say it was saved from a link). Info in new ones says it came through a link. Neither says the maker wrote it.
 
-A drop that doesn't open, or whose name breaks the rules, is kept aside: "1 file couldn’t be added", with Delete. If the file is fine and the folder can't take it, whatever the reason, the choice is **Choose another folder** or Delete. It never enters the folder, so it can't hold up a key change. Names that clash get the ordinary number.
+A drop that doesn't open is kept aside: "1 file couldn’t be added", with Delete. One whose name breaks the rules is added as "Unnamed file". If the file is fine and the folder can't take it, whatever the reason, the choice is **Choose another folder** or Delete. It never enters the folder, so it can't hold up a key change. Names that clash get the ordinary number.
 
 Taking in is idempotent: two devices at once publish one file (the drop's row is locked, and the second finds it gone). A drop whose object is already in the drive isn't taken in again, whatever the server says (section 17).
 
@@ -638,6 +638,15 @@ Each fails on something a person, an operator or an attacker would notice.
     - **A1, the sender's page**, `/add/`: the title, the name, the password, files with their progress, "You can send more in 40 minutes.", leaving out a photo's location, and reporting the page. Kept out of analytics, search engines and referrers as `/s/` is.
     - **A2, making and managing**, on the web: the choice of kind, title, space, end date and password, the link's row, Turn off, and Turn off and undo. Under Shared, "By me" lists them too, apart from what is shared: they open nothing to anyone. The confirm counts anew as it opens. No link is made before the server has said which kinds it has. An ended link's title is deleted with it, so its row says when it ended and, in a family, who made it; those that still read the same, as two that a family's setting ends at once can, are numbered. Where the family doesn't let somebody share, or not now, there is no share sheet: the folder's Info has its links. Everyone sees which there are; their maker or a manager turns them off and undoes them. Nothing is undone in a folder this device may not change.
     - **A3, taking in**, on the web: "Adding 3 files", what couldn't be added, choosing another folder, "By link" with the name that was typed, the notices, the question before a file that can run, reporting what a link brought, what waits counted when a folder is deleted for good, and the warning before leaving a family.
+      As built:
+        - One tab at a time looks for what waits, once a minute and as it is shown, and only once the device's copy of that drive is whole. A family folder that isn't open on the device waits unsaid.
+        - **Whom the maker is asked about** is whoever the server says can open the folder and none of their devices noted. The yes holds for those named and for as long as the page is open. The request then says whom the server names, since that is what it is held against.
+        - A folder in the Trash is left alone, and nothing is said of what waits for it but where that folder is deleted for good. The list says which folders above are in the Trash, so that the count is right for a folder inside one.
+        - What a device can't open because of the link's keys has no Delete: that says nothing of the file.
+        - "Maya, by link" is a list row's second line, and "Added by" in Info. It stays through later names and versions; whoever changed it since is named beside it.
+        - The question before a file that can run goes by the end of its name, and covers what is in a folder that is downloaded. A visitor of a view link isn't asked.
+        - A photo's own date isn't read as it is taken in, so it stands under the day it came.
+
     - **A4, switching on.** The security page, terms and roadmap, a browser spec from making a link to the file in the folder, and `DRIVE_ADD_LINKS_ENABLED` on by default. It goes out on the day of the release whose apps have A5, with everything else that is new in it. From then on older apps are told to update.
     - **A5, iPhone and Android** in one PR: making and managing, taking in, and the rest of A2 and A3. The Mac app as far as it shows these.
 

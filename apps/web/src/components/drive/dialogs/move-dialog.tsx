@@ -53,6 +53,39 @@ import { cue } from '@/lib/platform/sounds';
  * this device (lib/drive/move-across.ts), and the dialog says what that loses and
  * costs before it starts (docs/families-shared-pool.md 3.8).
  */
+/* Where something that isn't in the drive yet goes: a folder of `workspaceId`, `from` left out. */
+export function PickFolderDialog({
+    title,
+    workspaceId,
+    rootId,
+    from,
+    onPick,
+    open,
+    onOpenChange,
+}: {
+    title: string;
+    workspaceId: string;
+    rootId: string;
+    from: string;
+    onPick: (folder: DriveNode) => Promise<void>;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+}) {
+    return (
+        <Dialog open={open} onOpenChange={onOpenChange}>
+            <DialogContent className="sm:max-w-[520px]">
+                <MovePicker
+                    nodes={[]}
+                    rootId={rootId}
+                    mode="move"
+                    pick={{ title, workspaceId, from, onPick }}
+                    onOpenChange={onOpenChange}
+                />
+            </DialogContent>
+        </Dialog>
+    );
+}
+
 export function MoveDialog({
     nodes,
     rootId,
@@ -90,19 +123,27 @@ function MovePicker({
     nodes,
     rootId,
     mode,
+    pick,
     onOpenChange,
 }: {
     nodes: DriveNode[];
     rootId: string;
     mode: 'move' | 'copy';
+    /* PickFolderDialog's: nothing of the drive moves. */
+    pick?: {
+        title: string;
+        workspaceId: string;
+        from: string;
+        onPick: (folder: DriveNode) => Promise<void>;
+    };
     onOpenChange: (open: boolean) => void;
 }) {
     const queryClient = useQueryClient();
     const { userId } = useDrive();
     // Out of someone else's drive nothing moves: what is in it moves within it.
     const fromShare = nodes[0] !== undefined && inShare(nodes[0]);
-    const groups = useGroupsEnabled() && !fromShare;
-    const sourceWorkspace = nodes[0]?.workspaceId ?? null;
+    const groups = useGroupsEnabled() && !fromShare && !pick;
+    const sourceWorkspace = pick?.workspaceId ?? nodes[0]?.workspaceId ?? null;
     const [at, setAt] = useState<At>({ folderId: rootId, workspaceId: sourceWorkspace });
     const [pending, setPending] = useState(false);
     const [progress, setProgress] = useState(0);
@@ -129,7 +170,7 @@ function MovePicker({
     });
     const sharing = useQuery({ ...mySharingQueryOptions, enabled: reachable !== null });
     const moving = new Set(nodes.map((node) => node.id));
-    const currentParent = nodes[0]?.parentId ?? null;
+    const currentParent = pick?.from ?? nodes[0]?.parentId ?? null;
     const sameParent = nodes.every((node) => node.parentId === currentParent);
     const destination = at !== null ? listing.data?.folder : undefined;
     const across =
@@ -190,7 +231,11 @@ function MovePicker({
         const open = seers.data ?? [];
         const record = backupRecord(userId);
         try {
-            if (mode === 'copy')
+            if (pick) {
+                const refused = refuseWrite(destination);
+                if (refused) throw new Error(refused);
+                await pick.onPick(destination);
+            } else if (mode === 'copy')
                 // Out of someone else's drive a copy is encrypted again under this account's keys.
                 await (fromShare && destination.workspaceId !== sourceWorkspace
                     ? saveCopy(queryClient, nodes, destination, 'drive', setProgress)
@@ -240,7 +285,7 @@ function MovePicker({
         }
     }
 
-    const verb = mode === 'copy' ? 'Copy' : 'Move';
+    const verb = pick ? 'Add' : mode === 'copy' ? 'Copy' : 'Move';
     const label = nodes.length === 1 ? `“${nodes[0]!.name}”` : `${nodes.length} items`;
     const placeName = (folder: DriveNode) => displayName(folder);
     const already = mode === 'move' && sameParent && destination?.id === currentParent;
@@ -271,9 +316,7 @@ function MovePicker({
     return (
         <>
             <DialogHeader>
-                <DialogTitle>
-                    {verb} {label}
-                </DialogTitle>
+                <DialogTitle>{pick ? pick.title : `${verb} ${label}`}</DialogTitle>
                 <DialogDescription render={<nav aria-label="Location" />}>
                     <span className="flex flex-wrap items-center gap-1">
                         {reachable &&
@@ -436,13 +479,15 @@ function MovePicker({
                 <Button onClick={() => void submit()} disabled={pending || disabled || reading}>
                     <PendingLabel
                         pending={pending}
-                        idle={already ? 'Already here' : `${verb} here`}
+                        idle={already && !pick ? 'Already here' : `${verb} here`}
                         busy={
                             mode === 'copy' || across
                                 ? progress > 0
                                     ? `${mode === 'copy' ? 'Copying' : 'Moving'}… ${progress}`
                                     : `${mode === 'copy' ? 'Copying' : 'Moving'}…`
-                                : 'Moving…'
+                                : pick
+                                  ? 'Adding…'
+                                  : 'Moving…'
                         }
                     />
                 </Button>

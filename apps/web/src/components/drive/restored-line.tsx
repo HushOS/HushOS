@@ -43,18 +43,10 @@ export function RestoredLine({
 }
 
 /*
- * A row's second line while it says so, its tags after it. Tags that don't fit wrap out of sight whole,
- * and are then out of reach too: not a stop for Tab, nor read out.
+ * A row's second line while it has something to say, its tags after it. Tags that don't fit wrap out of
+ * sight whole, and are then out of reach too: not a stop for Tab, nor read out.
  */
-export function RestoredLineWith({
-    restored,
-    id,
-    tags,
-}: {
-    restored: Restored;
-    id?: string | undefined;
-    tags?: ReactNode;
-}) {
+export function LineWithTags({ children, tags }: { children: ReactNode; tags?: ReactNode }) {
     const place = useRef<HTMLSpanElement>(null);
     const [hidden, setHidden] = useState(false);
     const tagged = Boolean(tags);
@@ -71,11 +63,7 @@ export function RestoredLineWith({
     }, [tagged]);
     return (
         <span className="flex h-[18px] min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden">
-            <RestoredLine
-                restored={restored}
-                id={id}
-                className="max-w-full shrink-0 leading-[18px]"
-            />
+            <span className="max-w-full min-w-0 shrink-0 leading-[18px]">{children}</span>
             {tags && (
                 <span ref={place} inert={hidden} className="inline-flex min-w-0">
                     {tags}

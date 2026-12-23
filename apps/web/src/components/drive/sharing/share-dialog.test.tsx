@@ -39,6 +39,7 @@ const item = {
     name: 'notes.md',
     kind: 'file',
     parentId: 'root',
+    workspaceId: 'w1',
     metadata: { mime: 'text/markdown' },
     currentVersion: { id: 'v1', objectStatus: 'ready' },
 } as unknown as DriveNode;
@@ -1692,6 +1693,28 @@ describe('links that let people add files', () => {
         expect(screen.queryByText(/still checking this family/)).toBeNull();
         await user.click(both);
         expect(undoAddLink).toHaveBeenCalledTimes(1);
+    });
+
+    test('no link is made in a family’s folder before the family is known here', async () => {
+        known.family = false;
+        const user = userEvent.setup();
+        open(theirs);
+        const make = async (kind: 'Can view' | 'Can add files') => {
+            await vi.waitFor(async () => expect(await newLink()).toBeEnabled());
+            await user.click(await newLink());
+            await user.click(await screen.findByRole('radio', { name: kind }));
+            await user.click(screen.getByRole('button', { name: 'Make link' }));
+        };
+        await make('Can view');
+        await make('Can add files');
+        expect(await screen.findByText(/HushOS is still checking this family\./)).toBeVisible();
+        expect(createLink).not.toHaveBeenCalled();
+        expect(createAddLink).not.toHaveBeenCalled();
+        act(familyKnown);
+        await user.click(screen.getByRole('button', { name: 'Make link' }));
+        await vi.waitFor(() => expect(createAddLink).toHaveBeenCalledTimes(1));
+        await make('Can view');
+        await vi.waitFor(() => expect(createLink).toHaveBeenCalledTimes(1));
     });
 
     test.each(['New link', 'Change link', 'Turn off link'])(

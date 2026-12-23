@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import type { DriveApi, NodeView } from './api';
 import { DriveApiError } from './api';
 import { createDriveClient, type Rpc } from './client';
+import { audienceSaid } from './openers';
 
 /*
  * Who can open a folder of Maya's: Trips, in her drive, with Summer in it. Whoever is missing here gets
@@ -112,14 +113,25 @@ test('the people and links of the folder and of all above it, each person once w
         id: SAM,
         email: 'sam@example.com',
         shares: ['s1', 's2'],
+        served: true,
+        noted: false,
     });
     expect(found).toContainEqual({
         kind: 'person',
         id: ERIK,
         email: 'erik@example.com',
         shares: ['s3'],
+        served: true,
+        noted: false,
     });
-    expect(found).toContainEqual({ kind: 'link', id: LINK, email: null, shares: [] });
+    expect(found).toContainEqual({
+        kind: 'link',
+        id: LINK,
+        email: null,
+        shares: [],
+        served: true,
+        noted: false,
+    });
 });
 
 test('somebody the server leaves out is there by the device’s own list, with no share to agree to', async () => {
@@ -127,8 +139,8 @@ test('somebody the server leaves out is there by the device’s own list, with n
     ledger.shares = { [TRIPS]: [SAM], elsewhere: [ERIK] };
     ledger.links = { [LINK]: ROOT, 'link-2': 'elsewhere' };
     expect(await ask()).toEqual([
-        { kind: 'person', id: SAM, email: null, shares: [] },
-        { kind: 'link', id: LINK, email: null, shares: [] },
+        { kind: 'person', id: SAM, email: null, shares: [], served: false, noted: true },
+        { kind: 'link', id: LINK, email: null, shares: [], served: false, noted: true },
     ]);
 });
 
@@ -155,4 +167,25 @@ test('no answer from the server, or a device’s list that can’t be read, is n
     server.fails = null;
     ledger.locked = true;
     await expect(ask()).rejects.toThrow('locked');
+});
+
+/*
+ * What a request says is held against the server's own list: somebody only the device knows of, whose
+ * share ended elsewhere, must not have it refused for good, nor may somebody only the server knows of
+ * be left unasked about.
+ */
+test('a request says whom the server names, and which of them the device didn’t know is told', async () => {
+    const { server, ledger, ask } = await drive();
+    server.shares = {
+        [TRIPS]: [{ id: 's1', grantee: { id: ERIK, email: 'erik@example.com' } }],
+    };
+    server.links = { [ROOT]: [{ id: LINK }] };
+    ledger.shares = { [TRIPS]: [SAM] };
+    ledger.links = { [LINK]: ROOT };
+    const openers = await ask();
+    expect(audienceSaid(openers, null).sort()).toEqual([`link:${LINK}`, `person:${ERIK}`]);
+    expect(audienceSaid(openers, 'fam')).toContain('family:fam');
+    expect(openers.filter(({ served, noted }) => served && !noted).map(({ id }) => id)).toEqual([
+        ERIK,
+    ]);
 });

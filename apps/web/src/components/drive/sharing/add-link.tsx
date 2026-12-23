@@ -30,7 +30,9 @@ import {
     groupOfSpace,
     myAddLinksQueryOptions,
     onSpacesChanged,
+    refuseChange,
 } from '@/lib/drive/drive';
+import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
 import {
     canManage,
     capabilitiesQueryOptions,
@@ -278,7 +280,8 @@ export function NewLinkForm({
     onMade: (linkId: string, address: string) => Promise<unknown>;
 }) {
     const id = useId();
-    const family = node.workspaceId !== useDrive().workspaceId;
+    const { workspaceId } = useDrive();
+    const family = node.workspaceId !== workspaceId;
     const { data: storage } = useQuery({ ...storageQueryOptions, enabled: !family });
     const [kind, setKind] = useState<'view' | 'add'>('view');
     const [title, setTitle] = useState('');
@@ -310,6 +313,7 @@ export function NewLinkForm({
         if (spaceLimit === undefined) return setError(NO_AMOUNT);
         setMaking(true);
         try {
+            requireKnownHere(node.workspaceId, workspaceId);
             const client = clientFor(node.workspaceId);
             const { link, token, secret } = await client.createAddLink(node, {
                 title,
@@ -547,6 +551,15 @@ export function AddLinkOptionsForm({
             </DialogFooter>
         </form>
     );
+}
+
+/*
+ * Nothing is shared from a folder outside this person's own drive, and no link made in it, before its
+ * family has been checked here: until then nothing says whether they may.
+ */
+export function requireKnownHere(workspaceId: string, own: string) {
+    if (workspaceId !== own && refuseChange(workspaceId) === undefined)
+        throw new Error(FAMILY_BEING_CHECKED);
 }
 
 /*

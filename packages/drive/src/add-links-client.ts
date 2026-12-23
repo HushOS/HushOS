@@ -196,6 +196,27 @@ export function createMakersLinks(drive: {
         const page = await api.waitingFiles(after);
         return { files: await openWaiting(page), links: page.links, after: page.after };
     }
+    /*
+     * How many wait for each of this account's links, none opened: for what is said before something
+     * goes that takes them with it.
+     */
+    async function waitingCounts() {
+        const counts = new Map<
+            string,
+            Pick<WaitingFilesView['links'][number], 'workspaceId' | 'nodeId' | 'trashed'> & {
+                files: number;
+            }
+        >();
+        let after: string | undefined;
+        do {
+            const page = await api.waitingFiles(after);
+            for (const { id, workspaceId, nodeId, trashed } of page.links)
+                if (!counts.has(id)) counts.set(id, { workspaceId, nodeId, trashed, files: 0 });
+            for (const { linkId } of page.files) counts.get(linkId)!.files++;
+            after = page.after ?? undefined;
+        } while (after);
+        return [...counts.values()];
+    }
     async function openWaiting({ links, files }: WaitingFilesView): Promise<WaitingFile[]> {
         if (!files.length) return [];
         const userId = await drive.keyholder(false);
@@ -401,6 +422,7 @@ export function createMakersLinks(drive: {
         stopAddLink,
         undoAddLink,
         waitingFiles,
+        waitingCounts,
         proveWaiting,
         takeIn,
         deleteWaiting,

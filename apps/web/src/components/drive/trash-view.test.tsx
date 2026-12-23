@@ -16,10 +16,11 @@ vi.mock('@/components/ui/toast', () => ({
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/components/drive/restored-line', () => ({
-    RestoredLineWith: () => null,
+    LineWithTags: () => null,
     useRestoredLine: () => ({ restored: null, id: undefined }),
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
+vi.mock('@/lib/drive/arrivals', () => ({ useWaiting: () => undefined }));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));

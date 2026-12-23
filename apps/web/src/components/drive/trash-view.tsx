@@ -47,6 +47,7 @@ import {
     nodeSize,
     refreshSharing,
 } from '@/lib/drive/drive';
+import { useWaiting, waitingWords } from '@/lib/drive/arrivals';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
 import { trashError } from '@/lib/drive/trash';
@@ -460,11 +461,21 @@ export function TrashView({
 
     const asked = confirm?.kind === 'one' ? [confirm.item] : deletable;
     const kept = confirm?.kind === 'many' ? picked.length - deletable.length : 0;
+    // What came through a link into a folder that goes, and hasn't been added.
+    const waiting = useWaiting();
+    const goes = new Set(
+        (confirm?.kind === 'empty' ? plan.going : asked).map(({ node }) => node.id),
+    );
+    const lost = (waiting ?? [])
+        .filter(({ trashed }) => trashed.some((id) => goes.has(id)))
+        .reduce((total, { files }) => total + files, 0);
+    const lostToo =
+        lost > 0 ? waitingWords(lost, goes.size === 1 ? 'its link' : 'their links') : null;
     const asking =
         confirm?.kind === 'empty'
             ? {
                   title: place.words.emptyTitle,
-                  text: place.words.emptyText(plan),
+                  text: [lostToo, place.words.emptyText(plan)].filter(Boolean).join(' '),
                   action: 'Empty Trash',
               }
             : {
@@ -472,7 +483,9 @@ export function TrashView({
                       asked.length === 1
                           ? `Delete “${asked[0]!.node.name}” forever?`
                           : `Delete ${asked.length} items forever?`,
-                  text: [place.words.deleteText(asked), othersStay(kept)].filter(Boolean).join(' '),
+                  text: [lostToo, place.words.deleteText(asked), othersStay(kept)]
+                      .filter(Boolean)
+                      .join(' '),
                   action: 'Delete forever',
               };
     // As it closes the dialog keeps what it asked, not what the answer made of it ("0 items").

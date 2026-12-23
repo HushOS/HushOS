@@ -11,6 +11,7 @@ import {
 import { clientFor, clientOfNode, fileNow } from '@/lib/drive/drive';
 import { maybeBeforeSave } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
+import { sentToRun } from '@/lib/drive/sent-by';
 
 /*
  * The app's download manager: the engine from @hushos/drive with the browser's
@@ -73,6 +74,9 @@ export function downloadAsShown(node: DriveNode) {
 
 /* Downloads a selection: one file as itself, otherwise a zip named after the folder it came from. */
 export function downloadNodes(nodes: DriveNode[], folderName?: string) {
+    askFirst(nodes, () => void sendDown(nodes, folderName));
+}
+function sendDown(nodes: DriveNode[], folderName?: string) {
     const zipName =
         nodes.length === 1 && nodes[0]!.kind === 'folder'
             ? nodes[0]!.name
@@ -81,6 +85,45 @@ export function downloadNodes(nodes: DriveNode[], folderName?: string) {
               : 'HushOS files';
     return downloads.download(nodes, zipName);
 }
+
+/*
+ * A file a stranger sent that can run is asked about once, before it is on the computer
+ * (components/drive/dialogs/run-question.tsx). Inside a folder it is found by this device's own copy
+ * of the drive.
+ */
+export type RunQuestion = { files: DriveNode[]; download: () => void };
+let question: RunQuestion | null = null;
+const agreed = new Set<string>();
+const listeners = new Set<() => void>();
+function ask(next: RunQuestion | null) {
+    question = next;
+    for (const listener of listeners) listener();
+}
+const keyOf = (node: DriveNode) => `${node.id}:${node.currentVersion?.id}`;
+export function askFirst(nodes: DriveNode[], download: () => void) {
+    const files = sentToRun(
+        nodes,
+        (folder) => clientFor(folder.workspaceId).localListing(folder.id)?.children ?? [],
+    ).filter((node) => !agreed.has(keyOf(node)));
+    if (files.length) ask({ files, download });
+    else download();
+}
+export function answerRunQuestion(yes: boolean) {
+    const answered = question;
+    ask(null);
+    if (!yes || !answered) return;
+    for (const node of answered.files) agreed.add(keyOf(node));
+    answered.download();
+}
+export const useRunQuestion = () =>
+    useSyncExternalStore(
+        (listener) => {
+            listeners.add(listener);
+            return () => void listeners.delete(listener);
+        },
+        () => question,
+        () => null,
+    );
 
 const EMPTY: DownloadsState = { downloads: [], active: 0, bytesPerSecond: 0 };
 export function useDownloads() {

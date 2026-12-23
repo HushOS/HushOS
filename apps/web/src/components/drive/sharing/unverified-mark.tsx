@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toast } from '@/components/ui/toast';
 import { useAuthView } from '@/lib/auth/auth-view';
+import { sentOf } from '@/lib/drive/sent-by';
 import { settingsQueryOptions } from '@/lib/trust/contacts';
 import { familyWord, pinName, pinOf, pinsById } from '@/lib/families/family-pin';
 import {
@@ -94,13 +95,15 @@ export function SavedFromLinkLine({
     node,
     className,
 }: {
-    node: Pick<DriveNode, 'metadataSigner' | 'currentVersion' | 'integrity'>;
+    node: Pick<DriveNode, 'metadata' | 'metadataSigner' | 'currentVersion' | 'integrity'>;
     className?: string;
 }) {
     const userId = useAuthView((state) => state.unlockedUserId);
     const integrity = shownIntegrity(node.integrity);
+    // One that somebody sent through a link says that instead (SentLine).
     const saved =
-        integrity?.metadata === 'saved-from-link' || integrity?.version === 'saved-from-link';
+        !sentOf(node) &&
+        (integrity?.metadata === 'saved-from-link' || integrity?.version === 'saved-from-link');
     const names = useSignerNames(userId, saved);
     const text = saved ? savedLine(node, names) : null;
     if (!text) return null;

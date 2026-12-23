@@ -987,6 +987,8 @@ export type WaitingFilesView = {
         /* The maker's record, sealed under a key of their settings key. */
         record: string;
         ended: boolean;
+        /* The folder and those above it, as far as they are in the Trash: nothing goes in meanwhile. */
+        trashed: string[];
     }[];
     files: WaitingFileView[];
     after: string | null;

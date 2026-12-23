@@ -1025,6 +1025,7 @@ export const waitingFilesResponse = t.Object({
             generation: t.Integer(),
             record: t.String(),
             ended: t.Boolean(),
+            trashed: t.Array(t.String()),
         }),
     ),
     files: t.Array(

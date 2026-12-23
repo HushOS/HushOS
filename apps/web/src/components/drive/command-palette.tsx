@@ -312,7 +312,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
                             {chosen.node.kind === 'file' && (
                                 <CommandItem
                                     value="act:download"
-                                    onSelect={run(() => void downloadNodes([chosen.node]))}
+                                    onSelect={run(() => downloadNodes([chosen.node]))}
                                 >
                                     <DownloadIcon />
                                     Download
