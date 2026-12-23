@@ -212,6 +212,13 @@ fun Vault.areaAll(): List<Opened> {
 /* The family folders (lowercase workspaces) an index answers for now: what their rows are is the index's word. */
 fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.keys.toSet()
 
+/*
+ * Whether each of these family folders was read to its feed's head after an accepted check, and none of them holds `id` as a
+ * row that didn't open: an item not found then isn't in them.
+ */
+fun Vault.areasRead(workspaces: Collection<String>, id: String): Boolean =
+    workspaces.all { ws -> areaIndexes[ws.lowercase()]?.let { stands(it) && it.check != null && !it.pending.containsKey(id) } == true }
+
 /* A family folder row's parent, as its index holds it. */
 internal fun Vault.areaParent(id: String): String? {
     for (index in areaIndexes.values) index.ids[id]?.let { ws -> return item(ws, id)?.node?.parentId }

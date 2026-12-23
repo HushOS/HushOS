@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.hushos.app.data.drive.areasRead
 import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
@@ -1696,6 +1697,28 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             if (error is NotAuthenticated && gate.current(s)) model.lostSession()
             null
         }
+    }
+
+    /*
+     * Why this account's families can't say yet that they don't hold `id`, in words: null once each was checked in this
+     * session and its folders read to the end, or there is none. Only then is what a link names gone (DriveViewModel.seek).
+     */
+    suspend fun unread(id: String): String? {
+        val s = begin() ?: return FamilyWords.NO_ANSWER
+        refreshFamilies(session = s)
+        if (served == false) return null
+        for (summary in list ?: return FamilyWords.NO_ANSWER) {
+            if (summary.state != "active") continue
+            syncDone[summary.id]?.join()
+            // One whose last check got no answer is asked once more now, however short ago that was.
+            when (states[summary.id]) { null, is FamilyState.Failed, FamilyState.Waiting, FamilyState.Unchecked -> refreshFamily(summary, session = s); else -> {} }
+            val state = states[summary.id]?.takeIf { gate.current(s) } ?: return FamilyWords.NO_ANSWER
+            if (state != FamilyState.Wiped) FamilySync.checkProblem(state)?.let { return it }
+            // A folder whose keys didn't open here may hold it.
+            if ((state as? FamilyState.Accepted)?.view?.areas?.any { !it.openable } == true) return FamilyWords.KEY_CHANGE_WAIT
+        }
+        index(s)
+        return if (gate.current(s) && s.owner.areasRead(indexable().keys, id)) null else FamilyWords.NO_ANSWER
     }
 
     /* Family rows on screen outside any folder listing and Recent (Search's hits): judged again with them. */

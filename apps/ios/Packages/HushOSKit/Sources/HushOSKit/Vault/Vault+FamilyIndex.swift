@@ -45,6 +45,18 @@ extension Vault {
         return touched
     }
 
+    /*
+     * Whether each of these family folders was read to its feed's head now, and none of them holds `id` as a row that didn't
+     * open: an item not found then isn't in them. What the read changed is told by the next `indexFamilyAreas`.
+     */
+    public func readToEnd(_ workspaceIds: [String], for id: String) async -> Bool {
+        for workspaceId in workspaceIds.map({ $0.lowercased() }) {
+            guard isFamilyWorkspace(workspaceId), (try? await pullArea(workspaceId)) != nil, let index = areaIndexes[workspaceId], index.pulled,
+                  index.waiting[id.lowercased()] == nil else { return false }
+        }
+        return true
+    }
+
     /* One family folder's feed from its cursor to the head, filed into its index. */
     func pullArea(_ workspaceId: String) async throws -> Set<String> {
         if areaIndexes[workspaceId] == nil { areaIndexes[workspaceId] = AreaIndex() }
