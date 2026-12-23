@@ -28,6 +28,7 @@ import {
     limitReports,
     linkExpiry,
     linkGone,
+    nodeView,
     notFound,
     notYours,
     reportFiled,
@@ -167,6 +168,12 @@ export async function listAddLinks(
             endedAt: endedAt?.toISOString() ?? null,
         })),
     };
+}
+
+/* Every live link the caller made, with its folder, for the Shared page's "by me" view. */
+export async function listMyAddLinks(userId: string) {
+    const rows = await addLinksRepository.listAddLinksByMaker(userId);
+    return { links: rows.map((row) => ({ ...addLinkView(row), node: nodeView(row.node) })) };
 }
 
 export async function updateAddLink(

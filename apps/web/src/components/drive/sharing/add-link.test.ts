@@ -39,7 +39,7 @@ describe('what undoing a link does, in words', () => {
     const undo = { linkId: 'l', madeById: 'm', endedAt: null };
     it('names what goes to the Trash, what is deleted and what stays', () => {
         expect(describeUndo({ ...undo, files: 3, changed: 2, waiting: 1 })).toBe(
-            'Undo moves 3 files it brought to the Trash and deletes 1 file not added yet. 2 files stay, because they were renamed, moved, shared or saved since.',
+            'Undo moves 3 files it brought to the Trash for 30 days and deletes 1 file not added yet. 2 files stay, because they were renamed, moved, shared or saved since.',
         );
         expect(describeUndo({ ...undo, files: 0, changed: 0, waiting: 2 })).toBe(
             'Undo deletes 2 files not added yet.',

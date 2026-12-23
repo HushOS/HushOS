@@ -1,4 +1,4 @@
-import type { LinkView, ShareView } from '@hushos/drive/api';
+import type { AddLinkView, LinkView, ShareView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
 import { formatDay } from '@/lib/drive/drive';
 
@@ -9,16 +9,23 @@ import { formatDay } from '@/lib/drive/drive';
  */
 export type OutgoingShare = ShareView & { node: DriveNode };
 export type OutgoingLink = LinkView & { node: DriveNode };
+/* One that lets people add files, which opens the folder to nobody. */
+export type OutgoingAddLink = AddLinkView & { node: DriveNode; title: string | null };
 export type Outgoing = {
     node: DriveNode;
     shares: OutgoingShare[];
     links: OutgoingLink[];
+    adding: OutgoingAddLink[];
     /* When the first of them was made. */
     since: string;
 };
 
 /* The one shared last first, by its newest share or link; its people and links in the order they were added. */
-export function outgoingItems(mine: { shares: OutgoingShare[]; links: OutgoingLink[] }) {
+export function outgoingItems(mine: {
+    shares: OutgoingShare[];
+    links: OutgoingLink[];
+    adding?: OutgoingAddLink[];
+}) {
     const items = new Map<string, Outgoing & { latest: number }>();
     const entry = (node: DriveNode, createdAt: string) => {
         const made = Date.parse(createdAt);
@@ -26,6 +33,7 @@ export function outgoingItems(mine: { shares: OutgoingShare[]; links: OutgoingLi
             node,
             shares: [],
             links: [],
+            adding: [],
             since: createdAt,
             latest: made,
         };
@@ -38,6 +46,7 @@ export function outgoingItems(mine: { shares: OutgoingShare[]; links: OutgoingLi
         [...list].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     for (const share of byAge(mine.shares)) entry(share.node, share.createdAt).shares.push(share);
     for (const link of byAge(mine.links)) entry(link.node, link.createdAt).links.push(link);
+    for (const link of byAge(mine.adding ?? [])) entry(link.node, link.createdAt).adding.push(link);
     return [...items.values()]
         .sort((a, b) => b.latest - a.latest)
         .map(({ latest: _latest, ...item }): Outgoing => item);
@@ -65,7 +74,7 @@ export const opensStill = (link: Pick<LinkView, 'expiresAt'>, now = Date.now()) 
     !link.expiresAt || Date.parse(link.expiresAt) > now;
 
 /* "until 31 Jan", when the last of them ends; nothing while one has no end. */
-function until(links: readonly OutgoingLink[]) {
+function until(links: readonly Pick<LinkView, 'expiresAt'>[]) {
     const ends = links.map((link) => link.expiresAt);
     if (ends.includes(null)) return '';
     const last = ends.reduce((a, b) => (Date.parse(b!) > Date.parse(a!) ? b : a));
@@ -111,4 +120,10 @@ export function sharedWith(
     ];
     if (parts.length < 2) return parts[0] ?? null;
     return `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
+}
+
+/* "anyone with the link can add files until 22 Jan", said apart: it shares nothing. Null without one. */
+export function addingWords(adding: readonly OutgoingAddLink[], now = Date.now()) {
+    const live = adding.filter((link) => opensStill(link, now));
+    return live.length ? `anyone with the link can add files${until(live)}` : null;
 }

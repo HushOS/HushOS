@@ -17,6 +17,7 @@ import {
     cancelledResponse,
     deletedWaitingResponse,
     fileReportResponse,
+    myAddLinksResponse,
     openAddLinkResponse,
     partUrlsResponse,
     receivedResponse,
@@ -251,6 +252,11 @@ const routes = new Elysia()
                 },
                 async ({ user, params, query }) =>
                     addLinks.listAddLinks(user.id, query.workspaceId, params.id),
+            )
+            .get(
+                '/drive/add-links/mine',
+                { response: { 200: myAddLinksResponse } },
+                async ({ user }) => addLinks.listMyAddLinks(user.id),
             )
             .patch(
                 '/drive/add-links/:id',

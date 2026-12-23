@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { describe, expect, test, vi } from 'vitest';
-import type { OutgoingLink, OutgoingShare } from './outgoing';
+import type { OutgoingAddLink, OutgoingLink, OutgoingShare } from './outgoing';
 
 /*
  * Shared's By me, one row per item: nobody it is shared with may be left out of its row or its
@@ -11,7 +11,7 @@ import type { OutgoingLink, OutgoingShare } from './outgoing';
 vi.mock('@/lib/drive/drive', () => ({
     formatDay: (iso: string) => iso.slice(0, 10),
 }));
-const { outgoingItems, sharedWith, shortNames } = await import('./outgoing');
+const { addingWords, outgoingItems, sharedWith, shortNames } = await import('./outgoing');
 
 const node = (id: string) => ({ id, name: id, kind: 'file' }) as unknown as DriveNode;
 const share = (
@@ -162,4 +162,19 @@ describe('sharedWith', () => {
         expect(said(shares, [])).toBe('Sam Ek, Sam Berg and Lee to view');
         expect(shares.map(shortNames(shares))).toEqual(['Sam Ek', 'Sam Berg', 'Lee']);
     });
+});
+
+test('a folder people can only add to is listed, and is never said to be shared with anyone', () => {
+    const now = Date.parse('2026-12-20T00:00:00Z');
+    const adding = [
+        link('inbox', 3, '2027-01-22T00:00:00Z'),
+        link('inbox', 4, '2026-12-19T00:00:00Z'),
+    ] as unknown as OutgoingAddLink[];
+    const [item] = outgoingItems({ shares: [], links: [], adding });
+    expect(item).toMatchObject({ node: { id: 'inbox' }, since: '2026-12-03T10:00:00Z' });
+    expect(sharedWith(item!, { now })).toBeNull();
+    expect(addingWords(item!.adding, now)).toBe(
+        'anyone with the link can add files until 2027-01-22',
+    );
+    expect(addingWords(adding.slice(1), now)).toBeNull();
 });

@@ -23,6 +23,7 @@ import * as signed from '../test/signed';
 import {
     createAddLink,
     listAddLinks,
+    listAddLinksByMaker,
     stopAddLink,
     updateAddLink,
     type CreateAddLink,
@@ -1333,6 +1334,11 @@ describe('a link that lets people add files to a family folder', () => {
         const managers = await seenBy(f.creator);
         expect(managers).toMatchObject({ makerUserId: f.member.userId, maker: null });
         expect(Object.values(managers).some((value) => Buffer.isBuffer(value))).toBe(false);
+        // Among everything each of them shares, it is the maker's alone.
+        const mine = async (who: { userId: string }) =>
+            (await listAddLinksByMaker(who.userId)).map(({ id }) => id);
+        expect(await mine(f.member)).toEqual([link.id]);
+        expect(await mine(f.creator)).toEqual([]);
     });
 
     test('is changed by its maker alone, and stopped by its maker or a manager', async () => {

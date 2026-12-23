@@ -56,7 +56,7 @@ export const addLinksQueryOptions = (node: Pick<DriveNode, 'id' | 'workspaceId'>
             const { links, undo } = await client.addLinks(node);
             const own = links.filter((link) => link.maker);
             const titles = await client
-                .addLinkTitles(node.workspaceId, own)
+                .addLinkTitles(own.map((link) => ({ workspaceId: node.workspaceId, link })))
                 .catch(() => own.map(() => null));
             const titled = links.map((link): TitledAddLink => ({
                 link,
@@ -489,7 +489,7 @@ export type AddLinkUndo = AddLinksView['undo'][number];
 /* What undoing does, from what the server counted just now. It names only what it knows of: a tag counts for nothing there. */
 export function describeUndo({ files: trashed, changed, waiting }: AddLinkUndo) {
     const does = [
-        trashed ? `moves ${files(trashed)} it brought to the Trash` : null,
+        trashed ? `moves ${files(trashed)} it brought to the Trash for 30 days` : null,
         waiting ? `deletes ${files(waiting)} not added yet` : null,
     ].filter(Boolean);
     const stays = !changed

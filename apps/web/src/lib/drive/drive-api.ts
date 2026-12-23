@@ -281,6 +281,7 @@ const serverApi: DriveApi = {
         ),
     addLinks: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
     updateAddLink: (workspaceId, linkId, input) =>
         unwrapDrive(
             api()

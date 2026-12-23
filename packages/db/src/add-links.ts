@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import {
     changeable,
@@ -6,6 +6,7 @@ import {
     lockWorkspace,
     MAX_DEPTH,
     raiseHeightBounds,
+    reachableNodes,
     standing,
     transactionKeeping,
     walk,
@@ -14,6 +15,7 @@ import {
 import { endAddLinks } from './add-links-end';
 import { familySharing, mayEnd } from './family-shares';
 import { inFrozen } from './kept';
+import { grantedByMember } from './membership';
 import { driveAddLinks, users } from './schema';
 
 /*
@@ -155,6 +157,34 @@ export async function listAddLinks(workspaceId: string, nodeId: string, userId: 
                 ? { generation, salt, title, makerRecord, waiting, files, bytes }
                 : null,
     }));
+}
+
+/*
+ * The live links somebody made, in every drive, each with its folder: beside what else they share
+ * (listLinksByGranter), and like that without those on a folder in the Trash.
+ */
+export async function listAddLinksByMaker(userId: string) {
+    return db.transaction(async (tx) => {
+        const rows = await tx
+            .select({ ...listed, ...makers })
+            .from(driveAddLinks)
+            .where(
+                and(
+                    eq(driveAddLinks.makerUserId, userId),
+                    live(),
+                    grantedByMember(userId, driveAddLinks.workspaceId),
+                ),
+            )
+            .orderBy(desc(driveAddLinks.createdAt));
+        const nodes = await reachableNodes(tx, [...new Set(rows.map(({ nodeId }) => nodeId))]);
+        return rows.flatMap(
+            ({ generation, salt, title, makerRecord, waiting, files, bytes, ...link }) => {
+                const node = nodes.get(link.nodeId);
+                const maker = { generation, salt, title, makerRecord, waiting, files, bytes };
+                return node ? [{ ...link, maker, node }] : [];
+            },
+        );
+    });
 }
 
 /*

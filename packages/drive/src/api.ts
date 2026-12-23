@@ -1558,6 +1558,8 @@ export interface DriveApi {
         input: AddLinkInput,
     ): Promise<{ link: AddLinkView }>;
     addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    /* Every one the caller made that is live, with its folder to name it. */
+    myAddLinks(): Promise<{ links: (AddLinkView & { node: NodeView })[] }>;
     updateAddLink(
         workspaceId: string,
         linkId: string,

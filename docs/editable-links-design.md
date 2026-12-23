@@ -635,7 +635,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
     - **The calls** come first, by themselves: what the web app asks the server, and what the worker seals and opens for A1 to A3. No screens. `/drive/capabilities` says `addLinks` where the switch is on, and only then does an app offer any of it.
     - **A1, the sender's page**, `/add/`: the title, the name, the password, files with their progress, "You can send more in 40 minutes.", leaving out a photo's location, and reporting the page. Kept out of analytics, search engines and referrers as `/s/` is.
-    - **A2, making and managing**, on the web: the choice of kind, title, space, end date and password, the link's row, Turn off, and Turn off and undo.
+    - **A2, making and managing**, on the web: the choice of kind, title, space, end date and password, the link's row, Turn off, and Turn off and undo. Under Shared, "By me" lists them too, apart from what is shared: they open nothing to anyone.
     - **A3, taking in**, on the web: "Adding 3 files", what couldn't be added, choosing another folder, "By link" with the name that was typed, the notices, the question before a file that can run, reporting what a link brought, what waits counted when a folder is deleted for good, and the warning before leaving a family.
     - **A4, switching on.** The security page, terms and roadmap, a browser spec from making a link to the file in the folder, and `DRIVE_ADD_LINKS_ENABLED` on by default. It goes out on the day of the release whose apps have A5, with everything else that is new in it. From then on older apps are told to update.
     - **A5, iPhone and Android** in one PR: making and managing, taking in, and the rest of A2 and A3. The Mac app as far as it shows these.
