@@ -49,8 +49,8 @@ import { linkChanged, requireOpen, visiting } from './sent-files';
  * Links that let whoever has them add files to a folder and see nothing of it
  * (docs/editable-links-design.md 3, 7 and 17). The maker's half first, then the visitor's.
  *
- * Not offered yet: nothing here can be reached unless DRIVE_ADD_LINKS_ENABLED is on (the web app's
- * api/add-links.server.ts), and it stays off until files sent through a link can be taken in.
+ * Nothing here can be reached with DRIVE_ADD_LINKS_ENABLED=false (the web app's
+ * api/add-links.server.ts).
  */
 
 /* Always one, and a year away at most, as a view link's that has one (server.ts, linkExpiry). */

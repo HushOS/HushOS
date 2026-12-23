@@ -66,11 +66,14 @@ export const storageEnv = createEnv({
             )
             .optional(),
         /*
-         * Links that let people add files to a folder (docs/editable-links-design.md). Being
-         * built: files sent through one can't be taken in yet, so leave it off. While it is off
-         * their routes aren't there; a link made while it was on still ends on its date.
+         * Links that let people add files to a folder (docs/editable-links-design.md). On unless set
+         * to false: then their routes aren't there, and a link made before still ends on its date
+         * (docs/self-hosting.md).
          */
-        DRIVE_ADD_LINKS_ENABLED: flag,
+        DRIVE_ADD_LINKS_ENABLED: z
+            .enum(['true', 'false'])
+            .default('true')
+            .transform((value) => value === 'true'),
         /*
          * A key change leaves a file's earlier versions as they are and carries their keys
          * (docs/version-history-design.md 4). Being built: leave it off. On, a key change is only for

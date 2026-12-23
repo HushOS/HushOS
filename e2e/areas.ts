@@ -35,7 +35,15 @@ const BROAD = [
 const SESSION = ['devices', 'drafts', 'recover', 'return', 'saved-unlock', 'sign-in-out'];
 const TWO_STEP = ['two-step', 'two-step-device', 'two-step-passkeys'];
 const FAMILIES = ['families', 'family-fast-open', 'family-share-list', 'family-sharing'];
-const TRUST = ['contacts', 'first-use', 'integrity', 'links', 'sealed-copy', 'sharing'];
+const TRUST = [
+    'add-links',
+    'contacts',
+    'first-use',
+    'integrity',
+    'links',
+    'sealed-copy',
+    'sharing',
+];
 const TABLES = ['editing-tables', 'editing-tables-move'];
 const EDITOR = [
     'drafts',
@@ -205,6 +213,24 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     },
     { paths: [`${APP}/_drive/admin.`], specs: ['reports'] },
     { paths: ['apps/web/src/routes/s/'], specs: ['links', 'reports'] },
+    {
+        paths: [
+            'apps/web/src/routes/add/',
+            'packages/db/src/add-links',
+            'packages/db/src/sent-files',
+            'packages/db/src/take-in',
+            'packages/drive/src/add-links',
+            'packages/drive/src/sent-files',
+            'packages/drive/src/take-in',
+            `${DRIVE}/add-page/`,
+            `${DRIVE}/arrivals`,
+            `${LIB}/api/add-links`,
+            `${LIB}/drive/add-page/`,
+            `${LIB}/drive/arrivals`,
+            `${LIB}/drive/taking-in`,
+        ],
+        specs: ['add-links'],
+    },
     { paths: ['apps/web/src/routes/__root', 'apps/web/src/routes/api/'], specs: BROAD },
     {
         paths: [
