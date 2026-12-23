@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupState.kt
+  s_6916b5fe373bfe::t_f1f8c0ac6a2f36 12-16,115-119,157-160
+apps/ios/App/Photos/BackupState.swift
+  s_6916b5fe373bfe::t_207565ea7638df 10-14,158-161,206-210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "def9ceba70038824be8b3f62bf1ca88e5918575d",
+  "prompts": {},
+  "sessions": {
+    "s_6916b5fe373bfe": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a3ba-eae7-7ed2-9f25-b12c56e5ee1f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
