@@ -576,7 +576,7 @@ struct ImageEditorScreen: View {
             phase = .editing
         } catch where !ErrorWords.isCancellation(error) {
             if sessionRefused(error) { return }
-            if session.live(token, current: store.vault) { phase = .failed(EditorWords.failed) }
+            if session.live(token, current: store.vault) { phase = .failed(AppUpdate.needed(error) ? AppUpdate.words : EditorWords.failed) }
         } catch {}
     }
 

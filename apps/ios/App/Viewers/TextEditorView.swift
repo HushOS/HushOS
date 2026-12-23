@@ -32,7 +32,7 @@ struct TextEditorScreen: View {
 
     private enum Phase: Equatable {
         case loading
-        case failed
+        case failed(String)
         case readOnly(TextReadOnly, String?)
         case editing
     }
@@ -342,8 +342,8 @@ struct TextEditorScreen: View {
         switch phase {
         case .loading:
             ProgressView().tint(Alpine.primary).frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed:
-            EmptyStateView(title: EditorWords.failed) {
+        case .failed(let words):
+            EmptyStateView(title: words) {
                 Button(EditorWords.tryAgain) { phase = .loading; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
             }
             .frame(maxHeight: .infinity)
@@ -771,7 +771,7 @@ struct TextEditorScreen: View {
             let (_, listed) = try await vault.editTarget(from, at: at)
             guard session.live(token, current: store.vault) else { return }
             guard let file = listed else {
-                phase = .failed
+                phase = .failed(EditorWords.failed)
                 return
             }
             if let size = file.size, size > TextEditing.limit {
@@ -834,7 +834,7 @@ struct TextEditorScreen: View {
             }
         } catch where !ErrorWords.isCancellation(error) {
             if sessionRefused(error) { return }
-            if session.live(token, current: store.vault) { phase = .failed }
+            if session.live(token, current: store.vault) { phase = .failed(AppUpdate.needed(error) ? AppUpdate.words : EditorWords.failed) }
         } catch {}
     }
 
