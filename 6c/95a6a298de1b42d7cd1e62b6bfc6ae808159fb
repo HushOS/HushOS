@@ -1,0 +1,25 @@
+.github/native-undo.py
+  s_4677cab5ae2f49::t_107d36a3dfb910 1-53
+.github/probe-list-x.py
+  s_4677cab5ae2f49::t_805d4fd708c451 1-14
+.github/probe.py
+  s_4677cab5ae2f49::t_a2e0eb3c621bdd 1-37
+.github/workflows/cases.yml
+  s_4677cab5ae2f49::t_19668bf8bec87b 1-99
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6c95a6a298de1b42d7cd1e62b6bfc6ae808159fb",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
