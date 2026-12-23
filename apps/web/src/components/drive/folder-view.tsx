@@ -118,6 +118,7 @@ import {
     type SortKey,
     type SortOrder,
 } from '@/lib/drive/drive';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { saveCopy } from '@/lib/drive/save-copy';
 import { mayReport } from '@/lib/drive/sent-by';
 import { forgetUnshared, sayEnded, useSharedFolder } from '@/lib/drive/share-ended';
@@ -761,8 +762,7 @@ export function FolderView({ folderId }: { folderId: string }) {
 
     // What was opened from this folder names what is in it: it closes with the rows.
     const [closed, setClosed] = useState(false);
-    if (lost !== closed) {
-        setClosed(lost);
+    function closeAll() {
         for (const close of [
             setRenaming,
             setMoving,
@@ -782,6 +782,11 @@ export function FolderView({ folderId }: { folderId: string }) {
             close(null);
         setCreating(false);
     }
+    if (lost !== closed) {
+        setClosed(lost);
+        closeAll();
+    }
+    useClosesWithFolder(area ? [area] : [], closeAll);
     /* The share this folder came through has ended: the page goes too, once nothing typed is open over it. */
     const left = useRef(false);
     const leaveEnded = useCallback(() => {

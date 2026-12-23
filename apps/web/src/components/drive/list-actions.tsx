@@ -12,6 +12,7 @@ import { nodeEntries, type MenuEntry, type NodeActions } from '@/components/driv
 import { ShareDialog } from '@/components/drive/sharing/share-dialog';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
 import { toast } from '@/components/ui/toast';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import {
     clientFor,
     driveError,
@@ -403,6 +404,7 @@ export function useListActions({
         ])
             set(null);
     }
+    useClosesWithFolder(about, close);
 
     /* A tool started: the selection it ran on is let go, and a lock while it loads drops it. */
     function start<M>(load: () => Promise<M>, run: (module: M) => void) {

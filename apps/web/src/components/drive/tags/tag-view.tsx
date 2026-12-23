@@ -10,7 +10,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { PaletteIcon, PencilIcon, RotateCcwIcon, TagIcon, Trash2Icon } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, useState, useSyncExternalStore } from 'react';
 import { EmptyState, LIST_COLUMN, SkeletonRows } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
 import { Swatch, TagColourPicker } from '@/components/drive/tags/tag-colour';
@@ -51,8 +51,10 @@ import {
     driveClient,
     driveError,
     formatBytes,
+    folderStands,
     formatWhen,
     nodeSize,
+    onSpacesChanged,
     useCatalogueState,
 } from '@/lib/drive/drive';
 import { useOpenNode } from '@/lib/drive/open-node';
@@ -75,7 +77,11 @@ export function TagView({ tagId, workspaceId }: { tagId: string; workspaceId: st
 function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: string }) {
     const { userId } = useDrive();
     const { places, checking, error, retry } = useTagPlaces(userId, workspaceId);
-    const place = places.find((at) => at.workspaceId === workspaceId);
+    // Let go of here, the page goes at once, with what is open over it: its client goes first, and what
+    // the places are read from says so a moment later.
+    const stands = () => folderStands(workspaceId);
+    const open = useSyncExternalStore(onSpacesChanged, stands, stands);
+    const place = open ? places.find((at) => at.workspaceId === workspaceId) : undefined;
     // A folder that did not open, or a lookup that failed: said, with a retry, never "gone".
     const failed = place?.error ?? (place ? null : error);
     if (failed)
