@@ -1,0 +1,31 @@
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_e0659523998d70 701-706,726,729,734,738-740,743-749,753-758,3511,3514-3519,3533,3536,3547-3548,3554,3562-3564,3595,3628
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_5cc98e23ab27ef 99-102,217-242,247-248,252-253,264-269,354,357-363,386-387,417,494,536,568,571-575,723,1145-1147,1175-1224,1257-1260,1301-1302,1304-1309,1314,1316-1321,1453
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_528d304de02c2b 2,4,20-30,143-145,154,176,202,210-211,240,259,300,336-337,365,367,378,384,423,427,476,497,499-500,567-568,590-594,633,663-664,722,728,732-736,740-771,775-846
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyUploads.swift
+  s_4677cab5ae2f49::t_a18fd6aa2a4b06 63-64,68,80,178
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/UploadNames.swift
+  s_4677cab5ae2f49::t_ec208cf53adc74 24-28,32-36,41-45,47-48,53
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/PhotoValue.swift
+  s_4677cab5ae2f49::t_8b1b1fce9bc417 16-25
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_1ef7938a3d48d3 1348,1351,1366,1373,1618,1630,1678,1713
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "441f08cc255b9ca8f372f90f2a341b03c7143301",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
