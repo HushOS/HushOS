@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Compress.kt
+  s_4677cab5ae2f49::t_6cf7ab558414f3 143
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_4193816b0ec338 342,345-346,351-352,397,400-401,607-625,1397,1412,1445,1464,1469,1728,1733-1734,1737,1741,1818
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_ec97fab3427f85 3873,3876-3877,3886,3889,3893-3894,3900
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultTakingIn.kt
+  s_4677cab5ae2f49::t_8351c8e4ffedf0 84-87
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksModel.kt
+  s_4677cab5ae2f49::t_dc6143215cfe8f 69,72
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_4677cab5ae2f49::t_6d42b650431075 446
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TextEditingTest.kt
+  s_4677cab5ae2f49::t_f416ed11e96838 262
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImagesPdfTest.kt
+  s_4677cab5ae2f49::t_39bdc8e8588b0b 135
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunFaultTest.kt
+  s_4677cab5ae2f49::t_0c684005daac4a 202,218
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_1f5ce96187a2d5 103-104,165,169,210,214,419-454,2651-2669
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Leaving.swift
+  s_4677cab5ae2f49::t_5d923a7994fdf1 45
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/Drafts.swift
+  s_4677cab5ae2f49::t_662f33f59eb53d 305-306
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/TextEditing.swift
+  s_4677cab5ae2f49::t_82a6fbd3f8372e 502,506,509
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Compress.swift
+  s_4677cab5ae2f49::t_7a4e1f7f33f900 320
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_164f99c1da96e5 108-109,112,522,527,761,775-796,1778,1796,1832,1853,1859,2096,2103-2104,2108,2112-2113
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+TakingIn.swift
+  s_4677cab5ae2f49::t_03799b2569705e 45-48
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_41b2bdeaf896b5 1495,1500-1501,1512,1517-1518,1523,1532
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_4677cab5ae2f49::t_982d6030b37eea 270,324
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunFaultTests.swift
+  s_4677cab5ae2f49::t_4722eb9d1ebf9e 243,264
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_415395e598f759 35-36,137,143,187,192,466-498,2342-2366
+apps/web/src/components/drive/dialogs/run-question.tsx
+  s_4677cab5ae2f49::t_a5f4361414d540 44-45
+apps/web/src/lib/drive/taking-in.test.ts
+  s_4677cab5ae2f49::t_454f347a2f0ce2 46,68-80,167-182
+apps/web/src/lib/drive/taking-in.ts
+  s_4677cab5ae2f49::t_a20e2d13fc2f27 306,308-312,318
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_1885c6294889f4 165,440
+packages/db/src/undo-link.test.ts
+  s_4677cab5ae2f49::t_2536cc258e3b97 139-165
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_a06d13729fed21 856-901
+packages/drive/src/save-runs.ts
+  s_4677cab5ae2f49::t_6121dd497e6ded 26,1125-1129
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_785a3caec41b22 1,103-107,145-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d84bbe06c3ae04869defbb8a9039c40f6622a201",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
