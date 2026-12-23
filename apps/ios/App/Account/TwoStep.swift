@@ -743,6 +743,8 @@ enum CodesShare {
         guard key == .linkPresentationMetadata else { return nil }
         let shown = LPLinkMetadata()
         shown.title = title
+        // Without one the sheet draws an empty grid in its place.
+        shown.iconProvider = UIImage(named: "BrandMark").map(NSItemProvider.init(object:))
         return shown
     }
 
