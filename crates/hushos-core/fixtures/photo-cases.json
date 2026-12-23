@@ -923,6 +923,32 @@
             "own": false
         },
         {
+            "name": "a tag made under another key",
+            "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c69285383e9ff812085bfbe38f84264f94d70200000000000000000000000000000000000000000000000000000000000000000000000000",
+            "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDh_aZIrfjV2Hk8ywqu62puL-qbc6Dbjf2RmQ7log11q85JcmQ52hB93kEfAY9HCGhY1l68Qk5MQhzO-re0Xaf4G45fJ74",
+            "details": {
+                "kind": "picture",
+                "edited": true,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "00112233445566778899aabbccddeeff"
+                },
+                "fingerprint": "1OJNdJpP4vFhry3pE8BAKwTjrih9r9D52_pKXFbGkoU"
+            },
+            "own": false
+        },
+        {
             "name": "fields of a later app's after the last one",
             "body": "010200010200000190180e78c0003c02024eb25cff74ae60000000000200112233445566778899aabbccddeeff01d4e24d749a4fe2f161af2de913c0402b04e3ae287dafd0f9dbfa4a5c56c692857611e0caf25c5eadbce5b9b00e758b2701010101010101010101010101010101010101010101010101010101010101010101010101",
             "value": "1.AQYLEBUaHyQpLjM4PUJHTFFWW2Blam90G7IrA66BmOioj85zxpnjvNM_Y3qIiU-pHttIS4BdiQzrAwS4HQcEn66fRxjmzK8teEiLxLFc3pAdAOYArSX8-5FfrKIdRPTUJNXfMwJDydnmEFe3Uje7mRG8-kz1nb6rbM-Cbzb3R2U6l4k01644JMiR5mlA9ngFfQc8HSCgYlh78AhwReWOPhwCc37Ly-Cy7jU1",

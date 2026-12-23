@@ -8,6 +8,7 @@ import {
     type BackupChange,
     type BackupMark,
     type BackupPlace,
+    type BackupSeen,
 } from '@hushos/crypto/backup-record';
 
 /*
@@ -79,8 +80,15 @@ export function createBackupRecord(deps: {
     pathOf: (place: BackupPlace) => Promise<FolderPath | null>;
 }) {
     const { api, rpc, marks } = deps;
-    const keep = (mark: BackupMark) => {
-        if (follows(marks.read(), mark)) marks.write(mark);
+    /*
+     * False where another tab read a newer record while the worker had this one open, in a browser that
+     * can't keep two tabs apart: what was made of this one isn't to be gone by.
+     */
+    const keep = (mark: BackupMark | null) => {
+        if (!mark) return true;
+        if (!follows(marks.read(), mark)) return false;
+        marks.write(mark);
+        return true;
     };
 
     /* The record as the server has it now, and what this browser knows of it, for the worker. */
@@ -90,10 +98,12 @@ export function createBackupRecord(deps: {
         const row = document && { version: document.version, envelope: document.envelope };
         return { workspaceId, row, mark: marks.read(), me };
     }
-    async function look() {
-        const seen = await rpc('driveReadBackup', await row(''));
-        if (seen.mark) keep(seen.mark);
-        return seen;
+    async function look(): Promise<BackupSeen> {
+        for (let tries = 0; tries < TRIES; tries++) {
+            const seen = await rpc('driveReadBackup', await row(''));
+            if (keep(seen.mark)) return seen;
+        }
+        return { mark: marks.read(), record: null };
     }
 
     /*
@@ -164,7 +174,7 @@ export function createBackupRecord(deps: {
             for (let tries = 0; tries < TRIES; tries++) {
                 const at = await row(me);
                 const { mark, write } = await rpc('driveChangeBackup', { ...at, changes });
-                if (mark) keep(mark);
+                if (!keep(mark)) continue;
                 if (!write) break;
                 if (!write.sealed) return write.applied;
                 const { over, envelope, workspaceKeyVersion } = write.sealed;
@@ -179,7 +189,7 @@ export function createBackupRecord(deps: {
                     throw error;
                 }
                 // Only now that the server took it (changeBackupRecord).
-                if (write.mark) keep(write.mark);
+                keep(write.mark);
                 return write.applied;
             }
             return changes.map(() => false);

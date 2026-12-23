@@ -2740,6 +2740,12 @@ describe('the backup record in the session', () => {
             call('driveSealDocument', { ...at, version: 5, document: { ...document, keys: [] } }),
         ).rejects.toThrow('worker');
 
+        // Eight of the page's own would push the kept key out.
+        const old = { do: 'old-key', key: encode(new Uint8Array(32)), now: photoKey };
+        await expect(
+            call('driveChangeBackup', { ...row, changes: [old as never] }),
+        ).rejects.toThrow('adds no key');
+
         // The yes is in the record as written, and the key is still there.
         const { write } = changed as { write: { sealed: { over: number; envelope: string } } };
         expect(write).toMatchObject({ applied: [true], sealed: { over: 4 }, mark: { version: 5 } });

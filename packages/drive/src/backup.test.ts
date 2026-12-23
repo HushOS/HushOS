@@ -45,6 +45,8 @@ function setup() {
         /* What the next writes meet instead of being taken. */
         onPut: [] as (() => void)[],
         onRead: null as (() => Row | null) | null,
+        /* What happens while the worker has a record open. */
+        whileOpen: null as (() => Promise<void>) | null,
         /* What happens between a write that was taken and its answer. */
         afterPut: null as (() => Promise<void>) | null,
         get row() {
@@ -111,6 +113,9 @@ function setup() {
             input.mark,
             input.me,
         );
+        const { whileOpen } = server;
+        server.whileOpen = null;
+        await whileOpen?.();
         if (operation === 'driveReadBackup') return backupSeen(read);
         if (!read.record) return { ...backupSeen(read), write: null };
         const { document, over, applied, mark } = changeBackupRecord(read, input.changes);
@@ -366,6 +371,35 @@ test('a tab whose write is answered late leaves the mark of what was read since'
     };
     expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
     expect(server.mark!.version).toBe(3);
+});
+
+test('what another tab read since is gone by, not the older record this one had open', async () => {
+    const { browser, server, phone } = backingUp();
+    phone([{ do: 'device', name: 'Second name', to: [place] }]);
+    phone([{ do: 'device', name: 'Third name', to: [place] }]);
+    const third = server.row!;
+    const elsewhere = (name: string) => async () => {
+        server.onRead = null;
+        phone([{ do: 'device', name, to: [place] }]);
+        await browser.said(summer);
+    };
+    expect(third.version).toBe(3);
+    server.whileOpen = elsewhere('Fourth name');
+    const said = (await browser.said(summer))!;
+    expect(said.folders[0]!.devices).toEqual(['Fourth name']);
+
+    // Served the older one every time, nothing is said.
+    server.whileOpen = async () => {
+        await elsewhere('Fifth name')();
+        server.onRead = () => third;
+    };
+    expect(await browser.said(summer)).toBeNull();
+    server.onRead = null;
+
+    // And a write made on the older one never goes out.
+    server.whileOpen = elsewhere('Sixth name');
+    expect(await browser.agreed(said, 'person', SAM, SHARE)).toBe(true);
+    expect(server.puts).toBe(1);
 });
 
 test('a record started again takes the place of the one it replaced, at a lower version', async () => {

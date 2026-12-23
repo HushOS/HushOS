@@ -3871,6 +3871,9 @@ export function createCryptoSession() {
                 return backupSeen(await readBackup(message.input));
             case 'driveChangeBackup': {
                 const { workspaceId, changes } = message.input;
+                // The type says so too, but a message can hold anything: one could push the kept keys out.
+                if ((changes as readonly BackupChange[]).some((change) => change.do === 'old-key'))
+                    throw new CryptoError('A page adds no key to the backup record.');
                 const reading = await readBackup(message.input);
                 const seen = backupSeen(reading);
                 if (!seen.record) return { ...seen, write: null };

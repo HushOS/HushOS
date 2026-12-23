@@ -1586,8 +1586,9 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
 /// The sealed `photo` value (photo.rs). Starting with a printable byte, or empty: the value's own text, a
 /// character a byte. Anything else is a body, cut or filled with zeros to its 131 bytes, sealed as a writer
 /// would and opened. Nothing is skipped. Invariants: whatever the body says, it
-/// opens; what was read seals and reads the same again; filling in nothing leaves every byte; the owner's key among
-/// the ones before knows exactly the owner's own; and a content key too short is refused whatever the value says.
+/// opens; what was read seals and reads the same again; filling in nothing leaves every byte; the owner's key
+/// among the ones before knows exactly the owner's own, and two keys what either does; and a content key too
+/// short is refused whatever the value says.
 pub fn photo(data: &[u8]) -> Value {
     let cases = fixtures::photo();
     let key = shape::bytes(cases, "contentKey").unwrap();
@@ -1599,19 +1600,24 @@ pub fn photo(data: &[u8]) -> Value {
         user_id: text(cases, "userId").unwrap(),
         account_key: SecretBytes::new(shape::bytes(cases, "accountKey").unwrap()),
     });
-    let tag_keys =
-        vec![SecretBytes::new(vec![7; 32]), photo_tag_key(owner.clone().unwrap()).expect("the owner's key")];
+    let owners = photo_tag_key(owner.clone().unwrap()).expect("the owner's key");
+    let others = SecretBytes::new(vec![7; 32]);
     let open = |value: String| {
         let short = || key[1..].to_vec();
         assert!(photo_open(value.clone(), short(), ctx.clone(), owner.clone()).is_err(), "a short key");
         assert!(
-            photo_tagged_before(value.clone(), short(), ctx.clone(), tag_keys.clone()).is_err(),
+            photo_tagged_before(value.clone(), short(), ctx.clone(), vec![owners.clone()]).is_err(),
             "a short key"
         );
-        let tagged = photo_tagged_before(value.clone(), key.clone(), ctx.clone(), tag_keys.clone())
-            .expect("good arguments");
-        let opened = photo_open(value, key.clone(), ctx.clone(), owner.clone()).expect("good arguments");
-        assert_eq!(tagged, matches!(opened, OpenedPhoto::Open { own: true, .. }), "known by its key");
+        let tagged = |keys: &[&SecretBytes]| {
+            let keys = keys.iter().map(|key| (*key).clone()).collect();
+            photo_tagged_before(value.clone(), key.clone(), ctx.clone(), keys).expect("good arguments")
+        };
+        let (by_owner, by_other) = (tagged(&[&owners]), tagged(&[&others]));
+        assert_eq!(tagged(&[&others, &owners]), by_owner || by_other, "two keys know what either does");
+        let opened =
+            photo_open(value.clone(), key.clone(), ctx.clone(), owner.clone()).expect("good arguments");
+        assert_eq!(by_owner, matches!(opened, OpenedPhoto::Open { own: true, .. }), "known by its key");
         opened
     };
     if data.first().is_none_or(|first| *first >= b' ') {
