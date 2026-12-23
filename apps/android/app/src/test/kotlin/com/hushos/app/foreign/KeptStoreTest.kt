@@ -8,6 +8,8 @@ import com.hushos.app.data.drive.KeptPresence
 import com.hushos.app.data.drive.KeptStore
 import com.hushos.app.data.drive.KeptUnsure
 import com.hushos.app.data.drive.Offline
+import com.hushos.app.data.transfers.Resumable
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.core.Content
 import com.hushos.core.CopyCard
 import com.hushos.core.CoreException
@@ -16,6 +18,7 @@ import com.hushos.core.RunControl
 import com.hushos.core.SettingsKeyEnvelope
 import com.hushos.core.chunkEncrypt
 import com.hushos.core.chunkLength
+import com.hushos.core.chunkRange
 import com.hushos.core.contentLayout
 import com.hushos.core.contentNew
 import com.hushos.core.randomBytes
@@ -52,7 +55,7 @@ class KeptStoreTest {
     private class Stopped : RuntimeException()
 
     /* A store as the next start has it: nothing in memory, the kept key read from the disk. */
-    private fun store(step: (String) -> Unit = {}) = KeptStore(root, userId, step)
+    private fun store(step: (String) -> Unit = {}) = KeptStore(root, userId, step = step)
     private fun key(): KeptFileKey = store().makeKey(accountKey, settings)
     private fun control() = RunControl(30_000uL, null)
 
@@ -60,8 +63,8 @@ class KeptStoreTest {
         KeptPlace.of(drive, node, version, family)!!
 
     /* An object as the server stores one, and its card. */
-    private fun seal(name: String, plain: ByteArray, thumbnail: ByteArray = ByteArray(0)): Pair<CopyCard, ByteArray> {
-        val content: Content = contentNew(drive, plain.size.toULong(), thumbnail.size.toUInt())
+    private fun seal(name: String, plain: ByteArray, thumbnail: ByteArray = ByteArray(0), suite: UInt? = null): Pair<CopyCard, ByteArray> {
+        val content: Content = contentNew(drive, plain.size.toULong(), thumbnail.size.toUInt()).let { if (suite == null) it else it.copy(suite = suite) }
         val out = ByteArrayOutputStream()
         for (index in 0uL until contentLayout(content.suite, content.plaintextSize, content.thumbnailBytes).chunkCount) {
             val start = minOf((index * 8uL * 1024uL * 1024uL).toLong(), plain.size.toLong()).toInt()
@@ -76,14 +79,14 @@ class KeptStoreTest {
 
     /* As far as a keep that stopped before the list named it. */
     private fun put(place: KeptPlace, text: String) = seal("$text.txt", text.toByteArray()).let { (card, sealed) ->
-        store().partial(place).writeBytes(sealed)
+        store().partial(place, card.content).writeBytes(sealed)
         store().place(card, place, key(), control())
     }
 
     private fun keep(place: KeptPlace, text: String, store: KeptStore = store(), name: String = "$text.txt") {
         val key = key()
         val (card, sealed) = seal(name, text.toByteArray())
-        store.partial(place).writeBytes(sealed)
+        store.partial(place, card.content).writeBytes(sealed)
         store.place(card, place, key, control())
         store.record(entry(place, name), key)
     }
@@ -124,10 +127,37 @@ class KeptStoreTest {
             assertTrue("stopped at $stop", store().recover(key()).unopened.isEmpty())
             val kept = named().single()
             assertEquals("stopped at $stop", if (kept == old) "old" else "new", read(kept))
-            assertTrue("stopped at $stop", files().none { it.endsWith(".part") })
+            assertTrue("stopped at $stop", files().none { it == "card.part" || it == "list.part" })
             keep(new, "new")
             assertEquals(setOf(new), named())
             assertEquals("stopped at $stop", listOf("card", "kept-key", "list", "object"), files().sorted())
+        }
+    }
+
+    /*
+     * A file's newer version is here whole and its record stops anywhere, the list's own write among it; then what that keep put
+     * there is cleared. Fails if the clearing takes the newer one after the older was already sent: the file stays kept, in one
+     * or the other.
+     */
+    @Test
+    fun aKeepGivenUpAfterItsRecordFailedLeavesTheFileInOneVersion() {
+        val old = place()
+        val new = place(old.nodeId)
+        val steps = mutableListOf<String>()
+        keep(old, "old")
+        put(new, "new")
+        store(steps::add).record(entry(new, "new.txt"), key())
+        assertTrue("write list" in steps)
+        for ((stop, step) in steps.withIndex()) {
+            root.deleteRecursively()
+            keep(old, "old")
+            put(new, "new")
+            var at = 0
+            assertThrows(Stopped::class.java) { store { if (at++ == stop) throw Stopped() }.record(entry(new, "new.txt"), key()) }
+            store().drop(new, key()) { false }
+            store().recover(key())
+            val kept = named().single()
+            assertEquals("$step, $stop", if (kept == old) "old" else "new", read(kept))
         }
     }
 
@@ -238,7 +268,7 @@ class KeptStoreTest {
         keep(kept, "kept")
         keep(family, "family")
         keep(broken, "broken")
-        store().partial(place()).writeBytes(byteArrayOf(1))
+        store().partial(place(), seal("x", byteArrayOf(1)).first.content).writeBytes(byteArrayOf(1))
         flip(file(broken, "card"), 1)
         root.resolve("kept-key").delete()
         assertEquals(setOf(kept, family, broken), store().here().toSet())
@@ -289,7 +319,7 @@ class KeptStoreTest {
         assertEquals(KeptDoubt.DAMAGED, doubt(store().open(place, key())))
         val other = place()
         val (card, sealed) = seal("empty.txt", ByteArray(0))
-        store().partial(other).writeBytes(sealed.also { it[0] = (it[0].toInt() xor 1).toByte() })
+        store().partial(other, card.content).writeBytes(sealed.also { it[0] = (it[0].toInt() xor 1).toByte() })
         assertThrows(CoreException.Sealed::class.java) { store().place(card, other, key(), control()) }
         assertFalse(file(other, "card").exists())
     }
@@ -339,7 +369,7 @@ class KeptStoreTest {
             root.deleteRecursively()
             val place = place()
             fun put(of: Pair<CopyCard, ByteArray>): KeptStore.Copy {
-                store().partial(place).writeBytes(of.second)
+                store().partial(place, of.first.content).writeBytes(of.second)
                 return store().place(of.first, place, key(), control())
             }
             put(fetched)
@@ -355,7 +385,7 @@ class KeptStoreTest {
         val place = place()
         val (card, sealed) = seal("here.txt", "here".toByteArray())
         fun again(step: (String) -> Unit = {}) {
-            store().partial(place).writeBytes(sealed)
+            store().partial(place, card.content).writeBytes(sealed)
             store(step).place(card, place, key(), control())
         }
         again()
@@ -429,6 +459,19 @@ class KeptStoreTest {
         val bytes = list.readBytes()
         refused(KeptDoubt.DAMAGED) { store().recover(key()) }
         assertTrue(bytes.contentEquals(list.readBytes()))
+    }
+
+    /* One store puts many files in their places and reads the list once: a list that goes in between is no list that is there. */
+    @Test
+    fun aListLostBetweenTwoFilesIsNoticedBeforeTheNextCard() {
+        val store = store()
+        keep(place(), "first", store)
+        val next = place()
+        val (card, sealed) = seal("next.txt", "next".toByteArray())
+        store.partial(next, card.content).writeBytes(sealed)
+        assertTrue(root.resolve("list").delete())
+        refused(KeptDoubt.MISSING) { store.place(card, next, key(), control()) }
+        assertFalse(file(next, "card").exists())
     }
 
     @Test
@@ -513,11 +556,11 @@ class KeptStoreTest {
         val before = file(place, "object").readBytes()
         val (card, sealed) = seal("whole.txt", "whole".toByteArray(), ByteArray(40) { 7 })
         for (at in listOf(3, sealed.size - 3)) {
-            store().partial(place).writeBytes(sealed.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
+            store().partial(place, card.content).writeBytes(sealed.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
             assertThrows("byte $at", Exception::class.java) { store().place(card, place, key(), control()) }
             assertArrayEquals(before, file(place, "object").readBytes())
         }
-        store().partial(place).writeBytes(sealed)
+        store().partial(place, card.content).writeBytes(sealed)
         store().place(card, place, key(), control())
         assertEquals("whole", read(place))
     }
@@ -604,8 +647,39 @@ class KeptStoreTest {
         assertEquals("kept.txt", (store().openList(key) as KeptPresence.There).value.entries.single().name)
         // Another settings key: the file stays as it is.
         val file = root.resolve("kept-key").readBytes()
-        refused(KeptDoubt.DAMAGED) { store().renewKey(next, settingsKeyCreate(userId, next).envelope) }
+        val other = settingsKeyCreate(userId, next).envelope
+        refused(KeptDoubt.DAMAGED) { store().renewKey(next, other) }
         assertArrayEquals(file, root.resolve("kept-key").readBytes())
+        // With the last card gone it opened nothing any more, and must not keep anything new from being kept.
+        store().remove(place, null)
+        store().renewKey(next, other)
+        assertTrue(store().openKey(next) is KeptPresence.There)
+    }
+
+    /*
+     * A version is being sealed, or comes down, while another of the same file does: neither is taken from the other. Only what a
+     * download that isn't under way left goes. Fails if a file on its way in is deleted, so that its keep never comes to an end.
+     */
+    @Test
+    fun whatIsOnItsWayInIsNobodyElsesToDelete() {
+        val old = place()
+        val new = place(old.nodeId)
+        fun begin(place: KeptPlace, here: Boolean = false, coming: Set<KeptPlace> = emptySet()) =
+            store().partial(place, seal("x", byteArrayOf(1)).first.content, here) { it in coming }.also { it.writeBytes(byteArrayOf(1)) }
+        val downloads = listOf(old, new).map { begin(it, coming = setOf(old, new)) }
+        val sealing = begin(old, here = true)
+        val said = { (downloads + sealing).map { it.exists() } }
+        assertEquals(listOf(true, true, true), said())
+        begin(place(old.nodeId), coming = setOf(new))
+        assertEquals(listOf(false, true, true), said())
+        begin(place(old.nodeId))
+        assertEquals(listOf(false, false, true), said())
+        // Asked for twice, and one of the two is done.
+        com.hushos.app.data.drive.KeptLists.whileComing(new) {
+            com.hushos.app.data.drive.KeptLists.whileComing(new) {}
+            assertTrue(com.hushos.app.data.drive.KeptLists.isComing(new))
+        }
+        assertFalse(com.hushos.app.data.drive.KeptLists.isComing(new))
     }
 
     @Test
@@ -616,15 +690,17 @@ class KeptStoreTest {
         val leaving = place(family = family)
         keep(leaving, "family")
         val key = key()
-        for (place in listOf(coming, left)) store().partial(place).writeBytes(byteArrayOf(1))
+        val content = seal("x", byteArrayOf(1)).first.content
+        val days = 86_400_000L
+        val parts = listOf(coming, left).map { place -> store().partial(place, content).also { it.writeBytes(byteArrayOf(1)); it.setLastModified(System.currentTimeMillis() - 31 * days) } }
         // An object whose card never came: nothing can open it.
         val bare = place()
-        store().partial(bare).renameTo(file(bare, "object"))
+        store().folder(bare).mkdirs()
         file(bare, "object").writeBytes(byteArrayOf(1))
         root.resolve("list").delete()
         val found = store().recover(key, coming = { it == coming }, leaving = { group, workspace -> group == family && workspace == drive })
         assertEquals(KeptStore.Recovered(), found)
-        assertTrue(file(coming, "object.part").isFile)
+        assertTrue(parts[0].isFile)
         assertFalse(store().folder(left).exists())
         assertFalse(store().folder(bare).exists())
         assertTrue(file(leaving, "card").isFile)
@@ -632,6 +708,295 @@ class KeptStoreTest {
         // Not being removed after all: it is the family's again.
         assertEquals(listOf(leaving), store().recover(key).adopted)
         assertEquals(family, list().entries.single().family?.groupId)
+    }
+
+    // A keep that was cut off
+
+    private val long by lazy { ByteArray(20 * 1024 * 1024) { (it / 1000).toByte() } }
+
+    /* As Vault.download fetches one: the pieces asked for, cut off at `stop`. */
+    private fun fetch(place: KeptPlace, of: Pair<CopyCard, ByteArray>, stop: ULong? = null, store: KeptStore = store()): List<ULong> {
+        val content = of.first.content
+        val layout = contentLayout(content.suite, content.plaintextSize, content.thumbnailBytes)
+        val asked = mutableListOf<ULong>()
+        val part = store.partial(place, content)
+        Resumable.download(File(part.path.removeSuffix(".part")), layout.chunkCount, (layout.chunkBytes + layout.tagBytes).toLong(), finish = false, held = { KeptStore.pieces(it, content) }) { index ->
+            if (index == stop) throw Stopped()
+            asked += index
+            chunkRange(content.suite, content.plaintextSize, content.thumbnailBytes, index).let { of.second.copyOfRange(it.start.toInt(), it.end.toInt() + 1) }
+        }
+        return asked
+    }
+    private fun cutOff(place: KeptPlace, of: Pair<CopyCard, ByteArray>, stop: ULong) { assertThrows(Stopped::class.java) { fetch(place, of, stop) } }
+    private fun parts() = root.walk().filter { it.name.endsWith(".part") }.toList()
+
+    /* HushOS closed with two of three pieces here, then with all of them: only what is missing is asked for. */
+    @Test
+    fun aKeepCutOffGoesOnWhereItWas() {
+        val place = place()
+        val sealed = seal("long.bin", long, ByteArray(5000) { 7 })
+        cutOff(place, sealed, 2uL)
+        assertEquals(KeptStore.Recovered(), store().recover(key()))
+        assertEquals(listOf(2uL), fetch(place, sealed))
+        assertEquals(KeptStore.Recovered(), store().recover(key()))
+        assertEquals(emptyList<ULong>(), fetch(place, sealed))
+        store().place(sealed.first, place, key(), control())
+        store().record(entry(place, "long.bin"), key())
+        assertArrayEquals(sealed.second, file(place, "object").readBytes())
+        assertTrue(parts().isEmpty())
+    }
+
+    /* Closed with the whole text here and nothing of the thumbnail behind it. */
+    @Test
+    fun aKeepCutOffBeforeItsThumbnailAsksForItsLastPieceAgain() {
+        val place = place()
+        // One from before objects were padded, whose text ends with a piece.
+        val sealed = seal("full.bin", long.copyOf(16 * 1024 * 1024), ByteArray(5000) { 7 }, suite = 2u)
+        val text = 2 * (8 * 1024 * 1024 + 16)
+        assertEquals(text + 5016, sealed.second.size)
+        store().partial(place, sealed.first.content).writeBytes(sealed.second.copyOf(text))
+        assertEquals(listOf(1uL), fetch(place, sealed))
+        store().place(sealed.first, place, key(), control())
+        assertArrayEquals(sealed.second, file(place, "object").readBytes())
+    }
+
+    /* The length of the second piece was on the disk, its bytes weren't. */
+    @Test
+    fun aPieceThatDidntReachTheDiskIsFetchedAgain() {
+        val place = place()
+        val sealed = seal("long.bin", long)
+        cutOff(place, sealed, 2uL)
+        flip(parts().single(), 9 * 1024 * 1024)
+        assertEquals(listOf(1uL, 2uL), fetch(place, sealed))
+        store().place(sealed.first, place, key(), control())
+        assertArrayEquals(sealed.second, file(place, "object").readBytes())
+    }
+
+    /* Changed meanwhile, as a new version or as another object of the same one: from nothing, and the old pieces go. Another file's stay. */
+    @Test
+    fun anotherObjectStartsOver() {
+        val place = place()
+        val other = place()
+        val sealed = seal("long.bin", long)
+        val again = seal("long.bin", long)
+        cutOff(other, sealed, 1uL)
+        for (now in listOf(place(place.nodeId), place)) {
+            cutOff(place, sealed, 2uL)
+            assertEquals(listOf(0uL, 1uL, 2uL), fetch(now, again))
+            store().place(again.first, now, key(), control())
+            assertArrayEquals(again.second, file(now, "object").readBytes())
+            assertEquals(1, parts().size)
+        }
+        assertEquals(listOf(1uL, 2uL), fetch(other, sealed))
+    }
+
+    /* Its room is given back: after a month, once the file is here another way, and at once when its keep is cancelled or the file removed. */
+    @Test
+    fun whatWasCutOffGoesWithItsKeep() {
+        val sealed = seal("long.bin", long)
+        fun age(days: Long) = parts().single().setLastModified(System.currentTimeMillis() - days * 86_400_000)
+        val place = place()
+        // On a phone with little room left: what was written to today is a keep still going on, anything older isn't worth its room.
+        cutOff(place, sealed, 1uL)
+        val full = KeptStore(root, userId, room = { 1023L * 1024 * 1024 })
+        full.recover(key())
+        assertEquals(1, parts().size)
+        age(2)
+        full.recover(key())
+        assertTrue(parts().isEmpty())
+        cutOff(place, sealed, 1uL)
+        age(29)
+        store().recover(key())
+        assertEquals(1, parts().size)
+        age(31)
+        store().recover(key())
+        assertFalse(store().folder(place).exists())
+
+        val kept = place()
+        cutOff(kept, sealed, 1uL)
+        val aside = folder.root.resolve("aside").also { parts().single().copyTo(it) }
+        put(kept, "kept")
+        aside.copyTo(File(store().folder(kept), "object-${sealed.first.content.objectId.lowercase()}-${sealed.second.size}.part"))
+        store().recover(key())
+        assertTrue(parts().isEmpty())
+        assertEquals("kept", read(kept))
+
+        val others = place()
+        cutOff(place, sealed, 1uL)
+        cutOff(others, sealed, 1uL)
+        store().dropUnfinished({ it.item == place.item }) { false }
+        assertEquals(listOf(store().folder(others)), parts().map { it.parentFile })
+        store().dropUnfinished({ true }) { it == others }
+        assertEquals(1, parts().size)
+        store().remove(others, key())
+        assertFalse(store().folder(others).exists())
+    }
+
+    /* The server picks the object's id, and it is part of a file's name here. */
+    @Test
+    fun anObjectIdThatIsNoIdNamesNoFile() {
+        val content = seal("x", byteArrayOf(1)).first.content
+        refused(KeptDoubt.DAMAGED) { store().partial(place(), content.copy(objectId = "../../../list")) }
+    }
+
+    // The lists in clear of before
+
+    private val before = KeptList(
+        listOf(Offline.Entry(UUID.randomUUID().toString(), "Old.txt", UUID.randomUUID().toString(), 3, null, "2026-12-01T10:00:00Z", UUID.randomUUID().toString())),
+        listOf(Offline.Folder(UUID.randomUUID().toString(), "Old", "2026-12-01T10:00:00Z", UUID.randomUUID().toString())), emptyList())
+
+    @Test
+    fun theOldListsGoAwayOnlyOnceTheSealedOneHoldsThemWhereverItStops() {
+        var steps = 0
+        store { steps++ }.begin(key(), { before }) {}
+        assertTrue(steps > 2)
+        for (stop in 0 until steps) {
+            root.deleteRecursively()
+            var old: KeptList? = before
+            val key = key()
+            var at = 0
+            assertThrows(Stopped::class.java) { store { if (at++ == stop) throw Stopped() }.begin(key, { old }) { old = null } }
+            if (old == null) assertEquals("stopped at $stop", before, list())
+            store().begin(key, { old }) { old = null }
+            assertEquals("stopped at $stop", before, list())
+            assertNull(old)
+        }
+    }
+
+    @Test
+    fun aFileWhoseFamilyWasLetGoOfWhileItCameDownIsntPut() {
+        val place = place()
+        val key = key()
+        val (card, sealed) = seal("late.txt", "late".toByteArray())
+        store().partial(place, card.content).writeBytes(sealed)
+        assertThrows(Stopped::class.java) { store().place(card, place, key, control()) { throw Stopped() } }
+        assertTrue(store().here().isEmpty())
+    }
+
+    /* Stopped between the sealed list and the end of the old ones: from there on the sealed one counts alone. */
+    @Test
+    fun whatWasRemovedSinceNeverComesBackOutOfTheOldLists() {
+        var old: KeptList? = before
+        assertThrows(Stopped::class.java) { store { if (it == "drop the old lists") throw Stopped() }.begin(key(), { old }) { old = null } }
+        store().change(key()) { it.copy(entries = emptyList()) }
+        store().begin(key(), { old }) { old = null }
+        assertTrue(list().entries.isEmpty())
+        assertNull(old)
+    }
+
+    /* A lost list is put together from the cards alone: one in clear that couldn't be deleted may still name what was removed since. */
+    @Test
+    fun aLostListTakesNothingFromTheOldOnesThatAreStillHere() {
+        val place = place()
+        var old: KeptList? = before
+        keep(place, "sealed")
+        root.resolve("list").delete()
+        store().begin(key(), { old }) { old = null }
+        assertEquals("they stay while the sealed one can't be told", before, old)
+        store().recover(key())
+        assertEquals(setOf(place) to emptyList<Offline.Folder>(), named() to list().folders)
+        store().begin(key(), { old }) { old = null }
+        assertNull(old)
+        assertEquals(setOf(place), named())
+    }
+
+    // What lands in the middle of a start
+
+    /* On another thread, as a job's or a screen's is: were the start to hold the lock from one file to the next, this would wait for it. */
+    private fun meanwhile(work: () -> Unit) {
+        var failed: Throwable? = null
+        val thread = Thread { try { work() } catch (error: Throwable) { failed = error } }.apply { isDaemon = true; start() }
+        thread.join(10_000)
+        assertFalse("it had to wait for the start", thread.isAlive)
+        failed?.let { throw it }
+    }
+
+    /* A start that `work` lands in, before its file number `at` or, as the last, before it writes the list. */
+    private fun startMeeting(at: Int, within: (() -> Unit) -> Boolean = { it(); true }, work: () -> Unit): KeptStore.Recovered {
+        var next = 0
+        val key = key()
+        val found = KeptStore(root, userId, within) { if (it == "next" && next++ == at) meanwhile(work) }.recover(key)
+        assertEquals(3, next)
+        return found
+    }
+
+    @Test
+    fun aFileKeptInTheMiddleOfAStartIsTheOneTheListNames() {
+        for (at in 0..2) for (newer in listOf(false, true)) {
+            root.deleteRecursively()
+            val other = place()
+            // Here, and not in the list: what a start takes back.
+            val old = place()
+            val new = place(old.nodeId)
+            keep(other, "other")
+            put(old, "old")
+            if (newer) assertTrue(file(old, "card").setLastModified(System.currentTimeMillis() + 3_600_000))
+            startMeeting(at) { keep(new, "new") }
+            assertEquals("$at", setOf(other, new), named())
+            assertEquals("new", read(new))
+            assertEquals("other", read(other))
+        }
+    }
+
+    @Test
+    fun aFileRemovedInTheMiddleOfAStartStaysGone() {
+        for (at in 0..2) for (listed in listOf(false, true)) {
+            root.deleteRecursively()
+            val other = place()
+            val gone = place()
+            keep(other, "other")
+            if (listed) keep(gone, "gone") else put(gone, "gone")
+            val found = startMeeting(at) { store().remove(gone, key()) }
+            assertEquals("$at", KeptStore.Recovered(), found)
+            assertEquals(setOf(other), named())
+            assertEquals(listOf("card", "kept-key", "list", "object"), files().sorted())
+        }
+    }
+
+    @Test
+    fun aSignOutInTheMiddleOfAStartLeavesTheNextAccountsFilesAlone() {
+        val nextId = UUID.randomUUID().toString()
+        val nextKey = randomBytes(32u)
+        val nextSettings = settingsKeyCreate(nextId, nextKey).envelope
+        for (at in 0..2) for (lost in listOf(false, true)) {
+            root.deleteRecursively()
+            var ended = false
+            val coming = place()
+            var part: File? = null
+            val folder = Offline.Folder(UUID.randomUUID().toString(), "Next", "2026-12-22T10:00:00Z", drive)
+            keep(place(), "one")
+            put(place(), "two")
+            if (lost) root.resolve("list").delete()
+            assertThrows(SessionEnded::class.java) {
+                startMeeting(at, { work -> !ended && run { work(); true } }) {
+                    ended = true
+                    root.deleteRecursively()
+                    val next = KeptStore(root, nextId)
+                    next.change(next.makeKey(nextKey, nextSettings)) { it.copy(folders = listOf(folder)) }
+                    part = next.partial(coming, seal("x", byteArrayOf(1)).first.content).also { it.writeBytes(byteArrayOf(1)); it.setLastModified(1000) }
+                }
+            }
+            val next = KeptStore(root, nextId)
+            assertEquals("$at", listOf(folder), (next.openList(next.makeKey(nextKey, nextSettings)) as KeptPresence.There).value.folders)
+            assertTrue(part!!.isFile)
+        }
+    }
+
+    /* A job that was still writing as the account left. */
+    @Test
+    fun nothingIsKeptForAnAccountThatLeft() {
+        var ended = false
+        val store = KeptStore(root, userId, { work -> !ended && run { work(); true } })
+        val place = place()
+        val key = key()
+        val (card, sealed) = seal("late.txt", "late".toByteArray())
+        val part = store.partial(place, card.content)
+        part.writeBytes(sealed)
+        ended = true
+        assertThrows(SessionEnded::class.java) { store.place(card, place, key, control()) }
+        assertThrows(SessionEnded::class.java) { store.record(entry(place, "late.txt"), key) }
+        assertThrows(SessionEnded::class.java) { store.change(key) { it.copy(entries = listOf(entry(place, "late.txt"))) } }
+        assertEquals(listOf("kept-key", part.name), files().sorted())
     }
 
     @Test

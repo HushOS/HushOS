@@ -14,6 +14,9 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
+import com.hushos.app.data.drive.copyKept
+import com.hushos.app.data.drive.inPlace
+import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.keptCopy
@@ -440,13 +443,14 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     /* Tests: runs as a download for the cache is about to start. */
     @Volatile internal var beforeCacheDownload: (() -> Unit)? = null
 
-    private fun cached(vault: Vault, id: String, versionId: String?): File {
+    private fun cached(vault: Vault, id: String, versionId: String?, kept: KeptFile? = null, workspaceId: String? = null): File {
         val file = cacheFile(id, versionId)
         if (file.isFile) return file
+        vault.inPlace(kept)?.let { return it }
         val incoming = File(context!!.cacheDir, "$INCOMING/${java.util.UUID.randomUUID()}")
         try {
             beforeCacheDownload?.invoke()
-            vault.download(id, incoming)
+            if (!vault.copyKept(kept, incoming, workspaceId)) vault.download(id, incoming)
             com.hushos.app.data.transfers.Reservations.whileAccount(vault.ledgerGeneration) {
                 file.parentFile?.mkdirs()
                 check(incoming.renameTo(file) || file.isFile) { "The file couldn't be kept." }
@@ -488,8 +492,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
                 }
             }
             // A kept file opens from the phone, network or not; anything else comes down once per version.
-            vault.keptCopy(item)?.let { return@guarded ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }
-            return@guarded ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id), ParcelFileDescriptor.MODE_READ_ONLY)
+            val kept = vault.keptCopy(item)
+            return@guarded ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val edit = personalEdit(vault, id, mode)
         // Opened only while the account it was made for is still here (under the wipe's lock): a mode that creates would

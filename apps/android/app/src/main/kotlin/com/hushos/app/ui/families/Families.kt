@@ -586,7 +586,7 @@ private fun Waiting(model: DriveViewModel, groupId: String) {
                         }
                     }
                     val letIn = @Composable { wide: Modifier ->
-                        androidx.compose.material3.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = wide.heightIn(min = 44.dp)) {
+                        com.hushos.app.ui.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = wide.heightIn(min = 44.dp)) {
                             Text(if (row.busy == "send") "Letting them in" else "Let them in", textAlign = TextAlign.Center)
                         }
                     }
@@ -675,7 +675,7 @@ private fun FinishHandover(model: DriveViewModel, groupId: String, member: Famil
     val who = firstNameOf(member.name)
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Text("$who is an organizer now, and so are you still.", style = MaterialTheme.typography.bodyMedium)
-        androidx.compose.material3.Button(onClick = { model.families.finishHandingOver(groupId, member) }, enabled = model.families.roleBusy == null,
+        com.hushos.app.ui.Button(onClick = { model.families.finishHandingOver(groupId, member) }, enabled = model.families.roleBusy == null,
             modifier = Modifier.heightIn(min = 44.dp)) { Text("Finish handing over to $who") }
     }
 }
@@ -845,7 +845,7 @@ private fun KeepFolderItem(model: DriveViewModel, top: com.hushos.app.data.vault
         (state.queued + state.transfers).any { it.kind == "keep" && it.node == top.id && !it.done } ->
             DropdownMenuItem(text = { Text("Keeping on this phone…") }, enabled = false, onClick = {})
         state.keptFolders.any(model.keepKey(top)::names) -> DropdownMenuItem(text = { Text("Remove from this phone") }, onClick = {
-            close(); model.setKeptDownloaded(top, false); model.notify("Off this phone, still in HushOS.")
+            close(); model.setKeptDownloaded(top, false)
         })
         else -> DropdownMenuItem(text = { Text("Keep on this phone") }, onClick = { close(); model.setKeptDownloaded(top, true) })
     }

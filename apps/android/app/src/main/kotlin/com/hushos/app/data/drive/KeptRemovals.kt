@@ -47,6 +47,8 @@ internal object KeptRemovals {
         held?.let { if (it.first == file.path) return it.second }
         return synchronized(LOCK) {
             held?.let { if (it.first == file.path) return it.second }
+            // The last account's (KeptOwed): none of them says anything of this one's.
+            if (Offline.isOwed(context)) return@synchronized emptyList<Removal>().also { held = file.path to it }
             Offline.objects(Offline.readText(file)).map { json ->
                 fun text(name: String) = if (json.isNull(name)) null else json.optString(name).ifEmpty { null }
                 Removal(json.getString("id"), json.getString("user"), json.getString("group"), text("workspace"), text("family"),
@@ -58,6 +60,8 @@ internal object KeptRemovals {
     /* Whether it is on disk; a disk that refuses it (a full one) leaves it to this process alone (`note`). */
     private fun write(context: Context, list: List<Removal>): Boolean {
         held = file(context).path to list
+        // Nothing of this account's is kept beside what the last one left, so there is nothing yet for a note to outlive the process for.
+        if (Offline.isOwed(context)) return true
         return runCatching {
             beforeWrite?.invoke()
             if (list.isEmpty()) { file(context).delete(); return true }
@@ -137,12 +141,12 @@ internal object KeptRemovals {
      */
     private fun takeAway(context: Context, removal: Removal): Boolean {
         if (removal.tell && all(context).none { it.leaves(removal.userId, removal.groupId) }) Offline.noteRemoved(context, removal.id, removal.groupId, removal.family)
-        val bytes = Offline.familyFolder(context, removal.groupId, removal.workspaceId)
-        if (bytes != null && bytes.exists()) {
+        val places = Offline.familyFolders(context, removal.groupId, removal.workspaceId)
+        for (bytes in places) if (bytes.exists()) {
             val aside = gone(context, removal.id).apply { mkdirs() }
             if (!bytes.renameTo(File(aside, UUID.randomUUID().toString()))) bytes.deleteRecursively()
         }
-        if (bytes?.exists() == true) return false
+        if (places.any(File::exists)) return false
         if (runCatching { Offline.dropRecords(context, removal.groupId, removal.workspaceId) }.isSuccess)
             write(context, all(context).map { if (it.id == removal.id) it.copy(moved = true) else it })
         Offline.changed()
@@ -152,7 +156,7 @@ internal object KeptRemovals {
     /*
      * Every note of `userId` finished as far as it can be, each step only while the account is still here (`generation`, the
      * lock its wipe takes): what it covers taken away in one step, the bytes deleted outside the lock, and the note once they
-     * are gone. Each is read again under the lock first: another cleanup may have finished it since, and what is kept from the
+     * and the records are gone. Each is read again under the lock first: another cleanup may have finished it since, and what is kept from the
      * family now (a rejoin) is none of it. Bytes that stay (a disk error) keep it for the next start.
      */
     fun finish(context: Context, userId: String, generation: Long) {
@@ -163,11 +167,11 @@ internal object KeptRemovals {
             var away = false
             if (!step {
                     val removal = all(context).firstOrNull { it.id == id && id !in holding } ?: return@step
-                    away = removal.moved || (takeAway(context, removal) && all(context).any { it.id == id && it.moved })
+                    away = removal.moved || takeAway(context, removal)
                 }) return
             if (!away) continue
             gone(context, id).deleteRecursively()
-            step { if (!gone(context, id).exists()) write(context, all(context).filter { it.id != id }) }
+            step { if (!gone(context, id).exists() && all(context).any { it.id == id && it.moved }) write(context, all(context).filter { it.id != id }) }
         }
     }
 

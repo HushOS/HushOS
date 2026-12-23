@@ -94,6 +94,8 @@ final class BackgroundTransfers {
         var restarts: Int?
         /* The server's upload it was last asked to finish: what an answer that never came may have made (UploadSetback.unsure). */
         var asked: String?
+        /* A keep that is no family's: the drive its file is in. */
+        var workspace: String?
         /* A family's keep: the family's mark as it was asked for, moved once what was kept from the family is let go of (Offline.mark). */
         var keepMark: String?
 
@@ -255,6 +257,7 @@ final class BackgroundTransfers {
         guard !records.contains(where: { $0.keeps(at) && $0.state != .failed }) else { return }
         var record = Record(id: UUID(), kind: .keep, name: item.name, nodeId: item.id, size: item.size.map(Int64.init))
         record.owner = session.owner
+        record.workspace = item.node.workspaceId
         record.from(family)
         removedKeeps.remove(at)
         records.append(record)
@@ -279,6 +282,7 @@ final class BackgroundTransfers {
             record.group = folder
             record.groupName = name
             record.owner = session.owner
+            record.workspace = item.node.workspaceId
             record.from(family)
             records.append(record)
             added = true
@@ -340,8 +344,15 @@ final class BackgroundTransfers {
         inFlight[id] = nil
         endMark(id)
         save()
-        // What a stop in the middle of it left decrypted in the family's folder.
-        if let at = record.familyKeep?.keptID { await Offline.apart { Offline.dropUnfinished(at) } }
+        await dropUnfinished([record])?.value
+    }
+
+    /* What a stop left of keeps that were given up: the pieces put together so far, or a file no list names. One asked for again since keeps its own. */
+    @discardableResult
+    private func dropUnfinished(_ gone: [Record]) -> Task<Void, Never>? {
+        let files = gone.filter { $0.state != .done }.compactMap(\.kept).filter { file in !records.contains { $0.state != .done && $0.kept == file } }
+        guard !files.isEmpty else { return nil }
+        return Task { await Offline.apart { for file in files { Offline.dropUnfinished(file) } } }
     }
 
     /* Takes a failed transfer off the panel, and the file it kept for a retry. */
@@ -361,6 +372,7 @@ final class BackgroundTransfers {
         for record in gone { try? FileManager.default.removeItem(at: folder(record.id)) }
         records.removeAll(where: which)
         save()
+        dropUnfinished(gone)
     }
 
     /* The session a drive on screen gives the queue its files in. */
@@ -467,6 +479,7 @@ final class BackgroundTransfers {
                         continue
                     }
                     guard let plan = record.plan else { continue }
+                    try await placed(record, vault)
                     try await vault.assembleKeep(plan, from: folder(id), folder: record.group)
                     land(id)
                 default:
@@ -799,6 +812,14 @@ final class BackgroundTransfers {
             inFlight[id] = nil
             drop(id)
         }
+        save()
+    }
+
+    /* A keep an earlier HushOS queued learns its file's drive before anything of it is put there: one that is given up then is cleared from there. */
+    private func placed(_ record: Record, _ vault: Vault) async throws {
+        guard record.workspace == nil, let nodeId = record.nodeId else { return }
+        let workspace = try await vault.resolve(nodeId).node.workspaceId
+        update(record.id) { $0.workspace = workspace }
         save()
     }
 
@@ -1178,7 +1199,7 @@ final class BackgroundTransfers {
         let taken = there + coming
         update(id) {
             $0.folderId = root; $0.family = nil
-            if taken.contains(where: { $0.lowercased() == record.name.lowercased() }) { $0.name = UploadNames.freeName(record.name, among: taken) }
+            $0.name = UploadNames.freeName(record.name, among: taken)
         }
         sendAgain(id)
     }
@@ -1324,6 +1345,13 @@ extension BackgroundTransfers.Record {
     var familyKeep: FamilyKeep? {
         guard kind == .keep, let family, let nodeId else { return nil }
         return FamilyKeep(family: family, nodeId: nodeId, folder: group, mark: keepMark ?? "", plan: plan)
+    }
+
+    /* The file a keep keeps, by its very place. One an earlier HushOS queued has no drive until it is looked up (`placed`). */
+    var kept: Offline.KeptID? {
+        if let familyKeep { return familyKeep.keptID }
+        guard kind == .keep, let nodeId, let workspace else { return nil }
+        return Offline.KeptID(id: nodeId, workspaceId: workspace)
     }
 
     /* Whether this is the keep of that very file. The queue's others are this account's own (a share's come down in the foreground). */

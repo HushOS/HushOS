@@ -757,9 +757,10 @@ extension OnFakeDrive {
         /*
          * A share's download into a folder nothing names a family's yet begins; before its next chunk,
          * route 25 proves the folder a family's. Nothing more comes down under the share's key and no
-         * file is left. Fails if a download begun as no family's keeps writing once its folder is proven.
+         * file is left; the same where its bytes are only looked at (photo backup). Fails if one begun as no family's goes on
+         * once its folder is proven.
          */
-        @Test func aShareDownloadStopsWhenItsFolderIsProven() async throws {
+        @Test(arguments: [false, true]) func aShareDownloadStopsWhenItsFolderIsProven(lookedAt: Bool) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             server.put(family.photo)
@@ -773,6 +774,11 @@ extension OnFakeDrive {
                                       in: family.workspaceId, fromShare: true)
             let (sync, summary) = (phone.sync, family.summary)
             await vault.setBeforeChunk { index in if index == 0 { _ = await sync.sync(summary) } }
+            if lookedAt {
+                let item = try #require(await vault.item(family.photo.ref))
+                await #expect(throws: FamilyFailure.self) { try await vault.readThrough(item, versionId: version.id) { _ in Issue.record("handed over under the share's key") } }
+                return
+            }
             let out = FileManager.default.temporaryDirectory.appendingPathComponent("proven-\(UUID().uuidString)")
             await #expect(throws: FamilyFailure.self) { try await vault.download(family.photo.id, ref: family.photo.ref, to: out) }
             #expect(!FileManager.default.fileExists(atPath: out.path))
@@ -806,13 +812,13 @@ extension OnFakeDrive {
             let photo = try await photoAsShare(family, server, vault)
             defer { Offline.forget(Offline.KeptID(photo, family: nil)) }
             try await vault.keepDownloaded(photo)
-            let kept = try #require(Offline.localCopy(of: photo))
+            try #require(Offline.isSealed(photo))
             let opened = try #require(TemporaryCopies.openedFolder(itemId: photo.id, version: "v1", familyWorkspace: nil, shareWorkspace: family.workspaceId))
             try FileManager.default.createDirectory(at: opened, withIntermediateDirectories: true)
             try Data("plaintext".utf8).write(to: opened.appendingPathComponent("Beach.jpg"))
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
             #expect(!Offline.isKept(Offline.KeptID(photo, family: nil)), "a share's kept file outlived its folder becoming a family's")
-            #expect(!FileManager.default.fileExists(atPath: kept.path))
+            #expect(!Offline.isSealed(photo))
             #expect(!FileManager.default.fileExists(atPath: opened.path))
             #expect(await vault.takeEvicted().contains(photo.id))
         }

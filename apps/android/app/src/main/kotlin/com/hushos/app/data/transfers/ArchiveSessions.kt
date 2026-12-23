@@ -195,6 +195,23 @@ class ArchiveSessions {
         /* The node it is a copy of, from its kept record: a purge of that node closes it. */
         node: String? = null,
         tar: Boolean = false,
+    ): OpenArchive = openLocal(watchdogMillis, pollMillis, clock, stands, scope, workspace, node) { control ->
+        if (tar) ZipArchiveSession.openLocalTar(source, control) else ZipArchiveSession.openLocal(source, control)
+    }
+
+    /* The same of a file kept on this phone, sealed or readable. */
+    suspend fun openKept(kept: com.hushos.app.data.drive.KeptFile, scope: ArchiveScope?, tar: Boolean = false): OpenArchive =
+        openLocal(scope = scope) { control -> kept.archive(tar, control) }
+
+    private suspend fun openLocal(
+        watchdogMillis: Long = toolWatchdogMillis().toLong(),
+        pollMillis: Long = 1_000,
+        clock: ToolClock? = null,
+        stands: (() -> String?)? = null,
+        scope: ArchiveScope? = null,
+        workspace: String? = null,
+        node: String? = null,
+        open: (RunControl) -> ZipArchiveSession,
     ): OpenArchive {
         val archive = OpenArchive(this, CallControl(), watchdogMillis, pollMillis, clock)
         archive.stands = stands
@@ -202,7 +219,7 @@ class ArchiveSessions {
         try {
             admit(archive)
             archive.call { control ->
-                archive.adopt(if (tar) ZipArchiveSession.openLocalTar(source, control) else ZipArchiveSession.openLocal(source, control))
+                archive.adopt(open(control))
             }
             if (archive.closed) throw CancellationException("Closed.")
             return archive
@@ -612,11 +629,12 @@ suspend fun Vault.openArchive(item: Opened, sessions: ArchiveSessions = ArchiveS
     // Taken before the key is: a forget or a proof from here on is seen by the registry when it admits the archive.
     val scope = archiveScope(item.node.workspaceId, item.id)
     val tar = ArchiveTree.isTar(item.name, item.metadata.mime)
-    keptCopy(item)?.let { kept ->
+    // It opens the copy's card and its ends: never on the caller's thread, which is the main one for the viewer.
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { keptCopy(item) }?.let { kept ->
         // Held to every revocation the session holds, not only those since this tap: a share's folder let go of before
         // (its count moved then) keeps its copy shut, and a family's opens only through its ledger, as openVersion asks.
         if (!keptAdmits(workspace = item.node.workspaceId, node = item.id, viaFamily = true)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
-        return sessions.openLocal(FileLocalSource(kept), scope = scope, tar = tar)
+        return sessions.openKept(kept, scope, tar)
     }
     val opened = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { openVersion(item) }
     val current = CallControl()

@@ -410,6 +410,24 @@ class TextEditingTest {
     }
 
     /*
+     * A copy that left a family's drive for My files is what later copies are signed as, so that one made after the family
+     * let its person go still can be. Fails if it stays the family's file, or if a copy beside the file (which gained
+     * nothing) or a row showing somebody's newer version is taken for it.
+     */
+    @Test fun aCopyInMyFilesIsWhatLaterCopiesAreSignedAs() {
+        val bench = Bench()
+        val made = bench.add("notes.txt", "a")
+        val version = made.node.currentVersion!!.id
+        val family = made.copy(node = made.node.copy(id = "theirs", workspaceId = "family", parentId = "summer"))
+        val beside = made.copy(node = made.node.copy(id = "theirs"))
+        val destination = TextEditing.Destination.of(made)
+        assertEquals(made, TextEditing.signedAs(family, made, version, destination))
+        assertEquals(beside, TextEditing.signedAs(beside, made, version, destination))
+        bench.theirs(made.id, "theirs")
+        assertEquals(family, TextEditing.signedAs(family, bench.file(made.id), version, destination))
+    }
+
+    /*
      * The editor closes (its session ends) while a save's bytes are going up: cancelling its coroutine can't stop the
      * blocking upload, so the run asks the session right before completing, and nothing lands. Fails if the version is
      * published after the editor has gone, for a save or a copy.

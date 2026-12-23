@@ -3,6 +3,7 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.everything
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NotFound
@@ -357,6 +358,35 @@ class FamilySyncTest {
     }
 
     /*
+     * A family's file is being looked at (the photo backup compares its bytes) when the family is let go of: not one piece of
+     * it is handed over after. Fails if only downloads ask.
+     */
+    @Test
+    fun aFileReadThroughStopsWithItsFamily() {
+        family.chain = listOf(family.r1, family.r2, family.r3)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single()
+        val version = file.node.currentVersion!!.id
+        var pieces = 0
+        phone.vault.readThrough(file, version) { pieces++ }
+        assertTrue(pieces > 0)
+        pieces = 0
+        val (waiting, release) = holdVersionUrl()
+        var failure: Throwable? = null
+        val read = kotlin.concurrent.thread { failure = runCatching { phone.vault.readThrough(file, version) { pieces++ } }.exceptionOrNull() }
+        assertTrue("the reading never asked for its address", waiting.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        family.chain = listOf(family.r1, family.r2, family.r3Fork, family.r4Fork)
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Fork)
+        release.countDown()
+        read.join(10_000)
+        server.beforeAnswer = null
+        assertTrue("$failure", failure is FamilyFailure)
+        assertEquals(0, pieces)
+    }
+
+    /*
      * #247 check, round 9: a share of the family's file is opened (the viewer's copy, not kept) and the app restarts
      * before its folder is proven; the new vault holds nothing of the share. When the sync proves the folder, the copy
      * goes all the same: share copies live under their workspace's folder, which a proof deletes whole. Fails if a proof
@@ -456,15 +486,15 @@ class FamilySyncTest {
         // This phone holds the account (a kept file is only this account's to keep).
         AccountStore.of(app).adopt(Shared.session(app)!!.userId)
         phone.vault.keepDownloaded(root)
-        val kept = phone.vault.keptCopy(root)!!
+        assertNotNull(phone.vault.keptCopy(root))
         assertTrue(Offline.entries(app).any { it.id == family.fileId })
-        assertTrue(kept.exists())
+        assertEquals(1, Offline.everything(app).size)
         val opened = File(app.cacheDir, "opened/${family.fileId}/${root.node.currentVersion!!.id}/${root.name}")
         phone.vault.download(family.fileId, opened, workspaceId = family.workspaceId)
         assertTrue(opened.exists())
         accepted(phone)
         assertFalse("a share's kept file outlived its folder becoming a family's", Offline.entries(app).any { it.id == family.fileId })
-        assertFalse(kept.exists())
+        assertEquals(emptyList<String>(), Offline.everything(app))
         assertFalse(File(Offline.root(app), family.fileId).exists())
         assertFalse("a copy opened from the share outlived its folder becoming a family's", opened.exists())
         assertTrue(family.fileId in phone.vault.drainFamilyPurged())

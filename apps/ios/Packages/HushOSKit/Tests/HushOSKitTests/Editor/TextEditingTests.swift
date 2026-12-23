@@ -432,6 +432,22 @@ actor TextBench: SaveRunWriter {
     }
 
     /*
+     * A copy that left a family's drive for My files is what later copies are signed as, so that one made after the family
+     * let its person go still can be. Fails if it stays the family's file, or if a copy beside the file (which gained
+     * nothing) or a row showing somebody's newer version is taken for it.
+     */
+    @Test func aCopyInMyFilesIsWhatLaterCopiesAreSignedAs() {
+        let family = opened("theirs", parent: "summer", version: "v0", workspace: "family")
+        let beside = opened("theirs", version: "v0")
+        let made = opened("made", version: "v1")
+        let newer = opened("made", version: "v2")
+        let destination = EditDestination(of: made)
+        #expect(TextEditing.signedAs(family, made: made, versionId: "v1", at: destination).id == "made")
+        #expect(TextEditing.signedAs(beside, made: made, versionId: "v1", at: destination).id == "theirs")
+        #expect(TextEditing.signedAs(family, made: newer, versionId: "v1", at: destination).id == "theirs")
+    }
+
+    /*
      * One version per editing session (docs/editing-design.md section 3), as the editor saves (SaveSession before, saved
      * after): three saves leave the opened version and one more; ten minutes idle starts a new session; Save on top is a
      * new version after theirs, which later saves amend. Fails if a later save stacks a version, or amends someone else's.

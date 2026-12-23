@@ -155,12 +155,16 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
 
     /*
      * What route 3 says is due, as a manager's device does it (the web's runDue): the departed to mark left, the family
-     * folders owed new keys, and who holds whom (route 27). A member's due lists none of them.
+     * folders owed new keys, who holds whom (route 27), and the members whose keys aren't the ones the member list names.
+     * A member's due lists none of them.
      */
-    data class Due(val markLeft: List<String>, val rotations: List<String>, val holds: List<Hold>, val grants: List<Owed> = emptyList()) {
+    data class Due(val markLeft: List<String>, val rotations: List<String>, val holds: List<Hold>, val grants: List<Owed> = emptyList(), val foldIn: List<String> = emptyList()) {
         data class Hold(val userId: String, val heldBy: String?)
         /* A member without a grant of a folder's current key: any member holding it fills it on route 22. */
         data class Owed(val workspaceId: String, val userId: String)
+
+        /* The folders to give new keys now: none until members' own new keys are on the member list, whose keys they go to. */
+        val keyChanges: List<String> get() = if (foldIn.isEmpty()) rotations else emptyList()
     }
 
     companion object {
@@ -180,7 +184,8 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                         val workspace = owed.optString("workspaceId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         val user = owed.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         Due.Owed(workspace, user)
-                    })
+                    },
+                    due.optJSONArray("foldIn").strings().map { it.lowercase() }.filter(FamilyRecords::valid))
             }, Seats.from(json.optJSONObject("seats")))
     }
 }
@@ -251,8 +256,20 @@ class RosterPage(val rosters: List<SignedGroupStatement>, val successions: List<
     }
 }
 
-/* Route 6's row: a member's current identity (none for an account that is gone) and their succession links. */
-class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<SuccessionLink>) {
+/*
+ * Route 6's row: a member's current identity (none for an account that is gone) and their succession links. `keysSignature`:
+ * their own signature over those keys, which the member list takes new ones by.
+ */
+class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<SuccessionLink>, private val keysSignature: String? = null) {
+    /* As the core takes them into the member list; null for an account that is gone, or keys served without their signature. */
+    val memberKeys: com.hushos.core.MemberKeys? get() = identity?.let { keys ->
+        keysSignature?.let { com.hushos.core.MemberKeys(userId.lowercase(), com.hushos.core.PublicIdentity(keys.keyVersion, keys.encryptionPublicKey, keys.signingPublicKey,
+            keys.mlDsaPublicKey, keys.kemPublicKey, it), links.map { link -> com.hushos.core.IdentityLink.Succession(link) }) }
+    }
+
+    /* Their keys as a member list entry's `commitment` puts them; null when they make none. */
+    val commitment: String? get() = identity?.let { keys -> runCatching { com.hushos.core.keyCommitment(com.hushos.core.pinOfServed(keys, false)) }.getOrNull() }
+
     companion object {
         /*
          * Null where the server didn't answer for them. Only an explicit null says the account is gone; a field left out
@@ -271,6 +288,7 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
                     it.getString("oldSigningPublicKey"), it.getString("oldMlDsaPublicKey"), it.getString("newEncryptionPublicKey"), it.getString("newSigningPublicKey"),
                     it.getString("newMlDsaPublicKey"), it.getString("newKemPublicKey"), it.getString("signature"), if (it.isNull("consent")) null else it.optString("consent").ifEmpty { null })
             },
+            json.optJSONObject("identity")?.optString("keysSignature")?.ifEmpty { null },
         )
     }
 }
@@ -506,6 +524,9 @@ class GroupsApi(private val session: Shared.Session) {
         if (!FamilyRecords.valid(workspaceId.lowercase())) return CallAnswer(400, "invalid", null, "Please try again.")
         return raw("/groups/${id(groupId)}/areas/${workspaceId.lowercase()}/grants", "POST", body)
     }
+
+    /* 9: the family's key sealed again to managers under their new keys, as the core made the seals. */
+    fun putKeySeals(groupId: String, body: String): CallAnswer = raw("/groups/${id(groupId)}/key-seals", "PUT", body)
 
     private fun raw(path: String, method: String, body: String): CallAnswer {
         val status: Int

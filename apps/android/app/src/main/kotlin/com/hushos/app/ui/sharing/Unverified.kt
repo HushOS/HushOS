@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +26,7 @@ import com.hushos.app.data.trust.checkTarget
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.trust.explanation
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel

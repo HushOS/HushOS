@@ -1,5 +1,6 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.sendFiles
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,6 +16,7 @@ import androidx.compose.foundation.selection.selectable
 import com.hushos.app.data.vault.mayReportSent
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.ui.AccessText
+import com.hushos.app.data.transfers.UploadNames
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.NameField
 import com.hushos.app.ui.EmptyState
@@ -115,7 +117,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -292,7 +293,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith); model.notify("Off this phone, still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -301,11 +302,11 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
                     item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); dismiss()
                     }
                     mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        // The file stays in HushOS, so this acts at once and says so.
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        // The file stays in HushOS, so this acts at once.
+                        model.setKeptDownloaded(item, false); dismiss()
                     }
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }
@@ -421,7 +422,7 @@ fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val clean = name.trim()
     val siblings = item.node.parentId?.let { state.folders[it] }.orEmpty()
-    val taken = clean != item.name && siblings.any { it.id != item.id && it.name.equals(clean, ignoreCase = true) }
+    val taken = clean != item.name && siblings.any { it.id != item.id && UploadNames.key(it.name) == UploadNames.key(clean) }
     val error = when { clean.isEmpty() -> "Enter a name."; taken -> "“$clean” is already in this folder. Try another name."; else -> null }
     val save = {
         // The dialog goes with the keyboard: left up, it covers the list the new name lands in.

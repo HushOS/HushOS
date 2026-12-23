@@ -782,8 +782,10 @@ object Auth {
             if (!finishSignOut(context, keepRecoveryFor = user.id)) throw AuthFailure(STILL_LEAVING)
             // Another account's data on this phone goes before this one's session exists, and that account's session goes
             // first, so nothing still at work for it (a rollback mark) writes after the wipe.
-            if (!AccountStore.of(context).owner().equals(user.id, ignoreCase = true)) Shared.clearSession(context)
-            AccountStore.of(context).claim(user.id)
+            val phone = AccountStore.of(context)
+            if (!phone.isKnown()) throw AuthFailure(STILL_LEAVING)
+            if (!phone.owner().equals(user.id, ignoreCase = true)) Shared.clearSession(context)
+            if (!phone.claim(user.id)) throw AuthFailure(STILL_LEAVING)
             Shared.writeOrigin(context, origin)
             Shared.Session(origin, token, user.id, user.email).also { Shared.writeSession(context, it) }
         } }.getOrElse { refused ->
@@ -1110,7 +1112,7 @@ object Auth {
 
     /* The account's earlier identities, oldest first, still sealed under the root: shares sealed to earlier keys open only with them. */
     fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> {
-        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: return emptyList()
+        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable()
         return (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
     }
 
@@ -1496,7 +1498,7 @@ object Auth {
             val stored = Shared.session(context)
             val leaving = if (shown == null || (stored != null && stored.origin == shown.origin && stored.userId.equals(shown.userId, ignoreCase = true))) stored else shown
             // With nobody signed in and nobody recorded, what is left is nobody else's; so is what a sign-out cut short left.
-            val here = leaving == null || stillHere(context, leaving) || AccountStore.leaving(context) || (stored == null && AccountStore.of(context).owner() == null)
+            val here = leaving == null || stillHere(context, leaving) || AccountStore.leaving(context) || (stored == null && AccountStore.of(context).run { isKnown() && owner() == null })
             leaving to when {
                 !here -> SignedOut.REPLACED.also { leaving?.let { stopWork(context, it) } }
                 clearAccount(context, leaving) -> SignedOut.WIPED

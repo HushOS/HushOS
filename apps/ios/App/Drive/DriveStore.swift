@@ -87,6 +87,7 @@ final class DriveStore {
     }
     /* Bumped whenever the offline list changes, so views showing it refresh. */
     var offlineVersion = 0
+    private(set) var unopened = Offline.Unopened()
     /* Bumped when the catalogue changes what lists show. */
     var catalogueVersion = 0
     var names: [String: String] = [:]
@@ -631,6 +632,8 @@ final class DriveStore {
         var noRoom = false
         /* A kept folder: one row for all its files, named after the folder. */
         var folder = false
+        /* The one file a keep is of: what came down of it goes with its failed row. */
+        var kept: Offline.KeptID? = nil
     }
     var transfers: [TransferItem] = [] {
         // The Live Activity follows every transfer, this session's and the background queue's.
@@ -692,6 +695,8 @@ final class DriveStore {
     private func removeRows(where which: (TransferItem) -> Bool) {
         for item in transfers where which(item) {
             if let upload = pendingUploads.removeValue(forKey: item.id) { try? FileManager.default.removeItem(at: upload.url) }
+            // Not while it is on its way again: that goes on from the same pieces.
+            if item.failed, let kept = item.kept, !keeping.contains(kept) { Task { await Offline.apart { Offline.dropUnfinished(kept) } } }
         }
         transfers.removeAll(where: which)
     }
@@ -897,6 +902,12 @@ final class DriveStore {
                 let ready = await asked.catalogueState == .ready
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
                 await catchUpCatalogue(pulling: pulling)
+                // What is kept, put right after a stop and sealed where it wasn't: behind the first screen, whatever it takes.
+                Task(priority: .utility) { [vault] in
+                    if await vault.checkKept() { self.offlineVersion += 1 }
+                    await self.lookAtUnopened()
+                    await self.sealKept(vault)
+                }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }
@@ -910,6 +921,14 @@ final class DriveStore {
             if !quietly || !rootMayLoad || endsThisSession(error) { report(error, otherwise: words ?? ErrorWords.generic) }
             return nil
         }
+    }
+
+    /* What an earlier HushOS kept readable, sealed; one the disk doesn't give back comes down again, as a missing one does. */
+    private func sealKept(_ vault: Vault) async {
+        let again = await vault.sealKept()
+        guard !again.isEmpty, self.vault === vault else { return }
+        refreshKept(again)
+        for groupId in Set(Offline.entries().filter { again.contains($0.id) }.compactMap(\.groupId)) { await followFamilyKept(groupId) }
     }
 
     /*
@@ -2342,7 +2361,9 @@ final class DriveStore {
         let cut = clip.cut
         // What is already here stays as it is; only the rest comes over.
         let items = clip.items.filter { $0.node.parentId != folder }
-        for item in items {
+        // Named together, by what is there before the first lands: a photo and its video keep one name.
+        let naming = cut ? nil : Task { try await vault.copyNames(items.map(\.name), in: folder) }
+        for (index, item) in items.enumerated() {
             let across = (try? await vault.movesAcross(item.id, to: folder)) ?? false
             // A cut into or out of someone's share is refused before anything is read: Copy is the route there.
             if cut, across, !((try? await vault.mayMove(item.id, to: folder)) ?? true) {
@@ -2360,7 +2381,7 @@ final class DriveStore {
                 let ticket = begin(.copy, item.name)
                 var why: String?
                 if !across {
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder) }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copy(item.id, to: folder, name: naming?.value[index]) }
                     finish(ticket, failed: !ok, message: why)
                 } else if cut {
                     // Between one's own files and a family folder: uploaded under the destination's keys, the server deleting the
@@ -2380,7 +2401,7 @@ final class DriveStore {
                 } else {
                     // Signed by what the original verified as: someone's share is vouched for only from a checked contact, a family
                     // folder's file only as its member list judges it.
-                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
+                    let ok = await perform(in: folder, failed: { why = $0 }) { _ = try await vault.copyAcross(item.id, to: folder, name: naming?.value[index]) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
                     finish(ticket, failed: !ok, message: why)
                 }
             }
@@ -2463,6 +2484,20 @@ final class DriveStore {
         offlineVersion += 1
         signalFiles(folder: folder)
         notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
+    }
+
+    /* Kept files that can't be opened here: asked behind the first screen, and at each look at On this phone. */
+    func lookAtUnopened() async {
+        let now = await Offline.apart { Offline.unopened() }
+        if now != unopened { unopened = now }
+    }
+
+    func removeUnopened(_ which: Offline.Unopened.Unnamed) async {
+        let gone = await Offline.apart { Offline.forget(which) }
+        await lookAtUnopened()
+        offlineVersion += 1
+        // Nothing says what they were, so not that they are still in HushOS.
+        notify(gone ? "Removed from this phone." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
@@ -2648,6 +2683,7 @@ final class DriveStore {
      */
     func syncKeptNow() async {
         sayFamilyRemovals()
+        await Offline.apart { [vault] in vault.dropLeftovers() }
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
                 || !TemporaryCopies.shareCopies().isEmpty || sharedOnScreen != nil || !sharedFoldersOnScreen.isEmpty else { return }
@@ -2785,6 +2821,7 @@ final class DriveStore {
             keeping.insert(at)
             defer { keeping.remove(at) }
             let ticket = begin(.keep, item.name)
+            if let index = transfers.firstIndex(where: { $0.id == ticket }) { transfers[index].kept = at }
             var why: String?
             let ok = await perform(in: nil, failed: { why = $0 }) { try await vault.keepDownloaded(item) { fraction in Task { @MainActor in self.progress(ticket, fraction) } } }
             finish(ticket, failed: !ok, message: why)
@@ -3635,7 +3672,6 @@ final class DriveStore {
     func fetch(_ asked: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
         let item = version == nil ? await newest(asked) : asked
         if item.node != asked.node { adopted?(item) }
-        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
         let gate = copyGate(item)
@@ -3645,6 +3681,7 @@ final class DriveStore {
             try gate.check()
             return file
         }
+        if version == nil, try await Offline.copyKept(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file }
         opening[item.ref] = 0
         holdBackground()
         defer {
@@ -3704,13 +3741,18 @@ final class DriveStore {
 
     /* Decrypts to a temporary file named as the user sees it, for Quick Look and the share sheet. */
     func download(_ item: Opened, version: VersionListView? = nil) async -> URL? {
-        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         guard let directory = openedFolder(item, version: version) else { return nil }
         let gate = copyGate(item)
         guard (try? gate.perform({ try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) })) != nil else { return nil }
         let file = directory.appendingPathComponent(item.name)
         if FileManager.default.fileExists(atPath: file.path) { return (try? gate.check()) == nil ? nil : file }
+        if version == nil {
+            do { if try await Offline.copyKept(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file } } catch {
+                report(error)
+                return nil
+            }
+        }
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         opening[item.ref] = 0
         holdBackground()

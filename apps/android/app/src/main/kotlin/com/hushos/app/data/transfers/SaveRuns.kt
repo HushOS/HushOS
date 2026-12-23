@@ -31,6 +31,7 @@ import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.openListed
 import com.hushos.app.data.vault.writing
 import com.hushos.core.CoreException
+import com.hushos.core.FreeNames
 import com.hushos.core.Integrity
 import com.hushos.core.Made
 import com.hushos.core.MadeItem
@@ -972,7 +973,7 @@ class SaveRun private constructor(
     internal val journalEpoch: SaveRunJournal.Epoch get() = journal.epoch
     private val lock = Any()
     private val madeFolders = HashSet<String>()
-    private val claimed = HashMap<String, MutableSet<String>>()
+    private val claimed = HashMap<String, FreeNames>()
     private val settledUploads = HashSet<String>()
     private val versionUploads = HashSet<String>()
     /* Uploads whose completion was sent: only these can land after a stop that got no answer. */
@@ -1148,11 +1149,11 @@ class SaveRun private constructor(
 
     private fun claim(name: String, folder: Opened): String {
         val listed = synchronized(lock) { claimed[folder.id] == null && folder.id !in madeFolders }
-        val names = if (listed) writer.names(folder).map { it.lowercase() } else emptyList()
+        val names = if (listed) writer.names(folder) else emptyList()
         return synchronized(lock) {
-            val taken = claimed.getOrPut(folder.id) { HashSet() }
-            taken.addAll(names)
-            UploadNames.freeName(name, taken).also { taken.add(it.lowercase()) }
+            val taken = claimed.getOrPut(folder.id) { FreeNames(emptyList()) }
+            if (names.isNotEmpty()) taken.hold(names)
+            taken.next(name)
         }
     }
 
@@ -1304,7 +1305,7 @@ class SaveRun private constructor(
         }
         synchronized(lock) {
             madeFolders.add(made.id)
-            claimed[made.id] = HashSet()
+            claimed[made.id] = FreeNames(emptyList())
         }
         return made
     }

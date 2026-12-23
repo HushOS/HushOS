@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hushos.app.R
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.Frame
 import com.hushos.app.ui.Meter

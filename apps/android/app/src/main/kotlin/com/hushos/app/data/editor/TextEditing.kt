@@ -173,6 +173,14 @@ object TextEditing {
     fun speaksFor(row: Opened, versionId: String?, destination: Destination?): Boolean =
         versionId != null && row.node.currentVersion?.id == versionId && destination?.holds(row) == true
 
+    /*
+     * The row later copies are signed as, once `made` landed as `versionId`: the row the text was read from (`source`), or
+     * `made` itself where it left that row's drive for the person's own files. It was signed as its source is, and that drive
+     * may be closed to them by the next copy (a family's, once they left it).
+     */
+    fun signedAs(source: Opened, made: Opened, versionId: String?, destination: Destination?): Opened =
+        if (!made.node.workspaceId.equals(source.node.workspaceId, ignoreCase = true) && speaksFor(made, versionId, destination)) made else source
+
     fun held(folder: Opened, file: Opened?, original: Opened, at: Destination? = Destination.of(original)): Pair<Opened, Opened?> {
         val parent = at?.parentId
         val ws = at?.workspaceId ?: original.node.workspaceId

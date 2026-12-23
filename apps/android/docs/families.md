@@ -219,9 +219,9 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
 
 - The record (`Offline.Entry`, `Offline.Folder`) carries `family` (group id, and its name for the notice) and `seq`, how far the folder's feed had been read when it was kept. A record without them reads as before.
     - Records are looked up, replaced and removed by family, workspace and node (`Offline.Key`), never by a node's id alone: `via`, failures, list keys, job names (`TransferQueue.keepWork`) and the screens' marks too. A share of a family's kept file is a second record with a copy of its own.
-    - A row's key is `Vault.keepKey`: a family's only when that family's ledger opened the row. `Vault.keptCopy(item)` is the row's way to a copy, `Offline.file(entry)` On this phone's.
-    - The bytes are under `offline/family/<group>/<workspace>/<node>/<version>/`. Every id in a path is checked to be a UUID where the path is built (`folderOf`, `versionFolder`, `familyFolder`); the server picks them. The file's name is one leaf (`leaf`).
-    - A rename moves the copy as it is recorded (`remember`); a copy under its old name is still found (`whole`), so a stop between the two loses nothing.
+    - A row's key is `Vault.keepKey`: a family's only when that family's ledger opened the row. `Vault.keptCopy(item)` is the row's way to a copy, `Offline.kept(context, entry)` On this phone's.
+    - The bytes are sealed under `kept/family/<group>/<workspace>/<node>/<version>/` (`KeptPlace`), or still readable under `offline/family/…` with the same ids until `KeptReadable` has sealed them. Every id in a path is checked to be a UUID where the path is built; the server picks them.
+    - A rename changes the record alone.
     - Two keeps of one file may overlap: `remember` replaces nothing for a version whose copy isn't there, nor for one whose `seq` is behind the record's.
 - The bytes come through the family's ledger only: `keptFor` wants the folder's area open and the row opened by the ledger, as a preview does.
     - `KeepWorker` opens the family in its own vault first (`FamilyKeeps.run`, `FamilyUploads.open`). No answer and a refused family both end in `Result.retry()`: it waits, with no failed row, and deletes nothing.
@@ -232,7 +232,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
     - A check that got no answer, was refused, or never got route 2 takes the standing away, whatever the screens still show (`indexable` goes on listing after no answer; that is for browsing). Nothing is fetched meanwhile either.
     - One family folder route 25 no longer lists takes its copies when that same check ends accepted (`FamilySync.acceptedNow`), never as the folders are read, and without a notice, as a folder deleted in My files does.
 - Kept current by the family folder's feed, never by the own catalogue: `DriveViewModel.refreshKeptFamilies` after a pull that changed something, and once a minute on a quiet feed (a fetch that failed changes nothing in it); `Vault.refreshOffline` for loose files, the folder's job for a folder (`familyFolderStale`: a version or a name that differs).
-- It goes in the wipe that forgets the family's keys (`FamilySync.wipe`), whichever vault finds the removal. `data/drive/KeptRemovals.kt` is the one journal (`offline/removals.json`, the account's own), for a family and for one folder:
+- It goes in the wipe that forgets the family's keys (`FamilySync.wipe`), whichever vault finds the removal. `data/drive/KeptRemovals.kt` is the one journal (`offline/removals.json`, the account's own; not written while the last account's files there are still owed), for a family and for one folder:
     - Noted before the core forgets the family (taken back when the core keeps it: its guard not stored), whether or not anything is kept yet: a first keep may be on its way. While a note stands, what it covers is listed nowhere and nothing new of it is recorded. A wipe holds its note until the folders' counts moved (`holding`), and no other cleanup finishes it before.
     - A disk that takes no note (a full one) has the bytes moved aside or deleted at once instead; when that fails too, the core keeps the family and the next check tries again.
     - Then the folders' invalidation counts move, and `letGoOfKept` finishes it: the notice, the bytes moved aside (`offline/gone/<note>`) and the records in one step under `FamilyCopies.LOCK`, the bytes deleted outside it, the note last, once they are gone. Every step holds the account's generation and reads the note again, so a late cleanup never takes what was kept after a rejoin.
@@ -419,10 +419,16 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 2. `demoteFirst` takes `members` from them first (the way out of their hold).
 3. The hold (route 27) before anything is read, and again before each walk and each gather.
 4. Any walk running in a folder is finished (`walk`).
-5. Then `removal_body`.
+5. Then `removal_body`, with everyone else's new keys taken in on the same list (`takingKeys`).
 
 - A kept removal of them goes first; a second press signs nothing new.
-- `left-due` marks the departed left (`markDepartedLeft`, route 7) and removes again.
+- `left-due` marks the departed left (`takeNewKeys`, route 7) and removes again.
+- A list takes in new keys only through `takingKeys`. Whose keys are new, those keys, their signature and the ML-KEM keys come from the one answer of route 6 the call is made from (`stageOver`); route 3's `due.foldIn` only says there is something to do. Somebody missing in that answer, or keys without their signature, is no answer. A person whose removal is kept on this phone is never among them (`RemovalFirst`).
+- Kept removals go on with whoever has new keys first (`continueRemovals`).
+- Whoever is removed gets no key, so nobody is asked about their new ones (`others`). When a departure waits as well, `removal_body` marks it on the removal's own list: steps 2 and the marking are left out, and the folders' lists of shares don't count as seen.
+- Another member's keys no link leads to stop it: `RosterCall.NeedsCheck`.
+- No answer about who left or has new keys (`others`) leaves the removal pending, its intent kept.
+- A pause by the person being removed offers "Stop managing, then remove", except when a departure and new keys of theirs wait: marking somebody left needs the folders the pause covers.
 - `stale` is built over.
 - `members-changed` is said as changed.
 - Steps (`RemovalStep`) and outcomes (`RemovalEnd`) are the web's.
@@ -431,11 +437,13 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 
 - `deleteFolder` (route 30, `area_delete_body`).
 - `createFolder`: [New family folder](../../../docs/families-clients.md#new-family-folder), its ML-KEM keys from `stageCall`.
-- `replaceKeys` (route 24) and `markDepartedLeft`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
-- `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft` or `due.rotations` (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of a landing or a refusal):
-    1. `due.markLeft`;
-    2. `due.rotations`;
-    3. `repairPreviousRoots` (route 28, `previous_root_repair`, from route 25's root).
+- `replaceKeys` (route 24) and `takeNewKeys`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
+- `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft`, `due.rotations` or `due.foldIn` (`newKeysDue`) (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of a landing or a refusal):
+    1. a removal kept here of somebody in `due.foldIn` goes on (`continueRemovals`). While it waits, nothing below takes their keys in, nor marks anyone left on a list that would;
+    2. `due.markLeft`, and with it the new keys of everyone who stays (`new_keys_body` instead of `mark_left_body`). When that waits for Continue, the pass ends there: the server takes no other member list before it;
+    3. `due.foldIn` (`takeNewKeys`): the members whose own signed link leads from the keys the list names to the ones they have, five a call, this account's own first (signed with the keys the list names, from the identity history; what the server serves is opened before it, so a phone that was open when they were replaced takes them too). The family's key is then sealed again to the managers among them (route 9, `key_seals_body`); whatever stops that leaves the landed call done. Keys no link leads to are never taken: whoever has them is let back in with Continue on the web, and isn't tried again until the list has another entry for them (`unlinkedKeys`);
+    4. `due.rotations`;
+    5. `repairPreviousRoots` (route 28, `previous_root_repair`, from route 25's root).
 - Nothing of due work is staged while the outbox still holds an entry (`DueDone.deferred`).
     - Why: a new roster would overtake a kept removal, which the next resume would drop as superseded.
 - A removal meeting `left-due` likewise waits (Pending) while another change is kept.

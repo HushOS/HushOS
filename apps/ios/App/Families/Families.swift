@@ -1956,10 +1956,10 @@ struct DangerCapsuleStyle: ButtonStyle {
             configuration.label
                 .font(.body.weight(.semibold))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(enabled ? Alpine.onPrimary : Alpine.inkMuted)
+                .foregroundStyle(enabled ? Alpine.onPrimary : Theme.offInk)
                 .padding(.horizontal, 20)
                 .frame(minHeight: Theme.control)
-                .background(enabled ? Alpine.danger.opacity(configuration.isPressed ? 0.85 : 1) : Alpine.ink.opacity(0.08), in: Capsule())
+                .background(enabled ? Alpine.danger.opacity(configuration.isPressed ? 0.85 : 1) : Theme.quiet, in: Capsule())
         }
     }
 }

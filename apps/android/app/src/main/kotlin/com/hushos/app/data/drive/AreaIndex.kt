@@ -286,6 +286,25 @@ private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
     }
 }
 
+/* What a family folder holds, in the Trash and inside it too: the rows open here as they are now, and those that aren't. */
+internal class AreaHeld(val open: List<Opened>, val shut: List<NodeView>)
+
+/*
+ * The folder as the server has it: its feed read to the end now, by a pull that began under an accepted check of the family.
+ * Never what was only kept. Null when it can't be said.
+ */
+internal fun Vault.areaHeld(workspaceId: String, groupId: String): AreaHeld? = synchronized(areaIndexLock) {
+    val index = areaNow(workspaceId, groupId)
+    if (!stands(index) || index.check == null) return null
+    val (open, shut) = listOf(Standing.LIVE, Standing.TRASHED, Standing.IN_TRASH, Standing.WAITING).flatMap(index.feed::all)
+        .partition { nodes.row(index.workspaceId, it) != null && !waits(index, it) }
+    val kept = familyMirror.bodies(index.workspaceId, shut)
+    AreaHeld(
+        open.map { nodes.row(index.workspaceId, it) ?: return null },
+        shut.map { id -> kept[id]?.let { NodeView.from(JSONObject(it.second)) } ?: return null },
+    )
+}
+
 /* The live rows of a folder that came and don't open here. One another vault's pull has moved on is only on its way. */
 internal fun Vault.unopened(index: AreaIndex): List<NodeView> {
     val changes = index.pending.mapNotNull { id -> index.feed.place(id)?.takeIf { it.standing == Standing.LIVE }?.let { id to it.changeSeq } }.toMap()

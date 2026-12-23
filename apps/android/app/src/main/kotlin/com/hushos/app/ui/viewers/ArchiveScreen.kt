@@ -36,7 +36,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,6 +78,7 @@ import com.hushos.app.data.transfers.OpenArchive
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.transfers.ToolFailed
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.NoKeyboardLearning
@@ -248,7 +248,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
             val kept = item.kept
             when {
                 row != null -> SendCopy(model, state, listOf(row)) { sending = false }
-                kept != null -> LaunchedEffect(kept) { model.sendKept(item.leaving, kept, item.workspace); sending = false }
+                kept != null -> LaunchedEffect(kept) { model.sendKept(kept); sending = false }
                 else -> LaunchedEffect(Unit) { sending = false }
             }
         }

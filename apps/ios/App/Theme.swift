@@ -40,6 +40,24 @@ enum Theme {
         return dark ? UIColor(red: 0x3A / 255, green: 0x41 / 255, blue: 0x55 / 255, alpha: 1) : UIColor(red: 0xC5 / 255, green: 0xCA / 255, blue: 0xD8 / 255, alpha: 1)
     })
 
+    /*
+     * The quiet button's fill, and every button's while it is off: a little ink. The dark has more, so that on
+     * black it doesn't look like one of the cards.
+     */
+    static let quiet = ink(light: 0.07, dark: 0.2)
+    static let quietPressed = ink(light: 0.12, dark: 0.26)
+    /* The words of a button that is off: the muted ink, a little lighter in the dark, where on a card in a sheet it fell under 3 to 1. */
+    static let offInk = Color(uiColor: UIColor { traits in
+        guard traits.userInterfaceStyle == .dark, traits.accessibilityContrast != .high else { return UIColor(Alpine.inkMuted).resolvedColor(with: traits) }
+        return UIColor(red: 0xA6 / 255, green: 0xAA / 255, blue: 0xB4 / 255, alpha: 1)
+    })
+
+    private static func ink(light: CGFloat, dark: CGFloat) -> Color {
+        Color(uiColor: UIColor { traits in
+            UIColor(Alpine.ink).resolvedColor(with: traits).withAlphaComponent(traits.userInterfaceStyle == .dark ? dark : light)
+        })
+    }
+
     /* Minimum touch target, list row and the mark inside a row (packages/tokens `size`). */
     static let control: CGFloat = 44
     static let row: CGFloat = 56
@@ -299,9 +317,9 @@ struct PrimaryCapsuleStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .foregroundStyle(enabled ? Alpine.onPrimary : Alpine.inkMuted)
+                .foregroundStyle(enabled ? Alpine.onPrimary : Theme.offInk)
                 .capsuleLabel(height)
-                .background(enabled ? (configuration.isPressed ? Alpine.primaryPressed : Alpine.primary) : Alpine.ink.opacity(0.08), in: Capsule())
+                .background(enabled ? (configuration.isPressed ? Alpine.primaryPressed : Alpine.primary) : Theme.quiet, in: Capsule())
         }
     }
 }
@@ -311,26 +329,19 @@ struct SecondaryCapsuleStyle: ButtonStyle {
     var height = Theme.control
     func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration, height: height) }
 
-    /* Off, its words are muted like the blue one's, on half the fill. */
+    /* Off, it keeps its fill and so its shape; only the words are muted, and with Increase Contrast the edge fades. */
     private struct Label: View {
         let configuration: Configuration
         let height: CGFloat
-        @Environment(\.colorScheme) private var scheme
         @Environment(\.isEnabled) private var enabled
-
-        /* Black swallows what shows on white, so the dark has twice the ink. */
-        private var fill: Double {
-            let rest = scheme == .dark ? 0.14 : 0.07
-            guard enabled else { return rest / 2 }
-            guard configuration.isPressed else { return rest }
-            return scheme == .dark ? 0.2 : 0.12
-        }
+        @Environment(\.colorSchemeContrast) private var contrast
 
         var body: some View {
             configuration.label
-                .foregroundStyle(enabled ? Alpine.ink : Alpine.inkMuted)
+                .foregroundStyle(enabled ? Alpine.ink : Theme.offInk)
                 .capsuleLabel(height)
-                .background(Alpine.ink.opacity(fill), in: Capsule())
+                .background(enabled && configuration.isPressed ? Theme.quietPressed : Theme.quiet, in: Capsule())
+                .overlay { if contrast == .increased { Capsule().strokeBorder(Alpine.field.opacity(enabled ? 1 : 0.5), lineWidth: 1).allowsHitTesting(false) } }
         }
     }
 }

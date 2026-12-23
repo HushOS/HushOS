@@ -68,6 +68,10 @@ struct StageRefused: Error { let words: String }
 public enum ManageWords {
     public static let keptOnDevice = "Kept on this device."
     public static let keysUnread = "HushOS couldn’t load everyone’s keys. Try again."
+    /* Someone whose keys were made anew: only a manager's Continue, on the web, takes them back in. */
+    static func accountChanged(_ first: String?) -> String {
+        "\(first.map { "\($0)’s" } ?? "Someone’s") account changed. Open the family on the web to let them back in."
+    }
     public static let noSeal = "Another manager needs to open the family first. Try again later."
     public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."
     public static let poolFull = "Their files don’t fit in the family’s space. Make room, then let them in."
@@ -91,6 +95,8 @@ public enum ManageWords {
     /* NO_ACCOUNT: the ledger hasn't had the account opened in it (no family sync since this process started). */
     static let unlockFirst = "Unlock your account first."
     static let unchanged = "That doesn’t change their roles."
+    /* The same for members' new keys: the list names everyone's already. */
+    static let keysUnchanged = "Everyone’s keys are up to date."
     static let organizerFirst = "Make someone else the organizer first."
     /* The roles the admission would give aren't what Let them in showed: nothing was sent. */
     public static func invitationChanged(_ first: String?) -> String {
@@ -452,10 +458,10 @@ extension FamilySync {
         var entry = kept
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
         // first, then its entry goes: a crash in between says it once (one per outbox id), and a relaunch loses nothing.
-        // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalGoesOn, or another change
-        // landing first while the removal's own turn waits on it), which makes it again and says how it ended itself.
-        // The removal that ended with a call that landed, for `sayRemoved` once the family was read.
-        @discardableResult func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false) async throws -> KeptRemoval? {
+        // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalWaits, or another change
+        // landing first), which makes it again and says how it ended itself.
+        // The removal a call that landed belongs to, for `sayRemoved` once the family was read.
+        @discardableResult func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false, answer: CallAnswer? = nil) async throws -> KeptRemoval? {
             // A call that landed changed the family: a pass's folder listing from before it is asked for again.
             if end == .landed {
                 landings &+= 1
@@ -464,6 +470,7 @@ extension FamilySync {
             var unsaid = FamilyRecords.UnsaidEnd(outboxId: outboxId, end: end, route: route)
             let removal = try records.removal(userId: userId, groupId: groupId, outboxId: outboxId, route: route)
             var ended: KeptRemoval?
+            var heard: KeptRemoval?
             if let removal {
                 // Its removal ends with it: the call that removes them, one refused, or one lost unopened.
                 let over = switch (route, end) {
@@ -472,13 +479,23 @@ extension FamilySync {
                 default: false
                 }
                 if over { ended = removal } else { unsaid = nil }
+                if over, route != nil, case .refused = end {
+                    unsaid = .init(outboxId: outboxId, said: RemovalWords.stopped(removal.first, from: familyName(groupId), code: answer?.code, said: answer?.message))
+                }
             }
             if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
             // Before the entry goes, so nothing removes them again behind that word.
-            if let ended { try records.dropRemoval(userId: userId, groupId: groupId, of: ended.userId) }
+            // One that landed with nobody waiting is let go of once the family was read (`sayRemoved`, or the next opening).
+            if end == .landed, saysLater, var removal {
+                removal.landed = ended != nil
+                try records.keepRemoval(userId: userId, groupId: groupId, removal)
+                heard = removal
+            } else if let ended {
+                try records.dropRemoval(userId: userId, groupId: groupId, of: ended.userId)
+            }
             try handoverHears(end, groupId: groupId, outboxId: outboxId, route: route)
             try records.outboxDelete(userId: userId, groupId: groupId, outboxId: outboxId)
-            return end == .landed && saysLater ? ended : nil
+            return heard
         }
         refusals[groupId] = nil
         while true {
@@ -529,7 +546,7 @@ extension FamilySync {
                 // Landed before (an answer lost): whatever it left owed goes now, as after a send.
                 return try await fillDueGrants(groupId) ?? .landed
             case .superseded:
-                try await drop(.stale, route, goesOn: !saysLater)
+                try await drop(.stale, route, goesOn: true)
                 return .stale
             case .send(_, _, let body):
                 if case .admit(let person) = route, let confirmed = try records.confirmedRoles(userId: userId, groupId: groupId, person: person),
@@ -576,7 +593,7 @@ extension FamilySync {
                     if fixes > Self.fixesPerCall { return .pending(ManageWords.grantsDue) }
                     if let end = try await sendGrants(groupId, answer) { return end }
                 case .stale:
-                    try await drop(.stale, route, goesOn: !saysLater)
+                    try await drop(.stale, route, goesOn: true)
                     await syncInTurn(groupId)
                     return .stale
                 case .membershipMoved where answer.code == "left-due":
@@ -589,7 +606,9 @@ extension FamilySync {
                     // A removal marks them itself, and only then goes on.
                     if case .remove = route { return .stale }
                     if saysLater || finishing.contains(groupId) { return .stale }
-                    switch try await finishDepartures(groupId) {
+                    let marked: CallEnd?
+                    do { marked = try await finishDepartures(groupId) } catch is RemovalFirst { marked = .pending(ManageWords.earlierWaiting(familyName(groupId))) }
+                    switch marked {
                     case nil: return .stale
                     case .wiped?: return .wiped
                     // This call is gone, so neither is said as kept; a removal it was a step of waits for the leaving.
@@ -601,13 +620,13 @@ extension FamilySync {
                     }
                 case .membershipMoved:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
-                    try await drop(end, route)
+                    try await drop(end, route, goesOn: true)
                     await syncInTurn(groupId)
                     refusals[groupId] = .answered(answer)
                     return end
                 case .refused:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
-                    try await drop(end, route, goesOn: Self.removalGoesOn(answer.code))
+                    try await drop(end, route, goesOn: Self.removalWaits(answer.code), answer: answer)
                     if answer.code == "forbidden" { await syncInTurn(groupId) }
                     refusals[groupId] = .answered(answer)
                     return end
@@ -636,9 +655,15 @@ extension FamilySync {
      * longer has them. Its call may have landed long ago, and they were let in again.
      */
     private func sayRemoved(_ removal: KeptRemoval?, _ now: FamilyState?, _ groupId: String, outboxId: String) {
-        guard let removal, case .accepted(let view)? = now, !view.members.contains(where: { $0.userId.lowercased() == removal.userId }) else { return }
+        guard let removal, case .accepted(let view)? = now else { return }
+        if view.members.contains(where: { $0.userId.lowercased() == removal.userId }) {
+            if removal.landed == true { try? records.dropRemoval(userId: userId, groupId: groupId, of: removal.userId) }
+            return
+        }
         let words = RemovalWords.removed(removal.first, from: familyName(groupId))
         try? records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: outboxId, said: words))
+        // Not only its own call ends it: a list marking them left does, where they left by themselves.
+        try? records.dropRemoval(userId: userId, groupId: groupId, of: removal.userId)
     }
 
     /* The family synced from inside its turn (`run`, not `sync`, which would wait for this turn), its letting go published. */
@@ -929,6 +954,20 @@ extension FamilySync {
     func stageCall(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
                    kept: (() throws -> Void)? = nil,
                    build: (FamilyView, UInt64, [String: String]) async throws -> RosterCall) async throws -> Staged {
+        try await stageOver(summary, operation: operation, check: check, kept: kept) { view, revision, identities in
+            try await build(view, revision, Self.kems(identities))
+        }
+    }
+
+    /* The ML-KEM keys of one answer of route 6, by lowercase user id. */
+    static func kems(_ identities: [String: MemberIdentity]) -> [String: String] {
+        identities.compactMapValues { $0.identity?.kemPublicKey }
+    }
+
+    /* `stageCall` for a build that needs more of the members than those keys: the one answer of route 6 this call is made from. */
+    func stageOver(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
+                   kept: (() throws -> Void)? = nil,
+                   build: (FamilyView, UInt64, [String: MemberIdentity]) async throws -> RosterCall) async throws -> Staged {
         let groupId = summary.id
         summaries[groupId] = summary
         families[groupId] = summary.name
@@ -968,15 +1007,14 @@ extension FamilySync {
             if version != view.rosterVersion { continue }
             _ = try await pinRead
             let identities = try await identitiesRead
-            let kems = Dictionary(identities.compactMap { id, member in member.identity.map { (id, $0.kemPublicKey) } }, uniquingKeysWith: { a, _ in a })
             let staged: RosterCall
             do {
-                staged = try await build(view, revision, kems)
+                staged = try await build(view, revision, identities)
             } catch let refused as StageRefused {
                 return .refused(refused.words)
             } catch let error as CoreError {
                 switch FamilyWords.message(of: error) {
-                case ManageWords.unchanged: return .unchanged
+                case ManageWords.unchanged, ManageWords.keysUnchanged: return .unchanged
                 default: return .refused(FamilyWords.error(error))
                 }
             }
@@ -996,6 +1034,9 @@ extension FamilySync {
                 return .call(call)
             case .syncFirst, .openFoldersFirst:
                 continue
+            // Asked only by the calls that take members' new keys, which answer it in their own words (newKeysCall).
+            case .needsCheck:
+                return .refused(ManageWords.accountChanged(nil))
             case .openKeyFirst:
                 if openedKey { return notYet(ManageWords.noSeal) }
                 openedKey = true

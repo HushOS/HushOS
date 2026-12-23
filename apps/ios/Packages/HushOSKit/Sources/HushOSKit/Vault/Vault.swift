@@ -381,6 +381,10 @@ public actor Vault {
     var makingRoot: Task<WorkspaceView, Error>?
     /* The workspace being read, so callers that arrive meanwhile (the first list and the live sync at launch) share it. */
     var loadingWorkspace: Task<WorkspaceView, Error>?
+    /* What is kept made ready to be kept in (`startKept`), once for this vault. */
+    var keptStarted: Task<Void, Error>?
+    /* What an earlier HushOS kept readable is being sealed (`sealKept`). */
+    var sealingKept = false
     /* The server's read of the workspace while the copy kept here answers for the screens (`confirmWorkspace`). */
     var confirmingWorkspace: Task<Void, Never>?
 
@@ -950,8 +954,8 @@ public actor Vault {
     /* Tests: the account key, without this device's keychain. */
     func adopt(accountKey key: Data) { accountKey = key }
 
-    /* Tests: an identity already opened, without the account key from this device's keychain. */
-    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys] = [], envelope: IdentityEnvelope? = nil) {
+    /* Tests: an identity already opened, without the account key from this device's keychain. `earlier` nil: asked of the server. */
+    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys]? = [], envelope: IdentityEnvelope? = nil) {
         identity = keys
         identityEnvelope = envelope
         identityCheckedAt = Date()
@@ -1562,6 +1566,15 @@ public actor Vault {
      */
     public func download(_ nodeId: String, ref: NodeRef? = nil, version: VersionListView? = nil, expectedVersionId: String? = nil, to destination: URL,
                          gate: FamilyCopyGate? = nil, progress: @Sendable (Double) -> Void = { _ in }) async throws {
+        _ = try await bring(nodeId, ref: ref, version: version, expectedVersionId: expectedVersionId, to: { _ in destination }, gate: gate, progress: progress)
+    }
+
+    /*
+     * The same into the file `to` names for the version. `sealed`: the object as the server has it instead, thumbnail and all,
+     * each piece opened before it is written, left at the `.part` `to` names for the kept store to look at.
+     */
+    func bring(_ nodeId: String, ref: NodeRef?, version: VersionListView? = nil, expectedVersionId: String?, sealed: Bool = false, to file: (Content) throws -> URL,
+               gate: FamilyCopyGate?, progress: @Sendable (Double) -> Void) async throws -> OpenedVersion {
         // Taken before anything is awaited: a session that ends while the address comes writes nothing.
         let gate = gate ?? copyGate(familyWorkspace: nil)
         let item: Opened
@@ -1586,17 +1599,49 @@ public actor Vault {
         // Every chunk, the padding's too, so the fetches never tell the store where the file ends;
         // the core hands back only the file's bytes (none for a chunk of padding alone).
         let layout = try opened.layout
+        let destination = sealed ? try file(opened.content).deletingPathExtension() : try file(opened.content)
         try await Resumable.download(
-            to: destination, count: layout.chunkCount, chunkBytes: layout.chunkBytes, size: opened.content.plaintextSize,
+            to: destination, count: layout.chunkCount, chunkBytes: layout.chunkBytes + (sealed ? layout.tagBytes : 0), size: opened.content.plaintextSize,
             onExpired: { if let fresh = URL(string: (try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)).url) { objectURL = fresh } },
-            progress: progress, gate: gate
+            progress: progress, gate: gate, finish: !sealed, held: sealed ? { try KeptStore.pieces($0, opened.content) } : nil
         ) { index in
             #if DEBUG
             if let beforeChunk { await beforeChunk(index) }
             #endif
             if !beganFamily, isFamilyWorkspace(item.node.workspaceId) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let ciphertext = try await api.range(objectURL, try opened.range(index))
-            return try chunkDecrypt(content: opened.content, index: index, ciphertext: ciphertext)
+            let plaintext = try chunkDecrypt(content: opened.content, index: index, ciphertext: ciphertext)
+            return sealed ? ciphertext : plaintext
+        }
+        return opened
+    }
+
+    /*
+     * The contents of a file at the version the caller saw, handed over piece by piece to be looked at. Unlike a download's,
+     * nothing of them is written anywhere, so nothing can be left on the phone. For no longer than a download would go on: until
+     * the session ends or, for a family's file, its folder is let go of.
+     */
+    func readThrough(_ item: Opened, versionId: String, take: @Sendable (Data) throws -> Void) async throws {
+        let workspace = item.node.workspaceId
+        let beganFamily = isFamilyWorkspace(workspace)
+        let gate = copyGate(familyWorkspace: beganFamily ? workspace.lowercased() : nil)
+        let opened = try openVersion(item)
+        guard opened.versionId == versionId else { throw VersionChanged() }
+        guard var url = URL(string: try await api.versionURL(versionId, workspaceId: workspace, certain: true).url) else { throw DriveAPIError.server(500, "Bad object URL") }
+        for index in 0 ..< (try opened.layout).chunkCount {
+            let piece = try await Resumable.run(onExpired: { if let fresh = URL(string: (try await api.versionURL(versionId, workspaceId: workspace, certain: true)).url) { url = fresh } }) {
+                #if DEBUG
+                if let beforeChunk { await beforeChunk(index) }
+                #endif
+                let range = try opened.range(index)
+                let sealed = try await api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                guard UInt64(sealed.count) == range.end - range.start + 1 else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+                return try chunkDecrypt(content: opened.content, index: index, ciphertext: sealed)
+            }
+            // As `download`: not under a share's key once its folder is proven a family's.
+            if !beganFamily, isFamilyWorkspace(workspace) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
+            try gate.perform { try take(piece) }
         }
     }
 

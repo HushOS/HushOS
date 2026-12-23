@@ -48,8 +48,9 @@ import Testing
      * known to stand (its wipe may be over, and the count already moved), or never writes again once it is.
      */
     @Test func aMirrorWritesOnlyOnceItsSessionIsKnownToStand() throws {
-        var stored = false
-        let mirror = try #require(Mirror(url: file, stands: { stored }))
+        nonisolated(unsafe) var stored = false
+        let opened = Mirror(url: file, stands: { stored })
+        let mirror = try #require(opened)
         try mirror.putDocument("tags", Data([1]), gate: gate)
         #expect(mirror.document("tags") == nil && mirror.commit("w", batch) == .failed)
         stored = true
