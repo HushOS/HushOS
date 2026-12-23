@@ -861,8 +861,10 @@ export const authApi = new Elysia()
         ({ request, sessionToken, body }) =>
             auth.lookupContact(sessionToken, body.email, requestAddress(request)),
     )
-    .get('/auth/settings', { response: { 200: settingsResponse } }, ({ sessionToken }) =>
-        auth.getSettings(sessionToken),
+    .get(
+        '/auth/settings',
+        { currentClient: true, response: { 200: settingsResponse } },
+        ({ sessionToken }) => auth.getSettings(sessionToken),
     )
     .put(
         '/auth/settings-key',

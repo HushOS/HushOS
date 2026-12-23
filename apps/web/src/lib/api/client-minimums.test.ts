@@ -17,7 +17,10 @@ beforeAll(async () => {
     handle = (request) => apiApp.handle(request);
 });
 
-/* They hand out or take keys: this account's, or a contact's. */
+/*
+ * They hand out or take keys: this account's, or a contact's. The settings are among them: they hold the
+ * contacts' keys as each device last saw them, moved on by the devices that are up to date.
+ */
 const ASKS = new Set([
     'POST /auth/setup',
     'POST /auth/register/email',
@@ -41,12 +44,18 @@ const ASKS = new Set([
     'GET /auth/identity/history',
     'GET /auth/contacts/:userId/succession',
     'POST /auth/contacts/lookup',
+    'GET /auth/settings',
 ]);
 
 /*
  * Served to an app of any age: nobody may be signed out by being too old, and somebody whose only signed-in
  * device is an old phone still signs it out, removes a lost one, approves a sign-in elsewhere, or deletes
  * the account.
+ *
+ * Saving the settings is here though reading them asks: every app reads them right before it saves, so an old
+ * one gets no further than that, and only a save whose read was still answered lands. It goes over the very
+ * version it read, or not at all. The recovery key is the account's own key under the recovery phrase, which is
+ * the same whichever keys the identity has. No other one answers with a key somebody is known by.
  */
 const SERVES = new Set([
     'GET /auth/setup',
@@ -79,7 +88,6 @@ const SERVES = new Set([
     'GET /auth/recovery-key',
     'POST /auth/recovery-key',
     'POST /auth/recovery-key/confirm',
-    'GET /auth/settings',
     'PUT /auth/settings-key',
     'PUT /auth/settings',
     'GET /auth/session',
@@ -121,7 +129,10 @@ describe('an app below the server’s minimum', () => {
     test('is told to update, in the words a phone shows as they come', async () => {
         for (const [client, words] of [
             ['ios/1.16.0', 'Update HushOS to keep using it.'],
-            ['android/1.16.0', 'Update HushOS to keep using it.'],
+            [
+                'android/1.16.0',
+                'Update HushOS to keep using it. On Android 10, use HushOS in your browser instead.',
+            ],
             ['web/1.16.0', 'Reload the page to update HushOS.'],
             // From before apps named themselves.
             [undefined, 'Update HushOS to keep using it.'],

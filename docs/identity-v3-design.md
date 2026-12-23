@@ -615,10 +615,10 @@ So **the server must refuse old apps before the first version 3 identity exists*
 
 `DRIVE_CLIENT_MINIMUMS` does it (426, "Update HushOS to keep using it."). Drive, families, shares, links and reports have always asked for it. What was missing:
 
-- **The account's routes that hand out or take keys** ask for it as well: signing in and up, recovery, a new password, this account's identity, contacts. An old app would ask for Maya's keys there.
+- **The account's routes that hand out or take keys** ask for it as well: signing in and up, recovery, a new password, this account's identity, contacts, and the settings, where the contacts' keys are kept. An old app would meet Maya's keys there.
 - **What never asks:** the session check, signing out, devices, approving a sign-in elsewhere, deleting the account. Nobody is signed out by an old app, and somebody whose only signed-in device is an old phone can still get in on the web. Notifications and billing touch no keys and don't ask either.
 - **It is a setting,** and a self-hosted server may not set it. So the step that starts version 3 brings the lowest versions with it, in code. The setting can only raise them.
-- **A phone that can't update** (Android 10, whose last version is 1.16.0) is out of HushOS for good. Those people have the web, and the app sends them there.
+- **A phone that can't update** (Android 10, whose last version is 1.16.0) is out of HushOS for good. Those people have the web, and the app sends them there. At its sign-in it shows the server's sentence as it comes, so to an Android app the server names the browser too.
 
 ### Order
 
