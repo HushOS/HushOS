@@ -341,7 +341,7 @@ describe('a confirmed removal goes on until it ended', () => {
         );
         await continueRemovals(ctx, f.groupId, FAMILY);
         expect(said).toEqual([
-            `${FAMILY} changed while you were working on it. Try again.`,
+            `Mallory wasn’t removed from ${FAMILY}. Remove them again if you still want to.`,
             `Bob is no longer in ${FAMILY}.`,
         ]);
         expect(entryOf((await listed(f.a, f.groupId)).view, f.mallory).status).toBe('active');

@@ -162,7 +162,10 @@ export function sayRemoved(ctx: GroupContext, ended: readonly KeptRemoval[], vie
 const GOES_ON_MS = 3 * 24 * 60 * 60_000;
 
 /* Said once of a removal let go of before it was made; `again` where the manager can still ask for it. */
-const notRemoved = ({ first, family }: KeptRemoval, again: boolean) =>
+export const notRemoved = (
+    { first, family }: Pick<KeptRemoval, 'first' | 'family'>,
+    again: boolean,
+) =>
     `${first} wasn’t removed from ${family}.${again ? ' Remove them again if you still want to.' : ''}`;
 
 /*
@@ -180,7 +183,7 @@ export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
     return now - (removal.at ?? now) > GOES_ON_MS;
 }
 
-/* Why a removal nobody was waiting on stopped for good, in the words its sheet would have used. */
+/* Why a removal nobody was waiting on stopped for good: whoever reads it no longer has its sheet open, so it always names them. */
 export function stoppedWords(
     { first, family }: Pick<KeptRemoval, 'first' | 'family'>,
     code: string,
@@ -189,14 +192,36 @@ export function stoppedWords(
     if (code === 'lost') return noticeCopy({ kind: 'changes-lost', groupId: '', count: 1 }, family);
     if (code === 'ends-lapsed')
         return `${first} wasn’t removed: that would end a plan they pay for. Remove them again to confirm.`;
-    return refusalCopy(code, data, { family, person: first });
+    if (code === 'payer') return refusalCopy(code, data, { family, person: first });
+    return notRemoved({ first, family }, code !== 'forbidden');
 }
 
 /*
- * A refusal that only means "not yet": someone else's leaving to finish first, or a plan busy for a
- * moment. It ends the call, never the removal.
+ * A refusal that only means "not yet": someone else's leaving to finish first, a plan busy for a
+ * moment, or an update of HushOS. It ends the call, never the removal.
  */
-export const goesOn = (code: string) => code === 'left-due' || code === 'busy';
+export const goesOn = (code: string) => ['left-due', 'busy', 'unsupported'].includes(code);
+
+/* The family or a folder of it moved meanwhile, or somebody else has something to finish in it first. */
+const MEANWHILE = [
+    'stale',
+    'members-changed',
+    'succession-due',
+    'no-seal',
+    'grants-due',
+    'rotating',
+    'not-rotating',
+    'epoch-stale',
+    'root-moved',
+    'document-stale',
+    'area-moved',
+];
+
+/*
+ * The same for a removal nobody waits on: what its sheet would answer with "Try again" is tried again
+ * the next time, for as long as it may go on (tooLongAgo), and held to the membership confirmed.
+ */
+export const waits = (code: string) => goesOn(code) || MEANWHILE.includes(code);
 
 /* A removal whose call can't be read any more was said to be lost: nothing makes it again unasked. */
 export async function dropRemovalOf(ctx: GroupContext, groupId: string, outboxId: string) {

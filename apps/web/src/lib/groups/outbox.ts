@@ -18,7 +18,7 @@ import { sameSession, type GroupContext, type GroupNotice } from './context';
 import {
     beingRemoved,
     dropRemovalOf,
-    goesOn,
+    waits,
     loadRemovals,
     RemovalFirst,
     sayRemoved,
@@ -254,9 +254,10 @@ async function discard(ctx: GroupContext, entry: OutboxEntry) {
 /*
  * The removal this call belongs to, once the call ended for good: let go of before the entry is, so
  * nothing removes anyone again behind what the person is told. Its removal call ends it however that
- * came out; a step before it (the demotion, a departure marked left) only when refused. Said here
- * when it stopped, and handed back when they're out, for whoever reads the member list next. In the
- * removal's own turn (`own`) nothing is touched: it goes on, and says how it ended itself.
+ * came out, but for an answer it only waits on (`waits`); a step before it (the demotion, a
+ * departure marked left) only when refused. Said here when it stopped, and handed back when they're
+ * out, for whoever reads the member list next. In the removal's own turn (`own`) nothing is touched:
+ * it goes on, and says how it ended itself.
  */
 async function endRemoval(
     ctx: GroupContext,
@@ -271,8 +272,8 @@ async function endRemoval(
             kept.outboxId === entry.id || (route.kind === 'remove' && kept.userId === route.userId),
     );
     if (!removal || removal.userId === own) return;
-    if (route.kind !== 'remove' && (end.landed || end.code === 'stale')) return;
-    if (!end.landed && goesOn(end.code)) return;
+    if (route.kind !== 'remove' && end.landed) return;
+    if (!end.landed && waits(end.code)) return;
     await ctx.store.deleteRemoval(removal.id);
     if (end.landed) return removal;
     ctx.removalEnded?.(stoppedWords(removal, end.code, end.data), false);

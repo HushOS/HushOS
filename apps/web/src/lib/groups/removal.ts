@@ -1,5 +1,12 @@
 import type { GroupView } from '@hushos/crypto';
-import { GroupApiError, isNotMember, lapsedPlansIn, NO_ANSWER, type LapsedPlanNamed } from './api';
+import {
+    GroupApiError,
+    isNotMember,
+    isRefusal,
+    lapsedPlansIn,
+    NO_ANSWER,
+    type LapsedPlanNamed,
+} from './api';
 import type { GroupContext } from './context';
 import { errorCopy, namesInWords, refusalCopy } from './copy';
 import {
@@ -12,12 +19,14 @@ import {
     lapsedWords,
     tooLongAgo,
     loadRemovals,
+    notRemoved,
     RemovalFirst,
     removedWords,
     sameEntry,
     stoppedWords,
     type FamilyEntry,
     type KeptRemoval,
+    waits,
 } from './kept-removals';
 import {
     changedMembers,
@@ -33,6 +42,7 @@ import {
     type StageOutcome,
 } from './outbox';
 import { fetchIdentities, syncGroup, type AreaState } from './sync';
+import { waitsForList, waitsForUpdate } from './walks';
 
 /*
  * Taking someone out of a family, and the work a manager's device does on its
@@ -102,12 +112,16 @@ function manages(view: GroupView | null, userId: string) {
 async function membersChanged(
     ctx: GroupContext,
     groupId: string,
-    { userId, family }: KeptRemoval,
+    turn: Turn,
 ): Promise<RemovalOutcome> {
+    const { userId, family } = turn.removal;
     const synced = await syncGroup(ctx, groupId, { own: userId }).catch(() => null);
     if (synced?.status === 'wiped') return { status: 'wiped' };
-    if (synced?.status !== 'accepted') return { status: 'moved' };
-    if (!activeEntry(synced.view, userId)) return { status: 'changed' };
+    const now = synced?.status === 'accepted' ? activeEntry(synced.view, userId) : null;
+    if (synced?.status === 'accepted' && !now) return { status: 'changed' };
+    // Not read, or still as confirmed: nothing says that this removal mustn't be made.
+    turn.undecided = !now || holdsTo(turn.removal, now);
+    if (!now) return { status: 'moved' };
     // They left a moment ago: the next look marks them left.
     if ((await ctx.api.group(groupId)).due?.markLeft?.includes(userId))
         return { status: 'pending', message: carriesOn(family) };
@@ -115,9 +129,11 @@ async function membersChanged(
 }
 
 /* Everyone who stays gets the folders' new keys: another member the page offers Continue for is let back in first. */
-const continueFirst = ({ first }: KeptRemoval): RemovalOutcome => ({
+const continueWords = ({ first }: KeptRemoval) =>
+    `Someone’s account changed. Press Continue first, then remove ${first}.`;
+const continueFirst = (removal: KeptRemoval): RemovalOutcome => ({
     status: 'failed',
-    message: `Someone’s account changed. Press Continue first, then remove ${first}.`,
+    message: continueWords(removal),
 });
 
 const carriesOn = (family: string) =>
@@ -143,7 +159,10 @@ async function failure(
                     : `Couldn’t check ${family}. Try again.`,
         };
     }
-    if (staged.status !== 'sent') return { status: 'failed', message: 'Nothing was changed.' };
+    if (staged.status !== 'sent') {
+        turn.undecided = true;
+        return { status: 'failed', message: 'Nothing was changed.' };
+    }
     const { outcome } = staged;
     switch (outcome.status) {
         case 'landed':
@@ -155,6 +174,7 @@ async function failure(
         case 'membership-moved':
             return goesOn(outcome.code) ? later : await changed();
         case 'stale':
+            turn.undecided = true;
             return { status: 'failed', message: refusalCopy('stale', outcome.data, { family }) };
         case 'refused': {
             if (outcome.code === 'ends-lapsed')
@@ -164,12 +184,14 @@ async function failure(
                     carried: turn.removal,
                 };
             if (goesOn(outcome.code)) return later;
+            turn.undecided = waits(outcome.code);
             return {
                 status: 'failed',
                 message: refusalCopy(outcome.code, outcome.data, { family }),
             };
         }
         default:
+            turn.undecided = true;
             return { status: 'failed', message: 'Nothing was changed.' };
     }
 }
@@ -181,13 +203,21 @@ class NotConfirmed extends Error {
     }
 }
 
-/* No answer, or the server's for now: nothing definite was said. */
+/* What ends with nothing definite said: no answer, the server's for now, or a wait for an update or a folder's list. */
 function transient(error: unknown) {
     const { status, name } = (error ?? {}) as { status?: unknown; name?: unknown };
     if (typeof status === 'number')
-        return status === 0 || status === 408 || status === 429 || status >= 500;
-    return name === 'TimeoutError' || errorCopy(error) === NO_ANSWER;
+        return status === 0 || [408, 426, 429].includes(status) || status >= 500;
+    return (
+        name === 'TimeoutError' ||
+        waitsForUpdate(error) ||
+        waitsForList(error) ||
+        errorCopy(error) === NO_ANSWER
+    );
 }
+
+/* The server's answer that this removal can't be made; a failure of anything else on the way isn't one. */
+const saidNo = (error: unknown) => isRefusal(error) && !waits(error.code);
 
 type RemovalOptions = {
     /*
@@ -249,11 +279,12 @@ export function removeMember(
 
 /*
  * One removal, kept from before its first question until it ended for good. It stays only where there
- * was no answer, or while a call of it is unresolved, and is then `pending`, which the sheet says. Any
- * other end lets go of it: after a "Try again" only a new press removes anyone (`pressed`). One that
- * went on by itself was said to be kept, so a family that can't be checked leaves it for the next time,
- * but never for ever: it lapses (lapsedWords), and is said to have been let go of.
- * An account locked, or a tab closed, part way leaves it too.
+ * was no answer or an update of HushOS is needed, or while a call of it is unresolved, and is then
+ * `pending`, which the sheet says. Any other end lets go of it: after a "Try again" only a new press
+ * removes anyone (`pressed`). One that went on by itself was said to be kept, so only the server's no
+ * (`saidNo`), or another membership than the one confirmed, ends it; whatever else stops it leaves it
+ * for the next time, but never for ever: it lapses (lapsedWords). It is then said that they weren't
+ * removed. An account locked, or a tab closed, part way leaves it too.
  */
 async function removeKept(
     ctx: GroupContext,
@@ -284,7 +315,9 @@ async function removeKept(
         else if (pressed) {
             await ctx.store.deleteRemoval(asked.id);
             throw error;
-        } else outcome = { status: 'failed', message: errorCopy(error, { family: asked.family }) };
+        } else if (saidNo(error))
+            outcome = { status: 'failed', message: errorCopy(error, { family: asked.family }) };
+        else outcome = later;
     }
     if (outcome.status !== 'pending') await ctx.store.deleteRemoval(asked.id);
     return outcome;
@@ -347,14 +380,20 @@ export async function continueRemovals(
     });
 }
 
-/* How one that went on by itself ended; null for someone found gone already. */
+const saysWhom = (words: string, removal: KeptRemoval) =>
+    [notRemoved(removal, false), notRemoved(removal, true), continueWords(removal)].includes(words);
+
+/*
+ * How one that went on by itself ended; null for someone found gone already. No sheet is open that
+ * says whom it was about, so the words do.
+ */
 function continuedWords(outcome: RemovalOutcome, removal: KeptRemoval) {
     const { first, family } = removal;
     switch (outcome.status) {
         case 'removed':
             return removedWords(first, family);
         case 'failed':
-            return outcome.message;
+            return saysWhom(outcome.message, removal) ? outcome.message : notRemoved(removal, true);
         case 'moved':
             return stoppedWords(removal, 'members-changed', null);
         case 'ends-lapsed':
@@ -380,7 +419,7 @@ async function removeInTurn(
 ): Promise<RemovalOutcome> {
     const { userId, family, demote, endsLapsed } = turn.removal;
     const own = userId;
-    const changed = () => membersChanged(ctx, groupId, turn.removal);
+    const changed = () => membersChanged(ctx, groupId, turn);
     const later: RemovalOutcome = { status: 'pending', message: carriesOn(family) };
     const rotations = ctx.rotations;
     if (!rotations)
@@ -551,6 +590,7 @@ async function removeInTurn(
             };
         if (refused.code === 'members-changed') return changed();
         if (transient(refused)) return later;
+        turn.undecided = !saidNo(refused);
         return {
             status: 'failed',
             message: refusalCopy(refused.code ?? '', refused.data, { family }),

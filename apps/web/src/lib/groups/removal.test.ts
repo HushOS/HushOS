@@ -724,7 +724,7 @@ describe('a removal kept on this device', () => {
         expect(await stateOf(ctx, groupId, BOB)).toBe('left');
     });
 
-    test.each(['busy', 'left-due'])(
+    test.each(['busy', 'left-due', 'unsupported', 'stale', 'members-changed'])(
         'a kept call the server answers %s ends the call, never the removal',
         async (code) => {
             const { server, ctx, groupId } = await family({ carol: true });
@@ -845,7 +845,7 @@ describe('a removal kept on this device', () => {
         await continueRemovals(ctx, groupId, 'Lindqvist');
         expect(await stateOf(ctx, groupId, BOB)).toBe('active');
         expect(said).toEqual([
-            ['Lindqvist changed while you were working on it. Try again.', false],
+            ['Bob wasn’t removed from Lindqvist. Remove them again if you still want to.', false],
         ]);
         expect(await ctx.store.removals(ALICE, groupId)).toEqual([]);
     });
@@ -857,10 +857,110 @@ describe('a removal kept on this device', () => {
         expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
         server.answer('remove', refusal(409, 'forbidden'));
         await syncGroup(ctx, groupId);
-        expect(said).toEqual([['Only someone who manages the family can do that.', false]]);
+        expect(said).toEqual([['Bob wasn’t removed from Lindqvist.', false]]);
         await continueRemovals(ctx, groupId, 'Lindqvist');
         expect(await stateOf(ctx, groupId, BOB)).toBe('active');
         expect(signedRemovals(server)).toBe(1);
+    });
+
+    /* What a key change still running in a folder can end with, none of it about Bob. */
+    const named = (name: string) =>
+        Object.assign(new Error('Some keys haven’t changed.'), { name });
+    const stopsOnce = (ctx: GroupContext, error: Error) => {
+        const { rotations } = ctx;
+        ctx.rotations = {
+            ...rotations!,
+            read: async () => {
+                ctx.rotations = rotations;
+                throw error;
+            },
+        };
+    };
+
+    test.each([
+        ['an update of the app', named('RotationOutdatedError')],
+        ['a folder’s list of shares', named('RotationWaitsError')],
+        ['an item that doesn’t open', named('RotationUnopenedError')],
+        ['anything else', new Error('Some items wouldn’t take their new keys.')],
+        ['a server that wants an update', refusal(426, 'unsupported')],
+        ['an answer with nothing definite in it', refusal(404, null)],
+        ['another folder key changing', refusal(409, 'rotating')],
+    ])('going on by itself, it waits for %s, and then removes them', async (_, error) => {
+        const { ctx, groupId, said } = await keptUnsigned();
+        stopsOnce(ctx, error);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(said).toEqual([]);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+        expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
+    });
+
+    test('its own call answered that something else goes first: it is made again the next time', async () => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        server.answer('remove', refusal(409, 'succession-due'));
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([]);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test('what it waits for never comes: after three days it is said that they weren’t removed', async () => {
+        const { ctx, groupId, said } = await keptUnsigned();
+        ctx.rotations!.read = async () => {
+            throw named('RotationUnopenedError');
+        };
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        later(ctx, 3 * DAY + 60_000);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([
+            ['Bob wasn’t removed from Lindqvist. Remove them again if you still want to.', false],
+        ]);
+    });
+
+    test.each(['remove-preview', 'hold', 'remove'])(
+        'the server’s no at %s ends one that goes on by itself, and names them',
+        async (route) => {
+            const { server, ctx, groupId, said } = await keptUnsigned();
+            server.answer(route, refusal(409, 'last-holder'));
+            await continueRemovals(ctx, groupId, 'Lindqvist');
+            await continueRemovals(ctx, groupId, 'Lindqvist');
+            expect(said).toEqual([
+                [
+                    'Bob wasn’t removed from Lindqvist. Remove them again if you still want to.',
+                    false,
+                ],
+            ]);
+            expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        },
+    );
+
+    test('members-changed with no list read after it is no answer about them', async () => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        server.answer('hold', refusal(409, 'members-changed'));
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([]);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+    });
+
+    test.each(['RotationOutdatedError', 'RotationWaitsError'])(
+        'pressed, it waits for a folder’s %s too, and goes on by itself',
+        async (name) => {
+            const { ctx, groupId } = await family({ carol: true });
+            stopsOnce(ctx, named(name));
+            expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+            await continueRemovals(ctx, groupId, 'Lindqvist');
+            expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+        },
+    );
+
+    test('pressed, a failure said on the sheet still ends it', async () => {
+        const { ctx, groupId } = await family({ carol: true });
+        stopsOnce(ctx, named('RotationUnopenedError'));
+        await expect(remove(ctx, groupId, BOB)).rejects.toThrow('Some keys');
+        expect(await continueRemovals(ctx, groupId, 'Lindqvist')).toBe(false);
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
     });
 
     test('an account locked part way leaves it to go on once it is open again', async () => {
