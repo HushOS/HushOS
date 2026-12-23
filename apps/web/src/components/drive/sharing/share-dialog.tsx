@@ -2100,7 +2100,7 @@ function LinkCard({
                     <span
                         className={cn(
                             'text-[13px] text-muted-foreground',
-                            does === 'view' ? 'truncate' : 'line-clamp-2',
+                            does === 'view' ? 'sm:truncate' : 'sm:line-clamp-2',
                         )}
                     >
                         {detail}
@@ -2115,7 +2115,7 @@ function LinkCard({
                         onClick={() => void copy()}
                     >
                         {copied ? <CheckIcon /> : <CopyIcon />}
-                        {copied ? 'Copied' : 'Copy link'}
+                        <span className="max-sm:sr-only">{copied ? 'Copied' : 'Copy link'}</span>
                     </Button>
                 )}
                 {(own || onTurnOff) && (

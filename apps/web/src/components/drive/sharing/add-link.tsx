@@ -561,7 +561,7 @@ export function EndedAddLinkRow({
             />
             <span className="flex min-w-0 flex-1 flex-col">
                 <span className="text-sm font-semibold">Link turned off</span>
-                <span className="truncate text-[13px] text-muted-foreground">
+                <span className="text-[13px] text-muted-foreground">
                     {[
                         undo.files ? `Brought ${files(undo.files)}` : null,
                         undo.waiting ? `${files(undo.waiting)} not added yet` : null,

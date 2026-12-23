@@ -773,7 +773,7 @@ function OutgoingRow({
             </span>
             <span className="flex min-w-0 flex-col">
                 <ItemName node={node} onPreview={onPreview} />
-                <span className="line-clamp-2 text-[13px] text-muted-foreground md:hidden">
+                <span className="line-clamp-3 text-[13px] text-muted-foreground md:hidden">
                     {[words && `Shared with ${words}`, adds && capital(adds)]
                         .filter(Boolean)
                         .join('. ') || ended}

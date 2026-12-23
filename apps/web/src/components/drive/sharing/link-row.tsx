@@ -64,7 +64,7 @@ export function Segments<T extends string>({
     return (
         <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
             <legend className="mb-1.5 text-[13px] font-semibold">{legend}</legend>
-            <div className="flex rounded-md border border-input bg-card p-0.5">
+            <div className="flex rounded-md border border-input bg-card p-0.5 max-sm:flex-wrap">
                 {options.map((option) => (
                     <button
                         key={option.value}
@@ -72,7 +72,7 @@ export function Segments<T extends string>({
                         aria-pressed={value === option.value}
                         onClick={() => onChange(option.value)}
                         className={cn(
-                            'flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-sm px-2 text-sm whitespace-nowrap outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
+                            'flex h-9 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-sm px-2 text-sm whitespace-nowrap outline-none max-sm:flex-auto max-sm:px-1.5 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring',
                             value === option.value
                                 ? 'bg-accent font-semibold text-accent-foreground'
                                 : 'text-muted-foreground hover:text-foreground',
