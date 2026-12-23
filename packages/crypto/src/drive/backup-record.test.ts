@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import {
     BACKUP_DOCUMENT,
     backupFamilyNews,
+    backupPhotoKeys,
     changeBackupRecord,
     checkBackupFolder,
     readBackupRecord,
@@ -17,6 +18,7 @@ import {
     type BackupViewer,
     type BackupWrite,
 } from './backup-record';
+import { encode } from '../primitives/keys';
 import { DOCUMENT_MAX_BYTES, openDocument, sealDocument } from './drive';
 
 type Case = {
@@ -27,6 +29,7 @@ type Case = {
     reading: Omit<BackupReading, 'record' | 'version' | 'past' | 'age' | 'me'>;
     checks?: { place: BackupPlace; open: BackupViewer[]; verdict: BackupVerdict }[];
     news?: { family: string; members: string[]; news: string[] }[];
+    keys?: string[];
     change?: {
         changes: BackupChange[];
         write: Omit<BackupWrite, 'document'> & { document: unknown };
@@ -56,7 +59,7 @@ function opened(row: BackupRow): BackupRow {
 const MAYAS_PHONE = '11111111-0000-4000-8000-000000000001';
 test.each(cases)(
     '$name',
-    ({ me = MAYAS_PHONE, row, mark, reading: expected, checks, news, change }) => {
+    ({ me = MAYAS_PHONE, row, mark, reading: expected, checks, news, keys, change }) => {
         const reading = readBackupRecord(opened(row), mark, me);
         const {
             version: _version,
@@ -71,6 +74,7 @@ test.each(cases)(
             expect(checkBackupFolder(reading, place, open)).toEqual(verdict);
         for (const { family, members, news: told } of news ?? [])
             expect(backupFamilyNews(reading, family, members)).toEqual(told);
+        if (keys) expect(backupPhotoKeys(reading).map(encode)).toEqual(keys);
         if (!change) return;
         // Twice: what was read stays as it was, or a write made again on it would count twice.
         for (let time = 0; time < 2; time++) {
@@ -454,11 +458,12 @@ test('a change that names nobody, or nothing, is a mistake of the app’s', () =
         yes(SAM, { ...asked, record: 'record' }),
         { do: 'take-back', space: place.space, folder: 'Summer', who: SAM },
         { do: 'drop-device', id: 'phone' },
+        { do: 'key', key: encode(new Uint8Array(31)) },
         { do: 'moved', from: place, to: { ...place, folder: 'Summer' } },
         { do: 'moved', from: { ...place, space: '' }, to: place },
         { do: 'device', name: 'a', to: [{ ...place, space: '' }] },
         { do: 'told', family: uuid(1), add: ['Nora'], gone: [] },
     ];
-    for (const change of wrong) expect(() => phone.write([change])).toThrow(/backup|yes names/);
+    for (const change of wrong) expect(() => phone.write([change])).toThrow(/backup|yes names|key of photo tags/);
     expect(() => changeBackupRecord(readBackupRecord(null, null, 'phone'), [])).toThrow(/backup/);
 });

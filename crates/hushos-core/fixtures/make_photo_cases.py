@@ -106,11 +106,13 @@ PLACES = ["unknown", "none", "at"]
 PAIRS = ["unknown", "none", "live-still", "live-video", "raw", "raw-jpeg"]
 
 
+TAG_KEY = hkdf32(ACCOUNT_KEY, compact(["hushos/photo-tag/v1", USER]))
+
+
 def tag(raw):
     """Over the whole body, its own 16 bytes as zeros."""
-    key = hkdf32(ACCOUNT_KEY, compact(["hushos/photo-tag/v1", USER]))
     said = compact(["hushos/drive/photo-tag", 1, WORKSPACE, OBJECT, b64(raw[:78] + bytes(16) + raw[94:])])
-    return hmac.new(key, said, hashlib.sha256).digest()[:16]
+    return hmac.new(TAG_KEY, said, hashlib.sha256).digest()[:16]
 
 
 def signed(raw):
@@ -280,6 +282,7 @@ out = {
     "userId": USER,
     "contentKey": b64(CONTENT_KEY),
     "accountKey": b64(ACCOUNT_KEY),
+    "tagKey": b64(TAG_KEY),
     "nonce": b64(NONCE),
     "written": cases,
     "read": [

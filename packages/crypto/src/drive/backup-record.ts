@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { DOCUMENT_MAX_BYTES } from './drive';
 import { CryptoError } from '../primitives/errors';
-import { encode } from '../primitives/keys';
+import { decode, encode } from '../primitives/keys';
 
 /*
  * The `backup` record (docs/photos-design.md 3.3): which of a person's devices back photos up, to which
@@ -26,6 +26,11 @@ const VERSION = 1;
  * one behind, which is cleared away after this long. Only tidying: the time is the server's word.
  */
 export const BACKUP_SHARE_WAIT_SECONDS = 600;
+/*
+ * How many keys of photo tags the record keeps, the oldest going first. Files tagged under one that went
+ * are compared by what is in them.
+ */
+const KEYS_MOST = 8;
 
 /*
  * The row as it was served: nothing came back; there is none; or one, `document` as openDocument gives it,
@@ -124,6 +129,12 @@ export type BackupChange =
     /* Members the person has been told of, and ones who are in the family no more. */
     | { do: 'told'; family: string; add: readonly string[]; gone: readonly string[] }
     /*
+     * The key this account's photo tags are made with now (photoTagKey). A new account key ends every tag,
+     * and with it the record tells which files are the person's own all the same. Each device that backs up
+     * adds its own.
+     */
+    | { do: 'key'; key: string }
+    /*
      * Drops the devices that aren't among `devices`, the account's own (null if not known), and each yes
      * whose share never came: after any `seen` of the same write, which names one.
      */
@@ -160,6 +171,8 @@ export type BackupRecord = {
     devices: Device[];
     folders: Folder[];
     families: Family[];
+    /* The keys photo tags were made with, oldest first, in base64url. */
+    keys?: string[];
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -194,6 +207,15 @@ const isDevice = (value: unknown): value is Device =>
     isUuid(value.id) &&
     typeof value.name === 'string' &&
     isList(value.to, isPlace);
+function isPhotoKey(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    try {
+        decode(value, 32).fill(0);
+        return true;
+    } catch {
+        return false;
+    }
+}
 const isFamily = (value: unknown): value is Family =>
     isObject(value) && isUuid(value.id) && isList(value.told, isUuid);
 
@@ -218,7 +240,8 @@ function parse(value: unknown): BackupRecord | 'later' | 'broken' {
         isCount(value.undone) &&
         isList(value.devices, isDevice) &&
         isList(value.folders, isFolder) &&
-        isList(value.families, isFamily)
+        isList(value.families, isFamily) &&
+        (value.keys === undefined || isList(value.keys, isPhotoKey))
         ? (value as BackupRecord)
         : 'broken';
 }
@@ -293,6 +316,13 @@ export function readBackupRecord(
         me,
     };
 }
+
+/*
+ * The keys this account's photo tags were made with, for photoTaggedBefore; none without a record that can
+ * be gone by.
+ */
+export const backupPhotoKeys = ({ record }: BackupReading) =>
+    (record?.keys ?? []).map((key) => decode(key, 32));
 
 const samePlace = (a: BackupPlace) => (b: BackupPlace) =>
     a.space === b.space && a.folder === b.folder;
@@ -451,6 +481,14 @@ function apply(
             let family = record.families.find(({ id }) => id === change.family);
             if (!family) record.families.push((family = { id: change.family, told: [] }));
             family.told = union(family.told, change.add).filter((id) => !change.gone.includes(id));
+            return true;
+        }
+        case 'key': {
+            if (!isPhotoKey(change.key)) throw new CryptoError('This isn’t a key of photo tags.');
+            const keys = record.keys ?? [];
+            // Where it is already it stays: two devices of which one has yet to hear of the new account key
+            // would write in turns for ever.
+            if (!keys.includes(change.key)) record.keys = [...keys, change.key].slice(-KEYS_MOST);
             return true;
         }
         case 'tidy': {
