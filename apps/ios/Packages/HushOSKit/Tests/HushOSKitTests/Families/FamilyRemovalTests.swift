@@ -615,11 +615,9 @@ extension OnFakeDrive {
             _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
             _ = try m.server.replaceKeys(of: "ada@example.com")
             let waiting = try await Self.relaunched(m)
-            waiting.phone.done()
             #expect(try waiting.said.isEmpty && Self.intents(m).count == 2 && Self.raw(m).isEmpty)
             let later = Date().addingTimeInterval(3 * 24 * 60 * 60 + 60)
             let next = try await FamilySync.$clock.withValue({ later }) { try await Self.relaunched(m) }
-            next.phone.done()
             #expect(Set(next.said) == Set(["Grace", "Ada"].map { "\($0) wasn’t removed from Lindqvist family. Remove them again if you still want to." }))
             #expect(try await Self.remove(m) == .removed)
             #expect(try await adas() == .removed)
@@ -704,8 +702,8 @@ extension OnFakeDrive {
 
         /*
          * This account's keys were replaced elsewhere, and the server is too busy to say which it has, or which it had, as
-         * Grace is removed: the removal waits, and lands once it answers. A session that ended is one. Fails if a busy moment
-         * gives up a removal somebody confirmed.
+         * Grace is removed: the removal waits, and lands once it answers. Fails if a busy moment gives up a removal somebody
+         * confirmed.
          */
         @Test(arguments: [true, false]) func aBusyMomentAboutOnesOwnKeysKeepsTheRemoval(now: Bool) async throws {
             let m = try await Self.family()
@@ -717,14 +715,23 @@ extension OnFakeDrive {
                 let end = try await Self.remove(m, as: entry)
                 #expect(Self.isPending(end), "\(status): \(end)")
             }
-            m.server.lock.withLock { if now { m.server.identityAnswer = (401, [:]) } else { m.server.historyAnswer = (401, [:]) } }
-            await #expect(throws: (any Error).self) { try await Self.remove(m, as: entry) }
             #expect(Self.raw(m).isEmpty)
             m.server.lock.withLock {
                 m.server.identityAnswer = nil
                 m.server.historyAnswer = nil
             }
             #expect(try await Self.remove(m, as: entry) == .removed)
+        }
+
+        /* The same with a session that ended. Fails if that reads as a busy moment, and nobody is asked to sign in. */
+        @Test(arguments: [true, false]) func aSessionThatEndedIsNoBusyMoment(now: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let entry = try await Self.entry(m)
+            _ = try m.server.replaceOwnKeys()
+            m.server.lock.withLock { if now { m.server.identityAnswer = (401, [:]) } else { m.server.historyAnswer = (401, [:]) } }
+            await #expect(throws: (any Error).self) { try await Self.remove(m, as: entry) }
+            #expect(Self.raw(m).isEmpty)
         }
 
         /*
