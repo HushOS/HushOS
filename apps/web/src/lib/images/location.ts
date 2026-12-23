@@ -134,7 +134,7 @@ const XMP_MARKS = [
  * The namespaces whose properties hold a place, by URI, each with its place properties' local
  * names: GPS coordinates (EXIF's), a city, state or country (Photoshop's), a location (IPTC's).
  */
-const XMP_PLACES = [
+export const XMP_PLACES = [
     [
         'http://ns.adobe.com/exif/1.0/',
         [

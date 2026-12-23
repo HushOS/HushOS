@@ -678,12 +678,14 @@ export const SAMSUNG_WORDS = new Set([
     'Front_Cam_Selfie_Info',
     'Panorama_Shot_Info',
 ]);
+const SAMSUNG_NAME_MAX = 64;
 
 /*
  * What a Samsung phone writes after a picture, or in a HEIF's `sefd` box: blocks, each with its kind, a
  * name and a value, then a list of them ("SEFH", a version, how many; for each its kind, how far before
  * the list it is and how long), the list's length and "SEFT". Zeros before the first; everything else must
- * be one of the blocks, listed in the file's order. Null for anything else. `known`: by its name.
+ * be one of the blocks, listed in the file's order. Null for anything else. `known`: by its name, which is
+ * no name where it is a long one.
  */
 export function samsungBlocks(tail: Uint8Array) {
     const end = tail.length - 8;
@@ -694,15 +696,18 @@ export function samsungBlocks(tail: Uint8Array) {
     if (count === 0 || count * 12 !== end - list - 12) return null;
     let at = list - le32(tail, list + 16);
     if (at < 0 || at > list || tail.subarray(0, at).some((byte) => byte !== 0)) return null;
-    const blocks: { value: Uint8Array; known: boolean }[] = [];
+    const blocks: { kind: number; name: string; value: Uint8Array; known: boolean }[] = [];
     for (let entry = list + 12; entry < end; entry += 12) {
         const size = le32(tail, entry + 8);
         if (list - le32(tail, entry + 4) !== at || size < 8 || at + size > list) return null;
         const name = le32(tail, at + 4);
         if (le32(tail, at) !== le32(tail, entry) || name > size - 8) return null;
+        const words = name > SAMSUNG_NAME_MAX ? '' : ascii(tail, at + 8, name);
         blocks.push({
+            kind: le32(tail, at),
+            name: words,
             value: tail.subarray(at + 8 + name, at + size),
-            known: SAMSUNG_WORDS.has(ascii(tail, at + 8, name)),
+            known: SAMSUNG_WORDS.has(words),
         });
         at += size;
     }

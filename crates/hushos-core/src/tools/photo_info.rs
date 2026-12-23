@@ -714,8 +714,9 @@ fn samsung_names_no_place(tail: &[u8]) -> bool {
     let known = || {
         let end = tail.strip_suffix(b"SEFT")?.len().checked_sub(4)?;
         let list = end.checked_sub(word(end)?)?;
+        let entries = (end - list).checked_sub(12)?;
         let count = word(list + 8)?;
-        if !tail[list..].starts_with(b"SEFH") || count == 0 || count.checked_mul(12)? != end - list - 12 {
+        if !tail[list..].starts_with(b"SEFH") || count == 0 || count.checked_mul(12)? != entries {
             return None;
         }
         let mut at = list.checked_sub(word(list + 16)?)?;

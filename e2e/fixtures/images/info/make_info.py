@@ -595,6 +595,7 @@ def walks():
     row("a block after it of another kind than the list says", jpeg() + samsung(TAKEN, first=1), unread)
     row("a list after it that leaves something out", jpeg() + samsung(TAKEN) + b"Nice" + samsung(TAKEN), unread)
     row("a list after it of nothing", jpeg() + samsung(), unread)
+    row("a list after it shorter than its own head", jpeg() + b"SEFH" + struct.pack("<II", 107, 8) + b"SEFT", unread)
     row("cut in its pixels", jpeg()[:-2], unread)
     row("cut before them", b"\xff\xd8" + FRAME, unread)
     for marker, body in ((0xE4, b"SEC\0"), (0xEB, b"JP\0\1\0\0\0\1jumb"), (0xE1, b"PIC\0"), (0xE2, b"FPXR\0"), (0xED, b"Photoshop 4.0\0"), (0xF0, b"")):

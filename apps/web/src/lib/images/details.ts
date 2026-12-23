@@ -50,7 +50,12 @@ export const TO_LATITUDE = 0x14;
 export const TO_LONGITUDE = 0x16;
 const EXIF_POINTER = 0x8769;
 const GPS_POINTER = 0x8825;
+const INTEROP_POINTER = 0xa005;
 const MAKER_NOTE = 0x927c;
+const AREA_NAME = 0x1c;
+const POINT = [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE];
+/* StripOffsets, FreeOffsets, TileOffsets, SubIFDs, and the tables of an old JPEG. */
+const ELSEWHERE = [0x0111, 0x0120, 0x0144, 0x014a, 0x0207, 0x0208, 0x0209];
 
 /*
  * The tags kept, each directory's in order. Not here, and so never kept: IFD1 (the thumbnail),
@@ -318,25 +323,40 @@ class Block {
         return [start, start + length];
     }
 
-    /* `placeSpans`, of a block's own directories. */
-    spans(first: Directory, exif: Directory, gps: Directory) {
+    /* `tiffParts`, of a block's own directories. */
+    parts(first: Directory, exif: Directory, gps: Directory) {
         const places: Span[] = gps.entries.length ? [[gps.start, gps.end]] : [];
-        const coordinates: Span[] = [];
+        const told: Span[] = [];
         for (const entry of gps.entries) {
-            const size = (TYPE_SIZES[entry.type] ?? NaN) * entry.count;
-            const start = Number.isNaN(size) ? null : this.value(entry, size);
-            if (start === null) throw new Unreadable();
-            if (size <= 4) continue;
-            places.push([start, start + size]);
-            const where = [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].includes(entry.tag);
-            if (where) coordinates.push([start, start + size]);
+            const span = this.span(entry);
+            if (span[1] > this.bytes.length) throw new Unreadable();
+            places.push(span);
+            // The area's name comes after eight bytes that say how it is written.
+            if (entry.tag === AREA_NAME) told.push([span[0] + 8, Math.max(span[0] + 8, span[1])]);
+            else if (POINT.includes(entry.tag)) told.push(span);
         }
-        for (const entry of exif.entries)
-            if (this.note(entry)) {
-                const at = this.u32(entry.at);
-                places.push([at, Math.min(at + entry.count, this.bytes.length)]);
+        const second = this.second(first);
+        const others: Span[] = [[0, 8]];
+        for (const directory of [first, exif, second, this.pointed(exif, INTEROP_POINTER)]) {
+            if (!directory?.entries.length) continue;
+            // With the link after it.
+            others.push([directory.start, directory.end + 4]);
+            for (const entry of directory.entries) {
+                // What these point at isn't in an entry: pixels, more directories, tables.
+                if (ELSEWHERE.includes(entry.tag) || (entry.tag === 0x0201 && directory !== second))
+                    throw new Unreadable();
+                others.push(this.span(entry));
             }
-        return { places, coordinates, thumbnail: this.thumbnailSpan(first) };
+        }
+        return { places, told, others, thumbnail: this.thumbnailSpan(first) };
+    }
+
+    /* Where an entry's value is, in the entry or where that points: it may be past the end of the block. */
+    private span(entry: Entry): Span {
+        const size = (TYPE_SIZES[entry.type] ?? NaN) * entry.count;
+        if (Number.isNaN(size)) throw new Unreadable();
+        const start = size <= 4 ? entry.at : this.u32(entry.at);
+        return [start, start + size];
     }
 
     private note(entry: Entry) {
@@ -392,10 +412,10 @@ class Block {
             first.entries.some((entry) => other(entry) && entry.tag !== GPS_POINTER) ||
             exif.entries.some((entry) => other(entry) || this.note(entry)) ||
             gps.entries.some(({ tag }) =>
-                [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].includes(tag)
+                POINT.includes(tag)
                     ? !place.some((value) => value.tag === tag)
                     : // How the place was found, "GPS" or "CELLID", is no place; the area's name is.
-                      tag === 0x1c || tag > 0x1f,
+                      tag === AREA_NAME || tag > 0x1f,
             )
         );
     }
@@ -525,17 +545,17 @@ export function readDetails(source: Uint8Array | null): PhotoDetails | null {
 }
 
 /*
- * Where a block tells a place: `places`, its GPS directory with all it points at and a maker's note that may
- * name one; among them `coordinates`, the values of its latitudes and longitudes. And where its thumbnail is,
- * which may have one of its own. Null for a block `readDetails` can't read, or with something in that
- * directory that isn't in the block whole or of a type there is: what it told may be anywhere.
+ * What each part of a block is: `places`, its GPS directory and all that points at; `told`, among them the
+ * latitudes, the longitudes and the area's name; `others`, its header, every other directory and what those
+ * point at; `thumbnail`, which may have a place of its own. Null for a block `readDetails` can't read, or one
+ * where that can't be said of every part: a value of no type there is, or one that says where to look on.
  */
-export function placeSpans(source: Uint8Array) {
+export function tiffParts(source: Uint8Array) {
     try {
         const block = new Block(source);
         const first = block.directory(block.u32(4));
         const exif = block.pointed(first, EXIF_POINTER);
-        return block.spans(first, exif, block.pointed(first, GPS_POINTER));
+        return block.parts(first, exif, block.pointed(first, GPS_POINTER));
     } catch (error) {
         if (error instanceof Unreadable) return null;
         throw error;

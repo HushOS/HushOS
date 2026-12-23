@@ -1308,6 +1308,15 @@
             }
         },
         {
+            "name": "a list after it shorter than its own head",
+            "file": "ffd8ffc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffffffd9534546486b0000000800000053454654",
+            "info": {
+                "width": 40,
+                "height": 30,
+                "place": "unread"
+            }
+        },
+        {
             "name": "cut in its pixels",
             "file": "ffd8ffc0000b08001e002801011100ffda0008010100003f0012ff0034ffd056ffff",
             "info": {
