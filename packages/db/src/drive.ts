@@ -2034,7 +2034,7 @@ async function openedWithin(tx: Tx, workspaceId: string, nodeIds: string[]) {
  *
  * `peoples`: the items people put there: one a person made, or one a link brought that a person has
  * since saved a version of, or is saving one to. What came through a link and nobody wrote to is not
- * among them, also when somebody renamed or shared it.
+ * among them, also when somebody renamed or shared it; nor is the reported folder, which it is about.
  * `unseen`: the items the report doesn't show, whoever put them there (they came after it, or were
  * more than it holds), and the files sent there that wait.
  * `latest`: the newest change among what is in the items, theirs left out: a number that has moved
@@ -2052,9 +2052,12 @@ export async function goesWith(tx: Tx, workspaceId: string, nodeIds: string[], r
             where n.purged_at is null
         )
         select
-            count(*) filter (where created_link is null or exists (
+            count(*) filter (where (created_link is null or exists (
                 select 1 from file_versions v
                 where v.node_id = down.id and v.writer_link is null and v.status <> 'purged'
+            )) and not exists (
+                select 1 from drive_reports r
+                where r.id = ${reportId} and r.node_id = down.id and r.node_kind = 'folder'
             ))::int as peoples,
             count(*) filter (where not exists (
                 select 1 from drive_report_items i
