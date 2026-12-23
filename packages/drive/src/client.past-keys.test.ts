@@ -623,7 +623,17 @@ describe('versions of a file whose key has changed', () => {
     /* Somebody new the folder is shared with to edit, in a browser of theirs, once its keys have changed. */
     async function guest(
         id: string,
-        { knowsOwner = true, ...more }: Partial<DriveApi> & { knowsOwner?: boolean } = {},
+        {
+            knowsOwner = true,
+            role = 'editor',
+            alone = false,
+            ...more
+        }: Partial<DriveApi> & {
+            knowsOwner?: boolean;
+            role?: 'viewer' | 'editor';
+            /* The file itself is shared with them, not the folder it is in. */
+            alone?: boolean;
+        } = {},
     ) {
         const account = await createTestAccount();
         const { userId } = account;
@@ -637,11 +647,11 @@ describe('versions of a file whose key has changed', () => {
                 server.shareNode(owner.userId, ws, node, input),
         } as Partial<DriveApi>);
         const { keyVersion, encryptionPublicKey, kem } = mine;
-        const { folder } = await owners.listFolder(shared.id);
+        const { folder, children } = await owners.listFolder(shared.id);
         await owners.share(
-            folder,
+            alone ? children.find((child) => child.id === id)! : folder,
             { userId, keyVersion, encryptionPublicKey, kemPublicKey: kem.publicKey },
-            'editor',
+            role,
         );
 
         const own = await createWorkspaceGrant(secret, userId, account.workspaceId, 1);
@@ -655,7 +665,7 @@ describe('versions of a file whose key has changed', () => {
             children: (of: string, folder: string, after?: string) =>
                 server.listChildren(userId, of, folder, after),
             history: (of: string, node: string, after?: string) =>
-                server.listHistory(userId, of, node, after),
+                server.listHistory(userId, of, node, after, setting.on),
             restoreVersions: async (of: string, files: server.RestoreVersionWire[]) => {
                 sent.push(...files);
                 return server.restoreVersions(userId, of, files);
@@ -685,7 +695,9 @@ describe('versions of a file whose key has changed', () => {
         await client.open(userId);
         await client.mountShares();
         const row = async () =>
-            (await client.listFolder(shared.id)).children.find((child) => child.id === id)!;
+            alone
+                ? (await client.mountShares(true)).find(({ node }) => node.id === id)!.node
+                : (await client.listFolder(shared.id)).children.find((child) => child.id === id)!;
         return { client, row, sent, userId };
     }
     /* The owner's browser, opened afterwards, with the file as its folder lists it. `first`: before a restore is taken. */
@@ -703,7 +715,7 @@ describe('versions of a file whose key has changed', () => {
             children: (_: string, folder: string, after?: string) =>
                 server.listChildren(userId, workspaceId, folder, after),
             history: (_: string, node: string, after?: string) =>
-                server.listHistory(userId, workspaceId, node, after),
+                server.listHistory(userId, workspaceId, node, after, setting.on),
             restoreVersions: async (_: string, files: server.RestoreVersionWire[]) => {
                 if (!sent.length) await first();
                 sent.push(...files.map((file) => file.fromVersionId));
@@ -811,7 +823,7 @@ describe('versions of a file whose key has changed', () => {
         const file = await theirs.file(await now(shared.id));
         const past = await older(theirs, file, editor.userId);
         await changeKeys();
-        const { client, row, sent, userId } = await guest(file.id);
+        const { client, row, userId } = await guest(file.id);
         const before = await row();
         expect(before.changeSeq).toBeNull();
         const after = await client.restoreVersion(before, past.id);
@@ -820,14 +832,77 @@ describe('versions of a file whose key has changed', () => {
         const { client: owners, row: theirRow } = await listed(file.id);
         const versions = await owners.versions(await theirRow());
         expect(versions[0]!.signer?.id).toBe(userId);
-        // One that names a change number has it from somewhere else than its own listing.
-        const was = await rowOf(file.id);
-        await expect(
-            server.restoreVersions(userId, owner.workspaceId, [
-                { ...sent[0]!, changeSeq: was.changeSeq! },
-            ]),
-        ).rejects.toMatchObject({ code: 'invalid' });
-        expect(await rowOf(file.id)).toEqual(was);
+    });
+
+    test('are restored by somebody the file is shared with by itself, who has no folder’s key', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        await changeKeys();
+        const { client, row } = await guest(file.id, { alone: true });
+        const after = await client.restoreVersion(await row(), past.id);
+        expect(after.currentVersion!.id).not.toBe(past.id);
+        expect(await opensAs(file.id, past)).toBe(true);
+    });
+
+    test('are not restored by them under a key the file lost meanwhile, at the same epoch', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        let was: unknown;
+        const { client, row, userId } = await guest(file.id, {
+            restoreVersions: async (of, files) => {
+                if (!was) {
+                    const into = await now(shared.id);
+                    await theirs.move(file, into, editor.userId, { key: generateKey() });
+                    was = [await rowOf(file.id), await versionsOf(file.id)];
+                }
+                return server.restoreVersions(userId, of, files as server.RestoreVersionWire[]);
+            },
+        });
+        const before = await row();
+        await expect(client.restoreVersion(before, past.id)).rejects.toThrow();
+        expect((await rowOf(file.id)).keyEpoch).toBe(before.keyEpoch);
+        expect([await rowOf(file.id), await versionsOf(file.id)]).toEqual(was);
+    });
+
+    test('are all told to somebody who may only read, until past keys are on: then what is missing says nothing', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const { client, row } = await guest(file.id, { role: 'viewer' });
+        const seen = async () => [
+            (await client.versions(await row())).length,
+            (await client.versionsNow(await row()))?.length ?? null,
+        ];
+        expect(await seen()).toEqual([1, null]);
+        // It isn't there for them, and that isn't what they are told.
+        await expect(client.restoreVersion(await row(), past.id)).rejects.toMatchObject({
+            code: 'forbidden',
+        });
+        setting.on = false;
+        try {
+            expect(await seen()).toEqual([2, 2]);
+        } finally {
+            setting.on = true;
+        }
+        const { client: owners, row: theirRow } = await listed(file.id);
+        expect(await owners.versionsNow(await theirRow())).toHaveLength(2);
+    });
+
+    test('are checked under the key that opened them, also for a row from before it', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const { client, row } = await listed(file.id);
+        const before = await row();
+        await changeKeys();
+        // Turned up since: its key is closed, and it isn't on the list.
+        const late = await older(theirs, file, editor.userId);
+        const after = await row();
+        expect(after.keyEpoch).toBeGreaterThan(before.keyEpoch);
+        const says = async (of: typeof before) =>
+            (await client.versions(of)).map(({ id, integrity, listed }) => [id, integrity, listed]);
+        const right = await says(after);
+        expect(new Set(right.map(([, , of]) => of)).size).toBeGreaterThan(1);
+        expect(await says(before)).toEqual(right);
+        expect(right.map(([id]) => id)).toEqual(expect.arrayContaining([past.id, late.id]));
     });
 
     test('are restored by them over the version they saw, and over no newer one', async () => {
@@ -1067,7 +1142,7 @@ describe('a manager’s browser, after a member’s key change of a file with pa
         await change([]);
         await may(['billing', 'guardian', 'members']);
         await spoil(id, f);
-        const { client, requests } = await f.browser(await f.device(), { pastKeys: true });
+        const { client, requests, hooks } = await f.browser(await f.device(), { pastKeys: true });
         await client.listFolder(f.top.id);
         const settle = async () => {
             const passes = [];
@@ -1095,7 +1170,7 @@ describe('a manager’s browser, after a member’s key change of a file with pa
             buffer(await f.contentKeyOf(id, (await rowOf(id)).currentVersionId!)).equals(
                 buffer(made.contentKey),
             );
-        return { settle, whole, waits, requests, change, reads, opensNow };
+        return { f, client, hooks, settle, whole, waits, requests, change, reads, opensNow };
     }
 
     test('lets go of what was kept when it is the same, without a key change', async () => {
@@ -1136,6 +1211,39 @@ describe('a manager’s browser, after a member’s key change of a file with pa
         // And the next change takes them along.
         await change();
         await whole();
+    });
+
+    test('and whose repair the server doesn’t take ends the change without it, and puts it right later', async () => {
+        const { f, client, hooks, settle, whole, waits } = await walked((id) =>
+            db.execute(
+                `update drive_history_keys set key_envelope = decode(repeat('5a', 168), 'hex') where node_id = '${id}'`,
+            ),
+        );
+        let refused = 0;
+        hooks.answered = (operation, answer) => {
+            if (operation !== 'driveRotateNodes') return answer;
+            const { nodes, ...rest } = answer as CryptoResults['driveRotateNodes'];
+            return {
+                ...rest,
+                nodes: nodes.map((node) => {
+                    if (node.error !== undefined || !node.pastFromReplaced) return node;
+                    refused++;
+                    // One entry short, as where another change gave the file one more meanwhile.
+                    return {
+                        ...node,
+                        ring: { ...node.ring!, entries: node.ring!.entries.slice(1) },
+                    };
+                }),
+            };
+        };
+        await client.settleReplaced(f.ws, { changeKeys: client.changeKeptKeys });
+        expect(refused).toBe(1);
+        expect(await f.running()).toBeNull();
+        expect(await waits()).not.toEqual([0, 0, 0]);
+        hooks.answered = (_, answer) => answer;
+        await settle();
+        await whole();
+        expect(await waits()).toEqual([0, 0, 0]);
     });
 
     test('puts right a past key beside a present record that only the stored file can judge', async () => {

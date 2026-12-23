@@ -1327,6 +1327,8 @@ export async function listHistory(
     workspaceId: string,
     nodeId: string,
     after?: string,
+    /* Whether this server keeps past keys: without them a viewer is told of every version, as listVersions does. */
+    pastKeys = false,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'viewer');
     const page = await driveRepository.listHistory({
@@ -1334,6 +1336,7 @@ export async function listHistory(
         nodeId,
         userId,
         after: after ?? null,
+        pastKeys,
     });
     if (!page) throw notFound();
     return {
@@ -1355,14 +1358,14 @@ export async function listHistory(
             signature: b64(key.signature),
         })),
         nextCursor: page.nextCursor,
+        whole: page.whole,
     } satisfies HistoryPage;
 }
 
 /* A file to restore (RestoreVersionInput in api.ts). */
 export type RestoreVersionWire = NamesKey & {
     nodeId: string;
-    changeSeq?: number;
-    keyEpoch: number;
+    keyEnvelope: string;
     fromVersionId: string;
     expectedVersionId: string;
     versionId: string;
@@ -1402,11 +1405,8 @@ export async function restoreVersions(
         files.map((file) => ({ kind: 'version', id: file.versionId, seed: file.versionIdSeed })),
     );
     const may = new Map<string, Awaited<ReturnType<typeof driveRepository.authorize>>>();
-    for (const { nodeId, changeSeq } of files) {
-        const access = await driveRepository.authorize(userId, workspaceId, nodeId);
-        if (access) requireOwnNumber(access, changeSeq);
-        may.set(nodeId, access);
-    }
+    for (const { nodeId } of files)
+        may.set(nodeId, await driveRepository.authorize(userId, workspaceId, nodeId));
     const results = [];
     for (const file of files) {
         const access = may.get(file.nodeId);
@@ -1415,8 +1415,7 @@ export async function restoreVersions(
                   workspaceId,
                   userId,
                   nodeId: file.nodeId,
-                  changeSeq: file.changeSeq,
-                  keyEpoch: file.keyEpoch,
+                  keyEnvelope: keyEnvelope(file.keyEnvelope),
                   fromVersionId: file.fromVersionId,
                   expectedVersionId: file.expectedVersionId,
                   version: {

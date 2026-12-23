@@ -4,6 +4,7 @@ import {
     type CryptoRequests,
     type CryptoResults,
     type FamilySharesMark,
+    type GroupWriter,
 } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity, openIdentitySigningKey, publicIdentity } from '@hushos/crypto/identity';
@@ -381,6 +382,8 @@ export async function family() {
             holder: true,
             /* False while the server doesn't give the members' keys (see `judging` in rotationTrust). */
             membersKeys: true,
+            /* Who else this device knows, by their pins and served keys. */
+            writers: [] as GroupWriter[],
         };
         const asked = <T>(what: string, ids: string[], answer: Promise<unknown>) => {
             requests.push({ what, ids });
@@ -395,7 +398,7 @@ export async function family() {
             children: (_ws: string, id: string, after?: string) =>
                 asked('children', [id], server.listChildren(by, ws, id, after)),
             history: (_ws: string, id: string, after?: string) =>
-                asked('history', [id], server.listHistory(by, ws, id, after)),
+                asked('history', [id], server.listHistory(by, ws, id, after, pastKeys)),
             startRotation: (
                 _ws: string,
                 id: string,
@@ -491,7 +494,7 @@ export async function family() {
                 (await call('groupVerify', { groupId, workspaceId, writers: [], nodes })).nodes,
             rotationTrust: async (judging) => {
                 if (judging && !hooks.membersKeys) throw new Error(RECORD_UNSURE);
-                return { groupId, staged: null, writers: [] };
+                return { groupId, staged: null, writers: hooks.writers };
             },
             view: async () => ({
                 workspaceId: ws,

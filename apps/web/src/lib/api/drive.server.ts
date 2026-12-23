@@ -1,4 +1,5 @@
 import '@/lib/server-only';
+import { storageEnv } from '@hushos/env/storage';
 import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
@@ -735,7 +736,13 @@ export const driveApi = new Elysia()
                     response: { 200: historyResponse },
                 },
                 async ({ user, params, query }) =>
-                    drive.listHistory(user.id, query.workspaceId, params.id, query.after),
+                    drive.listHistory(
+                        user.id,
+                        query.workspaceId,
+                        params.id,
+                        query.after,
+                        storageEnv.DRIVE_PAST_KEYS_ENABLED,
+                    ),
             )
             .post(
                 '/drive/versions/:id/restore',

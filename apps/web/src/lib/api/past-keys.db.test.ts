@@ -40,7 +40,8 @@ afterAll(async () => {
 async function switchedOff(
     session: string,
     during: (
-        post: (path: string, body: object) => Promise<{ status: number; body: unknown }>,
+        /* A POST with a body, or a GET without. */
+        ask: (path: string, body?: object) => Promise<{ status: number; body: any }>,
     ) => Promise<void>,
 ) {
     vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', '');
@@ -51,14 +52,14 @@ async function switchedOff(
         await during(async (path, body) => {
             const answer = await handleApiRequest(
                 new Request(`http://localhost:5173/api/drive${path}`, {
-                    method: 'POST',
+                    method: body ? 'POST' : 'GET',
                     headers: {
                         'hushos-client': `web/${HUSHOS_VERSION}`,
                         'content-type': 'application/json',
                         origin: 'http://localhost:5173',
                         cookie: `hushos-session=${session}`,
                     },
-                    body: JSON.stringify(body),
+                    ...(body ? { body: JSON.stringify(body) } : {}),
                 }),
             );
             return { status: answer.status, body: await answer.json() };
@@ -140,6 +141,36 @@ test('an app that doesn’t say it knows past keys is told to update, wherever a
         `${path}/work?workspaceId=${workspaceId}&pastKeys=1`,
     );
     expect([status, body.nodes.length]).toEqual([200, 1]);
+});
+
+test('somebody who may only read is told of every version while past keys are off, and that it isn’t all with them on', async () => {
+    const { who, workspaceId, filled } = await drive(async (its, into, by) => {
+        const item = await its.file(into);
+        return { item, past: await device.older(its, item, by) };
+    });
+    const { item, past } = filled;
+    const reader = await edge.account();
+    const cookie = (await edge.signIn(reader)).session!;
+    const { share } = await import('../../../../../packages/drive/test/fixtures');
+    const node = { id: item.id, keyEpoch: item.epoch };
+    await share({ ...who, workspaceId }, node, { ...reader, workspaceId }, 'viewer');
+
+    const path = `/nodes/${item.id}/history?workspaceId=${workspaceId}`;
+    const as = {
+        cookie,
+        api: '/api/drive',
+        headers: { 'hushos-client': `web/${HUSHOS_VERSION}` },
+    };
+    const said = ({ status, body }: { status: number; body: any }) => [
+        status,
+        body.versions.some((version: any) => version.id === past.id),
+        body.versions.length,
+        body.whole,
+    ];
+    expect(said(await edge.call('GET', path, undefined, as))).toEqual([200, false, 1, false]);
+    await switchedOff(cookie, async (ask) => {
+        expect(said(await ask(path))).toEqual([200, true, 2, true]);
+    });
 });
 
 describe('one that knows them', () => {
@@ -299,8 +330,7 @@ describe('one that knows them', () => {
             files: [
                 {
                     nodeId: item.id,
-                    changeSeq: row.changeSeq,
-                    keyEpoch: now.epoch,
+                    keyEnvelope: b64(row.keyEnvelope!),
                     fromVersionId: past.id,
                     expectedVersionId: row.currentVersionId,
                     versionId: version,
@@ -329,22 +359,20 @@ describe('one that knows them', () => {
             await edge.db.select().from(edge.schema.workspaceStorage),
         ];
         const before = await stored();
-        await switchedOff(cookie, async (post) => {
-            const none = await post('/no-such-route', asked);
+        await switchedOff(cookie, async (ask) => {
+            const none = await ask('/no-such-route', asked);
             expect(none.status).toBe(501);
-            expect(await post(restoring, asked)).toEqual(none);
+            expect(await ask(restoring, asked)).toEqual(none);
         });
         expect(await stored()).toEqual(before);
 
         const [file] = asked.files;
-        const late = { ...file!, keyEpoch: now.epoch - 1 };
+        const late = { ...file!, keyEnvelope: b64(drives.garbage(72)) };
         expect(await call('POST', restoring, { files: [late] })).toMatchObject({
             status: 200,
             body: { results: [{ status: 'refused', reason: 'stale', code: 'stale' }] },
         });
-        // As somebody it is shared with asks for it: they are told no change number.
-        const { changeSeq: _, ...shared } = file!;
-        const restored = await call('POST', restoring, { files: [shared] });
+        const restored = await call('POST', restoring, asked);
         expect(restored).toMatchObject({
             status: 200,
             body: { results: [{ status: 'restored', node: { currentVersion: { objectId } } }] },

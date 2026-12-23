@@ -170,7 +170,9 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
     const { workspaceId, nodeId, past, present, missing } = input;
     const at = { workspaceId, nodeId };
     const { kept, known, read, ...opened } = from ?? (await openPast(input));
-    let wait: PastVerdict['wait'] = opened.missing ? 'key' : null;
+    // What nothing may be written before; and a version nothing here opens, which hinders nothing.
+    let wait: 'key' | 'list' | null = opened.missing ? 'key' : null;
+    let nameless = false;
 
     try {
         const repair: PastRepair = {
@@ -210,7 +212,7 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
                 wait ??= 'key';
                 continue;
             }
-            if (id === null) wait ??= 'unnamed';
+            if (id === null) nameless = true;
             else under.set(id, [...(under.get(id) ?? []), version]);
             if (id !== version.keyId)
                 repair.names.set(version.id, {
@@ -277,16 +279,18 @@ export async function judgePast(input: PastInput, from?: OpenedPast): Promise<Pa
             });
         }
 
-        // Nothing is written from half a view, and what a version nothing opens waits for hinders nothing else.
-        if (wait === 'key' || wait === 'list') {
+        // Nothing is written from half a view.
+        if (wait) {
             letGo(repair);
             return { repair: null, wait };
         }
+        // What a version nothing opens waits for hinders nothing else, so it is never what is said while something else waits.
+        const last = nameless ? 'unnamed' : null;
         if (!repair.entries.size && !repair.sign.size && !repair.names.size)
-            return { repair: null, wait };
+            return { repair: null, wait: last };
         for (const [id, { key, epoch }] of kept)
             if (!repair.keys.has(id)) repair.keys.set(id, { key: key.slice(), epoch });
-        return { repair, wait };
+        return { repair, wait: last };
     } finally {
         if (!from) opened.close();
     }

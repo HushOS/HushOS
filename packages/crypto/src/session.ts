@@ -31,6 +31,7 @@ import {
     type GroupRequests,
     type GroupResults,
     type GroupRotationTrust,
+    type GroupWriter,
     type RecordJudge,
 } from './groups/session-groups';
 import type { ServedIdentity } from './groups/group-trust';
@@ -1414,7 +1415,8 @@ type BaseResults = {
         keyId: string;
     };
     driveThumbnailFetch: { plaintext: Uint8Array; sealed?: Uint8Array };
-    driveOpenVersions: { versions: DriveOpenedVersion[] };
+    /* `keyEpoch`: of the key they were opened with, which their check goes by. */
+    driveOpenVersions: { versions: DriveOpenedVersion[]; keyEpoch: number };
     driveDownloadOpen: { chunkCount: number } & DriveContentInfo;
     driveDownloadChunk: DownloadChunkResult;
     driveDownloadClose: { closed: boolean };
@@ -1492,6 +1494,14 @@ export const PART_HEARTBEAT_MS = 30_000;
  */
 const CHUNKS_OUT = 3;
 const THUMBNAILS_OUT = 6;
+
+/* Whom a family folder's records are judged by, as a word that changes when any of it does: a pin, a key, a link. */
+async function writersDigest(writers: readonly GroupWriter[]) {
+    const sorted = [...writers].sort((a, b) => (a.userId < b.userId ? -1 : 1));
+    const bytes = new TextEncoder().encode(JSON.stringify(sorted));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return encode(digest.subarray(0, 16));
+}
 
 /* An item's key envelope as a row has it (DriveNodeEnvelopes). */
 export type SeenRow = { parentId: string; parentKeyEpoch: number; keyEnvelope: string };
@@ -4329,7 +4339,10 @@ export function createCryptoSession() {
             case 'driveReplacedReach': {
                 const { workspaceId, group } = message.input;
                 const { roster } = groups.walkChainOf(workspaceId, group);
-                return { reach: `${roster.rosterVersion}.${identityKey?.keyVersion ?? 0}` };
+                const trust = await writersDigest(group.writers);
+                return {
+                    reach: `${roster.rosterVersion}.${identityKey?.keyVersion ?? 0}.${trust}`,
+                };
             }
             case 'driveSettleReplaced':
                 return replaced.settleFiles(message.input, () => checkGeneration(expected));
@@ -4470,7 +4483,7 @@ export function createCryptoSession() {
                         });
                     }
                 }
-                return { versions };
+                return { versions, keyEpoch: node.epoch };
             }
             case 'driveUploadRewrap': {
                 const { workspaceId, objectId, nodeId, versionId } = message.input;

@@ -902,14 +902,14 @@ export type HistoryPage = {
         signature: string;
     }[];
     nextCursor: string | null;
+    /* False where this account isn't told of every version: that one isn't listed says nothing then. */
+    whole: boolean;
 };
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {
     nodeId: string;
-    /* The number of the row whose key the record is sealed under, as SeenChange has it: a member's alone. */
-    changeSeq?: SeenChange;
-    /* The epoch of that key, which everybody is served. */
-    keyEpoch: number;
+    /* The file's key as the row had it (NodeView keyEnvelope), which the record is sealed under. */
+    keyEnvelope: string;
     fromVersionId: string;
     expectedVersionId: string;
     versionId: string;

@@ -885,7 +885,7 @@ export function ImageEditor({
                 const purged = result.versionId
                     ? await purgeEarlierVersions(
                           {
-                              versions: (file) => clientFor(file.workspaceId).versions(file),
+                              versionsNow: (file) => clientFor(file.workspaceId).versionsNow(file),
                               discardVersion: (file, versionId, whileCurrent) =>
                                   clientFor(file.workspaceId).discardVersion(
                                       file,

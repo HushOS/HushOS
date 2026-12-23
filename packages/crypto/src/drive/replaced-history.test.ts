@@ -523,6 +523,18 @@ test('a list whose signer can’t be told waits, and isn’t signed again', asyn
     });
 });
 
+test('beside a version nothing opens as well: that one never hides it, and nothing is written', async () => {
+    const { of } = await ended({ by: STRANGER });
+    of.past.versions.push({ ...(await version(4, random(32))), keyId: of.second.id });
+    expect(await judge(of, { checked: async () => 'unchecked' })).toEqual({
+        repair: null,
+        wait: 'list',
+    });
+    // Once its signer can be told, what the other one waits for hinders nothing.
+    const verdict = await judge(of);
+    expect([verdict.repair !== null, verdict.wait]).toEqual([true, 'unnamed']);
+});
+
 test('a version saved over since, under the file’s key of now, waits for nothing and keeps no wrong name', async () => {
     const of = await file();
     const saved = await version(3, of.present.key);

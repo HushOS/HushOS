@@ -276,6 +276,8 @@ export type RotatedNode =
           metadataFromKept?: number;
           /* The name a member's batch replaced, that did, by its metadata version. */
           metadataFromReplaced?: number;
+          /* What was found of its past keys went into `ring` (PutBackRecords `past`). */
+          pastFromReplaced?: true;
           hold?: true;
           /* Its key wrapped as it should have been before: kept as its previous envelope (area-ledger). */
           prevKeyEnvelope?: string;
@@ -1079,6 +1081,7 @@ export async function rekeyNode(input: {
         metadataSignature: metadata.signature,
         metadataRekey: metadata.rekey,
         ...(ring ? { ring } : {}),
+        ...(ring && back ? { pastFromReplaced: true as const } : {}),
         ...(metadata.dropOrigin ? { metadataDropOrigin: true as const } : {}),
         versions,
         shares,

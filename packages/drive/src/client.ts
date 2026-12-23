@@ -1631,6 +1631,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const mount = (await mountShares()).find(({ node }) => node.workspaceId === workspaceId);
         return mount?.granter.id;
     }
+    /* Whether somebody shared this very item, not a folder it is in. */
+    const sharedAlone = async (nodeId: string) =>
+        (await mountShares()).some(({ node }) => node.id === nodeId);
     /* The trust set, or a refusal: nothing is checked or re-signed against a guess. */
     async function trustedSigners() {
         if (!options.signers) throw new Error('HushOS couldn’t load the people you trust.');
@@ -4016,7 +4019,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * with no number (someone else's share), which names none.
      */
     function seenRow(node: NodeView) {
-        if (node.changeSeq === null) return undefined;
+        return node.changeSeq === null ? undefined : keyOfRow(node);
+    }
+    function keyOfRow(node: NodeView) {
         const { parentKeyEpoch, keyEnvelope } = node;
         return { parentId: parentRef(node), parentKeyEpoch, keyEnvelope };
     }
@@ -4649,7 +4654,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     ) {
         let node = asked;
         const link = viaLink(node.workspaceId);
-        let listed = await versionsNow(node);
+        let { listed } = await listVersions(node);
         if (!listed.length)
             return [] as (VersionListView & { pastKey?: PastKey } & {
                 content: DriveContentInfo | null;
@@ -4657,29 +4662,29 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 rekeyed: RekeyNote | null;
                 listed?: Listed;
             })[];
-        const open = async () =>
-            (
-                await rpc('driveOpenVersions', {
-                    workspaceId: node.workspaceId,
-                    nodeId: node.id,
-                    versions: listed.map(versionEnvelopeOf),
-                })
-            ).versions;
-        let opened = await open();
+        const open = () =>
+            rpc('driveOpenVersions', {
+                workspaceId: node.workspaceId,
+                nodeId: node.id,
+                versions: listed.map(versionEnvelopeOf),
+            });
+        let { keyEpoch, versions: opened } = await open();
         // This device may hold the file's key from before a key change, or the list from before it: both again.
         if (opened.some(({ error }) => error === KEY_UNOPENED)) {
             const now = await lookAgain(node).catch(() => undefined);
             if (now) {
-                // Checked as that row has it too: a record a key change sealed again names the epoch it is under.
                 node = now;
-                listed = await versionsNow(node);
-                opened = await open();
+                ({ listed } = await listVersions(node));
+                ({ keyEpoch, versions: opened } = await open());
             }
         }
         // Each version on its own: an earlier one may have been added by someone else.
         const checked = new Map<string, VerifiedRecords[number]['versions'][number]>();
         if (!link) {
-            const check = () => checkRecords(node.workspaceId, [signedNodeOf(node, listed)], sure);
+            // Under the key that opened them, which may be a later one than the row's: a record a key change sealed
+            // again names the epoch it is under, and with another key a past one would pass for the present one.
+            const at = signedNodeOf({ ...node, keyEpoch }, listed);
+            const check = () => checkRecords(node.workspaceId, [at], sure);
             // Not known now: every version below says so.
             const nodes = await (sure ? surely(check) : check().catch(() => []));
             for (const version of nodes[0]?.id === node.id ? nodes[0].versions : [])
@@ -4743,24 +4748,32 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const from = await lastBeforeSeal(ws, startedIn, async () =>
             (await versions(now, true)).find((version) => version.id === versionId),
         );
-        if (!from) throw new DriveApiError('This version no longer exists.', 'not-found', 404);
+        if (!from) {
+            // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
+            if (!(await versionsNow(now)))
+                throw new DriveApiError(
+                    'You do not have permission to do that here.',
+                    'forbidden',
+                    403,
+                );
+            throw new DriveApiError('This version no longer exists.', 'not-found', 404);
+        }
         // Who closed its key can't be told now: signed so, it would keep the mark for good.
         if (from.listed === 'unchecked') throw new Error(RECORD_UNSURE);
-        const row = seenRow(now);
+        // One shared by itself opens by its share: no folder's key here opens the row's.
+        const alone = ws !== ownWorkspaceId() && !options.view && (await sharedAlone(now.id));
         const sealed = await rpc('driveRestoreVersion', {
             workspaceId: ws,
             nodeId: now.id,
             keyEpoch: now.keyEpoch,
-            row,
+            row: alone ? undefined : keyOfRow(now),
             version: versionEnvelopeOf(from),
             versionId: made.id,
             signAs: signatureFormFor(from.integrity),
         });
         const file = {
             nodeId: now.id,
-            // Somebody it is shared with is served no change number: the version they saw is what they have.
-            ...(row ? { changeSeq: now.changeSeq! } : {}),
-            keyEpoch: now.keyEpoch,
+            keyEnvelope: now.keyEnvelope,
             fromVersionId: versionId,
             expectedVersionId: present,
             versionId: made.id,
@@ -6780,7 +6793,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     }
                     if (
                         result.metadataFromReplaced ||
-                        result.versions.some((version) => version.fromReplaced)
+                        result.versions.some((version) => version.fromReplaced) ||
+                        result.pastFromReplaced
                     )
                         putting.add(source.id);
                     const signed = result.metadataSignature || result.metadataRekey;
@@ -7288,10 +7302,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
-    async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
+    async function listVersions(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
         const listed: (VersionListView & { pastKey?: PastKey })[] = [];
+        let whole = true;
         for (let after: string | undefined; ;) {
             const page = await api.history(node.workspaceId, node.id, after);
+            whole &&= page.whole === true;
             for (const { keyId, keyEpoch: ofEpoch, ...version } of page.versions) {
                 const past = page.pastKeys.find((each) => each.keyId === keyId);
                 if (!past) {
@@ -7302,9 +7318,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const by = { signerId: signer.id, signerKeyVersion: signer.keyVersion };
                 listed.push({ ...version, pastKey: { ...entry, ...by, ofEpoch } });
             }
-            if (!page.nextCursor) return listed;
+            if (!page.nextCursor) return { listed, whole };
             after = page.nextCursor;
         }
+    }
+    /*
+     * Every version a file has now, none opened; null where the server doesn't tell this account of all of them.
+     * What is decided by a version not being there any more is decided from this alone, never from `versions`.
+     */
+    async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
+        const { listed, whole } = await listVersions(node);
+        return whole ? listed : null;
     }
 
     /*
