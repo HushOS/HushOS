@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hushos.app.R
 import com.hushos.app.ui.Alpine
@@ -116,8 +117,9 @@ internal fun BackupChoicesScreen(rows: BackupRows, size: BackupSize, press: Back
 @Composable
 internal fun BackupStatusScreen(card: BackupCard, rows: BackupRows, press: BackupPresses, actions: List<BackupAction>, onClose: () -> Unit = {}, onBack: () -> Unit) {
     AccountPage("Photos", onBack) {
-        StatusCard(card, press.onFolder, onClose)
-        Actions(*actions.toTypedArray())
+        // What to do about it stands close under its card, and further from the settings below.
+        StatusCard(card, if (actions.isEmpty()) AlpineSpace.S4 else 0.dp, press.onFolder, onClose)
+        Actions(*actions.toTypedArray(), above = AlpineSpace.S3)
         Choices(if (card.whoKnown) rows else rows.copy(others = null), press, on = rows.on)
     }
 }
@@ -206,9 +208,9 @@ private fun Choices(rows: BackupRows, press: BackupPresses, on: Boolean?) = Sett
 }
 
 @Composable
-private fun StatusCard(card: BackupCard, onFolder: () -> Unit, onClose: () -> Unit) {
+private fun StatusCard(card: BackupCard, below: Dp, onFolder: () -> Unit, onClose: () -> Unit) {
     val alpine = Alpine.colors
-    SettingsGroup {
+    SettingsGroup(below = below) {
         // Merged, the close button would be read as part of the words.
         Row(Modifier.settingsRow().then(if (card.closes) Modifier else Modifier.semantics(mergeDescendants = true) {}), verticalAlignment = Alignment.CenterVertically) {
             Icon(card.mark.icon(), null, tint = if (card.mark == BackupMark.FULL) alpine.danger else alpine.primary)
@@ -246,9 +248,9 @@ private fun SwitchLine(title: String, checked: Boolean, onChange: (Boolean) -> U
 
 /* What can be done about it, across the page: the first is the blue one, unless `first` is false. */
 @Composable
-private fun Actions(vararg actions: BackupAction, first: Boolean = true) {
+private fun Actions(vararg actions: BackupAction, first: Boolean = true, above: Dp = AlpineSpace.S2) {
     if (actions.isEmpty()) return
-    Column(Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S2, bottom = AlpineSpace.S6).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+    Column(Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = above, bottom = AlpineSpace.S6).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         actions.forEachIndexed { index, action ->
             val wide = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             if (index == 0 && first && !action.quiet) Button(onClick = action.act, modifier = wide) { Text(action.label) }

@@ -102,6 +102,8 @@ struct BackupStatusView: View {
                 }
                 ForEach(card.reasons, id: \.self) { Text($0).foregroundStyle(Alpine.ink).alpineRow() }
             }
+            // What to do about it stands close under its card, and further from the settings below.
+            .listSectionSpacing(actions.isEmpty ? .default : .custom(Alpine.Space.s3))
             if !actions.isEmpty {
                 Section { ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in BackupButton(action: action, blue: index == 0 && !action.quiet) } }
             }
