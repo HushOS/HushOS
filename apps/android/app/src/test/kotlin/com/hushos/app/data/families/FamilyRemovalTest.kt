@@ -804,9 +804,10 @@ class FamilyRemovalTest {
         val served = server.extraRoutes
         var fails = false
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "GET" && fails) 503 to JSONObject().put("message", "Unavailable.")
+            val asked = segments.any { it.equals(family.groupId, ignoreCase = true) }
+            if (method == "GET" && asked && fails) 503 to JSONObject().put("message", "Unavailable.")
             else {
-                if (method != "GET" && segments.any { it.equals(family.groupId, ignoreCase = true) }) fails = true
+                if (method != "GET" && asked) fails = true
                 served?.invoke(method, segments, query, body)
             }
         }
