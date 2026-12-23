@@ -1,0 +1,25 @@
+.github/try.py
+  s_82abef855267c3::t_f899860117ac6b 1-28
+.github/workflows/try.yml
+  s_82abef855267c3::t_90b665d6a92d7c 1,4-5,7-9,11-14,17-18,20-42,44-57
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/AreaIndexTest.kt
+  s_82abef855267c3::t_b746d370900960 235-262
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/LinkedPlaceTest.kt
+  s_82abef855267c3::t_3d73b6650eca12 1-294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cf86e8417793849b24897938efee5dcb353695ec",
+  "prompts": {},
+  "sessions": {
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
