@@ -386,8 +386,14 @@ public final class DiskRefusals: Sendable {
 public final class DiskUnsent: Sendable {
     struct Item: Codable, Equatable { let id, name, folder: String }
 
+    /* `missed`: when something couldn't be noted, which a list that is written again would otherwise not show. */
+    private struct Kept: Codable, Equatable {
+        var items: [Item] = []
+        var missed: Date?
+    }
+
     static let path = "local/disk-unsent.json"
-    /* With that many the rest isn't noted. The system asks for each again, and it is once there is room. */
+    /* With that many the rest isn't noted, and the list says that it misses something. */
     static let most = 500
 
     private let file: URL
@@ -403,37 +409,51 @@ public final class DiskUnsent: Sendable {
      * system has asked again for all that does, and it is noted then.
      */
     func read(now: Date = Date()) -> [Item]? {
-        guard let written = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date else { return [] }
-        if let items = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode([Item].self, from: $0) }) { return items }
-        return now.timeIntervalSince(written) > 24 * 3600 ? [] : nil
+        func lately(_ time: Date) -> Bool { now.timeIntervalSince(time) <= 24 * 3600 }
+        guard let kept = kept() else { return written().map(lately) == false ? [] : nil }
+        return kept.missed.map(lately) == true ? nil : kept.items
     }
 
     public func note(_ id: String, name: String, folder: String) {
         let item = Item(id: id, name: name, folder: folder)
-        change(anew: true) { items in
+        change(anew: true) { kept in
             // Asked for once more, as the system does for as long as it isn't sent.
-            guard !items.contains(item) else { return }
-            items.removeAll { $0.id == id }
-            if items.count < Self.most { items.append(item) }
+            guard !kept.items.contains(item) else { return }
+            kept.items.removeAll { $0.id == id }
+            if kept.items.count < Self.most { kept.items.append(item) } else { kept.missed = Self.now() }
         }
     }
 
     /* In HushOS now. */
-    public func sent(_ id: String) { change { $0.removeAll { $0.id == id } } }
+    public func sent(_ id: String) { change { $0.items.removeAll { $0.id == id } } }
 
     /* No longer in the folder. One noted anew meanwhile, under another name, stays. */
-    func gone(_ these: [Item]) { change { $0.removeAll(where: these.contains) } }
+    func gone(_ these: [Item]) { change { $0.items.removeAll(where: these.contains) } }
 
-    /* `anew`: a list nobody can read begins again. */
-    private func change(anew: Bool = false, _ body: (inout [Item]) -> Void) {
+    /* What the file has; nil when it can't be read. Only one that isn't there has nothing. */
+    private func kept() -> Kept? {
+        var there = stat()
+        if stat(file.path, &there) != 0 { return errno == ENOENT ? Kept() : nil }
+        return (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) }
+    }
+
+    private func written() -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+    }
+
+    /* In whole seconds, so that it reads back as it was written. */
+    private static func now() -> Date { Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.up)) }
+
+    /* `anew`: a list nobody can read begins again, and goes on saying that it misses something. */
+    private func change(anew: Bool = false, _ body: (inout Kept) -> Void) {
         let locked = FileLock.withLock(file.path + ".lock") {
-            let before = read()
+            let before = kept()
             guard before != nil || anew else { return }
-            var now = before ?? []
+            var now = before ?? Kept(missed: Self.now())
             body(&now)
             guard now != before else { return }
             if let data = try? JSONEncoder().encode(now) { write(data, to: file, writes) }
-            if read() != now { unreadable() }
+            if kept() != now { unreadable() }
         }
         if !locked { unreadable() }
     }

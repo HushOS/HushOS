@@ -61,8 +61,11 @@ import os
         private(set) var adds = 0
         private(set) var removals = 0
         private var waiting = false
+        private var noted = false
         /* Whether something in the drive's location waits to be sent. */
         var waits: Bool { get { lock.withLock { waiting } } set { lock.withLock { waiting = newValue } } }
+        /* Whether the extension's own list names something. */
+        var notes: Bool { get { lock.withLock { noted } } set { lock.withLock { noted = newValue } } }
         var present: Bool { lock.withLock { there.contains(FilesDomain.identifier.rawValue) } }
 
         var system: FilesDomain.System {
@@ -71,6 +74,7 @@ import os
             system.add = { [self] domain in lock.withLock { adds += 1; _ = there.insert(domain.identifier.rawValue) } }
             system.remove = { [self] domain in lock.withLock { removals += 1; return there.remove(domain.identifier.rawValue) != nil } }
             system.waits = { [self] in waits }
+            system.nothingNoted = { [self] in !notes }
             return system
         }
     }
@@ -139,8 +143,81 @@ import os
     @Test(arguments: [true, nil]) func aLocationStaysUnlessTheServerRefusesTwice(served: Bool?) async throws {
         let alice = alice
         let (record, locations) = try await located(alice)
-        #expect(await FilesDomain.letGo(of: alice, record: record, system: locations.system, signedIn: { alice }, served: { served }) == .stays)
+        #expect(await FilesDomain.letGo(of: alice, record: record, system: locations.system, signedIn: { alice }, served: { served }) == (served == true ? .served : .stays))
         #expect(locations.present && locations.removals == 0)
+    }
+
+    /*
+     * What the location goes for is over by the time the system has said that nothing waits: a folder was made in it, the drive
+     * is served again, somebody else signed in, or the process was stopped for longer than the question may take. Fails if any
+     * of these is only looked at before the last question.
+     */
+    @Test(arguments: ["a new folder", "served again", "somebody else", "too late"]) func whatHappensDuringTheLastQuestionKeepsTheLocation(_ what: String) async throws {
+        let (alice, bob) = (alice, bob)
+        let (record, locations) = try await located(alice)
+        let refused = OSAllocatedUnfairLock(initialState: true)
+        var system = locations.system
+        system.waits = {
+            switch what {
+            case "a new folder": locations.notes = true
+            case "served again": refused.withLock { $0 = false }
+            case "somebody else": try? record.write(bob)
+            default: break
+            }
+            return false
+        }
+        if what == "too late" { system.nothingNoted = { usleep(400_000); return true } }
+        let said = await FilesDomain.letGo(of: alice, record: record, system: system, limit: what == "too late" ? .milliseconds(100) : .seconds(30),
+                                           signedIn: { record.read() }, still: { refused.withLock { $0 } }, served: { false })
+        #expect(said == (what == "somebody else" ? .notOurs : .stays))
+        // One that was given up on doesn't go afterwards either.
+        if what == "too late" { try await Task.sleep(for: .milliseconds(800)) }
+        #expect(locations.present && locations.removals == 0)
+    }
+
+    /*
+     * The server serves the drive again just as the location goes, and whoever hears it finds the location there. Fails if it
+     * stays away then, also when the system took longer to remove it than it was waited for.
+     */
+    @Test(arguments: [false, true]) func aLocationThatWentAsTheDriveCameBackIsBack(slow: Bool) async throws {
+        let alice = alice
+        let (record, locations) = try await located(alice)
+        let (refused, back) = (OSAllocatedUnfairLock(initialState: true), OSAllocatedUnfairLock(initialState: 0))
+        var system = locations.system
+        let remove = system.remove
+        system.remove = { domain in
+            refused.withLock { $0 = false }
+            if slow { try? await Task.sleep(for: .milliseconds(400)) }
+            return await remove(domain)
+        }
+        _ = await FilesDomain.letGo(of: alice, record: record, system: system, limit: slow ? .milliseconds(100) : .seconds(30), signedIn: { alice },
+                                    still: { refused.withLock { $0 } }, comeBack: { back.withLock { $0 += 1 } }, served: { false })
+        for _ in 1 ... 100 where back.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(back.withLock { $0 } == 1)
+    }
+
+    /*
+     * The same person signs out and in again while a refusal is waited out. Fails if the question goes on being asked by the
+     * session that ended, which gets no answer and would keep the location for as long as the process runs.
+     */
+    @Test func aRefusalIsAskedAboutByTheSessionInUse() async throws {
+        let (alice, bob) = (alice, bob)
+        let refusal = DriveRefusal(file: base.appendingPathComponent("refused.json"), pause: 0.1)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        func by(_ token: String) -> SharedKeychain.Session { .init(origin: alice.origin, token: token, userId: alice.userId) }
+        let sessions: [SharedKeychain.Session?] = [by("first"), nil, by("second")]
+        let round = OSAllocatedUnfairLock(initialState: 0)
+        let asked = OSAllocatedUnfairLock(initialState: [String]())
+        await refusal.whileItStands(alice, again: 0.05) {
+            let now = round.withLock { defer { $0 += 1 }; return $0 }
+            guard now < sessions.count else { return .gone }
+            return await FilesDomain.asked(of: alice, signedIn: { alice }, session: { sessions[now] }) { session in
+                asked.withLock { $0.append(session.token) }
+                return session.token == "second" ? .gone : .stays
+            }
+        }
+        #expect(asked.withLock { $0 } == ["first", "second"])
+        #expect(await FilesDomain.asked(of: alice, signedIn: { bob }, session: { by("second") }) { _ in .gone } == .notOurs)
     }
 
     /*
@@ -186,7 +263,7 @@ import os
      */
     @Test(arguments: [("nothing", false), ("listed later", true), ("a new file", true), ("no list", true), ("no answer", true)]) func onlyTwoEmptyListsMeanThatNothingWaits(_ what: String, waits: Bool) async {
         let looks = OSAllocatedUnfairLock(initialState: 0)
-        let said = await FilesDomain.waits(apart: .milliseconds(10), limit: .milliseconds(100), uploading: { what == "a new file" }) {
+        let said = await FilesDomain.waits(apart: .milliseconds(10), limit: .milliseconds(100), uploading: { what == "a new file" }, unsent: { false }) {
             let look = looks.withLock { $0 += 1; return $0 }
             switch what {
             case "listed later": return look == 1
@@ -220,6 +297,12 @@ import os
         places.withLock { $0["new"] = top.appendingPathComponent("Paris") }
         #expect(await FilesDomain.unsent(list, at: url))
         #expect(await FilesDomain.unsent(list) { _ in throw NSFileProviderError(.serverUnreachable) })
+        // The system can't say where it is now: that the name it was made with is gone says nothing.
+        #expect(await FilesDomain.unsent(list) { id in
+            if id == "new" { throw NSFileProviderError(.serverUnreachable) }
+            return try url(id)
+        })
+        #expect(list.read()?.count == 1)
 
         // The system may still name the place of one that was taken away.
         try FileManager.default.removeItem(at: top.appendingPathComponent("Paris"))
@@ -234,6 +317,33 @@ import os
         // Nobody knows what is on a list that can't be read.
         try Data("[".utf8).write(to: base.appendingPathComponent("unsent.json"))
         #expect(await FilesDomain.unsent(list, at: url))
+    }
+
+    /*
+     * A new folder waits, which the system says nothing of: its list is empty and nothing is on its way. Fails if the location
+     * would go on the system's word alone, or on the extension's list as it was before the system answered.
+     */
+    @Test(arguments: [true, false]) func aNewFolderWaitsThoughTheSystemSaysNothing(before: Bool) async throws {
+        let top = base.appendingPathComponent("top", isDirectory: true)
+        try FileManager.default.createDirectory(at: top.appendingPathComponent("Trip"), withIntermediateDirectories: true)
+        let list = DiskUnsent(file: base.appendingPathComponent("unsent.json"))
+        if before { list.note("new", name: "Trip", folder: "top") }
+        let looks = OSAllocatedUnfairLock(initialState: 0)
+        func waits() async -> Bool {
+            await FilesDomain.waits(apart: .milliseconds(10), uploading: { false }, unsent: {
+                await FilesDomain.unsent(list) { id in
+                    guard id == "top" else { throw NSFileProviderError(.noSuchItem) }
+                    return top
+                }
+            }) {
+                // Made while the system is asked the second time.
+                if looks.withLock({ $0 += 1; return $0 }) == 2, !before { list.note("new", name: "Trip", folder: "top") }
+                return true
+            }
+        }
+        #expect(await waits())
+        list.sent("new")
+        #expect(await !waits())
     }
 
     /* The system's list as it comes. Fails if one with something in it, one that goes on, or one that broke off is taken for empty. */

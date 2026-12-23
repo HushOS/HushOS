@@ -219,6 +219,8 @@ public enum FilesDomain {
         var add: @Sendable (NSFileProviderDomain) async throws -> Void = { try await NSFileProviderManager.add($0) }
         var remove: @Sendable (NSFileProviderDomain) async -> Bool = { await FilesDomain.removeAll($0) }
         var waits: @Sendable () async -> Bool = { await FilesDomain.waits() }
+        /* Whether the extension's list is whole and names nothing (`DiskUnsent`). */
+        var nothingNoted: @Sendable () -> Bool = { DiskUnsent().read()?.isEmpty == true }
 
         public init() {}
     }
@@ -268,14 +270,31 @@ public enum FilesDomain {
      * once the refusal has stood for a while (`DriveRefusal`), and every two minutes after that, the location goes if it may.
      */
     public static func onceRefused(_ session: SharedKeychain.Session) -> @Sendable () -> Void {
-        let owner = AccountOwner(session)
+        let (owner, refusal) = (AccountOwner(session), DriveRefusal.shared)
         return {
             Task {
-                await DriveRefusal.shared.whileItStands(owner) {
-                    await letGo(of: owner, served: { await Vault.served(by: DriveAPI(session: session)) })
+                await refusal.whileItStands(owner) {
+                    await asked(of: owner) { session in
+                        guard let began = refusal.began(owner) else { return .stays }
+                        let said = await letGo(of: owner, still: { refusal.began(owner) == began }, comeBack: { await bringBack(for: session) },
+                                               served: { await Vault.served(by: DriveAPI(session: session)) })
+                        if said == .served { onceServed(session)() }
+                        return said
+                    }
                 }
             }
         }
+    }
+
+    /*
+     * `ask` by the session in use now: the one that heard the refusal may have ended since, and the same person be signed in
+     * again, whom its answers would say nothing about. One in doubt asks nothing.
+     */
+    static func asked(of owner: AccountOwner, signedIn: () -> AccountOwner? = { AccountOwner.signedIn },
+                      session: () -> SharedKeychain.Session? = { SharedKeychain.sessionInUse }, _ ask: (SharedKeychain.Session) async -> LetGo) async -> LetGo {
+        guard signedIn() == owner else { return .notOurs }
+        guard let session = session(), AccountOwner(session) == owner else { return .stays }
+        return await ask(session)
     }
 
     /* The drive is served again: the location that went is back, and one that stayed is read again, so what waits in it is sent. */
@@ -293,7 +312,7 @@ public enum FilesDomain {
         await register(for: session)
     }
 
-    enum LetGo: Equatable { case gone, stays, notOurs }
+    enum LetGo: Equatable { case gone, stays, served, notOurs }
 
     /*
      * The server refused `owner`'s drive (`Vault.letGoOfRefused`): its location goes, as the system would otherwise go on
@@ -303,18 +322,32 @@ public enum FilesDomain {
      * With something in it that waits to be sent it stays whole, names and all, and is asked about again: a phone keeps nothing
      * of a location that goes, and on a Mac the person would have to put it back by hand. The names are this person's own.
      * `served` (`Vault.served`) is asked first, as the refusal may be older than an answer another process had since.
+     *
+     * The questions take a while, so what they were asked for is looked at once more in the same step that takes the location:
+     * whose it is, whether the refusal is `still` the same, and whether the extension's list is whole and empty. Whatever isn't
+     * known then keeps it. Served just as it went, it has to `comeBack`: whoever was served found it there.
      */
     @discardableResult
     static func letGo(of owner: AccountOwner, record: FilesDomainOwner = .shared, system: System = System(), limit: Duration = .seconds(30),
-                      signedIn: @Sendable () -> AccountOwner? = { AccountOwner.signedIn }, served: @Sendable () async -> Bool?) async -> LetGo {
+                      signedIn: @escaping @Sendable () -> AccountOwner? = { AccountOwner.signedIn }, still: @escaping @Sendable () -> Bool = { true },
+                      comeBack: @escaping @Sendable () async -> Void = {}, served: @Sendable () async -> Bool?) async -> LetGo {
         // Another account's by now, or nobody's: that sign-in or sign-out replaces or removes it.
-        func ours() -> Bool { record.read() == owner && signedIn() == owner }
+        @Sendable func ours() -> Bool { record.read() == owner && signedIn() == owner }
         guard ours() else { return .notOurs }
         guard let there = await within(limit, { (try? await system.domains())?.contains { $0.identifier == identifier } }) else { return .stays }
         guard there else { return .gone }
-        guard await served() == false, await within(limit * 3, { await system.waits() }) == false else { return .stays }
+        guard let answer = await served() else { return .stays }
+        guard !answer else { return .served }
+        guard await within(limit * 3, { await system.waits() }) == false else { return .stays }
         guard ours() else { return .notOurs }
-        return await within(limit, { await system.remove(NSFileProviderDomain(identifier: identifier, displayName: name)) }) == true ? .gone : .stays
+        let until = ContinuousClock.now + limit
+        return await within(limit) {
+            // A process that was stopped meanwhile starts here again, long after the limit perhaps.
+            guard ours(), still(), system.nothingNoted(), ContinuousClock.now < until else { return false }
+            guard await system.remove(NSFileProviderDomain(identifier: identifier, displayName: name)) else { return false }
+            if !still() { await comeBack() }
+            return true
+        } == true ? .gone : .stays
     }
 
     /* `ask`'s answer, or nil once `limit` is over: the system may never give one, and nothing else waits for it then. */
@@ -338,7 +371,7 @@ public enum FilesDomain {
     /*
      * Whether something in the location waits to be sent. The system has it in two places, and neither has all: its list of what
      * is pending leaves out what HushOS never got, and its count of uploads has the bytes of that, but no new folder. Those
-     * are in the extension's own list (`DiskUnsent`). All follow a change after a moment, so they are asked twice.
+     * are in the extension's own list (`DiskUnsent`), which is read last. All follow a change after a moment, so they are asked twice.
      * No list, or not all of it, is a yes. What HushOS never sends (`staysOnDisk`) is in none of them.
      */
     static func waits() async -> Bool {
@@ -348,9 +381,8 @@ public enum FilesDomain {
         let uploads = manager.globalProgress(for: .uploading)
         nonisolated(unsafe) let pending = manager.enumeratorForPendingItems()
         defer { pending.invalidate() }
-        return await waits(apart: .seconds(max(1, min(20, pending.refreshInterval)) + 3), uploading: { !uploads.isFinished }) {
-            guard await !unsent(at: place) else { return false }
-            return await withCheckedContinuation { done in
+        return await waits(apart: .seconds(max(1, min(20, pending.refreshInterval)) + 3), uploading: { !uploads.isFinished }, unsent: { await unsent(at: place) }) {
+            await withCheckedContinuation { done in
                 pending.enumerateItems(for: Nothing { done.resume(returning: $0) }, startingAt: NSFileProviderPage(NSFileProviderPage.initialPageSortedByName as Data))
             }
         }
@@ -365,16 +397,29 @@ public enum FilesDomain {
         var gone: [DiskUnsent.Item] = []
         for item in items where await isGone(item, url) { gone.append(item) }
         list.gone(gone)
-        return gone.count < items.count
+        // As it is now: something may have been noted while the system was asked about the others.
+        return list.read()?.isEmpty != true
     }
 
-    /* Only where its folder was looked into and has no such name, or is gone itself. */
+    /*
+     * Only where the system has no such item, or none at the place it names, and the folder it was in was looked into and has no
+     * such name, or is gone itself. Its folder alone says nothing: it may have another name by now.
+     */
     private static func isGone(_ item: DiskUnsent.Item, _ url: (String) async throws -> URL) async -> Bool {
-        if let now = try? await url(item.id), seen(now, from: now) == true { return false }
+        do {
+            let now = try await url(item.id)
+            guard seen(now, from: now) == false else { return false }
+        } catch { guard hasNone(error) else { return false } }
         do {
             let folder = try await url(item.folder)
             return seen(folder, from: folder) == true && seen(folder.appendingPathComponent(item.name), from: folder) == false
-        } catch { return (error as? NSFileProviderError)?.code == .noSuchItem }
+        } catch { return hasNone(error) }
+    }
+
+    /* The system's word that it has no such item. Any other error is no answer. */
+    private static func hasNone(_ error: any Error) -> Bool {
+        if let error = error as? NSFileProviderError { return error.code == .noSuchItem }
+        return [CocoaError.fileNoSuchFile, .fileReadNoSuchFile].contains((error as? CocoaError)?.code)
     }
 
     /* Whether something is at `url`; nil when that can't be seen. `scope`: what the system gave leave for. */
@@ -391,11 +436,12 @@ public enum FilesDomain {
         return try await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(id))
     }
 
-    /* `nothing`: whether nothing is in either list, both whole. */
-    static func waits(apart: Duration, limit: Duration = .seconds(30), uploading: () -> Bool, nothing: @escaping @Sendable () async -> Bool) async -> Bool {
+    /* `nothingPending`: whether the system's list is whole and empty. `unsent`: whether the extension's isn't. */
+    static func waits(apart: Duration, limit: Duration = .seconds(30), uploading: () -> Bool, unsent: @escaping @Sendable () async -> Bool,
+                      nothingPending: @escaping @Sendable () async -> Bool) async -> Bool {
         for look in 1 ... 2 {
             if look > 1 { try? await Task.sleep(for: apart) }
-            guard await within(limit, nothing) == true, !uploading() else { return true }
+            guard await within(limit, nothingPending) == true, !uploading(), await within(limit, unsent) == false else { return true }
         }
         return false
     }

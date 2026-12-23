@@ -643,12 +643,7 @@ public actor Vault {
         // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
         let asked = mirror?.driveRefusals
         do {
-            view = try await askingDrive(nil) {
-                let view = try await api.workspace()
-                // One served without a key for this account isn't this account's.
-                if view.grant == nil { throw DriveAPIError.notFound(DriveAPIError.unloaded) }
-                return view
-            }
+            view = try await askingDrive(nil) { try await grantedWorkspace() }
         } catch let error where Self.ends(error) {
             // Refused, or the session ended: what was drawn from the copy kept here goes, wherever the read came from (the
             // screens' confirmation, a sync, a write); refused, the copy itself went already (`askingDrive`).
@@ -682,6 +677,13 @@ public actor Vault {
         workspace = ready
         confirmed(ready, key: opened)
         return ready
+    }
+
+    /* The workspace as the server serves it now. One served without a key for this account isn't this account's. */
+    func grantedWorkspace() async throws -> WorkspaceView {
+        let view = try await api.workspace()
+        if view.grant == nil { throw DriveAPIError.notFound(DriveAPIError.unloaded) }
+        return view
     }
 
     /*

@@ -2266,9 +2266,28 @@ extension OnFakeDrive {
             #expect(!refusing.withLock { $0 })
             #expect(try await ask() == false)
         }
+        // Heard once it is over, and asked for before: by another process, which had the drive served meanwhile.
         let gone = DriveAPIError.notFound("This item no longer exists.")
+        #expect(!refused.refusal.noted(refused.owner))
+        #expect(!DiskSaver<Vault>.gone(await vault.verdict(of: gone)))
+        refused.pass(130)
         #expect(DiskSaver<Vault>.gone(await vault.verdict(of: gone)))
         #expect(try await vault.list(UUID().uuidString.lowercased()) == nil)
+    }
+
+    /*
+     * The server refuses the drive's workspace, or serves it without this account's key, while the change feed still answers a
+     * vault that opened the drive before. Fails if the workspace it holds answers for the server, and an item is said to be gone.
+     */
+    @Test(arguments: ["workspace", "no key"]) func aWorkspaceHeldFromBeforeDoesNotAnswerForTheDrive(refusedBy: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive)
+        _ = try await vault.loadWorkspace()
+        let gone = DriveAPIError.notFound("This item no longer exists.")
+        #expect(DiskSaver<Vault>.gone(await vault.verdict(of: gone)))
+        answers(drive, refusedBy: refusedBy)
+        #expect(!DiskSaver<Vault>.gone(await vault.verdict(of: gone)))
     }
 
     /*
@@ -2352,6 +2371,25 @@ extension OnFakeDrive {
             await refusal.whileItStands(owner, again: 0.1) { asked.add(true); return .gone }
             #expect(asked.all.count == 1)
         }
+    }
+
+    /*
+     * The server serves the drive when it is asked about a refusal that has stood. Fails if the minute isn't begun anew for the
+     * next refusal, which may be a fault that passes, or if another account's refusal waits for this one's to be over.
+     */
+    @Test func aRefusalThatPassedDoesNotCountForTheNext() async throws {
+        let (owner, other) = (AccountOwner(userId: "refused", origin: "https://drive.test"), AccountOwner(userId: "other", origin: "https://drive.test"))
+        let refusal = DriveRefusal(file: FileManager.default.temporaryDirectory.appendingPathComponent("refused-\(UUID().uuidString).json"), pause: 1)
+        await refusal.whileItStands(owner, again: 60) { .served }
+        #expect(!refusal.noted(owner))
+        refusal.heard(owner)
+        #expect(!refusal.stands(owner))
+        let asked = HookLog<Bool>()
+        async let first: Void = refusal.whileItStands(owner, again: 2) { .stays }
+        try await Task.sleep(for: .milliseconds(200))
+        await refusal.whileItStands(other, again: 60) { asked.add(true); return .gone }
+        #expect(asked.all.count == 1)
+        await first
     }
 
     /*

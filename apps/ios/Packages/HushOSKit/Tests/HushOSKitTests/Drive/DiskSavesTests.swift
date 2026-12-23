@@ -198,7 +198,8 @@ import Testing
 
     /*
      * What is new and waits can't be noted, as the phone is full, or the note can't be read. Fails if that is taken for nothing
-     * waiting, if another file that was saved makes the list whole again, or if a list nobody can read is one for good.
+     * waiting, if another file that was noted or saved since makes the list whole again, or if a list nobody can read is one
+     * for good.
      */
     @Test func aListThatMissesSomethingIsNoEmptyOne() throws {
         let file = folder.appendingPathComponent("unsent.json")
@@ -210,7 +211,16 @@ import Testing
         unsent.sent("b")
         unsent.gone([])
         #expect(unsent.read() == nil)
-        #expect(unsent.read(now: Date().addingTimeInterval(25 * 3600)) == [])
+        let tomorrow = Date().addingTimeInterval(25 * 3600)
+        #expect(unsent.read(now: tomorrow) == [])
+        // Begun again with something else, it still misses the first, also once that is sent.
+        unsent.note("d", name: "Notes", folder: "top")
+        #expect(unsent.read() == nil)
+        #expect(unsent.read(now: tomorrow) == [.init(id: "d", name: "Notes", folder: "top")])
+        unsent.sent("d")
+        #expect(unsent.read() == nil)
+        #expect(unsent.read(now: tomorrow) == [])
+        try FileManager.default.removeItem(at: file)
         unsent.note("a", name: "Trip", folder: "top")
         unsent.note("a", name: "Paris", folder: "top")
         #expect(unsent.read() == [.init(id: "a", name: "Paris", folder: "top")])
@@ -222,6 +232,17 @@ import Testing
         // Another account's by now, or nobody's.
         DiskUnsent(file: file, writes: { write in write(); return false }).note("c", name: "Late", folder: "top")
         #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /* More waits than is noted. Fails if the location could go once those that were noted are sent. */
+    @Test func aFullListSaysThatItMissesSomething() {
+        let unsent = DiskUnsent(file: folder.appendingPathComponent("unsent.json"))
+        for number in 1 ... DiskUnsent.most { unsent.note("\(number)", name: "\(number)", folder: "top") }
+        #expect(unsent.read()?.count == DiskUnsent.most)
+        unsent.note("more", name: "more", folder: "top")
+        for number in 1 ... DiskUnsent.most { unsent.sent("\(number)") }
+        #expect(unsent.read() == nil)
+        #expect(unsent.read(now: Date().addingTimeInterval(25 * 3600)) == [])
     }
 
     /* Its folder went with it: at the top, beside what has the name there. */

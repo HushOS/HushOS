@@ -20,14 +20,14 @@ extension Vault: DiskDrive {
 
     /*
      * What `error` says of an item. Every item of a drive the server refuses is said to be gone too, and is there all the same:
-     * that is so only when the server answers for the drive as well, and no refusal of it was noted until then. What the drive
-     * said otherwise is the answer.
+     * that is so only when the server serves the drive as well, workspace and feed, asked now, and no refusal of it stood when
+     * the item was asked for. What the drive said otherwise is the answer.
      */
     public func verdict(of error: Error) async -> Error {
         guard DiskSaver<Vault>.gone(error) else { return error }
-        let refused = refusal.noted(AccountOwner(session))
+        let refused = refusal.overlaps(AccountOwner(session))
         do {
-            let workspace = try await loadWorkspace()
+            let workspace = try await askingDrive(nil) { try await grantedWorkspace() }
             _ = try await ownChanges(workspace.workspaceId, since: workspace.changeSeq ?? 0, limit: 1)
         } catch { return error }
         return refused ? Self.askAgain : error
