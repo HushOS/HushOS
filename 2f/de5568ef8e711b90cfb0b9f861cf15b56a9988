@@ -1,0 +1,19 @@
+.github/undo.py
+  s_2e45658e3af35f::t_0ec1175b09dfa7 8,17-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2fde5568ef8e711b90cfb0b9f861cf15b56a9988",
+  "prompts": {},
+  "sessions": {
+    "s_2e45658e3af35f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a1fa-6a6a-77f1-94d5-53b6611279ec",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
