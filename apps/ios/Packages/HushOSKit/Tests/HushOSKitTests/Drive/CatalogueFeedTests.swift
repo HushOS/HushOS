@@ -2349,6 +2349,61 @@ extension OnFakeDrive {
     }
 
     /*
+     * A folder is said to be gone twice, and what else is known makes that say nothing: the account has another drive by then,
+     * another process hears the drive refused, how often one did can't be read, or the session ends, before the second question
+     * or while it is out. Fails if the folder is taken for gone all the same, or if a session that ended asks anything more.
+     */
+    @Test(arguments: ["another drive", "refused elsewhere", "unread count", "ended at first", "ended at last"])
+    func twiceSaidIsNotAlwaysGone(meanwhile: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let (server, account) = (drive.feed.drive, CopyEpoch())
+        let vault = try await launched(drive, account: account)
+        _ = try await vault.listChildren(of: server.a)
+        if meanwhile == "unread count" {
+            try #require(Mirror(url: drive.file)).putDocument("drive-refusals", Data("?".utf8), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+        }
+        let (served, file, asked) = (server.intercept, drive.file, HookLog<String>())
+        let (own, saved) = (server.workspace, "workspace:\(server.session.userId)")
+        server.intercept = { method, parts, body in
+            asked.add(parts.last ?? "")
+            if parts.last == "workspace", meanwhile == "another drive" {
+                var other = try #require(try served?(method, parts, body)?.1 as? [String: Any])
+                other["workspaceId"] = "another"
+                return (200, other)
+            }
+            guard parts.last == "children" else { return try served?(method, parts, body) }
+            let last = asked.all.filter { $0 == "children" }.count == 2
+            if meanwhile == "refused elsewhere", last { #expect(Mirror(url: file)?.forgetDrive(own, document: saved) == true) }
+            if meanwhile == (last ? "ended at last" : "ended at first") { TemporaryCopies.endAccount(account) }
+            return Self.itemGone
+        }
+        await #expect(throws: (any Error).self) { _ = try await vault.list(server.a) }
+        if meanwhile == "ended at first" { #expect(asked.all == ["children"]) }
+    }
+
+    /*
+     * A folder is said to be gone, and the workspace asked for then is refused. Fails if that isn't heard as any refusal of the
+     * drive is: another question under way would take what it is told for true, and the next start without a network would show
+     * the drive.
+     */
+    @Test(arguments: ["workspace", "no key"]) func aRefusalHeardWhileMakingSureCounts(refusedBy: String) async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let server = drive.feed.drive
+        let vault = try await launched(drive)
+        _ = try await vault.listChildren(of: server.a)
+        let disk = try #require(Mirror(url: drive.file))
+        let before = await vault.driveRefusals
+        answers(drive, refusedBy: refusedBy)
+        let refusing = server.intercept
+        server.intercept = { method, parts, body in parts.last == "children" ? Self.itemGone : try refusing?(method, parts, body) }
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.list(server.a) }
+        #expect(await vault.driveRefusals > before)
+        #expect(disk.workspaces().isEmpty && disk.document("workspace:\(server.session.userId)") == nil)
+    }
+
+    /*
      * A file deleted on disk, of which the server says that no such file exists. Fails if one that is still there counts as
      * deleted, since it would be on the server and never on this device again; or if one that is really gone is asked to be
      * deleted for ever.

@@ -595,7 +595,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         let data = try await vault.thumbnail(identifier.rawValue)
                         perThumbnailCompletionHandler(identifier, data, nil)
                     } catch {
-                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await Self.said(error, of: identifier, vault)))
+                        // Never that the item is gone: whether it is takes several questions, and its listing and its own request ask them.
+                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await vault.verdict(of: error, on: nil)))
                     }
                     progress.completedUnitCount += 1
                 }

@@ -1926,7 +1926,7 @@ extension Vault {
                 if let parent = node.parentId { rememberParent(node.id, parent: parent) }
                 let folder = (node.parentId ?? node.id).lowercased()
                 do {
-                    let found = went.contains(folder) ? try await listedNow(node.id) : try await surely { try await listedNow(node.id) }
+                    let found = went.contains(folder) ? try await listedNow(node.id) : try await surely(in: workspaceId) { try await listedNow(node.id) }
                     // Not in the folder the feed names (moved or trashed since the feed was read): no verdict, and the batch
                     // fails so Files asks again from the same cursor, where the node's newer row names where it is now.
                     guard found.listed else { throw Self.catchingUp }

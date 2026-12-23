@@ -87,6 +87,9 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
      */
     public static let unloaded = "Couldn’t load your files. Try again."
 
+    /* The server's own word that an item is gone, by which `DiskSaver.gone` knows it. */
+    static let itemGone = DriveAPIError.notFound("This item no longer exists.")
+
     public static func refusesDrive(_ error: Error) -> Bool {
         if case DriveAPIError.notFound(unloaded) = error { return true }
         return false

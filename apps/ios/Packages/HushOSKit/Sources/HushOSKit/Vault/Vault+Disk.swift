@@ -19,22 +19,41 @@ extension Vault: DiskDrive {
     static let askAgain = DriveAPIError.server(503, "HushOS is catching up with a change. Try again.")
 
     /*
-     * `ask`, whose word that an item is gone takes it off the disk, or lets a deletion count as done. The server says that of
-     * every item in a drive it refuses as well, where they all still are. So it counts only when the server then serves the
-     * drive, workspace and feed, and says it a second time, with no refusal of the drive heard here meanwhile.
+     * `ask`, whose word that an item is gone takes it off the disk, ends a kept copy, or lets a deletion count as done. The
+     * server says that of every item in a drive it refuses as well, where they all still are. So it counts only when what the
+     * item is in is `served` then, and it is said a second time: in this vault's session, with no refusal of the drive heard
+     * meanwhile, here or in another process.
      */
-    func surely<T>(_ ask: () async throws -> T) async throws -> T {
-        let refusals = driveRefusals
+    func surely<T>(served: () async throws -> Void, _ ask: () async throws -> T) async throws -> T {
+        let heard = refusalsHeard()
         do { return try await ask() } catch where DiskSaver<Vault>.gone(error) {}
-        let served = try await api.workspace()
-        guard served.grant != nil else { throw DriveAPIError.notFound(DriveAPIError.unloaded) }
-        _ = try await ownChanges(served.workspaceId, since: served.changeSeq ?? 0, limit: 1)
+        try refuseEndedSession()
+        try await served()
         do { return try await ask() } catch where DiskSaver<Vault>.gone(error) {
-            throw driveRefusals == refusals ? error : Self.askAgain
+            try refuseEndedSession()
+            throw heard != nil && heard == refusalsHeard() ? error : Self.askAgain
         }
     }
 
-    /* What the system hears of `error` in a request about the item `id` (nil: the top folder): that it is gone only when `now` finds it nowhere. */
+    /* The same, of an item in this account's drive `workspaceId`. */
+    func surely<T>(in workspaceId: String, _ ask: () async throws -> T) async throws -> T {
+        try await surely(served: { try await driveServed(workspaceId) }, ask)
+    }
+
+    /* Throws unless the server serves the drive, workspace and feed, asked now. Another drive by now says nothing of what is in this one. */
+    func driveServed(_ workspaceId: String) async throws {
+        let now = try await askWorkspace().view
+        guard now.workspaceId.lowercased() == workspaceId.lowercased() else { throw Self.askAgain }
+        _ = try await ownChanges(now.workspaceId, since: now.changeSeq ?? 0, limit: 1)
+    }
+
+    /* How often the drive was refused, as heard by this vault and by every process; nil when the shared count can't be read. */
+    private func refusalsHeard() -> [UInt64]? {
+        guard let mirror else { return [driveRefusals] }
+        return mirror.driveRefusals.map { [driveRefusals, UInt64($0)] }
+    }
+
+    /* What the system hears of `error` in a request about the item `id` (nil: the top folder, or an item this request asks nothing more about): that it is gone only when `now` finds it nowhere. */
     public func verdict(of error: Error, on id: String?) async -> Error {
         guard DiskSaver<Vault>.gone(error) else { return error }
         guard let id else { return Self.askAgain }
@@ -99,7 +118,7 @@ extension Vault: DiskDrive {
 
     private func listed(_ id: String, in folder: String) async throws -> Listed {
         do {
-            let found = try await surely { try await openListing(of: folder) }
+            let found = try await surely(in: workspaceId(of: folder)) { try await openListing(of: folder) }
             guard found.listing.children.contains(where: { $0.id == id }) else { return .absent }
             // There, and not to be opened here: said as that, never as gone.
             if let closed = found.closed.first(where: { $0.key.nodeId == id.lowercased() }) { throw closed.value.error }
@@ -143,7 +162,7 @@ extension Vault: DiskDrive {
         do {
             // Where the feed stood before: what comes while it is listed is asked about again.
             let before: Int = if let read = diskListed.values.map(\.seq).max() { read } else { try await position() }
-            let listing = try await surely { try await listChildren(of: folderId) }
+            let listing = try await surely(in: workspaceId(of: folderId)) { try await listChildren(of: folderId) }
             diskListed[folderId] = (before, Set(listing.children.map(\.id)))
             return listing.children.compactMap { opened[$0.ref] }
         } catch where DiskSaver<Vault>.gone(error) {
