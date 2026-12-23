@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/FamilyIndexTests.swift
+  s_a977125cc40304::t_f61577ae5fc952 361,367,374-375
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "49cd2d45506931430e06406806e84ec3f429dae4",
+  "prompts": {},
+  "sessions": {
+    "s_a977125cc40304": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a1de-b271-7770-a139-19db22355330",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
