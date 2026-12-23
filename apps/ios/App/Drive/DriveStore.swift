@@ -96,7 +96,7 @@ final class DriveStore {
     private(set) var recentsRead = false
     /* The server refused this account's drive and hasn't served it since: each screen that waits for it says so (UnloadedView). */
     private(set) var unloaded = false
-    @ObservationIgnored private var loadingAgain = false
+    @ObservationIgnored private var loadingAgain: Session?
     /* The newest changes as they are (every type, nothing folded in): what search falls back on before the catalogue. */
     var latest: [Opened] = []
     /*
@@ -1794,9 +1794,10 @@ final class DriveStore {
      * keeps saying so.
      */
     func loadAgain() async {
-        guard !loadingAgain else { return }
-        loadingAgain = true
-        defer { loadingAgain = false }
+        // One at a time for a session: the one before it, still waiting for its answers, holds nobody back.
+        guard let session = beginSession(), loadingAgain != session else { return }
+        loadingAgain = session
+        defer { if loadingAgain == session { loadingAgain = nil } }
         _ = await loadRoot()
         await refreshRecents()
         await refreshTags()
