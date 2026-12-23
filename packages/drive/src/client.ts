@@ -1955,10 +1955,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /*
      * What the screen shows, so a build opens it ahead of the rest (docs/fast-open-design.md, rules
-     * 2 and 8): a folder (the folders above it, then its children), or Home's Recent (`limit` rows).
+     * 2 and 8): a folder (the folders above it, then its children), Home's Recent (`limit` rows), or
+     * the photos on screen (`items`, each with the folders above it).
      * The latest call wins; a folder this device doesn't hold changes nothing.
      */
-    type Want = { folder: string } | { recent: number } | null;
+    type Want = { folder: string } | { recent: number } | { items: readonly string[] } | null;
     let wanted: Want = null;
     function want(target: Want) {
         wanted = target;
@@ -2026,14 +2027,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function wantedRows(current: Plan): NodeView[] {
         if (!wanted) return [];
         if ('recent' in wanted) return recentRows(current, wanted.recent);
-        const chain: NodeView[] = [];
-        for (
-            let row = current.byId.get(wanted.folder);
-            row && !chain.includes(row);
-            row = row.parentId === null ? undefined : current.byId.get(row.parentId)
-        )
-            chain.unshift(row);
-        return [...chain, ...(current.children.get(wanted.folder) ?? [])];
+        const chainTo = (id: string) => {
+            const chain: NodeView[] = [];
+            for (
+                let row = current.byId.get(id);
+                row && !chain.includes(row);
+                row = row.parentId === null ? undefined : current.byId.get(row.parentId)
+            )
+                chain.unshift(row);
+            return chain;
+        };
+        if ('items' in wanted) return [...new Set(wanted.items.flatMap(chainTo))];
+        return [...chainTo(wanted.folder), ...(current.children.get(wanted.folder) ?? [])];
     }
     /* The next rows to open: what is wanted, alone, while any of it is left; else the next in order. */
     function nextBatch(current: Plan) {
@@ -7491,9 +7496,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         get catalogueState() {
             return catalogueState;
         },
-        /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
         /* Whether the catalogue, once it has begun, is this workspace's: the client may go on to another account. */
         catalogues: (workspaceId: string) => catalogueWorkspace === workspaceId,
+        /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
         get withdrawn() {
             return withdrawn;
         },

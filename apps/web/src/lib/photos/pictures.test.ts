@@ -1,0 +1,187 @@
+// @vitest-environment node
+import type { DriveNode } from '@hushos/drive/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createPictures, type PictureSource } from './pictures';
+import type { KeptThumbnail, ThumbnailStore } from './thumbnail-store';
+
+/*
+ * The queue behind the grid: what is on screen comes first and what was scrolled past is never asked for;
+ * what this browser kept is opened from there; a lock or a family's going leaves no picture open.
+ */
+
+const node = (n: number, workspaceId = 'own') =>
+    ({
+        id: `file-${n}`,
+        workspaceId,
+        content: { thumbnailBytes: 100 },
+        currentVersion: { id: `v${n}`, contentNonce: 'nonce', plaintextSize: '1000' },
+    }) as unknown as DriveNode;
+const nodes = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, at) => node(from + at));
+
+let open: Set<string>;
+let made = 0;
+beforeEach(() => {
+    open = new Set();
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+        const url = `blob:${++made}`;
+        open.add(url);
+        return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => void open.delete(url));
+});
+afterEach(() => vi.restoreAllMocks());
+
+function set({ kept = [] as string[], broken = [] as string[] } = {}) {
+    const waiting: (() => void)[] = [];
+    const calls = { urls: [] as string[][], opened: [] as string[], wrote: [] as string[] };
+    const forgot: string[] = [];
+    const [paused, down] = [{ on: false }, { on: false }];
+    let clock = 0;
+    const source: PictureSource = {
+        urls: async (_space, versionIds) => {
+            calls.urls.push(versionIds);
+            if (down.on) throw new Error('Offline.');
+            if (paused.on) await new Promise<void>((go) => waiting.push(go));
+            return { urls: versionIds.map((versionId) => ({ versionId, url: `u:${versionId}` })) };
+        },
+        open: async ({ version, url, keep }) => {
+            if (typeof url !== 'string' && broken.includes(version.id)) throw new Error('Damaged.');
+            calls.opened.push(`${version.id} ${typeof url === 'string' ? 'server' : 'here'}`);
+            return {
+                plaintext: new Uint8Array(1),
+                ...(keep && { sealed: new Uint8Array(2) }),
+            };
+        },
+    };
+    const store = {
+        read: async (ids) =>
+            new Map(ids.filter((id) => kept.includes(id)).map((id) => [id, new Uint8Array(2)])),
+        writing: () => async (rows: readonly KeptThumbnail[]) =>
+            void calls.wrote.push(...rows.map(({ versionId }) => versionId)),
+        forget: async (space: string) => void forgot.push(space),
+    } satisfies ThumbnailStore as ThumbnailStore;
+    return {
+        pictures: createPictures({ source, store, now: () => clock }),
+        calls,
+        forgot,
+        paused,
+        down,
+        go: () => waiting.splice(0).forEach((next) => next()),
+        later: (ms: number) => void (clock += ms),
+    };
+}
+
+describe('the pictures of what is on screen', () => {
+    test('a fast scroll drops what it passed: only what is asked for already and the last screen come', async () => {
+        const { pictures, calls, paused, go } = set();
+        paused.on = true;
+        for (let screen = 0; screen < 40; screen++)
+            pictures.want(nodes(screen * 40, screen * 40 + 40));
+        await expect.poll(() => calls.urls.length).toBe(2);
+        paused.on = false;
+        go();
+        await expect.poll(() => pictures.get('v1599')).not.toBeNull();
+        const asked = calls.urls.flat();
+        expect(asked).toHaveLength(80);
+        expect(asked).not.toContain('v800');
+        for (let last = 1560; last < 1600; last++) expect(pictures.get(`v${last}`)).not.toBeNull();
+    });
+
+    test('one this browser kept is opened from there; the rest is fetched, and kept', async () => {
+        const { pictures, calls } = set({ kept: ['v0', 'v1'], broken: ['v1'] });
+        const drawn = vi.fn();
+        pictures.subscribe('v2', drawn);
+        pictures.want(nodes(0, 3));
+        await expect.poll(() => calls.wrote.length).toBe(2);
+        // v1 was damaged on the disk: fetched again, and written over.
+        expect(calls.urls).toEqual([['v1', 'v2']]);
+        expect(calls.opened.sort()).toEqual(['v0 here', 'v1 server', 'v2 server']);
+        expect(calls.wrote.sort()).toEqual(['v1', 'v2']);
+        expect(drawn).toHaveBeenCalledTimes(1);
+    });
+
+    test('nothing is asked for twice, on screen or not', async () => {
+        const { pictures, calls } = set();
+        pictures.want(nodes(0, 5));
+        pictures.want(nodes(0, 5));
+        await expect.poll(() => pictures.get('v4')).not.toBeNull();
+        pictures.want(nodes(0, 5));
+        await Promise.resolve();
+        expect(calls.urls.flat()).toHaveLength(5);
+    });
+
+    test('a file without a thumbnail, or without a version, is never asked for', async () => {
+        const { pictures, calls } = set();
+        const bare = { ...node(1), content: { thumbnailBytes: 0 } } as unknown as DriveNode;
+        pictures.want([bare, { ...node(2), currentVersion: null }, node(3)]);
+        await expect.poll(() => pictures.get('v3')).not.toBeNull();
+        expect(calls.urls).toEqual([['v3']]);
+    });
+
+    test('while the server can’t be reached it is not asked again and again, only after a while', async () => {
+        const { pictures, calls, down, later } = set();
+        down.on = true;
+        pictures.want(nodes(0, 3));
+        await expect.poll(() => calls.urls.length).toBe(1);
+        await new Promise((next) => setTimeout(next));
+        down.on = false;
+        pictures.want(nodes(0, 3));
+        later(9_999);
+        pictures.want(nodes(0, 3));
+        expect(calls.urls).toHaveLength(1);
+        later(1);
+        pictures.want(nodes(0, 3));
+        await expect.poll(() => pictures.get('v2')).not.toBeNull();
+        expect(calls.urls).toHaveLength(2);
+    });
+
+    test('a lock closes every picture, and shows none that was on its way', async () => {
+        const { pictures, calls, paused, go } = set();
+        pictures.want(nodes(0, 3));
+        await expect.poll(() => open.size).toBe(3);
+        paused.on = true;
+        pictures.want(nodes(3, 6));
+        await expect.poll(() => calls.urls.length).toBe(2);
+        const told = vi.fn();
+        pictures.subscribe('v0', told);
+        pictures.forget();
+        expect(open.size).toBe(0);
+        expect(pictures.get('v0')).toBeNull();
+        expect(told).toHaveBeenCalled();
+        go();
+        await new Promise((next) => setTimeout(next));
+        expect(open.size).toBe(0);
+        // Unlocked again, the same ones come.
+        paused.on = false;
+        pictures.want(nodes(3, 6));
+        await expect.poll(() => open.size).toBe(3);
+    });
+
+    test('a family that is let go of takes its own pictures, open and kept, and no other', async () => {
+        const { pictures, forgot, calls, paused, go } = set();
+        pictures.want([node(1), node(2, 'family')]);
+        await expect.poll(() => open.size).toBe(2);
+        paused.on = true;
+        pictures.want([node(3, 'family')]);
+        await expect.poll(() => calls.urls.length).toBe(3);
+        pictures.forget('family');
+        go();
+        await new Promise((next) => setTimeout(next));
+        expect(pictures.get('v1')).not.toBeNull();
+        expect([pictures.get('v2'), pictures.get('v3')]).toEqual([null, null]);
+        expect(calls.wrote).not.toContain('v3');
+        expect(forgot).toEqual(['family']);
+    });
+
+    test('scrolled through, the pictures held stay bounded, those on screen among them', async () => {
+        const { pictures } = set();
+        for (let screen = 0; screen < 30; screen++) {
+            pictures.want(nodes(screen * 48, screen * 48 + 48));
+            await expect.poll(() => pictures.get(`v${screen * 48 + 47}`)).not.toBeNull();
+        }
+        expect(open.size).toBeLessThanOrEqual(1000);
+        expect(pictures.get('v0')).toBeNull();
+        expect(pictures.get('v1439')).not.toBeNull();
+    });
+});

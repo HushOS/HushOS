@@ -766,6 +766,7 @@ export const capabilitiesResponse = t.Object({
     identityV3: t.Optional(t.Literal(true)),
     filesV4: t.Optional(t.Literal(true)),
     addLinks: t.Optional(t.Literal(true)),
+    photos: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */

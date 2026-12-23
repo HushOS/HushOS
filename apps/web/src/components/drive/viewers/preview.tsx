@@ -169,6 +169,7 @@ export type ViewerVersion = {
 export function Preview({
     files,
     current,
+    place,
     onChange,
     onEnded,
     onDownload,
@@ -180,6 +181,8 @@ export function Preview({
 }: {
     files: DriveNode[];
     current: DriveNode | null;
+    /* Which of how many `current` is, where `files` are only those near it in a longer list (Photos). */
+    place?: { at: number; of: number } | null;
     onChange: (node: DriveNode | null) => void;
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
@@ -455,7 +458,7 @@ export function Preview({
                                                   shown.metadata?.modified ?? shown.updatedAt,
                                               ),
                                               files.length > 1 && !editing
-                                                  ? `${index + 1} of ${files.length}`
+                                                  ? `${(place?.at ?? index) + 1} of ${place?.of ?? files.length}`
                                                   : null,
                                           ]
                                               .filter(Boolean)

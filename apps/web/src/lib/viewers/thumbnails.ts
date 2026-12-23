@@ -344,11 +344,18 @@ export function useThumbnail(node: DriveNode | null) {
     return url;
 }
 
+/* What else holds decoded thumbnails (lib/photos/photos.ts, loaded with its page), told to let go with these. */
+const alsoForget = new Set<(only?: string) => void>();
+export function forgetWithThumbnails(forget: (only?: string) => void) {
+    alsoForget.add(forget);
+}
+
 /*
  * After a lock, the keys and every decoded image go; with `only`, one family folder's, once it is
  * let go of here.
  */
 export function forgetThumbnails(only?: string) {
+    for (const forget of alsoForget) forget(only);
     forgotten++;
     if (only === undefined) allGone = forgotten;
     else gone.set(only, forgotten);

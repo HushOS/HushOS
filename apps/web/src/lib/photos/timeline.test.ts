@@ -1,0 +1,210 @@
+// @vitest-environment node
+import {
+    emptyPhotoTable,
+    PHOTO_OWN,
+    PHOTO_SHOWN,
+    putPhoto,
+    type PhotoTable,
+} from '@hushos/crypto/photo-index';
+import type { DriveClient, DriveNode } from '@hushos/drive/client';
+import type { PhotoIndex } from '@hushos/drive/photos';
+import { describe, expect, test, vi } from 'vitest';
+import { createPhotoSpaces, photosOf } from './timeline';
+
+/*
+ * Whose photos the page shows, and which of them may be opened: the index is what this device kept, so a
+ * photo may be drawn that is gone; the server's word decides whether anything opens. A family's folder that
+ * closes takes its photos off the page at once.
+ */
+
+const id = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const JUNE = Date.UTC(2024, 5, 14);
+const DAY = 86_400_000;
+const table = (...photos: [n: number, marks: number][]): PhotoTable => {
+    const made = emptyPhotoTable();
+    for (const [slot, [n, marks]] of photos.entries())
+        putPhoto(made, slot, {
+            id: id(n),
+            versionId: id(n + 500),
+            detailsVersion: 1,
+            kind: 'picture',
+            marks,
+            taken: { state: 'local', at: JUNE - n * DAY, offsetMinutes: 0 },
+            place: { state: 'unknown' },
+            lengthMs: null,
+            pair: { state: 'unknown' },
+        } as Parameters<typeof putPhoto>[2]);
+    return made;
+};
+/* A drive whose rows and whose server's word can be changed. */
+function drive() {
+    const rows = new Map<string, DriveNode>();
+    const settled = new Set<string>();
+    const above = { trashedAt: null as string | null };
+    const file = (n: number, version = n + 500) => {
+        rows.set(id(n), {
+            id: id(n),
+            trashedAt: null,
+            openError: null,
+            currentVersion: { id: id(version) },
+        } as unknown as DriveNode);
+        settled.add(id(n));
+    };
+    const client = {
+        catalogued: (at: string) => rows.get(at) ?? null,
+        rowSettled: (at: string) => settled.has(at),
+        ancestorsOf: () => [above],
+    } as unknown as DriveClient;
+    return { client, rows, settled, above, file };
+}
+function indexOver(photos: PhotoTable) {
+    const listeners = new Set<() => void>();
+    const index = {
+        table: photos,
+        state: { revision: 0, settled: false, reading: 0 },
+        /* What the index hears of the tree, told as it tells it. */
+        say(state: { settled: boolean; reading: number }) {
+            index.state = { ...state, revision: index.state.revision + 1 };
+            for (const listener of listeners) listener();
+        },
+        subscribe: (listener: () => void) => {
+            listeners.add(listener);
+            return () => void listeners.delete(listener);
+        },
+        start: vi.fn(async () => {}),
+        stop: vi.fn(),
+        refresh: vi.fn(),
+    };
+    return { index: index as unknown as PhotoIndex, spies: index };
+}
+type Entries = { workspaceId: string; groupId: string; client: DriveClient; searchable: boolean }[];
+
+function page(own: PhotoTable, family: PhotoTable) {
+    const [mine, theirs] = [drive(), drive()];
+    const indexes = { own: indexOver(own), house: indexOver(family) };
+    const families: { now: Entries } = {
+        now: [{ workspaceId: 'house', groupId: 'lee', client: theirs.client, searchable: true }],
+    };
+    let changed = () => {};
+    const spaces = createPhotoSpaces({
+        own: { workspaceId: 'own', client: mine.client },
+        families: () => families.now,
+        onFamilies: (listener) => {
+            changed = listener;
+            return () => {};
+        },
+        openIndex: (_client, workspaceId) => indexes[workspaceId as 'own' | 'house'].index,
+    });
+    const stop = spaces.start();
+    const shown = (group: string | null) => {
+        const photos = photosOf(spaces.spaces(), group);
+        return Array.from({ length: photos.count }, (_, photo) => photos.at(photo).id);
+    };
+    return { spaces, stop, shown, mine, theirs, families, indexes, changed: () => changed() };
+}
+
+describe('whose photos', () => {
+    test('yours: your own, and of the family’s only what your phone put there; the family’s: all of its own', () => {
+        const { shown } = page(
+            table([1, PHOTO_SHOWN], [3, PHOTO_SHOWN], [9, 0]),
+            table([2, PHOTO_SHOWN | PHOTO_OWN], [4, PHOTO_SHOWN], [8, PHOTO_OWN]),
+        );
+        expect(shown(null)).toEqual([id(1), id(2), id(3)]);
+        expect(shown('lee')).toEqual([id(2), id(4)]);
+    });
+
+    test('a family folder not accepted by its last check shows nothing; one that closes goes at once', () => {
+        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN | PHOTO_OWN]));
+        const told = vi.fn();
+        at.spaces.subscribe(told);
+        at.families.now = at.families.now.map((entry) => ({ ...entry, searchable: false }));
+        at.changed();
+        expect(told).toHaveBeenCalled();
+        expect(at.shown(null)).toEqual([id(1)]);
+        expect(at.shown('lee')).toEqual([]);
+        expect(at.indexes.house.spies.stop).toHaveBeenCalled();
+        // Accepted again: back.
+        at.families.now = at.families.now.map((entry) => ({ ...entry, searchable: true }));
+        at.changed();
+        expect(at.shown('lee')).toEqual([id(2)]);
+    });
+
+    test('the page left, every index stops', () => {
+        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN]));
+        at.stop();
+        for (const { spies } of Object.values(at.indexes)) expect(spies.stop).toHaveBeenCalled();
+        expect(at.spaces.spaces()).toEqual([]);
+    });
+
+    test('nobody is told there are no photos before all of them were looked at; a change then takes nothing back', () => {
+        const at = page(table(), table());
+        const whole = () => photosOf(at.spaces.spaces(), null).whole;
+        const { own, house } = at.indexes;
+        own.spies.say({ settled: true, reading: 0 });
+        expect(whole()).toBe(false);
+        house.spies.say({ settled: true, reading: 7 });
+        expect(whole()).toBe(false);
+        house.spies.say({ settled: true, reading: 0 });
+        expect(whole()).toBe(true);
+        house.spies.say({ settled: false, reading: 0 });
+        expect(whole()).toBe(true);
+    });
+
+    test('where the phones back up, once known, is asked of every index', () => {
+        const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN]));
+        const folders = new Set(['camera']);
+        at.spaces.backsUpTo(folders);
+        at.spaces.backsUpTo(folders);
+        for (const { spies } of Object.values(at.indexes))
+            expect(spies.refresh).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('a photo the index still has', () => {
+    const only = () => page(table([1, PHOTO_SHOWN]), table());
+    const photos = (at: ReturnType<typeof only>) => photosOf(at.spaces.spaces(), null);
+
+    test('opens once its row is here and the server has said so', () => {
+        const at = only();
+        expect(photos(at).settled(0)).toBeNull();
+        at.mine.file(1);
+        at.mine.settled.clear();
+        expect(photos(at).row(0)?.id).toBe(id(1));
+        expect(photos(at).settled(0)).toBeNull();
+        at.mine.settled.add(id(1));
+        expect(photos(at).settled(0)?.id).toBe(id(1));
+    });
+
+    test.each([
+        ['deleted elsewhere', (at: ReturnType<typeof only>) => at.mine.rows.clear()],
+        [
+            'moved to the Trash',
+            (at: ReturnType<typeof only>) =>
+                void (at.mine.rows.get(id(1))!.trashedAt = '2026-12-01T00:00:00.000Z'),
+        ],
+        [
+            'in a folder that was moved there',
+            (at: ReturnType<typeof only>) =>
+                void (at.mine.above.trashedAt = '2026-12-01T00:00:00.000Z'),
+        ],
+        ['replaced by another version', (at: ReturnType<typeof only>) => at.mine.file(1, 900)],
+        [
+            'that no longer opens',
+            (at: ReturnType<typeof only>) => void (at.mine.rows.get(id(1))!.openError = 'No.'),
+        ],
+    ])('and that was %s opens nothing', (_, gone) => {
+        const at = only();
+        at.mine.file(1);
+        expect(photos(at).settled(0)).not.toBeNull();
+        gone(at);
+        expect([photos(at).row(0), photos(at).settled(0)]).toEqual([null, null]);
+    });
+
+    test('is found by its id, and one that isn’t there is not', () => {
+        const at = page(table([1, PHOTO_SHOWN], [2, PHOTO_SHOWN], [3, 0]), table([5, PHOTO_SHOWN]));
+        expect(photos(at).indexOf(id(2))).toBe(1);
+        // Kept but not shown; and in the family's alone.
+        expect(photos(at).indexOf(id(3))).toBe(-1);
+        expect(photos(at).indexOf(id(5))).toBe(-1);
+    });
+});

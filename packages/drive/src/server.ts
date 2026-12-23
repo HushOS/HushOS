@@ -124,6 +124,7 @@ export function capabilities(): Capabilities {
         ...(identityV3.identity ? { identityV3: true as const } : {}),
         ...(identityV3.files ? { filesV4: true as const } : {}),
         ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
+        ...(storageEnv.PHOTOS_ENABLED ? { photos: true as const } : {}),
     };
 }
 
