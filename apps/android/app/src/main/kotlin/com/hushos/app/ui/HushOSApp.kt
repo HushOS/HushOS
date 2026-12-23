@@ -64,6 +64,7 @@ import com.hushos.app.ui.drive.InfoSheet
 import com.hushos.app.ui.drive.ItemActions
 import com.hushos.app.ui.drive.ItemSheet
 import com.hushos.app.ui.drive.Notice
+import com.hushos.app.ui.drive.mayChangeNow
 import com.hushos.app.ui.drive.TransferItem
 import com.hushos.app.ui.drive.formatSpace
 import com.hushos.app.ui.families.InvitationSheet

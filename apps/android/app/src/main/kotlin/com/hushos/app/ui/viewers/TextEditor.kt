@@ -248,11 +248,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
      * shows it now, a family folder this device may only read), or the server said its folder is gone when a save asked for
      * it. The editor goes on in that file.
      */
-    val toMine: Boolean get() = refused || closed
-    private var refused by mutableStateOf(false)
-    private var closed by mutableStateOf(false)
+    val toMine: Boolean get() = folderGone || viewOnly
+    private var folderGone by mutableStateOf(false)
+    private var viewOnly by mutableStateOf(false)
     /* Whether the file may be changed where it is, by what the server listed last; null leaves it as it was (it can't be told now). */
-    fun mayChange(may: Boolean?) { if (may != null) closed = !may }
+    fun mayChange(may: Boolean?) { if (may != null) viewOnly = !may }
     /* The text, edited in place by the EditText: never copied per keystroke, never put in a Bundle. */
     val buffer = SpannableStringBuilder()
     var edited by mutableStateOf(false); private set
@@ -716,7 +716,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 return@launch
             }
             if (!session.live(token)) return@launch
-            if (gone) refused = true
+            if (gone) folderGone = true
             result.onSuccess { (bytes, done) ->
                 when (done) {
                     is TextSaved.Stale -> stale = Stale(done.currentVersionId)
@@ -786,8 +786,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 if (TextEditing.same(buffer, text)) removeDraft(file)
                 if (mine) {
                     destination = into?.let(TextEditing.Destination::into)
-                    refused = false
-                    closed = false
+                    folderGone = false
+                    viewOnly = false
                 }
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null

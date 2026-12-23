@@ -252,10 +252,10 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var marked by mutableStateOf(item); private set
     private var destination = TextEditing.Destination.of(item)
     /* Save makes a new file at the top of the person's own files, as the text editor's does then (TextEdit.toMine). */
-    val toMine: Boolean get() = refused || closed
-    private var refused by mutableStateOf(false)
-    private var closed by mutableStateOf(false)
-    fun mayChange(may: Boolean?) { if (may != null) closed = !may }
+    val toMine: Boolean get() = folderGone || viewOnly
+    private var folderGone by mutableStateOf(false)
+    private var viewOnly by mutableStateOf(false)
+    fun mayChange(may: Boolean?) { if (may != null) viewOnly = !may }
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
@@ -764,12 +764,12 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 return@launch
             }
             if (!session.live(token)) return@launch
-            if (gone) refused = true
+            if (gone) folderGone = true
             result.onSuccess { done ->
                 into?.let {
                     destination = TextEditing.Destination.into(it)
-                    refused = false
-                    closed = false
+                    folderGone = false
+                    viewOnly = false
                 }
                 when (val saved = done.saved.saved) {
                     is TextSaved.Stale -> {
