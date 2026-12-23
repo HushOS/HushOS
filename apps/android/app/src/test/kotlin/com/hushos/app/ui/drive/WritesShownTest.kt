@@ -195,24 +195,26 @@ class WritesShownTest {
     }
 
     /*
-     * A copy an earlier version left without its folder, and Retry on its row, while Files holds a file of that name. Fails if
-     * nothing is sent, or anywhere but Files under a free name.
+     * Two copies of one name an earlier version left without their folder, and "Retry failed", while Files holds a file of that
+     * name. Fails if one isn't sent, or anywhere but Files, each under a free name.
      */
     @Test
     fun aCopyWithoutAFolderIsRetriedIntoFiles() {
         val there = server.file(server.root, "Beach.jpg", "sand".toByteArray())
         model.refresh(server.root)
         eventually("Files is drawn") { "Beach.jpg" in names(server.root) }
-        val dir = File(app.filesDir, "queue/${java.util.UUID.randomUUID()}").apply { mkdirs() }
-        File(dir, "content").writeText("sea")
-        com.hushos.app.data.transfers.JobNames.of(app).put(dir.name, "Beach.jpg")
+        repeat(2) {
+            val dir = File(app.filesDir, "queue/${java.util.UUID.randomUUID()}").apply { mkdirs() }
+            File(dir, "content").writeText("sea")
+            com.hushos.app.data.transfers.JobNames.of(app).put(dir.name, "Beach.jpg")
+        }
         TransferQueue.sweep(app, emptyList())
-        eventually("its row") { model.state.value.queued.any { it.failed && it.name == "Beach.jpg" } }
-        model.state.value.queued.single { it.failed }.retry!!()
-        var job: java.util.UUID? = null
-        eventually("queued") { job = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().singleOrNull { !it.state.isFinished }?.id; job != null }
-        land(job!!)
-        assertEquals(listOf("Beach (2).jpg", "Beach.jpg"), server.children(server.root).filter { it.kind == "file" }.map { server.record(it.id).name }.sorted())
+        eventually("their rows") { model.state.value.queued.count { it.failed && it.name == "Beach.jpg" } == 2 }
+        model.state.value.queued.filter { it.failed }.forEach { it.retry!!() }
+        fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().filter { !it.state.isFinished }.map { it.id }
+        eventually("queued") { jobs().size == 2 }
+        jobs().forEach(::land)
+        assertEquals(listOf("Beach (2).jpg", "Beach (3).jpg", "Beach.jpg"), server.children(server.root).filter { it.kind == "file" }.map { server.record(it.id).name }.sorted())
         assertEquals("the file there is as it was", "Beach.jpg", server.record(there).name)
     }
 

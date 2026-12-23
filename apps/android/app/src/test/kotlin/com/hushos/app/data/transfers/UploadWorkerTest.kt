@@ -584,24 +584,24 @@ class UploadWorkerTest {
     }
 
     /*
-     * The version the person chose can't be written down (a full disk): the app goes on, nothing is queued, no copy of the file
-     * is left, and a failed row says to pick it again. Fails if the write's failure reaches the screen that queued it.
+     * The version the person chose can't be written down (a full disk): nothing is queued, and who queued it is told and has
+     * the file still. Fails if it goes up over whatever version is there, or the file goes.
      */
     @Test
-    fun anUploadWhoseVersionCannotBeKeptFailsWithoutLeavingACopy() {
+    fun anUploadWhoseVersionCannotBeKeptIsNotQueued() {
         val file = server.file(server.root, "Plan.txt", ByteArray(64) { 1 })
         SaveRecord.beforeWrite = { throw java.io.IOException("No space left on device") }
-        val id = try {
-            TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, file, replacingVersion = server.node(file).version!!.id)
+        val mine = File(app.cacheDir, "plan").apply { writeText("mine") }
+        try {
+            assertThrows(TransferQueue.NotQueued::class.java) {
+                TransferQueue.upload(app, mine, "Plan.txt", "text/plain", server.root, file, replacingVersion = server.node(file).version!!.id)
+            }
         } finally {
             SaveRecord.beforeWrite = null
         }
         assertEquals(emptyList<File>(), File(app.filesDir, "queue").walkTopDown().filter { it.isFile }.toList())
-        assertFalse(File(app.cacheDir, "plan").exists())
+        assertEquals("mine", mine.readText())
         assertEquals(emptyList<WorkInfo>(), WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get())
-        val row = FailedTransfers.of(app).all().single()
-        assertEquals(id.toString() to "Plan.txt", row.id to row.name)
-        assertTrue(row.sourceGone())
     }
 
     /*

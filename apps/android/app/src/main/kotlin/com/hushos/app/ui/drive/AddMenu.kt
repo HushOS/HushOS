@@ -120,7 +120,8 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val file = photoFile?.let { File(it) }
         photoFile = null
-        if (saved && file != null && file.length() > 0) model.intoFolder(folderId, dropped = { file.delete() }) { model.uploadTaken(file, it) } else file?.delete()
+        val from = model.currentVault
+        if (saved && file != null && file.length() > 0) model.intoFolder(folderId, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it) } else file?.delete()
     }
     // HushOS holds the camera permission (for scanning a recovery kit), and Android refuses the
     // camera app to an app that holds it but hasn't been granted it: so Take photo asks first.
@@ -134,7 +135,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
             return
         }
         val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
-        val file = File(context.cacheDir, "camera/Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
+        val file = File(com.hushos.app.data.TransferQueue.taken(context), "Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
         photoFile = file.path
         runCatching { camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)) }
             .onFailure { photoFile = null; file.delete(); model.notify("This phone has no camera app.") }

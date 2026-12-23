@@ -225,15 +225,100 @@ class WaitingCopiesTest {
         assertTrue("its copy is kept", File(dir, WaitingCopies.COPY).isFile)
     }
 
-    /* The disk refuses the note of a file being queued. Fails if the file is queued without one, or is gone without a word. */
+    /* The disk refuses `file` while `body` runs: something is in its way that no write replaces. */
+    private fun refusing(file: File, body: () -> Unit) {
+        assertTrue(file.mkdirs())
+        try { body() } finally { assertTrue(file.delete()) }
+    }
+
+    private val rowsWritten get() = File(app.filesDir, FailedTransfers.STAGED)
+
+    /*
+     * The disk refuses the note of a picked file being queued, then the row that says so, then lets both be written. Fails if
+     * the copy goes though nothing was queued, or the place kept for the file goes before its row is there.
+     */
     @Test
-    fun aFileWhoseNoteCantBeKeptIsSaid() {
-        val id = UUID.randomUUID()
-        // Only the note can't be written: the copy could.
-        assertTrue(File(queue, "$id/${WaitingCopies.NOTE}.next").mkdirs())
+    fun aFileTheDiskRefusesToQueueIsNeverGoneUnsaid() {
+        val (id, account) = UUID.randomUUID() to Reservations.generation
+        val session = com.hushos.app.data.drive.Shared.session(app)
+        assertTrue(TransferQueue.expect(app, id, "Notes.txt", trips, null, null, session, account))
         val staged = File(app.cacheDir, "staged-note").apply { writeText("packing list") }
-        TransferQueue.upload(app, staged, "Notes.txt", "text/plain", trips, null, id = id)
-        assertEquals(emptyList<UUID>(), waiting())
+        refusing(File(queue, "$id/${WaitingCopies.NOTE}.next")) {
+            org.junit.Assert.assertThrows(TransferQueue.NotQueued::class.java) { TransferQueue.upload(app, staged, "Notes.txt", "text/plain", trips, null, id = id) }
+        }
+        assertEquals("packing list" to emptyList<UUID>(), staged.readText() to waiting())
+        refusing(rowsWritten) {
+            assertFalse("said to have a row", TransferQueue.notAdded(app, id, "Notes.txt", account))
+            sweep()
+        }
+        assertEquals(emptyList<FailedTransfer>(), rows())
+        sweep()
         assertEquals("Notes.txt" to true, rows().single().let { it.name to it.sourceGone() })
+        assertEquals(0, queue.list()!!.size)
+    }
+
+    /* A note is there and can't be read for now. Fails if its copy is taken for one that says nothing of its folder. */
+    @Test
+    fun aNoteThatCantBeReadIsReadLater() {
+        val note = File(queued(), WaitingCopies.NOTE)
+        restarted()
+        assertTrue(note.setReadable(false, false))
+        try { sweep() } finally { note.setReadable(true, false) }
+        assertEquals(emptyList<FailedTransfer>() to emptyList<UUID>(), rows() to waiting())
+        sweep()
+        run(waiting().single(), WorkInfo.State.SUCCEEDED)
+        assertEquals(listOf("Notes.txt"), names(trips))
+    }
+
+    /*
+     * One upload landed, one is cancelled and a failed one dismissed, on a disk that lets go of neither a copy nor its
+     * folder's name. Fails if one of them is sent again, or what says it is over goes before its copy.
+     */
+    @Test
+    fun aCopyTheDiskKeepsKeepsWhatSaysItIsOver() {
+        val (landed, cancelled, dismissed) = listOf("Landed.txt", "Cancelled.txt", "Dismissed.txt").map(::queued)
+        val upload = "00000000-0000-4000-8000-0000000000bb"
+        Reservations.reserved(app, upload, server.root, landed.name, System.currentTimeMillis(), null)
+        Reservations.idle(upload)
+        Reservations.completed(app, upload)
+        val failed = FailedTransfer(dismissed.name, TransferQueue.UPLOAD, "Dismissed.txt", "Couldn’t reach HushOS.", 1L, File(dismissed, WaitingCopies.COPY).path, "text/plain", trips)
+        FailedTransfers.of(app).record(failed)
+        val locked = listOf(landed, cancelled, dismissed, queue)
+        locked.forEach { assertTrue(it.setWritable(false)) }
+        try {
+            TransferQueue.cancel(app, UUID.fromString(cancelled.name), File(cancelled, WaitingCopies.COPY).path).get()
+            TransferQueue.dismiss(app, failed)
+            restarted()
+            repeat(2) { sweep() }
+            assertEquals(emptyList<UUID>(), waiting())
+            assertEquals(listOf("Cancelled.txt", "Dismissed.txt"), rows().map { it.name }.sorted())
+            assertTrue(Reservations.landed(app, landed.name))
+        } finally {
+            locked.forEach { it.setWritable(true) }
+        }
+        rows().forEach { TransferQueue.dismiss(app, it) }
+        sweep()
+        assertEquals(Triple(0, emptyList<FailedTransfer>(), emptyList<Reservations.Record>()), Triple(queue.list()!!.size, rows(), Reservations.all(app)))
+    }
+
+    /*
+     * Photos taken in the app whose screen went before the queue had them, one still held by its screen and one just written.
+     * Fails if the first is gone without a row or can't be sent from it, or if either of the others is taken from its screen.
+     */
+    @Test
+    fun aPhotoNobodyHoldsAnyMoreGetsARow() {
+        val taken = TransferQueue.taken(app).apply { mkdirs() }
+        val (left, held, fresh) = listOf("Left.jpg", "Held.jpg", "Fresh.jpg").map { File(taken, it).apply { writeText("sea") } }
+        listOf(left, held).forEach { assertTrue(it.setLastModified(1_000L)) }
+        WaitingCopies.claim(held)
+        queue.mkdirs()
+        assertTrue(queue.setWritable(false))
+        try { sweep() } finally { queue.setWritable(true) }
+        assertTrue("no room for it yet", left.isFile)
+        sweep()
+        assertEquals(listOf("Fresh.jpg", "Held.jpg"), taken.list()!!.sorted())
+        val row = rows().single()
+        assertEquals(Triple("Left.jpg", TransferQueue.NO_FOLDER, "sea"), Triple(row.name, row.reason, File(row.file!!).readText()))
+        assertTrue(fresh.isFile)
     }
 }

@@ -223,15 +223,17 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     fun save() {
         val target = folder ?: return
         val saving = targets ?: return
+        val from = vault ?: return
         phase = Phase.SAVING
         problem = null
         viewModelScope.launch {
             copying?.join()
             val saved = withContext(Dispatchers.IO) {
                 com.hushos.app.data.transfers.attempt {
+                    // Those an earlier try queued, before the disk refused one, are gone from here.
                     // A name the folder already has gets " (2)", as an upload in the app does; a family folder's goes as the family's upload.
-                    saving.save(target, items.mapNotNull { item -> item.copy?.let { com.hushos.app.data.transfers.SaveTargets.Outgoing(it, item.name, item.mime) } }) { copy, name, mime, folderId, family ->
-                        TransferQueue.upload(context, copy, name, mime, folderId, null, family)
+                    saving.save(target, items.mapNotNull { item -> item.copy?.takeIf(File::isFile)?.let { com.hushos.app.data.transfers.SaveTargets.Outgoing(it, item.name, item.mime) } }) { copy, name, mime, folderId, family ->
+                        TransferQueue.upload(context, copy, name, mime, folderId, null, family, from.api.session, generation = from.ledgerGeneration)
                     }
                     Places.used(context, target)
                 }
@@ -243,7 +245,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                 if (error is com.hushos.app.data.families.FamilyFailure && error.message == com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }
                 }
-                problem = words(error)
+                problem = if (error is TransferQueue.NotQueued) TransferQueue.NOT_KEPT else words(error)
                 phase = Phase.READY
                 return@launch
             }
