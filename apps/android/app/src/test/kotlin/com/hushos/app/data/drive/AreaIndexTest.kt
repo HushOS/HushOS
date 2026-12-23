@@ -423,6 +423,10 @@ class AreaIndexTest {
         assertEquals("the listing's row isn't held: not the case tested", "Itinerary.txt", vault.item(family.workspaceId, itinerary)?.name)
         assertTrue(vault.unplaced(family.workspaceId, itinerary))
         assertEquals(FamilyStanding.Unknown, vault.familyStanding(vault.areaIndexes.values.single(), itinerary))
+        // Nor does photo backup take it for what the folder holds now.
+        val now = vault.areaHeld(family.workspaceId, family.groupId)!!
+        assertFalse(itinerary in now.open.map { it.id })
+        assertTrue(itinerary in now.shut.map { it.id })
 
         // The same listing answered late, once the folder had been read.
         val late = listedOnly()
