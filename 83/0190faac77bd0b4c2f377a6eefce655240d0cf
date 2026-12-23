@@ -1,0 +1,85 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_f41da25b32cca7 682-684
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Offline.kt
+  s_4677cab5ae2f49::t_b164e28a844a4d 3,59-60,97-98,102,272
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_1f35fe6275f9ee 191-197,224,233
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_967b7182f276bb 3-5,136-137,140-141,145-146,149,152-153,161-163,166,168,172,174,177,181-197,408
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_bb4e4aca15e16b 3,4341-4342,4346,4352-4354,4429,4457-4464,4484,4604,5265-5268,6195,6200-6201,6203,6210-6213,6250
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_8498733afcd58f 217,543
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_4677cab5ae2f49::t_1aef8394f29cf9 289,427,470-471
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_d37226665ac7fb 3,362,644,646,648-649,652,740,774
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TagsScreen.kt
+  s_4677cab5ae2f49::t_1de2514e68b55f 337
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_f086db9f19a517 3,1521-1522,1541
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_83c5e65ed36dda 178,208,400
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveBrowse.kt
+  s_4677cab5ae2f49::t_be72cc676e4731 3-4,55-56,58-60
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveScreen.kt
+  s_4677cab5ae2f49::t_b6da38e187e662 139,155-160,251
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_8f8709816003bc 3,135-137,376,378,380-381,385,394
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/MarkdownViewer.kt
+  s_4677cab5ae2f49::t_e337a5f87857f7 3,85-89
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/ViewerMarksTest.kt
+  s_4677cab5ae2f49::t_9c10deeeb9773c 5,9,108-111
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_1286e4ee084314 1381-1442
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/LeavingTest.kt
+  s_4677cab5ae2f49::t_28f29881ade02d 1-73
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_a58de0efc16423 889-891
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_aa262449a92d41 310-311,317,320,351-354,364
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_200b1467a77fe5 123,556-559,569-585
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_fd30f47b4e65aa 126-127
+apps/ios/App/Sharing/AddLinks.swift
+  s_4677cab5ae2f49::t_cfb204abd959be 206,410,431-432
+apps/ios/App/Sharing/Arrivals.swift
+  s_4677cab5ae2f49::t_dab385c0c5a1c8 14-15,319-323,366-368,370-376,378-414
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_ff53ec7c57d9f7 52,445
+apps/ios/App/Viewers/ArchiveView.swift
+  s_4677cab5ae2f49::t_c4a0104fa9ee5b 30,75,78-90,245,247,347-358
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_a37b79923d11df 706,745-752,755,757
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_abd68bed02a454 192
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Leaving.swift
+  s_4677cab5ae2f49::t_caa59e2c9263fe 1-47
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_cd43abe875ec0b 37-38,460
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/LeavingTests.swift
+  s_4677cab5ae2f49::t_5763bab22a99fc 1-110
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_e9f4e234e24558 592,662
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/Leaving.kt
+  s_4677cab5ae2f49::t_47dc155a0b9c6c 1-29
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksModel.kt
+  s_4677cab5ae2f49::t_ac61d0545d803c 6,12,37,56-59,61-74,100-103,111,114-116,131,209-211,228-236,238,244
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "830190faac77bd0b4c2f377a6eefce655240d0cf",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
