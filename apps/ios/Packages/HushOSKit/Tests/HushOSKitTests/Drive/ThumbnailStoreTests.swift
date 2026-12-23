@@ -102,8 +102,11 @@ import Testing
         try keep("mine", of: "own", in: store)
         try whileAnotherWrites { store.letGo(of: ["family"]) }
         #expect(store.sealed("theirs") != nil)
-        try keep("another", of: "own", in: store)
-        #expect(store.sealed("theirs") == nil && store.sealed("mine") != nil && store.sealed("another") != nil)
+        // Asked for before the family's went, so it isn't kept itself; the next one is.
+        try keep("before", of: "own", in: store)
+        #expect(store.sealed("theirs") == nil && store.sealed("mine") != nil && store.sealed("before") == nil)
+        try keep("after", of: "own", in: store)
+        #expect(store.sealed("after") != nil)
     }
 
     /* Fails if a file that is no database keeps every picture away from now on, or a sign-out from ending. */
