@@ -81,20 +81,21 @@ async function launched() {
             typeof session.handle
         >[0]) as Promise<CryptoResults[O]>;
     await call('restore', { deviceKey, bundle });
-    return deviceOf(call);
+    return deviceOf(
+        (input) => call('groupOpenDevice', input),
+        (input) => call('groupReadDevice', input),
+    );
 }
-function deviceOf(
-    call: <O extends 'groupOpenDevice' | 'groupReadDevice'>(
-        operation: O,
-        input: GroupRequests[O],
-    ) => Promise<GroupResults[O]>,
-) {
+type Ask<O extends 'groupOpenDevice' | 'groupReadDevice'> = (
+    input: GroupRequests[O],
+) => Promise<GroupResults[O]>;
+function deviceOf(openDevice: Ask<'groupOpenDevice'>, readDevice: Ask<'groupReadDevice'>) {
     return {
         open: (record: string, guard: GroupPin, areas: KeptArea[]) =>
-            call('groupOpenDevice', { userId: account.userId, groupId, record, guard, areas }),
+            openDevice({ userId: account.userId, groupId, record, guard, areas }),
         async read({ workspaceId, ...row }: Row) {
             try {
-                const { nodes } = await call('groupReadDevice', {
+                const { nodes } = await readDevice({
                     groupId,
                     workspaceId,
                     nodes: [row],
@@ -156,7 +157,10 @@ function served() {
             });
             return accepted?.status === 'accepted';
         },
-        ...deviceOf(call),
+        ...deviceOf(
+            (input) => call('groupOpenDevice', input),
+            (input) => call('groupReadDevice', input),
+        ),
     };
 }
 
