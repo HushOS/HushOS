@@ -69,6 +69,7 @@ import {
     type SentHash,
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
+import { openPhotoIndex, sealPhotoIndex, type PhotoIndexPlace } from './drive/photo-index-seal';
 import {
     BACKUP_DOCUMENT,
     backupSeen,
@@ -1016,6 +1017,12 @@ type BaseRequests = {
     /* What a workspace's drafts are filed under, so a family's removal finds them unopened. */
     driveDraftWorkspaceTag: Omit<DraftPlace, 'nodeId'>;
     /*
+     * A space's photo index (photo-index.ts) as this device keeps it, sealed and opened here under a
+     * key derived from the account root. Open answers null for one that doesn't open: it is built again.
+     */
+    drivePhotoIndexSeal: PhotoIndexPlace & { body: Uint8Array };
+    drivePhotoIndexOpen: PhotoIndexPlace & { sealed: Uint8Array };
+    /*
      * The contact guard (contact-guard.ts), sealed and opened here under a key
      * derived from the settings key, so a locked browser holds only
      * ciphertext. Each needs the settings key open for `userId`. Ids find a
@@ -1343,6 +1350,8 @@ type BaseResults = {
     /* `hashed`: the value names the file's hash. */
     driveUploadPhoto: { photo: string; hashed: boolean };
     driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
+    drivePhotoIndexSeal: { sealed: Uint8Array<ArrayBuffer> };
+    drivePhotoIndexOpen: { body: Uint8Array<ArrayBuffer> | null };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveSentTakeIn: {
         keyEnvelope: string;
@@ -4981,6 +4990,16 @@ export function createCryptoSession() {
                 } catch {
                     return { draft: null };
                 }
+            }
+            case 'drivePhotoIndexSeal':
+            case 'drivePhotoIndexOpen': {
+                const { userId, workspaceId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                const where = { userId, workspaceId };
+                return message.operation === 'drivePhotoIndexSeal'
+                    ? { sealed: await sealPhotoIndex(accountKey, where, message.input.body) }
+                    : { body: await openPhotoIndex(accountKey, where, message.input.sealed) };
             }
             case 'contactGuardIds':
             case 'contactGuardSeal':
