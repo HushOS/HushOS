@@ -1,0 +1,53 @@
+DESIGN.md
+  s_653f6110b233ec::t_a9919c04bf03a9 744
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyPlan.kt
+  s_653f6110b233ec::t_0db1d1ee72c715 46,92
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_653f6110b233ec::t_762f2cc15dacd5 13,1001-1002,1009-1010,1014,1019
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_653f6110b233ec::t_e0af4c3bfe3fcc 221-223
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_653f6110b233ec::t_65a661cef5981f 292,345-347,489
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_653f6110b233ec::t_43aca935fed35e 293-294,2115-2116,2118,2210-2214
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilyPlan.kt
+  s_653f6110b233ec::t_f84f51df97f2e1 29-30,56-59,61,65-66,68,72-73,75,91
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilySharing.kt
+  s_653f6110b233ec::t_ad9105e4c2b6e2 132
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyPlanTest.kt
+  s_653f6110b233ec::t_4eb85a90a2f4fd 29-30,58,66-87,100-106,116,146-148,163
+apps/android/docs/families.md
+  s_653f6110b233ec::t_4487fa8bb25cf6 726
+apps/ios/App/Families/Families.swift
+  s_653f6110b233ec::t_1c1bc0bed338f9 572-573,1304,1569
+apps/ios/App/Families/FamilyPlanPart.swift
+  s_653f6110b233ec::t_7c6f70f698903d 4,26-27,29
+apps/ios/App/Families/FamilySharing.swift
+  s_653f6110b233ec::t_1268df5d2fba0a 132,139
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPlan.swift
+  s_653f6110b233ec::t_4d4dd81a2bc848 108-110,112,116-117,119-120,126-127,129,149
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_653f6110b233ec::t_8e882b42ff93fa 32-33,652-653
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_653f6110b233ec::t_a6e0965565f7a1 407-420
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyPlanTests.swift
+  s_653f6110b233ec::t_4f82293b440a62 20-22,65-81,93-100,109
+apps/ios/docs/families.md
+  s_653f6110b233ec::t_996bdfc15329cb 164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5bb0bff16b7fe155ff77475ba72dd0ee8d6b0d78",
+  "prompts": {},
+  "sessions": {
+    "s_653f6110b233ec": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a35d-a340-7d70-853f-1ecbef86a23c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
