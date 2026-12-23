@@ -232,8 +232,8 @@ data class SignInStep(
     /* What was typed, or another way, picked in the list opened over the one on screen. */
     fun typed(next: StepDraft) = copy(draft = next, fieldError = "", lost = null, through = shown?.takeIf { it != next.shown(methods) }?.let { through + it } ?: through)
 
-    /* Back on another device's page, with the request it approved still standing (`DeviceAskModel.approved`): that is what goes again, and nobody is asked twice. */
-    fun holding(approved: StepAnswer?) = if (approved != null && shown == StepMethod.DEVICE) copy(lost = approved) else this
+    /* Back on another device's page, with the request it approved still standing (`DeviceAskModel.approved`): that is what goes again, and nobody is asked twice. Only this sign-in's own: never one approved for another. */
+    fun holding(approved: StepAnswer?) = if (approved != null && approved.token == challenge.token && shown == StepMethod.DEVICE) copy(lost = approved) else this
 
     /* The press that asks another device: what the last answer came to is no longer said, as after any other press. */
     fun asking() = copy(fieldError = "", notice = "", lost = null)
