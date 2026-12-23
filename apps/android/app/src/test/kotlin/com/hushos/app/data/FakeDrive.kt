@@ -1161,7 +1161,7 @@ class FakeDrive : AutoCloseable {
                 val copy = Node(n.getString("id"), body.getString("workspaceId"), n.getString("parentId"), "file", n.getLong("keyEpoch"), n.getLong("parentKeyEpoch"),
                     n.getString("keyEnvelope"), 1L, n.getString("metadataEnvelope"), userId, n.getString("metadataSignature"), changeSeq = changeSeq++)
                 copy.version = Version(body.getString("versionId"), from.objectId, body.getString("contentKeyEnvelope"), from.suite, from.chunkCount, from.contentNonce,
-                    userId, body.getString("versionSignature"))
+                    userId, body.getString("versionSignature")).also { it.stored = from.stored }
                 nodes[copy.id] = copy
                 ok(JSONObject().put("node", copy.json()))
             }
@@ -1204,7 +1204,7 @@ class FakeDrive : AutoCloseable {
                         return 409 to JSONObject().put("code", "stale").put("message", "This file changed while it was being moved, so it stayed where it was. Nothing was copied.")
                             .put("data", JSONObject().put("move", true))
                     if (moveSourceChangesAfterBegin) source.version = source.version!!.let { v ->
-                        Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature)
+                        Version(UUID.randomUUID().toString(), v.objectId, v.contentKeyEnvelope, v.suite, v.chunkCount, v.contentNonce, v.signer, v.signature).also { it.stored = v.stored }
                     }
                 }
                 begins.add(JSONObject(body.toString()))
@@ -1246,7 +1246,7 @@ class FakeDrive : AutoCloseable {
                 val objectId = b.getString("objectId")
                 objects[objectId] = bytes.toByteArray()
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
-                    b.getString("contentNonce"), userId, b.getString("versionSignature"))
+                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size() }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))
                     val expected = if (n.isNull("expectedVersionId")) null else n.getString("expectedVersionId")
