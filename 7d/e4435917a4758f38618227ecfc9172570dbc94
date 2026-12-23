@@ -1,0 +1,45 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_4677cab5ae2f49::t_6de3cc44540e61 257-259,262-273,364-377
+apps/macos/AGENTS.md
+  s_4677cab5ae2f49::t_c2ad1b186f7bcc 40,76
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Location.swift
+  s_4677cab5ae2f49::t_d67d586673c75d 21-24,27-31,42-43,55
+  s_4677cab5ae2f49::t_340ff37ce67848 32,47-49,56
+  s_4677cab5ae2f49::t_ed2a069f3bceee 33-34,46
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/DriveRefusal.swift
+  s_4677cab5ae2f49::t_f387ba1a4b28aa 1-78
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_4181effe2602b2 344-347,349,351,777-779,796,813-815,819-821
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_35d09589cfc0ac 1206,2090-2094
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyFilesTests.swift
+  s_4677cab5ae2f49::t_c2748d0892fef4 1226-1248
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_d82917c3816b16 292-293,422,425,706-708,721-730
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_ccfe4669bad138 1094
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_96e5b8074dec3a 2172,2181
+  s_4677cab5ae2f49::t_0a9c236058ddbd 6,668,671,2131-2144,2146-2150,2155-2160,2165-2170,2174,2178,2184-2187,2191-2193,2195,2198-2199,2201,2203-2214,2216-2234
+  s_4677cab5ae2f49::t_23e8d7350d537f 2171
+apps/ios/Files/FileProviderEnumerator.swift
+  s_4677cab5ae2f49::t_66878e47b46798 87
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_4677cab5ae2f49::t_e6be0a39ce5383 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7de4435917a4758f38618227ecfc9172570dbc94",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
