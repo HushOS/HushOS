@@ -1,0 +1,29 @@
+apps/ios/App/Sharing/AddLinks.swift
+  s_4677cab5ae2f49::t_4ea9695955cfc5 26
+apps/ios/App/Sharing/Arrivals.swift
+  s_4677cab5ae2f49::t_6aaa59fbc802c6 18
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/AddLinks.swift
+  s_4677cab5ae2f49::t_112ccb082c943b 151-154,156
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+AddLinks.swift
+  s_4677cab5ae2f49::t_db7aa581adb3d1 97-98,152,154-164,171,173,192
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+TakingIn.swift
+  s_4677cab5ae2f49::t_de599ea1afca6a 183,220,236,240
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_6cdb6e721524b6 665
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "96171da8a932089d8295cabfe081f2d02749f739",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
