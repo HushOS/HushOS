@@ -1,0 +1,33 @@
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_c8ecbb65dca87c 247
+crates/hushos-core/src/groups/family_v3_tests.rs
+  s_4677cab5ae2f49::t_70e9de3d6f1151 22-23,371
+crates/hushos-core/src/groups/group_verdicts.rs
+  s_4677cab5ae2f49::t_e6858672671935 16-17,20-21,42,140-146
+crates/hushos-core/src/groups/groups.rs
+  s_4677cab5ae2f49::t_68bd823940a89b 11,837,844,865,1425,1432,1538,1875,1888-1892,1954,1963,2862,2891,2901,2994,3049,3085,3168,3740
+crates/hushos-core/src/groups/roster_calls/larger_key.rs
+  s_4677cab5ae2f49::t_da0add4ac3e4fe 9-10,12,69-103
+crates/hushos-core/tests/common/groups.rs
+  s_4677cab5ae2f49::t_894e71f1452ff0 4032-4036,4735,4776-4779,4794,4802-4803,4831-4834,4874,4931,5105,5170,5288,5627-5631,5666
+crates/hushos-core/tests/web_group_fixtures.rs
+  s_4677cab5ae2f49::t_de57f927bcef51 229
+crates/hushos-core/src/groups/roster_calls/tests/larger_key.rs
+  s_4677cab5ae2f49::t_fcbc4d6e200c53 131-176
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "27c2c07758afe1819aaa978cd43d2b8bf8f9b0ff",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
