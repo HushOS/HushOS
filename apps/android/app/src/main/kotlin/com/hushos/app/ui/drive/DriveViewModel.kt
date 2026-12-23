@@ -1843,7 +1843,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // The family folders' feeds with this drive's: what changed there reaches search and Recent too.
         indexFamilies()
         // Behind everything, and only once a sync reached the server.
-        if (touched != null) settleKept()
+        if (touched != null) {
+            // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
+            viewModelScope.launch { quietly { it.payOwedPhotos() } }
+            settleKept()
+        }
     }
 
     private var settlingKept = false

@@ -1,0 +1,206 @@
+package com.hushos.app.data.vault
+
+import com.hushos.app.data.transfers.FileLocalSource
+import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.wellFormed
+import com.hushos.core.LocalSource
+import com.hushos.core.OpenedPhoto
+import com.hushos.core.PhotoContext
+import com.hushos.core.PhotoDetails
+import com.hushos.core.PhotoKind
+import com.hushos.core.PhotoOwner
+import com.hushos.core.PhotoSpot
+import com.hushos.core.PhotoTaken
+import com.hushos.core.RunControl
+import com.hushos.core.base64urlEncode
+import com.hushos.core.photoAttribute
+import com.hushos.core.photoCopied
+import com.hushos.core.photoOpen
+import com.hushos.core.photoSeal
+import com.hushos.core.photoUnread
+import com.hushos.core.toolWatchdogMillis
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+
+/*
+ * The sealed `photo` value of a file's record (docs/photos-design.md 5.2): what its bytes say of themselves, so that every
+ * device can sort, place and compare files without fetching them. Every new file has one, a photo or not: if only photos
+ * did, the server could tell which files they are.
+ *
+ * A file from an older app, or one a tool replaced, has none that opens. That is normal, and means that nothing is known of it.
+ */
+
+/* The bytes sent weren't those read for the value: the upload is begun again, and its value says "not known". */
+internal class SourceChanged : Exception("The file changed while it was uploading.")
+
+/* One reading of a source, each byte once and in order, hashed on the way. */
+internal class HashingReader(private val from: Plain.Reader) : Plain.Reader {
+    private val hash = MessageDigest.getInstance("SHA-256")
+
+    override fun read(offset: Long, into: ByteArray) {
+        from.read(offset, into)
+        hash.update(into)
+    }
+
+    /* Every one of the `size` bytes, for their hash alone. */
+    fun readThrough(size: Long) {
+        val whole = ByteArray(1 shl 20)
+        var at = 0L
+        while (at < size) {
+            val left = size - at
+            val piece = if (left < whole.size) ByteArray(left.toInt()) else whole
+            read(at, piece)
+            at += piece.size
+        }
+    }
+
+    /* The SHA-256 of what was read, as a record has it. Asked once: it ends the hash. */
+    fun fingerprint(): String = base64urlEncode(hash.digest())
+
+    override fun close() = from.close()
+}
+
+/* Bytes held in memory, read by range as a file's are. */
+private class HeldBytes(private val bytes: ByteArray) : LocalSource {
+    override fun size(): ULong = bytes.size.toULong()
+    override fun readAt(offset: ULong, length: ULong): ByteArray {
+        val from = offset.coerceAtMost(bytes.size.toULong()).toInt()
+        return bytes.copyOfRange(from, from + length.coerceAtMost((bytes.size - from).toULong()).toInt())
+    }
+}
+
+/*
+ * What `plain`'s own bytes say, their hash included, read once before anything is sealed: the record goes out at begin, before
+ * a byte is encrypted. As they are sent they are hashed again, and an upload whose hash differs is begun afresh (SourceChanged).
+ * A stream comes once, so only its kind is known; so of a file that can't be read, whose upload says why.
+ * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive.
+ */
+internal fun photoRead(plain: Plain, name: String, mime: String?, copied: PhotoDetails? = null): PhotoDetails {
+    val given = wellFormed(name)
+    val type = mime?.let(::wellFormed)
+    val read = readWhole(plain, given, type, photoUnread(given, type))
+    return if (copied != null) photoCopied(read, copied) else read
+}
+
+private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDetails): PhotoDetails {
+    val bytes: LocalSource = when (plain) {
+        is Plain.OnDisk -> FileLocalSource(plain.file)
+        is Plain.InMemory -> HeldBytes(plain.bytes)
+        is Plain.Streamed -> return unread
+    }
+    val hash = try {
+        HashingReader(plain.open()).use { it.readThrough(plain.size); it.fingerprint() }
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        return unread
+    }
+    if (unread.kind != PhotoKind.PICTURE) return unread.copy(fingerprint = hash)
+    // A picture that can't be read has its hash all the same.
+    val control = RunControl(toolWatchdogMillis(), null)
+    return try { com.hushos.core.photoRead(name, mime, bytes, control) } catch (error: Exception) { error.rethrowIfCancelled(); unread } finally {
+        control.finish()
+    }.copy(fingerprint = hash)
+}
+
+/*
+ * The value for a new object, under its content key and marked as this account's own. Without the account's key (the phone
+ * locked again meanwhile) it is nobody's: it says the same, and never counts as a match. No upload fails for it.
+ */
+internal fun Vault.photoValue(details: PhotoDetails, contentKey: ByteArray, workspaceId: String, objectId: String): String =
+    photoSeal(details, contentKey, PhotoContext(workspaceId, objectId), photoOwner())
+
+private fun Vault.photoOwner(): PhotoOwner? =
+    try { PhotoOwner(api.session.userId, unlockAccount()) } catch (error: Exception) { error.rethrowIfCancelled(); null }
+
+/*
+ * What `item`'s value says of its current version, when this account sealed exactly that itself; null for anything else: none
+ * (an older app's upload), a value of other bytes, or somebody else's. Whoever may write to a file could have written anything
+ * into theirs.
+ */
+internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
+    val value = item.metadata.attributes[photoAttribute()] ?: return null
+    val opened = try {
+        val content = openVersion(item).content
+        photoOpen(value, content.key, PhotoContext(item.node.workspaceId, content.objectId), photoOwner() ?: return null)
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        return null
+    }
+    return (opened as? OpenedPhoto.Open)?.takeIf { it.own }?.details
+}
+
+/*
+ * Whether `item`'s record says when or where its photo was taken and `said`, of the bytes that are to replace it, doesn't:
+ * "Remove details". The value of a version that went without its record doesn't open; the one owed to it says the same of the
+ * photo. Where neither opens (an older app's save), it is for any photo or video that has neither.
+ */
+internal fun Vault.takesOut(said: PhotoDetails, item: Opened): Boolean {
+    val kept = item.metadata.attributes[photoAttribute()] ?: return false
+    val owed = owedPhotos.all().firstOrNull { it.nodeId == item.node.id && it.versionId == item.node.currentVersion?.id }?.value
+    val old = try {
+        val content = openVersion(item).content
+        listOfNotNull(kept, owed).firstNotNullOfOrNull {
+            (photoOpen(it, content.key, PhotoContext(item.node.workspaceId, content.objectId), null) as? OpenedPhoto.Open)?.details
+        }
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        null
+    } ?: return (said.kind == PhotoKind.PICTURE || said.kind == PhotoKind.VIDEO) && !said.hasPlace && !said.hasTime
+    return old.hasPlace && old.place != said.place || old.hasTime && old.taken != said.taken
+}
+
+private val PhotoDetails.hasPlace get() = place is PhotoSpot.At
+private val PhotoDetails.hasTime get() = taken != PhotoTaken.Unknown && taken != PhotoTaken.None
+
+/*
+ * What a tool's new version is owed where it may land without its record, since the phone couldn't tell right then whose
+ * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
+ */
+internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String, val at: Long) {
+    companion object {
+        /* Noted before its version lands, so another version found this soon may only be the one before. */
+        const val LANDS_WITHIN_MS = 10 * 60_000L
+        /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */
+        const val GIVEN_UP_MS = 30 * 24 * 60 * 60_000L
+    }
+}
+
+/* Kept with the account's other documents: a wipe takes them, and nothing is kept after one. */
+internal class OwedPhotos(private val vault: Vault) {
+    private val key = "photo-owed:${vault.api.session.userId}"
+    /* The clock they are given up by (tests move it). */
+    @Volatile var clock: () -> Long = System::currentTimeMillis
+
+    fun all(): List<OwedPhoto> = read(vault.mirror.document(key))
+
+    fun add(photo: OwedPhoto) = change { owed -> owed.filter { it.nodeId != photo.nodeId }.takeLast(99) + photo }
+    fun drop(photo: OwedPhoto) = change { it - photo }
+    /* Its record says what its newest version is: nothing is owed for that one or one before. */
+    fun settled(nodeId: String) { if (owes(nodeId)) change { owed -> owed.filter { it.nodeId != nodeId } } }
+    fun owes(nodeId: String) = all().any { it.nodeId == nodeId }
+
+    private fun read(json: String?): List<OwedPhoto> = json?.let {
+        val rows = JSONArray(it)
+        (0 until rows.length()).map(rows::getJSONObject).map { row ->
+            OwedPhoto(row.getString("space"), row.getString("node"), row.getString("version"), row.getString("value"), row.optLong("at"))
+        }
+    }.orEmpty()
+
+    /* Read and written in one step: the app, its jobs and the Files app's provider each have a vault. */
+    private fun change(to: (List<OwedPhoto>) -> List<OwedPhoto>) {
+        try {
+            vault.mirror.changeDocument(key) { kept ->
+                JSONArray(to(read(kept)).map {
+                    JSONObject().put("space", it.workspaceId).put("node", it.nodeId).put("version", it.versionId).put("value", it.value).put("at", it.at)
+                }).toString()
+            }
+        } catch (_: NotAuthenticated) {
+            // The account left: nothing of it is kept.
+        }
+    }
+}
+
+/* With `value` for the one there was, which was of other bytes or another object. */
+internal fun Map<String, String>.withPhoto(value: String): Map<String, String> = this + (photoAttribute() to value)

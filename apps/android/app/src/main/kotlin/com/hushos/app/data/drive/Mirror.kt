@@ -162,6 +162,9 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         write(since) { db -> db.insertWithOnConflict("documents", null, ContentValues().apply { put("key", key); put("json", json) }, SQLiteDatabase.CONFLICT_REPLACE) }
     }
 
+    /* The same with `change` made to what is there, in one transaction: another vault writes here too. */
+    fun changeDocument(key: String, change: (String?) -> String) = write { putDocument(key, change(document(key))) }
+
     /* The last change sequence applied for this workspace; 0 when nothing has been. */
     fun cursor(workspaceId: String): Int = readableDatabase.rawQuery("SELECT cursor FROM cursors WHERE workspace_id = ?", arrayOf(workspaceId)).use {
         if (it.moveToFirst()) it.getInt(0) else 0

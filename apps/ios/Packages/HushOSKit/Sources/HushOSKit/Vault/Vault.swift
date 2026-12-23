@@ -87,6 +87,8 @@ public actor Vault {
     public nonisolated let api: DriveAPI
     let session: SharedKeychain.Session
     private var accountKey: Data?
+    /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
+    var photosRead: [URL: PhotoSaid] = [:]
     /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }
@@ -376,6 +378,10 @@ public actor Vault {
     var latestSettings: Settings?
     /* The clock the reuse window is measured on (tests move it). */
     var settingsNow: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /* The clock a photo's owed record is given up by (tests move it). */
+    var photoNow: @Sendable () -> Date = { Date() }
+    /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
+    var shareRoles: [String: [String: String]] = [:]
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
     var sharedByMeRequest: Task<SharedByMeResponse, Error>?
 
