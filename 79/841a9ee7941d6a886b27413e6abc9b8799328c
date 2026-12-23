@@ -1,0 +1,25 @@
+packages/auth/src/crypto-transport.test.ts
+  s_4677cab5ae2f49::t_94ca298ac886af 522-606
+packages/auth/src/crypto-transport.ts
+  s_4677cab5ae2f49::t_c59e48ebd0579f 24-28,294-298,301,315,317,350,352-353,355,358,360-361,399-402,542-543
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_3b3f865aa1a502 2170-2235
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_ae415705ca80d0 139-140,1321-1343,1390,1417,1426,1487-1510,1512-1516,1523-1525,3849,4364-4369
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "79841a9ee7941d6a886b27413e6abc9b8799328c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
