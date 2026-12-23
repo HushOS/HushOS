@@ -741,7 +741,7 @@ pub fn identity_verify_keys(user_id: String, identity: PublicIdentity) -> bool {
 /// old identity's as "old" then the new identity's as "new" (6746 bytes,
 /// base64url): the successor's consent, which the group core asks of links
 /// into keys it reached from a member's first keys.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SuccessionLink {
     pub old_key_version: u64,
@@ -791,7 +791,7 @@ pub struct PinnedKeys {
 }
 
 /// The keys the server serves for a contact now, in full.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ServedKeys {
     pub key_version: u64,

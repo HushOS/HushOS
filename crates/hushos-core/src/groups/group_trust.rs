@@ -2664,7 +2664,7 @@ impl SuccessionCache {
 /// `trusted_via` is the group the pin was trusted through ("Trust as Acme
 /// does", the pin's `trustedVia`), none for a pin from the reader's own words
 /// check; an empty one is no origin at all, and the verdict is unchecked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WriterPin {
     pub key_version: Option<u64>,

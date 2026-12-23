@@ -603,6 +603,18 @@ The core's part of [the family folder draw](../../../docs/family-fast-open-desig
     - An accepted newer list ends nothing by itself. The app calls `close_device` for a folder that list re-keyed or deleted.
 - Fixtures: `fixtures/device-ledger-cases.json`, with members on identity versions 2 and 3 side by side and a family key of either set. Both twins read it. `core-device-ledger.json` is what the core kept, for the web to open.
 
+## Who wrote a row read from the device (`device_people.rs`)
+
+What the last accepted check judged by, kept for the next launch: each member as `record_verdict` takes them, with this person's pin, this account's own signing keys and the names. No app calls it yet.
+
+- `AreaLedger::keep_people` seals it like the chain record, in the store `people`, once the stored guard covers the committed list.
+- `AreaLedger::open_people` opens it beside `open_device`, only for the same list (its digest), the same `contacts` word and the same account signing key.
+- `AreaLedger::device_verdicts` judges as `record_verdict` does, with two differences:
+    - a signature that fits none of the kept keys is `Unchecked`, never `BadSignature` or `UnknownSigner`: its writer may have new keys since;
+    - anybody the list doesn't name is `Unchecked`, whoever this person checked.
+- An accepted list closes it, and it can't be opened after one (`State::commit`, `hold_people`). All that closes the device ledger closes it too.
+- `contacts` is the app's: anything that changes with the contacts this device goes by.
+
 ## Joining (`join.rs`)
 
 The whole newcomer side. Twin of the worker's join (`session-groups.ts`: `admission`, `groupJoinPreview`, `groupJoinCheck`, `groupAccept` with `joining`) and its escalation (`packages/crypto/src/groups/join-session.ts`).
