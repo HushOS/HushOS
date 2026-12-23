@@ -103,6 +103,7 @@ import {
     KEY_CHANGE_GIVE_UP_MS,
     NOT_CAUGHT_UP,
     ROW_UNSETTLED,
+    STILL_CATCHING_UP,
     WriteRefused,
     type Naming,
     type WriteGate,
@@ -991,6 +992,11 @@ const WAIT_SAID_MS = 2_000;
  * that hangs is told, not left looking dead. Queued work has KEY_CHANGE_GIVE_UP_MS.
  */
 const PRESSED_WAIT_MS = 30_000;
+/*
+ * How long it waits for the feed (`awaitFeed`): a page just opened is at the head within a second or
+ * two. Past this the feed is out of reach, or there is much to take in, and the person is told.
+ */
+const PRESSED_CATCH_UP_MS = 5_000;
 const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Refused by the gate, unsent, for a key change of this tab's own alone. */
@@ -2474,9 +2480,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * while behind, as long as there are none.
      *
      * `uploads`: the uploads it began, which it may complete while behind.
+     *
+     * `all`: every number of its own, kept past what is filed, to tell its changes from another device's
+     * (`changedSince`).
      */
     type Own = {
         seqs: Set<number>;
+        all: Set<number>;
         made: Map<string, number>;
         others: Map<number, string>;
         uploads: Set<string>;
@@ -2489,6 +2499,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!here) {
             here = {
                 seqs: new Set(),
+                all: new Set(),
                 made: new Map(),
                 others: new Map(),
                 uploads: new Set(),
@@ -2571,8 +2582,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // At the head, and held back by a key change of this tab's alone.
         if (settledNow()) return KEY_CHANGE_PENDING;
         // Another device is blamed only for what was heard of it, never for a feed out of reach.
-        const unheard = buildPending || clearedFail < failSeq;
-        return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
+        if (clearedFail < failSeq) return NOT_CAUGHT_UP;
+        return buildPending ? STILL_CATCHING_UP : ROW_UNSETTLED;
     }
     /*
      * `writeRefusal` for a write about to be sealed or sent: one refused for being behind brings the
@@ -2596,6 +2607,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (mine) {
             const here = ownIn(workspaceId);
             for (const seq of seqs) {
+                here.all.add(seq);
                 if (seq > here.filed) here.seqs.add(seq);
                 // The feed named it first: this session's own after all.
                 const id = here.others.get(seq);
@@ -2640,10 +2652,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * batch may take minutes on a slow line, which no grace can tell from a feed out of reach. The
      * caller waits for `keysSettled`, as long as it takes, and says what it waits for.
      */
-    async function admitWrite(workspaceId: string) {
+    async function admitWrite(
+        workspaceId: string,
+        graceMs = options.writeGraceMs ?? 15_000,
+        naming: Naming = null,
+    ) {
         const startedIn = session;
-        const deadline = Date.now() + (options.writeGraceMs ?? 15_000);
-        for (let refused; (refused = writeRefusal(workspaceId));) {
+        const deadline = Date.now() + graceMs;
+        for (let refused; (refused = writeRefusal(workspaceId, naming));) {
             const left = deadline - Date.now();
             if (left <= 0 || refused === KEY_CHANGE_PENDING) throw new WriteRefused(refused);
             // One registration and one timer per wait, both gone on every way out, so a long outage
@@ -2715,6 +2731,45 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         deadline = Date.now() + PRESSED_WAIT_MS,
     ) {
         await aloud(workspaceId, options.onWait, () => keysBy(workspaceId, startedIn, deadline));
+    }
+    /*
+     * For what someone pressed, before anything is read or planned for it: a page just opened is still
+     * taking the feed in, so this waits for that a few seconds. Never asked inside an operation, as
+     * `admitWrite`. Still behind by then it resolves all the same: the write gate refuses the press, in its
+     * own words. It throws only when Drive locked meanwhile. Whether it waited.
+     */
+    async function awaitFeed(workspaceId: string, naming: Naming = null) {
+        const startedIn = session;
+        if (!writeRefusal(workspaceId, naming)) return false;
+        const graceMs = Math.min(options.writeGraceMs ?? PRESSED_CATCH_UP_MS, PRESSED_CATCH_UP_MS);
+        await aloud(workspaceId, options.onWait, () =>
+            admitWrite(workspaceId, graceMs, naming),
+        ).catch(() => {});
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        return true;
+    }
+    /*
+     * `awaitFeed` for a press on items: which of `shown` another device has changed since they were drawn,
+     * to be left out and said to be. Without a wait nothing is compared: what was on screen is what the
+     * press is for, as ever.
+     */
+    async function changedSince(
+        workspaceId: string,
+        shown: readonly Pick<DriveNode, 'id' | 'changeSeq'>[],
+    ): Promise<ReadonlySet<string>> {
+        const changed = new Set<string>();
+        const items = shown.map(({ id }) => id);
+        if (!(await awaitFeed(workspaceId, { items }))) return changed;
+        const mine = own.get(workspaceId)?.all;
+        for (const { id, changeSeq } of shown) {
+            // As it was filed, whether or not it has opened yet.
+            const now = Math.max(
+                catalogue.get(id)?.changeSeq ?? 0,
+                plan?.byId.get(id)?.changeSeq ?? 0,
+            );
+            if (changeSeq !== null && now > changeSeq && !mine?.has(now)) changed.add(id);
+        }
+        return changed;
     }
     /*
      * `admitWrite` for work with no row of its own to wait in: a rotation's next batch, the folders a
@@ -7602,6 +7657,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
+        /* For a press, before it starts: waits for the feed, and names those of its items changed elsewhere. */
+        awaitFeed,
+        changedSince,
         admitQueued,
         keysSettled,
         recentNodes,

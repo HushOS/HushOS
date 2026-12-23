@@ -39,6 +39,7 @@ const grants = vi.hoisted(() => ({
     manager: true,
     /* Items whose shares the server fails to send, this many times more. */
     failShares: {} as Record<string, number>,
+    behind: true,
 }));
 vi.mock('@/lib/drive/drive', () => {
     const client = {
@@ -56,7 +57,10 @@ vi.mock('@/lib/drive/drive', () => {
         nodeLinks: async (at: DriveNode) => grants.links[at.id] ?? [],
         addLinks: async () => ({ links: grants.adding, undo: grants.undo }),
         addLinkTitles: async () => [],
+        // The write gate: behind until somebody waited for the feed.
+        awaitFeed: async () => void (grants.behind = false),
         stopAddLink: async (_workspace: string, linkId: string) => {
+            if (grants.behind) throw new Error('Still catching up.');
             grants.adding = grants.adding.filter((link) => (link as { id: string }).id !== linkId);
         },
         undoAddLink: async (_workspace: string, linkId: string) => {

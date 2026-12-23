@@ -18,7 +18,7 @@ import {
     createWriteGate,
     DRIVE_CLOSED,
     KEY_CHANGE_GIVE_UP_MS,
-    NOT_CAUGHT_UP,
+    STILL_CATCHING_UP,
     isUnsent,
 } from './write-gate';
 import { createMemoryMirror } from './mirror';
@@ -949,10 +949,10 @@ describe('the device’s copy beside a rotation', () => {
             snapshot: async (ws) => (await copyRead, mirror.snapshot(ws)),
         });
         const building = client.buildCatalogue(WS);
-        await expect.poll(() => client.writeRefusal(WS, null)).toBe(NOT_CAUGHT_UP);
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(STILL_CATCHING_UP);
 
         // Rule 9: a rotation wraps keys under what the worker holds, which may be the device's.
-        await expect(client.rotate(h.row(S) as never)).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(client.rotate(h.row(S) as never)).rejects.toThrow(STILL_CATCHING_UP);
         for (const id of [S, P, Q, C, D]) expect(h.row(id).keyEpoch).not.toBe(TARGET);
         readCopy();
         await building;
@@ -1610,7 +1610,7 @@ describe('the device’s copy beside a rotation', () => {
         const into = client.localListing(ROOT)!.children.find((node) => node.id === M)!;
         expect(dragged.keyEpoch).toBe(3);
         // Not at the head: refused before anything is sealed or sent (docs/fast-open-design.md, rule 9).
-        await expect(client.move(dragged, into)).rejects.toThrow(NOT_CAUGHT_UP);
+        await expect(client.move(dragged, into)).rejects.toThrow(STILL_CATCHING_UP);
         release();
         await building;
         // Asked again with the same row once the feed is in: the worker now holds P's key as it

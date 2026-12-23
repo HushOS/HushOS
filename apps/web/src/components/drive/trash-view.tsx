@@ -1,4 +1,5 @@
 import type { TrashItem } from '@hushos/drive/client';
+import { WriteRefused } from '@hushos/drive/write-gate';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -408,6 +409,7 @@ export function TrashView({
         const run = place.begin();
         const top = place.top(item);
         try {
+            if ((await run.asShown([item])).changed.length) throw new WriteRefused();
             if (item.parentTrashed)
                 await run.restoreTo(item, await run.top(item.node.workspaceId, top.id));
             else await run.restore(item);

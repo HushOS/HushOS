@@ -35,6 +35,8 @@ const shared = {
 };
 const spaces = createSpaceRegistry<never>(() => null as never);
 const server = vi.hoisted(() => ({ addLinks: true }));
+/* The write gate: behind until somebody waited for the feed. */
+const feed = vi.hoisted(() => ({ behind: true }));
 const stopAddLink = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => {}));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -46,7 +48,13 @@ vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => () => {},
 }));
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: () => ({ stopAddLink: (...args: unknown[]) => stopAddLink(...args) }),
+    clientFor: () => ({
+        awaitFeed: async () => void (feed.behind = false),
+        stopAddLink: async (...args: unknown[]) => {
+            if (feed.behind) throw new Error('Still catching up.');
+            return stopAddLink(...args);
+        },
+    }),
     groupOfSpace: () => null,
     folderStands: (at: string) => spaces.stands(at),
     onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),

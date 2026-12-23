@@ -73,7 +73,14 @@ const familyAccess = vi.fn((): { writable: boolean; waiting: boolean } | null =>
     writable: true,
     waiting: false,
 }));
-const revokeLink = vi.fn(async () => ({ listed: true }));
+/* The write gate: behind until somebody waited for the feed, and what is stopped meanwhile is refused. */
+let behind = true;
+const atHead = <T,>(answer: T) => {
+    if (behind) throw new Error('Still catching up.');
+    behind = true;
+    return answer;
+};
+const revokeLink = vi.fn(async () => atHead({ listed: true }));
 const rotateAfterRevoke = vi.fn();
 type Bound = { versionId?: string; signal?: AbortSignal; onSend?: () => void };
 const createLink = vi.fn(async (node: DriveNode, _input?: unknown, _bound?: Bound) => ({
@@ -108,7 +115,7 @@ const createAddLink = vi.fn(async (..._args: unknown[]) => ({
     secret: 's',
 }));
 const updateAddLink = vi.fn(async (..._args: unknown[]) => ({}));
-const stopAddLink = vi.fn(async (..._args: unknown[]) => {});
+const stopAddLink = vi.fn(async (..._args: unknown[]) => atHead(undefined));
 const undoAddLink = vi.fn(async (..._args: unknown[]) => ({ trashed: 0, deleted: 1 }));
 vi.mock('@/lib/images/clean-copy', () => ({
     cleanForSharing: (...args: unknown[]) => cleanForSharing(...(args as [never, never])),
@@ -212,6 +219,7 @@ vi.mock('@/lib/drive/drive', () => {
     const driveClient = {
         nodeShares: (at: DriveNode) => nodeShares(at),
         nodeLinks: (at: DriveNode) => links(at),
+        awaitFeed: async () => void (behind = false),
         revokeLink: (...args: unknown[]) => revokeLink(...(args as [])),
         share: (...args: unknown[]) => share(...(args as [])),
         createLink: (...args: unknown[]) => createLink(...(args as [DriveNode, unknown, Bound])),

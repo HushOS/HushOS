@@ -18,7 +18,14 @@ const stageChange = vi.fn(async (..._args: unknown[]) => ({
     status: 'sent',
     outcome: { status: 'landed', sync: null },
 }));
+/* The write gate: behind until somebody waited for the feed. */
+let behind = true;
+const awaitFeed = async () => void (behind = false);
 const endFamilyGrant = vi.fn(async (..._args: unknown[]) => ({ rekey: 'rekeyed', listed: true }));
+const endAtHead = async (...args: unknown[]) => {
+    if (behind) throw new Error('Still catching up.');
+    return endFamilyGrant(...args);
+};
 const familyShares = vi.fn(async () => ({
     shares: [
         {
@@ -38,7 +45,11 @@ const familyShares = vi.fn(async () => ({
 vi.mock('@/lib/groups/outbox', () => ({ stageChange }));
 vi.mock('@/lib/groups/api', () => ({ groupsApi: { familyShares } }));
 vi.mock('@/lib/drive/drive', () => ({
-    clientFor: () => ({ endFamilyGrant, catalogued: () => ({ name: 'Taxes.pdf' }) }),
+    clientFor: () => ({
+        awaitFeed,
+        endFamilyGrant: endAtHead,
+        catalogued: () => ({ name: 'Taxes.pdf' }),
+    }),
     driveError: (error: Error) => error.message,
 }));
 vi.mock('@/lib/families/families', () => ({
