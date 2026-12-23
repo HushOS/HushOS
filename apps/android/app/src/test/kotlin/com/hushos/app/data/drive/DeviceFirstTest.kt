@@ -1345,9 +1345,13 @@ class DeviceFirstTest {
         assertNull("the next start, offline", next.loadSavedWorkspace())
         assertNull(document())
         assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
+        // Once: a start after it takes nothing away again, which would throw out what others are reading then.
+        val taken = Mirror.shared(context).refusals
+        assertNull(vault().apply { savedWorkspaceFirst = true }.loadSavedWorkspace())
+        assertEquals("taken away again", taken, Mirror.shared(context).refusals)
         answeringAgain()
 
-        // Paid once: the copy of a drive served again stays.
+        // And the copy of a drive served again stays.
         assertTrue(vault().buildCatalogue())
         val later = vault()
         later.savedWorkspaceFirst = true
