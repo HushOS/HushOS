@@ -25,6 +25,9 @@ const ATTRIBUTES: Record<string, Record<string, string>> = {
     [FILE]: { 'zz-unknown': 'kept' },
 };
 
+/* What a version that replaces another says of itself. */
+const NEW = { size: 9, modified: '2026-12-23T16:57:00.000Z' };
+
 function version(id: string): VersionView {
     return {
         id: `${id}-v`,
@@ -202,19 +205,47 @@ describe('attributes when a record is sealed again', () => {
         ]);
     });
 
-    test('a new version’s photo value goes in beside everything else, and never where the name is unread', async () => {
-        const { client, sealed } = await opened();
-        const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
-        const record = await client.sealPhotoRecord(file, 'of the new bytes');
+    /* A file as this client opened it, `size` bytes now, with something in every part of its details. */
+    async function detailed(size: number) {
+        const h = await opened();
+        const file = (await h.client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
+        const metadata = {
+            ...file.metadata!,
+            mime: 'image/jpeg',
+            attributes: { ...ATTRIBUTES[FILE], photo: 'of the old bytes' },
+        };
+        const content = { plaintextSize: size, thumbnailBytes: 0 };
+        return { ...h, file: { ...file, metadata, content }, metadata };
+    }
+
+    test('a rename of a file whose details are another version’s keeps when it changed, not when it was renamed, and all else it says', async () => {
+        const { client, sealed, renamed, file, metadata } = await detailed(5);
+        await client.rename(file, 'Edited');
+        await client.rename({ ...file, content: { plaintextSize: 3, thumbnailBytes: 0 } }, 'Same');
+        expect(sealed.map((each) => each.metadata)).toEqual([
+            { ...metadata, name: 'Edited', size: 5, modified: file.updatedAt },
+            { ...metadata, name: 'Same' },
+        ]);
+        // Over the details it read, for the server to refuse once others are there.
+        expect(renamed).toEqual([
+            { nodeId: FILE, metadataVersion: 1 },
+            { nodeId: FILE, metadataVersion: 1 },
+        ]);
+    });
+
+    test('a new version’s photo value, size and date go in beside everything else, and never where the name is unread', async () => {
+        const { client, sealed, file, metadata } = await detailed(3);
+        const record = await client.sealPhotoRecord(file, 'of the new bytes', NEW);
         expect(record).toMatchObject({ metadataVersion: 1, keyEpoch: file.keyEpoch });
         expect(sealed.map((each) => each.metadata)).toEqual([
             {
-                ...file.metadata,
+                ...metadata,
+                ...NEW,
                 attributes: { ...ATTRIBUTES[FILE], photo: 'of the new bytes' },
             },
         ]);
         // Its name, colour and tags would be written over with nothing.
-        expect(await client.sealPhotoRecord({ ...file, metadata: null }, 'x')).toBeUndefined();
+        expect(await client.sealPhotoRecord({ ...file, metadata: null }, 'x', NEW)).toBeUndefined();
         expect(sealed).toHaveLength(1);
     });
 
@@ -228,9 +259,9 @@ describe('attributes when a record is sealed again', () => {
         });
         // `opened` is the account “owner”; the server would keep each name of someone else's.
         for (const someone of ['another', null])
-            expect(await client.sealPhotoRecord(sealedBy(someone), 'x')).toBeUndefined();
+            expect(await client.sealPhotoRecord(sealedBy(someone), 'x', NEW)).toBeUndefined();
         expect(sealed).toEqual([]);
-        expect(await client.sealPhotoRecord(sealedBy('owner'), 'x')).toMatchObject({
+        expect(await client.sealPhotoRecord(sealedBy('owner'), 'x', NEW)).toMatchObject({
             metadataVersion: 1,
         });
     });
@@ -256,13 +287,13 @@ describe('attributes when a record is sealed again', () => {
             return { client, file: children.find((c) => c.id === FILE)! };
         };
         const { client, file } = await family({ manages: () => manages });
-        expect(await client.sealPhotoRecord(file, 'x')).toBeUndefined();
+        expect(await client.sealPhotoRecord(file, 'x', NEW)).toBeUndefined();
         manages = true;
-        expect(await client.sealPhotoRecord(file, 'x')).toMatchObject({ metadataVersion: 1 });
+        expect(await client.sealPhotoRecord(file, 'x', NEW)).toMatchObject({ metadataVersion: 1 });
         manages = false;
-        expect(await client.sealPhotoRecord(file, 'x')).toBeUndefined();
+        expect(await client.sealPhotoRecord(file, 'x', NEW)).toBeUndefined();
         const unsaid = await family({});
-        expect(await unsaid.client.sealPhotoRecord(unsaid.file, 'x')).toBeUndefined();
+        expect(await unsaid.client.sealPhotoRecord(unsaid.file, 'x', NEW)).toBeUndefined();
         expect(h.sealed).toHaveLength(1);
         // Nor later, as a rename: the server keeps a hundred replaced names, then takes no more.
         const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'x' };
@@ -360,7 +391,9 @@ describe('attributes when a record is sealed again', () => {
         const owed = { workspaceId: WS, nodeId: FILE, parentId: FOLDER, photo: 'of its bytes' };
         reachable = false;
         // Signed for a check that never ran, it would say for good that nobody vouches for it.
-        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('couldn’t check who wrote');
+        await expect(client.sealPhotoRecord(file, 'x', NEW)).rejects.toThrow(
+            'couldn’t check who wrote',
+        );
         await expect(client.payPhoto({ ...owed, versionId: `${FILE}-v` })).rejects.toThrow();
         expect([h.sealed, h.renamed]).toEqual([[], []]);
         reachable = true;
@@ -473,10 +506,12 @@ describe('attributes when a record is sealed again', () => {
         );
         await client.open('member');
         const file = (await client.listFolder(FOLDER)).children.find((c) => c.id === FILE)!;
-        await expect(client.sealPhotoRecord(file, 'x')).rejects.toThrow('couldn’t check who wrote');
+        await expect(client.sealPhotoRecord(file, 'x', NEW)).rejects.toThrow(
+            'couldn’t check who wrote',
+        );
         expect(forms).toEqual([]);
         loaded = true;
-        expect(await client.sealPhotoRecord(file, 'x')).toMatchObject({ metadataVersion: 1 });
+        expect(await client.sealPhotoRecord(file, 'x', NEW)).toMatchObject({ metadataVersion: 1 });
         expect(forms).toEqual(['resealed']);
     });
 

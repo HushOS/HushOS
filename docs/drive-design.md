@@ -260,6 +260,8 @@ Metadata is a JSON object:
 #### Size and modified time
 
 - `size` is the plaintext size and `modified` the source file's mtime, both informational.
+    - A client shows `modified` as when the file changed, unless `size` isn't the current version's: then both are another version's (an earlier one was restored, or somebody who may not seal the record saved one), and the server's `updatedAt` counts. The web and the phones have the same rule.
+    - A new version from somebody who may seal the record brings both with it. A rename that finds them to be another version's seals the current one's.
 - The version envelope is what a reader trusts for the size of the bytes it decrypts.
 
 #### Names
