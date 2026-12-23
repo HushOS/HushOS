@@ -200,7 +200,9 @@ class DriveViewModelTest {
             fun served(refused: Boolean) {
                 server.extraRoutes = { _, segments, _, _ ->
                     if (refused && read in segments) 404 to org.json.JSONObject().put("message", "This workspace does not exist.").put("code", "not-found")
-                    else if (segments.lastOrNull() == "storage" && "workspaces" in segments) 200 to figures else null
+                    else if ("workspaces" !in segments) null
+                    else if ("documents" in segments) 200 to org.json.JSONObject().put("document", org.json.JSONObject.NULL)
+                    else if ("storage" in segments) 200 to figures else null
                 }
             }
             served(refused = true)
@@ -211,6 +213,7 @@ class DriveViewModelTest {
             model.loadAgain()
             eventually("$read: served again") { model.state.value.let { !it.unloaded && it.loading.isEmpty() } }
             settle()
+            assertEquals("$read: nothing said afterwards", null, model.state.value.error)
         }
     }
 
