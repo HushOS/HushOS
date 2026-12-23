@@ -8,6 +8,7 @@ import type * as historyDevice from '../../../../../packages/db/test/history-dev
 import type * as dbSignatures from '../../../../../packages/db/src/signatures';
 import type * as keptDevice from '../../../../../packages/db/test/kept-device';
 import { HUSHOS_VERSION } from '@/lib/platform/version';
+import { loadApiModule } from '@/test/api-app';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -34,6 +35,39 @@ afterAll(async () => {
     await edge.closeDatabase();
     vi.unstubAllEnvs();
 });
+
+/* The same database behind a server that has past keys off. */
+async function switchedOff(
+    session: string,
+    during: (
+        post: (path: string, body: object) => Promise<{ status: number; body: unknown }>,
+    ) => Promise<void>,
+) {
+    vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', '');
+    vi.resetModules();
+    const { handleApiRequest } = await loadApiModule();
+    const { closeDatabase } = await import('../../../../../packages/db/test/helpers');
+    try {
+        await during(async (path, body) => {
+            const answer = await handleApiRequest(
+                new Request(`http://localhost:5173/api/drive${path}`, {
+                    method: 'POST',
+                    headers: {
+                        'hushos-client': `web/${HUSHOS_VERSION}`,
+                        'content-type': 'application/json',
+                        origin: 'http://localhost:5173',
+                        cookie: `hushos-session=${session}`,
+                    },
+                    body: JSON.stringify(body),
+                }),
+            );
+            return { status: answer.status, body: await answer.json() };
+        });
+    } finally {
+        await closeDatabase();
+        vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
+    }
+}
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 const raw = (value: string) => Buffer.from(value, 'base64url');
@@ -69,7 +103,7 @@ async function drive<T>(
     const started = await call('POST', path, { workspaceId });
     expect(started.status).toBe(200);
     const { targetEpoch: epoch } = started.body.rotation;
-    return { who, own, workspaceId, root, folder, call, path, epoch, filled };
+    return { who, own, workspaceId, root, folder, call, path, epoch, filled, cookie };
 }
 
 test('an app that doesn’t say it knows past keys is told to update, wherever a key change asks', async () => {
@@ -110,16 +144,15 @@ test('an app that doesn’t say it knows past keys is told to update, wherever a
 
 describe('one that knows them', () => {
     test('gets a file’s past whole, hands it back sealed again, and reads and restores what is under it', async () => {
-        const { who, own, workspaceId, root, folder, call, path, epoch, filled } = await drive(
-            async (its, into, by) => {
+        const { who, own, workspaceId, root, folder, call, path, epoch, filled, cookie } =
+            await drive(async (its, into, by) => {
                 const item = await its.file(into);
                 return {
                     item,
                     past: await device.older(its, item, by),
                     unnamed: await device.older(its, item, by, { unnamed: true }),
                 };
-            },
-        );
+            });
         const { item, past, unnamed } = filled;
         const sign = helpers.signerFor(who.userId).sign;
         const versionSigned = async (nodeId: string, id: string, contentKeyEnvelope: Buffer) => {
@@ -262,7 +295,7 @@ describe('one that knows them', () => {
             ),
         );
         const row = await drives.rowOf(item.id);
-        const restored = await call('POST', `/workspaces/${workspaceId}/versions/restore`, {
+        const asked = {
             files: [
                 {
                     nodeId: item.id,
@@ -287,7 +320,22 @@ describe('one that knows them', () => {
                     ),
                 },
             ],
+        };
+        // Not on a server with past keys off: the route isn't there, and nothing is added.
+        const restoring = `/workspaces/${workspaceId}/versions/restore`;
+        const stored = async () => [
+            await device.versionsOf(item.id),
+            await edge.db.select().from(edge.schema.workspaceStorage),
+        ];
+        const before = await stored();
+        await switchedOff(cookie, async (post) => {
+            const none = await post('/no-such-route', asked);
+            expect(none.status).toBe(501);
+            expect(await post(restoring, asked)).toEqual(none);
         });
+        expect(await stored()).toEqual(before);
+
+        const restored = await call('POST', restoring, asked);
         expect(restored).toMatchObject({
             status: 200,
             body: { results: [{ status: 'restored', node: { currentVersion: { objectId } } }] },

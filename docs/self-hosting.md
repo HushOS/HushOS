@@ -1756,6 +1756,7 @@ When someone loses access to a folder, the folder and all in it get new keys. As
 - **Older apps aren't served any more once it is on.** Phone and Mac apps and open web tabs from before 2.0.0 get 426 from Drive, families and shares, and when they sign in, sign up or reset a password, whatever `DRIVE_CLIENT_MINIMUMS` says: that can only set the minimum higher. An app asks for the update, a tab to be reloaded. Nobody is signed out, files kept on the phone still open, and what waits to upload goes up after the update. Read [Client minimums](#client-minimums) first, for uploads that are on their way.
 - **An app that is served and still can't do it,** such as a build of your own, is refused every key change (426, "Update HushOS to finish this."). The change stays open until an app that can finishes it.
 - **If it is turned off anyway,** nothing is lost and every version still opens:
+    - An earlier version of a file that has past keys can't be restored until it is on again.
     - A file that has past keys goes on with them, on or off. An app that can't take them along is refused when it comes to such a file (409, `unsupported`), and nothing of the file changes.
     - Every other file goes the old way, by any app.
 - **While a key change runs** it can be turned on or off. Each file is changed whole in one transaction, one way or the other. An app that read a file's work before and sends it after is told to read it again, and goes on by itself.

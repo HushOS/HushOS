@@ -42,7 +42,6 @@ import {
     requestIp,
     requireClient,
     keyNameSchema,
-    restoredVersionSchema,
     linkRolesQuery,
     pastKeysQuery,
     rotatedNodeSchema,
@@ -114,7 +113,6 @@ import {
     uploadStateResponse,
     versionsResponse,
     historyResponse,
-    restoreVersionsResponse,
     workspaceResponse,
 } from '@/lib/api/drive-responses.server';
 
@@ -738,19 +736,6 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, query }) =>
                     drive.listHistory(user.id, query.workspaceId, params.id, query.after),
-            )
-            // Earlier versions as new ones on top, of the same stored bytes: per-file results, in order.
-            .post(
-                '/drive/workspaces/:id/versions/restore',
-                {
-                    params: t.Object({ id: uuidSchema }),
-                    body: t.Object({
-                        files: t.Array(restoredVersionSchema, { minItems: 1, maxItems: 200 }),
-                    }),
-                    response: { 200: restoreVersionsResponse },
-                },
-                async ({ user, params, body }) =>
-                    drive.restoreVersions(user.id, params.id, body.files),
             )
             .post(
                 '/drive/versions/:id/restore',

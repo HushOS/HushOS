@@ -1,6 +1,7 @@
 import { MAX_BATCH_PARTS, MAX_TRASH_BATCH, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
 import { describe, expect, test } from 'vitest';
 import {
+    bodyCaps,
     boundBody,
     DEFAULT_BODY_BYTES,
     ROTATION_BODY_BYTES,
@@ -247,6 +248,10 @@ describe('every other write', () => {
         const path = `/api/drive/workspaces/${ID}/versions/restore`;
         expect(await boundBody(send('POST', path, body), signedIn)).toBeInstanceOf(Request);
         await refused(await boundBody(send('POST', path, body), signedOut), 401);
+        // On a server that doesn't restore this way yet, no more than for a route it doesn't have.
+        const off = bodyCaps({ addLinks: true, pastKeys: false });
+        for (const session of [signedIn, signedOut])
+            await refused(await boundBody(send('POST', path, body), session, off), 413);
     });
 
     test('a read goes on untouched', async () => {

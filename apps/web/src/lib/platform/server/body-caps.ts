@@ -42,8 +42,8 @@ type Cap = {
     path: RegExp;
     bytes: number;
     signedInFirst?: boolean;
-    /* Its routes are there only while DRIVE_ADD_LINKS_ENABLED is on (add-links.server.ts). */
-    addLinks?: true;
+    /* Its routes are there only while this is on (add-links.server.ts, restore-versions.server.ts). */
+    only?: 'addLinks' | 'pastKeys';
 };
 
 /* One key envelope per operator, up to 500, to version 3 keys all of them: about 1.2 MiB. */
@@ -64,7 +64,7 @@ export const BODY_CAPS: readonly Cap[] = [
         method: 'POST',
         path: /^\/drive\/add-links\/reports$/,
         bytes: REPORT_KEYS_BODY_BYTES,
-        addLinks: true,
+        only: 'addLinks',
     },
     {
         method: 'POST',
@@ -83,7 +83,7 @@ export const BODY_CAPS: readonly Cap[] = [
         method: 'POST',
         path: /^\/drive\/add-links\/files\/[^/]+\/complete$/,
         bytes: SENT_FILE_BODY_BYTES,
-        addLinks: true,
+        only: 'addLinks',
     },
     // 50 files taken in: about 6.7 KB each at the most, as they are in a backup's batch.
     {
@@ -91,7 +91,7 @@ export const BODY_CAPS: readonly Cap[] = [
         path: /^\/drive\/add-links\/waiting\/take-in$/,
         bytes: 512 * KiB,
         signedInFirst: true,
-        addLinks: true,
+        only: 'addLinks',
     },
     // 50 files of a backup: about 6.6 KB each at the most, 330 KB in all; new keys for 50, the same.
     {
@@ -106,6 +106,7 @@ export const BODY_CAPS: readonly Cap[] = [
         path: /^\/drive\/workspaces\/[^/]+\/versions\/restore$/,
         bytes: 256 * KiB,
         signedInFirst: true,
+        only: 'pastKeys',
     },
     // 10,000 parts' ETags over 50 files, as for one, and 50 name records of 5.7 KB.
     {
@@ -133,10 +134,11 @@ export const BODY_CAPS: readonly Cap[] = [
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /*
- * Those of a server without links that let people add files: a request for one of their routes gets
- * what any route it doesn't have gets, not a word about signing in.
+ * Those of a server with `on`: a request for a route of something it has off gets what any route it doesn't
+ * have gets, not a word about signing in.
  */
-export const CAPS_WITHOUT_ADD_LINKS = BODY_CAPS.filter(({ addLinks }) => !addLinks);
+export const bodyCaps = (on: Record<NonNullable<Cap['only']>, boolean>) =>
+    BODY_CAPS.filter(({ only }) => !only || on[only]);
 
 /* The cap for a request, by method and path (with or without /api, trailing slashes ignored). */
 export function bodyCap(method: string, pathname: string, caps = BODY_CAPS): Cap {
