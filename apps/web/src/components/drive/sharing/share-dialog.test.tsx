@@ -236,6 +236,14 @@ vi.mock('@/lib/auth/session', () => ({
     }),
 }));
 vi.mock('@/lib/trust/integrity', () => ({ afterTrustChanged: vi.fn() }));
+/* No links that let people add files, as on a server that doesn't offer them. */
+vi.mock('@/lib/families/families-shell', () => ({
+    capabilitiesQueryOptions: queryOptions({
+        queryKey: ['capabilities'],
+        queryFn: async () => ({ addLinks: false }),
+    }),
+}));
+vi.mock('@/lib/billing/queries', () => ({ storageQueryOptions: {} }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: vi.fn() }));
 const { alreadyOpened, ShareDialog } = await import('./share-dialog');
 

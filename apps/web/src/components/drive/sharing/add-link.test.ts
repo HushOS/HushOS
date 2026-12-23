@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/drive/drive', () => ({ driveKeys: { all: ['drive'] } }));
+vi.mock('@/lib/families/families-shell', () => ({ capabilitiesQueryOptions: {} }));
+vi.mock('@/lib/billing/queries', () => ({ storageQueryOptions: {} }));
+vi.mock('@/lib/auth/session', () => ({ sessionQueryOptions: {} }));
 
 const { describeUndo, firstSpace, spaceBytes, spaceChoice } =
     await import('@/components/drive/sharing/add-link');
