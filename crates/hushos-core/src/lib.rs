@@ -55,6 +55,7 @@ pub use drive::stored_file::*;
 pub use drive::walk_looks::*;
 pub use groups::area_ledger::*;
 pub use groups::area_open::*;
+pub use groups::device_ledger::*;
 pub use groups::family_shares::*;
 pub use groups::group_trust::*;
 pub use groups::group_verdicts::*;
