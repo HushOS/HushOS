@@ -776,18 +776,12 @@ impl AreaLedger {
                 && entry.user_id != me_id
                 && ids.contains(&entry.user_id)
         }) {
-            let kem = decode("kemPublicKey", kems.get(&holder.user_id).ok_or_else(|| input(KEYS_MISSING))?, None)?;
+            let kem =
+                decode("kemPublicKey", kems.get(&holder.user_id).ok_or_else(|| input(KEYS_MISSING))?, None)?;
             if member_recipient(holder, &kem).is_err() {
                 continue;
             }
-            seals.push(key_seal_wire(
-                &chain,
-                &seed,
-                holder,
-                kem,
-                &me_id,
-                &keys,
-            )?);
+            seals.push(key_seal_wire(&chain, &seed, holder, kem, &me_id, &keys)?);
         }
         Ok((!seals.is_empty()).then(|| json!({ "seals": seals }).to_string()))
     }

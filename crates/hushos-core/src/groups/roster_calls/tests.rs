@@ -2907,13 +2907,7 @@ fn a_manager_whose_new_keys_did_not_go_in_keeps_nobody_else_from_the_family_s_ke
     let ids: Vec<String> = m.now.p[1..3].iter().map(|p| p.user_id.clone()).collect();
     let seals = |ids: &[String]| {
         ledger
-            .key_seals_body(
-                m.me(),
-                m.now.p[0].envelope.clone(),
-                GROUP.into(),
-                ids.to_vec(),
-                m.now.kems(),
-            )
+            .key_seals_body(m.me(), m.now.p[0].envelope.clone(), GROUP.into(), ids.to_vec(), m.now.kems())
             .unwrap()
             .map(|body| serde_json::from_str::<Value>(&body).unwrap()["seals"].clone())
     };
@@ -2930,6 +2924,8 @@ fn a_list_that_would_name_other_keys_of_one_s_own_than_the_open_ones_is_never_si
     let m = moved(family(), &[1], &[]);
     let ledger = m.ledger();
     let (newest, _) = m.now.p[0].succeed();
+    let signing = decode("k", &newest.keys.signing_public_key, None).unwrap();
+    ledger.open_account(newest.user_id.clone(), signing, newest.root.clone()).unwrap();
     let me = OwnIdentities {
         user_id: newest.user_id.clone(),
         identities: vec![m.f.p[0].served_keys(), m.now.p[0].served_keys(), newest.served_keys()],
