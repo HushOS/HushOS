@@ -1,0 +1,43 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_2a5f6616475d83 481
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_b43f8cc38b0612 570-571,578-579,581,583,590,626,973
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_51a47a9366e40a 1162
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_fdb6e0958e27b8 348
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_5db4ac59cc59cb 592-593,602,605,615-619,624-625,630-632,737
+apps/ios/App/Viewers/TextEditorView.swift
+  s_4677cab5ae2f49::t_5fc41d7595669c 275-277,279-281
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageDecisions.swift
+  s_4677cab5ae2f49::t_034b3ec8fd168b 38,41,62-66,68,76,79-80,90,100
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_4677cab5ae2f49::t_59bb3d8601d638 617,619,626
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_8c9dd553834584 124,126,773,949-951,954-958,962-963,968-975,1025-1026,1760,1773,1778
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_4677cab5ae2f49::t_7e1b944b04664d 1989,1997
+apps/web/src/lib/images/edit-save.test.ts
+  s_4677cab5ae2f49::t_453cf5d48d75b7 16,21,852-864
+apps/web/src/lib/images/edit-save.ts
+  s_4677cab5ae2f49::t_8bb8a247321da2 3,93,234-237,240,262-277,279,284-290
+docs/editing-design.md
+  s_4677cab5ae2f49::t_9645d68bfa686d 110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "56cff793edcd1d3a0396e38467470504618a4894",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
