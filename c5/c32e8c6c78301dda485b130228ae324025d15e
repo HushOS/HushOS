@@ -1,0 +1,52 @@
+apps/web/src/components/drive/details-panel.tsx
+  h_f7ba60a6997566 1,456,460
+apps/web/src/components/drive/folder-view.tsx
+  h_f7ba60a6997566 128,457
+apps/web/src/components/drive/search-view.tsx
+  h_f7ba60a6997566 5,296
+apps/web/src/components/drive/tags/tag-view.tsx
+  h_f7ba60a6997566 3,387
+apps/web/src/components/drive/viewers/preview.tsx
+  h_f7ba60a6997566 1,460
+apps/web/src/lib/compress/selection.ts
+  h_f7ba60a6997566 3,57
+apps/web/src/lib/drive/drive.ts
+  h_f7ba60a6997566 2,668
+apps/web/src/lib/drive/move-across.ts
+  h_f7ba60a6997566 1,136
+apps/web/src/lib/drive/save-copy.ts
+  h_f7ba60a6997566 1,115
+apps/web/src/lib/drive/sort.test.ts
+  h_f7ba60a6997566 54-63
+apps/web/src/lib/drive/transfers/transfers.ts
+  h_f7ba60a6997566 291-292
+apps/web/src/lib/families/families.removed.test.tsx
+  h_f7ba60a6997566 211
+apps/web/src/routes/s/$token.tsx
+  h_f7ba60a6997566 39,534
+docs/drive-design.md
+  h_f7ba60a6997566 263-264
+packages/drive/src/client.attributes.test.ts
+  h_f7ba60a6997566 28-30,208-238,242-243,248,262,264,290,292,294,296,394-396,509-511,514
+packages/drive/src/client.ts
+  h_f7ba60a6997566 374-395,3696-3698,3715-3720,3789-3791,3795-3799,3802,4293-4298
+packages/drive/src/downloads.ts
+  h_f7ba60a6997566 5,884
+packages/drive/src/last-changed.test.ts
+  h_f7ba60a6997566 1-44
+packages/drive/src/transfers.photo.test.ts
+  h_f7ba60a6997566 315,321-323,444-452,570-571
+packages/drive/src/transfers.ts
+  h_f7ba60a6997566 332-336,1855-1859,1862,2026,2518,2556,2566-2567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c5c32e8c6c78301dda485b130228ae324025d15e",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
