@@ -16,6 +16,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.isFamilyWorkspace
+import com.hushos.core.FreeNames
 import java.io.File
 
 /*
@@ -125,10 +126,10 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
         // Your own drive's folder: offline, its names aren't known and the queue waits for a connection, as before. A family
         // folder is never queued unchecked.
         val listed = if (target.family != null) open(target) else runCatching { open(target) }.getOrElse { if (it is SessionEnded) throw it; emptyList() }
-        val taken = listed.filter { !it.isFolder }.map { it.name.lowercase() }.toMutableSet().apply { addAll(given[target.id].orEmpty()) }
+        val taken = FreeNames(listed.filter { !it.isFolder }.map { it.name } + given[target.id].orEmpty())
         requireStands()
         return items.map { item ->
-            val name = UploadNames.freeName(item.name, taken).also { taken.add(it.lowercase()) }
+            val name = taken.next(item.name)
             queue(item.copy, name, item.mime, target.id, target.family)
             given.getOrPut(target.id, ::HashSet).add(name.lowercase())
             name

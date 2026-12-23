@@ -186,7 +186,7 @@ async function askReplace({
     over: DriveNode;
     children: DriveNode[];
 }): Promise<'replace' | { keep: string } | null> {
-    const taken = new Set(children.map((child) => child.name.toLowerCase()));
+    const taken = new Set(children.map((child) => child.name));
     const at = { workspaceId: parent.workspaceId, folderId: parent.id };
     const decision = await askCollision({
         fileName: name,

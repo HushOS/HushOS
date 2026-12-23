@@ -862,6 +862,7 @@ function RecentView({ page }: { page: RecentPage }) {
                     />
                 )}
                 editable={(node) => list.capsOf([node]).edit}
+                viewOnly={(node) => !list.capsOf([node]).change}
             />
         </div>
     );

@@ -10,6 +10,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.ShareCopies
+import com.hushos.app.data.drive.sealedFolder
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.freshCompose
@@ -145,14 +146,16 @@ class SharesListedTest {
     private fun copied(id: String): File =
         File(ShareCopies.folder(app.cacheDir, server.graceWorkspace)!!, id).apply { mkdirs(); File(this, "copy").writeText("x") }
 
+    private fun keeping(keep: (com.hushos.app.data.vault.Vault) -> Unit) {
+        val vault = model.currentVault!!
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { keep(vault) }
+    }
     private fun kept(id: String): Offline.Entry {
         val row = row(id)
-        val key = Offline.Key(row.id, row.node.workspaceId)
-        File(Offline.versionFolder(app, key, row.node.currentVersion!!.id)!!.apply { mkdirs() }, row.name).writeText("x")
-        Offline.remember(app, row)
+        keeping { it.keepDownloaded(row) }
         model.refreshOffline()
         eventually("kept") { model.state.value.offline.any { it.id == id } }
-        return Offline.entry(app, key)!!
+        return Offline.entry(app, Offline.Key(row.id, row.node.workspaceId))!!
     }
 
     /*
@@ -239,6 +242,26 @@ class SharesListedTest {
         held.answer.countDown()
         eventually("the copy went") { !Offline.isKept(app, entry.key) }
         eventually("it is told of") { model.state.value.notice?.text == "“First.pdf” is no longer shared with you, so this phone removed it." }
+    }
+
+    /*
+     * A kept file's share ends and the disk doesn't let go of its copy. Fails if the app says that the phone removed it, if it
+     * is off the list with its copy still here, or if the next list leaves it.
+     */
+    @Test
+    fun aCopyThatCantGoIsntSaidToBeGone() {
+        val entry = kept(first)
+        val version = Offline.sealedFolder(app, entry)
+        for (id in listOf(first, second, other)) server.stopSharingWithMe(id)
+        assertTrue(version.setWritable(false))
+        try {
+            list()
+            assertTrue(Offline.isKept(app, entry.key))
+            assertNull(model.state.value.notice)
+        } finally { version.setWritable(true) }
+        list()
+        assertFalse(Offline.isKept(app, entry.key))
+        assertEquals("“First.pdf” is no longer shared with you, so this phone removed it.", model.state.value.notice?.text)
     }
 
     /*
@@ -354,12 +377,9 @@ class SharesListedTest {
         list()
         model.refresh(inside)
         eventually("the folder is listed") { model.state.value.folders[inside]?.size == 2 }
-        Offline.rememberFolder(app, row(inside), shareRoot = inside)
-        for (id in listOf(first, second)) {
-            val at = row(id)
-            File(Offline.versionFolder(app, Offline.Key(id, at.node.workspaceId), at.node.currentVersion!!.id)!!.apply { mkdirs() }, at.name).writeText("x")
-            Offline.remember(app, at, via = inside)
-        }
+        val folder = row(inside)
+        keeping { it.keepFolder(folder, shareRoot = inside) }
+        assertEquals(setOf(first, second), Offline.entries(app).map { it.id }.toSet())
         model.refreshOffline()
         val screen = files()
         follow(inside)

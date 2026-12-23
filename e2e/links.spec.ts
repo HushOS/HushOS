@@ -186,9 +186,9 @@ test('a signed-in visitor keeps a copy under their own keys', async ({ browser }
     });
     await linkPage.goto(plainUrl);
     await expect(row(linkPage, 'payload.bin')).toBeVisible({ timeout: 60_000 });
-    await expect(linkPage.getByRole('button', { name: 'Save a copy to my files' })).toBeVisible();
+    await expect(linkPage.getByRole('button', { name: 'Save a copy to My files' })).toBeVisible();
     expect(sessionAsked).toEqual([]);
-    await linkPage.getByRole('button', { name: 'Save a copy to my files' }).click();
+    await linkPage.getByRole('button', { name: 'Save a copy to My files' }).click();
     await expect(linkPage.getByText(/to your files/)).toBeVisible({ timeout: 60_000 });
     expect(sessionAsked.length).toBeGreaterThan(0);
     // The copy uploads from the link page, so that page stays open; a browser

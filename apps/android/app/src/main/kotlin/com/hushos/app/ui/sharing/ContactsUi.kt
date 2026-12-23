@@ -22,11 +22,9 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +60,8 @@ import com.hushos.app.data.trust.Lookup
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.tokens.AlpineSpace
@@ -132,7 +132,7 @@ private fun Waiting(text: String) = Row(verticalAlignment = Alignment.CenterVert
 private fun Choices(primary: String, onPrimary: () -> Unit, secondary: String?, onSecondary: () -> Unit, enabled: Boolean = true, secondaryEnabled: Boolean = enabled) {
     Column(Modifier.fillMaxWidth().padding(top = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Button(onClick = onPrimary, enabled = enabled, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(primary) }
-        if (secondary != null) OutlinedButton(onClick = onSecondary, enabled = secondaryEnabled, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(secondary) }
+        if (secondary != null) SecondButton(onClick = onSecondary, enabled = secondaryEnabled, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(secondary) }
     }
 }
 

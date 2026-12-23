@@ -126,7 +126,7 @@ private fun FamilySync.firstUse(groupId: String, served: ServedChain): JoinOutco
     val me = vault.ownIdentities()
     while (true) {
         when (val joined = ledger.joinFirstUse(me, groupId, records.read(userId, groupId)?.envelope, served, vault.heldFamilyGuard(groupId), FamilySync.checkTime(now()))) {
-            is FirstUseJoin.RecordUnreadable -> { vault.forgetWorkspaces(knownAreas(groupId)); records.delete(userId, groupId); sweepCopies() }
+            is FirstUseJoin.RecordUnreadable -> dropRecord(groupId)
             // Active on route 2 but not on the member list it serves yet: still waiting.
             is FirstUseJoin.NotAdmitted -> return JoinOutcome.Waiting
             is FirstUseJoin.Fork -> return JoinOutcome.Fork(FamilySync.fork(joined.of, joined.version, joined.sides))
@@ -192,7 +192,7 @@ private fun FamilySync.acceptJoin(groupId: String, first: ServedChain, matched: 
         }
         if (result !is JoinAcceptance.Accepted) vault.familyGuardKept(debt)
         when (result) {
-            is JoinAcceptance.RecordUnreadable -> { vault.forgetWorkspaces(knownAreas(groupId)); records.delete(userId, groupId); sweepCopies() }
+            is JoinAcceptance.RecordUnreadable -> dropRecord(groupId)
             is JoinAcceptance.Overtaken -> {
                 // Another acceptance moved the family on meanwhile: read the member list again, as a sync does.
                 if (++overtaken >= 3) throw FamilyFailure(servedRaceMessage(result.split))

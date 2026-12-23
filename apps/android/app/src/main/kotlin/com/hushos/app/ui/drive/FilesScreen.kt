@@ -46,7 +46,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -86,6 +85,7 @@ import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.AccessBanner
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.UnloadedState
@@ -214,7 +214,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
             place.file?.let { file ->
-                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) }
+                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { openWith(context, it, model) }
             }
             // A launcher shortcut's action, in the folder just opened: the + menu's own.
             when (model.takeShortcut()) {
@@ -228,7 +228,8 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         BackHandler { model.unfollow() }
         if (!following.failed) OpeningScreen() else Column(Modifier.fillMaxSize()) {
             DestinationBar("Files", onBack = { model.unfollow() })
-            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
+            if (following.maybeShared) EmptyState("This couldn’t be found", modifier = Modifier.padding(top = 96.dp)) { Button(onClick = { model.openRequest("shared:false") }) { Text("Open Shared with me") } }
+            else EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
         }
         return
     }
@@ -396,7 +397,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                         onClick = { close(); compressingMany = whole(); clearSelection() })
                     if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
                         onClick = { close(); colouringMany = chosen; clearSelection() })
-                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
+                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to My files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
                         onClick = { close(); model.saveCopy(whole()); clearSelection() })
                 }
             } else {
@@ -441,6 +442,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                                 // Who can open everything here, once, right under the title, for a folder this account shared (or one
                                 // inside it). It stays while searching: the field under it must not move as you type.
                                 if (state.unreachable) OfflineCapsule()
+                                if (folderId != null && !removed) com.hushos.app.ui.sharing.ArrivalsLine(model, state, folderId)
                                 // Over the sort button, which orders only what is below it.
                                 for (place in places) FamilyPlaceRow(model, place, enabled = !selecting) { openFamily?.invoke(place.id) }
                                 if (!isTop && !removed) PillField(
@@ -539,7 +541,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                         fun open(item: Opened) {
                             if (item.isFolder) { query = ""; stack.open(item) }
                             // An image or a PDF pages through the list as it shows: its sort, its filter, its search.
-                            else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.downloadOpened(item)?.let { (uri, opened) -> openWith(context, uri, mimeOf(opened), model, opened.name, opened.id, opened.node.workspaceId) } }
+                            else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
                         }
                         // While this selection's batch runs, taps that would change it are ignored.
                         fun toggle(item: Opened) { if (!trashing) picked = if (item.id in picked) picked - item.id else picked + item.id }

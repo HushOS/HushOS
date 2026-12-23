@@ -34,10 +34,10 @@ internal class PendingUploads(private val queuedHere: (UUID) -> Boolean = Transf
 
     fun release(job: UUID) { claims.remove(job) }
 
-    /* The names of the files on their way into `parent`, lower case. */
+    /* The names of the files on their way into `parent`, by `UploadNames.key`. */
     fun namesInto(parent: String): Set<String> {
         claims.keys.removeAll { it in entries || it in retired }
-        return (rows.map { it.parent to it.name } + claims.values).filter { it.first == parent }.mapTo(HashSet()) { it.second.lowercase() }
+        return (rows.map { it.parent to it.name } + claims.values).filter { it.first == parent }.mapTo(HashSet()) { com.hushos.app.data.transfers.UploadNames.key(it.second) }
     }
 
     fun clear() {

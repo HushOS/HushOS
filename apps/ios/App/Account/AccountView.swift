@@ -120,8 +120,8 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Sign out", role: .destructive) { Task { await model.signOut() } }
             } message: {
-                // Signing out removes the kept copies; say so only when there are some.
-                Text("You’ll need your email and password to get back in." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed."))
+                // Signing out removes the kept copies; say so when there are some, or when that can't be told.
+                Text("You’ll need your email and password to get back in." + (Offline.isKnown() && Offline.entries().isEmpty && store.unopened.isEmpty ? "" : " Files kept on this iPhone are removed."))
             }
             // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
             .onFinishedAppearing { onScreen = true }
@@ -130,8 +130,10 @@ struct SettingsView: View {
                 await store.refreshFamilies()
             }
             .task {
-                await store.refreshTrash()
-                await load()
+                // Side by side: the plan and storage don't wait for the Trash.
+                async let trash: Void = store.refreshTrash()
+                async let figures: Void = load()
+                _ = await (trash, figures)
                 await store.refreshFamilies()
             }
         }
@@ -153,6 +155,8 @@ struct SettingsView: View {
         }
         // The app's own ask turned notifications on: the switch reads again.
         .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
+        // The session replaced under the pages (a sign-in from the Files app).
+        .onChange(of: store.sessionKey) { twoStep.replaced(store) }
         // Left a family: its pool and plan stop showing here.
         .onChange(of: store.accountGeneration) { _, _ in Task { await load() } }
     }
@@ -391,6 +395,9 @@ struct StorageFullSheet: View {
     @State private var billing: BillingSummary?
     @State private var breakdown: StorageBreakdown?
     @State private var busy: String?
+    /* What emptying the Trash would take of what came through links to it. Nil until known. */
+    @State private var loss: WaitingLoss?
+    @State private var tries = 0
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
     private var versions: Int64 { Int64(breakdown?.supersededBytes ?? "0") ?? 0 }
@@ -405,7 +412,8 @@ struct StorageFullSheet: View {
                 Section {
                     if trash > 0 {
                         Button { free("trash") } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
-                            .disabled(busy != nil).alpineRow()
+                            .disabled(busy != nil || loss == nil || loss == .failed).alpineRow()
+                        if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: "links to what’s in the Trash") { tries += 1 }.alpineRow() }
                     }
                     if versions > 0 {
                         Button { free("versions") } label: { option("clock.arrow.circlepath", "Remove earlier versions", busy == "versions" ? "Removing…" : "Frees \(formatSpace(versions))") }
@@ -422,6 +430,10 @@ struct StorageFullSheet: View {
             .navigationTitle("Not enough room")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Not now") { dismiss() } } }
+            .task(id: tries) {
+                loss = nil
+                loss = await store.waitingLoss(trash: nil)
+            }
             // Separate tasks, so a slow billing answer never holds back the ways to free room.
             .task { allowance = try? await Auth.storage() }
             .task { billing = try? await Auth.billing() }
@@ -457,13 +469,8 @@ struct StorageFullSheet: View {
     private func free(_ what: String) {
         busy = what
         Task {
-            let ok: Bool
-            if what == "trash" {
-                await store.emptyTrash()
-                ok = true
-            } else {
-                ok = await store.discardEarlierVersions()
-            }
+            // Not all of it went: that was said, and the sheet stays to try again.
+            let ok = what == "trash" ? await store.emptyTrash() : await store.discardEarlierVersions()
             busy = nil
             guard ok else { return }
             for row in waiting {
@@ -1056,8 +1063,8 @@ struct DeleteAccountSheet: View {
                         // Off, it fades to the same quiet fill as every other button, never a washed-out red.
                         let ready = !pending && !password.isEmpty && phrase == "DELETE"
                         Text(pending ? "Deleting…" : "Delete forever").font(.body.weight(.semibold))
-                            .foregroundStyle(ready ? Alpine.onFill : Alpine.inkMuted).frame(maxWidth: .infinity, minHeight: Theme.control)
-                            .background(ready ? Alpine.dangerFill : Alpine.ink.opacity(0.08), in: Capsule())
+                            .foregroundStyle(ready ? Alpine.onFill : Theme.offInk).frame(maxWidth: .infinity, minHeight: Theme.control)
+                            .background(ready ? Alpine.dangerFill : Theme.quiet, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(pending || password.isEmpty || phrase != "DELETE")

@@ -30,7 +30,7 @@ public enum FamilyWords {
     static let olderFolderKey = "This item was wrapped under an older folder key."
 
     public static func keyChangeWords(_ message: String) -> String {
-        if message == keyChangePending { return keyChangeWait }
+        if [keyChangePending, olderWorkspaceKey, olderFolderKey].contains(message) { return keyChangeWait }
         // Nothing of the family opens until it is checked again: said as the web's family folders say it.
         if message == noChain { return openAgain }
         if message == notCommittedRoot || message == notCarried { return couldntCheckKeys }

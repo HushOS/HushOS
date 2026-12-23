@@ -4,13 +4,8 @@ import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
 import { signedAs } from '@/lib/drive/checked';
-import {
-    driveClient,
-    fileNow,
-    folderQueryOptions,
-    invalidateFolders,
-    nextName,
-} from '@/lib/drive/drive';
+import { driveClient, fileNow, folderQueryOptions, invalidateFolders } from '@/lib/drive/drive';
+import { freeNames } from '@/lib/drive/free-name';
 import { openReader, readAll } from '@/lib/viewers/previews';
 import { SignedOutError, type EnqueueInput, type MemoryFile } from '@hushos/drive/transfers';
 import { forgetStashed, stashBytes } from '@/lib/drive/transfers/stash';
@@ -87,7 +82,7 @@ export async function saveCopy(
     // A sign-out while this reads and seals the bytes means none of it is kept afterwards.
     const start = copyStart();
     const listing = await queryClient.fetchQuery(folderQueryOptions(destination.id));
-    const taken = new Set(listing.children.map((child) => child.name));
+    const free = freeNames(listing.children.map((child) => child.name));
     let done = 0;
     const tick = () => {
         done += 1;
@@ -145,8 +140,7 @@ export async function saveCopy(
     }
     try {
         for (const node of nodes) {
-            const name = nextName(node.name, taken);
-            taken.add(name);
+            const name = free.next(node.name);
             await saveTree(node, destination, name);
         }
     } finally {

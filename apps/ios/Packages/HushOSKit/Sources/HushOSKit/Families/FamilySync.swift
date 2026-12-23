@@ -333,6 +333,11 @@ public actor FamilySync: FamilyJudge {
         current.keep(spaces, landings: at)
         return spaces
     }
+    /* Every folder of a family's, as the server lists them now: one may not be open on this phone. */
+    public func folderWorkspaces(of groupId: String) async throws -> Set<String> {
+        Set(try await api.spaces().filter { $0.space.kind == "group" && $0.space.groupId?.lowercased() == groupId.lowercased() }
+            .flatMap(\.areas).map { $0.workspaceId.lowercased() })
+    }
     /* Chain calls this sync saw land: each makes a pass's folder listing from before it stale. */
     var landings: UInt64 = 0
     /* By run: the folder's change number when only a newer version of the app could finish it (`leftForUpdate`). */
@@ -479,6 +484,7 @@ public actor FamilySync: FamilyJudge {
         do { groups = try await api.listGroups().filter { FamilyRecords.valid($0.id) } } catch {
             // No list, no check of any family in it: nothing kept is changed until one ends accepted again.
             checkedAccepted = []
+            await vault.familyChecked(nil, accepted: false)
             throw error
         }
         for group in groups {
@@ -595,6 +601,7 @@ public actor FamilySync: FamilyJudge {
         } catch {
             // No answer, a 5xx, any other refusal: nothing is taken away, and nothing kept from it is changed until a check is accepted.
             checkedAccepted.remove(groupId)
+            await vault.familyChecked(groupId, accepted: false)
             return .kept
         }
     }
@@ -747,10 +754,14 @@ public actor FamilySync: FamilyJudge {
         let groupId = summary.id
         guard FamilyRecords.valid(groupId) else { return .failed("Please try again.") }
         unlisted[groupId] = nil
+        await vault.familyChecking(groupId)
         let mark = FamilyMarks.marks.beginInterval("Check family", id: FamilyMarks.marks.makeSignpostID())
         let state = await check(summary)
         if case .accepted = state { FamilyMarks.marks.endInterval("Check family", mark, "accepted") } else { FamilyMarks.marks.endInterval("Check family", mark, "not accepted") }
-        if case .accepted = state { await endedAccepted(groupId) } else { checkedAccepted.remove(groupId.lowercased()) }
+        if case .accepted = state { await endedAccepted(groupId) } else {
+            checkedAccepted.remove(groupId.lowercased())
+            await vault.familyChecked(groupId, accepted: false)
+        }
         return state
     }
 
@@ -855,6 +866,7 @@ public actor FamilySync: FamilyJudge {
     func endedAccepted(_ groupId: String) async {
         let key = groupId.lowercased()
         checkedAccepted.insert(key)
+        await vault.familyChecked(key, accepted: true)
         // In it, as the server and its member list say: what goes with it next is news again.
         if !leavingNow.contains(key) { Offline.leaving(family: groupId, false) }
         guard let folders = unlisted.removeValue(forKey: key), !folders.isEmpty else { return }
@@ -892,12 +904,13 @@ public actor FamilySync: FamilyJudge {
     }
 
     /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. */
-    func dropUnreadableRecord(_ groupId: String) async {
+    func dropUnreadableRecord(_ groupId: String) async throws {
         let areas = await knownAreas(groupId)
         // Its copies, and any zip of it still open, go now, as every revocation's do: the sweep below
         // only cleans copies.
         forgetCopies(Array(areas))
         await vault.forgetWorkspaces(areas)
+        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         records.delete(userId: userId, groupId: groupId)
         sweepCopies()
     }
@@ -917,6 +930,7 @@ public actor FamilySync: FamilyJudge {
         chains[groupId] = nil
         acceptedFamilies.remove(key)
         checkedAccepted.remove(key)
+        await vault.familyChecked(key, accepted: false)
         await forgetOpened(groupId)
         sweepCopies()
     }
@@ -947,14 +961,13 @@ public actor FamilySync: FamilyJudge {
 
     /* The family folders this process or the device record knows of. */
     /*
-     * Everything opened of a family on this phone goes (a not-member wipe, a fork, a refusal, a
-     * guard that couldn't be stored): its rows and keys, and the plaintext copies opened from it,
-     * by every folder of it this phone knows, the device record's included, not only those this
-     * session listed.
+     * Everything opened of a family goes (a fork, a refusal, a guard that couldn't be stored): its
+     * rows and keys, and the plaintext copies opened from it, by every folder of it this phone knows,
+     * the device record's included, not only those this session listed. The sealed rows in the mirror stay.
      */
     func forgetOpened(_ groupId: String) async {
         let areas = await knownAreas(groupId)
-        await vault.forgetWorkspaces(areas)
+        await vault.forgetWorkspaces(areas, rows: false)
         forgetCopies(areas)
     }
 
@@ -1086,7 +1099,7 @@ public actor FamilySync: FamilyJudge {
             case .fork(let of, let version, let sides):
                 return .fork(Self.fork(of: of, version: version, sides: sides))
             case .recordUnreadable:
-                await dropUnreadableRecord(groupId)
+                try await dropUnreadableRecord(groupId)
                 return .recordReset
             case .overtaken(let split):
                 overtaken += 1
@@ -1165,7 +1178,8 @@ public actor FamilySync: FamilyJudge {
         var forgotten: Set<String> = []
         if !dropped.isEmpty {
             await vault.forgetWorkspaces(dropped)
-            if forgetCopies(dropped) { forgotten = Set(dropped) }
+            let rowsGone = await vault.rowsGone(dropped)
+            if forgetCopies(dropped), rowsGone { forgotten = Set(dropped) }
         }
         areasOf[groupId] = family.map(\.workspaceId)
         await note(family.map(\.workspaceId), of: groupId)
@@ -1370,6 +1384,7 @@ public actor FamilySync: FamilyJudge {
         await vault.forgetWorkspaces(areas)
         forgetCopies(areas)
         await vault.finishKeptRemovals()
+        guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
         try records.outboxDeleteAll(userId: userId, groupId: groupId)
         records.delete(userId: userId, groupId: groupId)
@@ -1380,6 +1395,7 @@ public actor FamilySync: FamilyJudge {
         forked.remove(groupId.lowercased())
         acceptedFamilies.remove(groupId.lowercased())
         checkedAccepted.remove(groupId.lowercased())
+        await vault.familyChecked(groupId, accepted: false)
         sweepCopies()
     }
 

@@ -138,13 +138,13 @@ public enum ArchiveSessions {
      */
     public static func keptMayLeave(_ entry: Offline.Entry) -> Bool {
         !Offline.isGoing(entry.keptID) && refusal(Scope(gate: nil, workspace: entry.workspaceId?.lowercased(), node: entry.id.lowercased(), family: false,
-                      kept: hold(entry.groupId, entry.workspaceId))) == nil && FileManager.default.fileExists(atPath: Offline.file(for: entry).path)
+                      kept: hold(entry.groupId, entry.workspaceId))) == nil && Offline.isHere(entry)
     }
 
     /* A kept copy's file opened, a family's together with what it is held to (`Offline.opening`). */
-    static func keptCopy(_ url: URL, family groupId: String?, workspace: String?) throws -> (KeptCopy, Offline.Hold?) {
-        guard let groupId else { return (try KeptCopy(url: url), nil) }
-        let (copy, hold) = try Offline.opening(family: groupId, workspace: workspace ?? "") { try KeptCopy(url: url) }
+    static func keptCopy(_ url: URL, family groupId: String?, workspace: String?) throws -> (KeptFile, Offline.Hold?) {
+        guard let groupId else { return (.readable(try KeptCopy(url: url)), nil) }
+        let (copy, hold) = try Offline.opening(family: groupId, workspace: workspace ?? "") { KeptFile.readable(try KeptCopy(url: url)) }
         return (copy, hold)
     }
 
@@ -651,10 +651,10 @@ public final class OpenArchive: @unchecked Sendable {
         let family = await vault.isFamilyWorkspace(item.node.workspaceId)
         let gate = vault.copyGate(familyWorkspace: family ? item.node.workspaceId : nil)
         let group = family ? await vault.familyGroup(of: item.node.workspaceId) : nil
-        if let url = Offline.localCopy(of: item, family: group), let (copy, hold) = try? ArchiveSessions.keptCopy(url, family: group, workspace: item.node.workspaceId) {
+        if let (copy, hold) = try? Offline.keptFile(of: item, family: group) {
             // The kept copy is the version tapped: its own name, type and size choose.
             let tar = try reader(for: item, allowLarge: allowLarge)
-            let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
+            let archive = try await open(kept: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
             archive.gate = gate
             try archive.mark(item.node.workspaceId, node: item.id, family: family, kept: hold)
             try archive.stands()
@@ -705,24 +705,33 @@ public final class OpenArchive: @unchecked Sendable {
         return held
     }
 
-    /* A zip this phone keeps with only its offline record (kept from a share this session hasn't opened): its copy, read by range. */
+    /* A readable copy at `url` alone, without a record (the tests' own files). `family`: the one it was kept as, if one. */
+    static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, family groupId: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+        try await openKept(workspace: workspace, node: node, tar: tar, watchdog: watchdog, poll: poll) { try ArchiveSessions.keptCopy(url, family: groupId, workspace: workspace) }
+    }
+
     /*
-     * A zip kept on this phone, by its offline record alone: marked with the workspace and node the
-     * record names, so a proof that the workspace is a family's (which purges the kept copy) closes
-     * it, its copy's handle with it.
+     * A zip kept on this phone, sealed or readable, by its offline record alone: read by range, and marked with the workspace and
+     * node the record names, so a proof that the workspace is a family's (which purges what is kept) closes it, its file's handle
+     * with it. `tar`: what the kept file's name says it is (ArchiveEntries.isTar).
      */
-    /* `tar`: what the kept file's name says it is (ArchiveEntries.isTar). */
-    /* `family`: the family it was kept as (Offline.Entry.groupId), if one. */
-    public static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, family groupId: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+    public static func openKept(_ entry: Offline.Entry, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+        try await openKept(workspace: entry.workspaceId, node: entry.id, tar: tar, watchdog: watchdog, poll: poll) {
+            guard let found = try Offline.keptFile(entry) else { throw KeptDoubt.missing }
+            return found
+        }
+    }
+
+    private static func openKept(workspace: String?, node: String?, tar: Bool, watchdog: Duration, poll: Duration, _ find: () throws -> (KeptFile, Offline.Hold?)) async throws -> OpenArchive {
         // The sign-out generation first, before the copy's file is opened: a sign-out from here on is seen as the
         // archive registers, never the old account's file registered under the next one's generation.
         let born = ArchiveSessions.generation
-        let copy: KeptCopy
+        let copy: KeptFile
         let hold: Offline.Hold?
-        do { (copy, hold) = try ArchiveSessions.keptCopy(url, family: groupId, workspace: workspace) } catch is Offline.KeepEnded {
+        do { (copy, hold) = try find() } catch is Offline.KeepEnded {
             throw ArchiveFailure(code: nil, message: FamilyWords.openAgain)
         } catch { throw ArchiveFailure(code: nil, message: ErrorWords.generic) }
-        let archive = try await open(local: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
+        let archive = try await open(kept: copy, tar: tar, born: born, watchdog: watchdog, poll: poll)
         try archive.mark(workspace, node: node, family: false, kept: hold)
         try archive.stands()
         return archive
@@ -741,12 +750,14 @@ public final class OpenArchive: @unchecked Sendable {
 
     /* An archive over a copy kept on the phone (or a test's bytes). */
     /* `born`: the generation the caller took before it opened anything of the copy (its file); taken here otherwise. */
-    static func open(local: LocalSource, tar: Bool = false, born: UInt64? = nil, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
+    static func open(local: LocalSource, tar: Bool = false, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
+        try await open(kept: .readable(local), tar: tar, watchdog: watchdog, poll: poll, registered: registered)
+    }
+
+    static func open(kept file: KeptFile, tar: Bool = false, born: UInt64? = nil, watchdog: Duration, poll: Duration = .seconds(1), registered: Bool = true) async throws -> OpenArchive {
         let born = born ?? ArchiveSessions.generation
         let session = try await call(watchdog: watchdog, poll: poll, registered: registered) { control in
-            tar
-                ? try ZipArchiveSession.openLocalTar(source: local, control: control)
-                : try ZipArchiveSession.openLocal(source: local, control: control)
+            try file.archive(tar: tar, control)
         }
         return try OpenArchive(session: session, born: born, kept: true, watchdog: watchdog, poll: poll, registered: registered)
     }

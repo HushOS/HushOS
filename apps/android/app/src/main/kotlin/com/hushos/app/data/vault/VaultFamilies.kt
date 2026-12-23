@@ -11,6 +11,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.ShareCopies
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.drive.kept
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyGuardConflict
@@ -23,7 +24,6 @@ import com.hushos.app.data.families.groupPin
 import com.hushos.app.data.families.markFamilyChecks
 import com.hushos.app.data.families.setGroupPin
 import com.hushos.app.data.transfers.ArchiveSessions
-import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.OpenArchive
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.transfers.archiveScope
@@ -203,6 +203,11 @@ private fun Vault.purgeShareCopies(workspaceId: String, held: Set<String>, group
         if (id != id.lowercase()) for (place in listOf("opened", "files", "edits", "thumbnails")) File(File(context.cacheDir, place), id).deleteRecursively()
     }
     return ids
+}
+
+/* The list of what is kept can be told now, and maybe couldn't when a folder was proven a family's: what was kept of it as a share's goes. */
+internal fun Vault.purgeKeptShares() = synchronized(familyCopiesLock) {
+    for ((workspaceId, groupId) in familyAreas) familyPurged.addAll(purgeShareCopies(workspaceId, emptySet(), groupId))
 }
 
 /* The ids a family's proof purged since the last call: their rows, thumbnails and kept entries leave the screens. */
@@ -442,9 +447,10 @@ internal fun Vault.openListed(node: NodeView): Opened = synchronized(this) {
 /*
  * Everything opened in these family folders, forgotten (the web's deleteMirrors): keys, opened rows and their ids in the
  * node-to-parent index, and the plaintext copies opened from them in any session. Only family folders: a member list
- * naming the personal drive never clears it here (its copies are never under a family folder's). The node ids.
+ * naming the personal drive never clears it here (its copies are never under a family folder's). The node ids. `rows`: the
+ * sealed rows kept in the mirror go too; false for a family only refused, whose rows wait there for a check to accept it.
  */
-internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = FamilyWords.OPEN_AGAIN): Set<String> {
+internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = FamilyWords.OPEN_AGAIN, rows: Boolean = true): Set<String> {
     // Invalidated first, then the copies deleted, under the lock family downloads write under: none writes after this.
     // Rows and keys dropped under it too, so an open that asked the ledger before this either lands first and is dropped
     // here, or finds the count moved and keeps nothing. Never this account's own drive, whatever a member list names.
@@ -456,8 +462,16 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
         if (closed) return gone
         for (id in theirs) familyEpochs.compute(id.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to words }
         FamilyCopies.delete(context.cacheDir, context.filesDir, theirs)
-        // The sealed thumbnails kept of them too: one still on its way finds the count moved and is not kept (Vault.thumbnail).
-        runCatching { mirror.dropThumbnails(theirs) }
+        // The sealed thumbnails and rows kept of them too: what is still on its way finds the count moved and is not kept
+        // (Vault.thumbnail, FamilyMirror.commit).
+        val went = runCatching { familyMirror.letGo(theirs, rows) }.isSuccess
+        val named = theirs.mapTo(HashSet()) { it.lowercase() }
+        if (went) familyState.refusalsOwed.removeAll(named)
+        when {
+            went && rows -> rowsOwed.removeAll(named)
+            rows -> rowsOwed.addAll(named)
+            !went -> familyState.refusalsOwed.addAll(named)
+        }
         for (id in theirs) gone.addAll(nodes.forgetWorkspace(id))
         // Its zips, idle ones included, revoked in the same step as the count (by node too: a kept zip known only by
         // its node), and closed below, outside the lock: their keys don't wait for a next call to find the count moved.
@@ -467,6 +481,29 @@ internal fun Vault.forgetWorkspaces(ids: Collection<String>, words: String = Fam
     forgetParents(gone)
     if (theirs.isNotEmpty()) familyState.revoked()
     return gone
+}
+
+/*
+ * Whether no sealed row of these family folders is left in the mirror by a let-go that failed there, which is tried once
+ * more. Asked before the record that names them goes: without it nothing would find those rows again.
+ */
+internal fun Vault.rowsGone(ids: Collection<String>): Boolean = synchronized(familyCopiesLock) {
+    val owed = ids.map { it.lowercase() }.filter { it in rowsOwed }
+    // An ended session deletes nothing: what is there now may be the next one's.
+    if (owed.isEmpty() || closed) return true
+    runCatching { familyMirror.letGo(owed) }.onSuccess { owed.toSet().let { rowsOwed.removeAll(it); familyState.refusalsOwed.removeAll(it) } }.isSuccess
+}
+
+/*
+ * Whether the mirror knows of every refusal of these family folders (null: of every one), trying again the ones it wouldn't
+ * take: until it does, the copy keeps its mark, and what another vault asked for before the refusal may still be kept. No sealed
+ * row goes by it.
+ */
+internal fun Vault.refusalsKept(ids: Collection<String>? = null): Boolean = synchronized(familyCopiesLock) {
+    val owed = ids?.map { it.lowercase() }?.filter { it in familyState.refusalsOwed } ?: familyState.refusalsOwed.toList()
+    // An ended session's are nobody's: the store is emptied with it, and what is there now may be the next one's.
+    if (owed.isEmpty() || closed) return true
+    runCatching { familyMirror.letGo(owed, rows = false) }.onSuccess { familyState.refusalsOwed.removeAll(owed.toSet()) }.isSuccess
 }
 
 /*
@@ -533,10 +570,19 @@ fun Vault.keptMayLeave(workspace: String?, node: String?): Boolean = keptStands(
  * A zip kept on this phone by its offline record, opened from that copy: refused first against every revocation the
  * session holds (`keptAdmits`), then held to its scope from here on.
  */
-suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: String?, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive {
+suspend fun Vault.openKeptArchive(file: java.io.File, workspace: String?, node: String?, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive =
+    openKeptArchive(workspace, node, sessions, tar) { com.hushos.app.data.drive.KeptFile.Readable(file) }
+
+/* The same of an entry of the list, sealed or readable. */
+internal suspend fun Vault.openKeptArchive(entry: Offline.Entry, sessions: ArchiveSessions = ArchiveSessions.shared, tar: Boolean = false): OpenArchive =
+    openKeptArchive(entry.workspaceId, entry.id, sessions, tar) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Offline.kept(context, entry) } ?: throw FamilyFailure(FamilyWords.OPEN_AGAIN)
+    }
+
+private suspend fun Vault.openKeptArchive(workspace: String?, node: String?, sessions: ArchiveSessions, tar: Boolean, find: suspend () -> com.hushos.app.data.drive.KeptFile): OpenArchive {
     val scope = archiveScope(workspace, node)
     if (!keptAdmits(workspace, node)) throw FamilyFailure(FamilyWords.OPEN_AGAIN)
-    return sessions.openLocal(FileLocalSource(file), scope = scope, tar = tar)
+    return sessions.openKept(find(), scope, tar)
 }
 
 /*

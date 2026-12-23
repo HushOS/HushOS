@@ -74,7 +74,8 @@ object Reservations {
     /*
      * `body`, under the lock a wipe moves the generation in, only while no wipe happened since `generation`: a transfer
      * job's writes after a blocking call (its failed row, its notification, its marks) either land before the wipe, which
-     * then deletes them, or not at all. Null when the account left meanwhile.
+     * then deletes them, or not at all. Null when the account left meanwhile. `body` never takes the copies' lock
+     * (FamilyCopies.LOCK): who needs both has that one first.
      */
     fun <T> whileAccount(generation: Long, body: () -> T): T? = synchronized(lock) { if (generation != this.generation) null else body() }
 

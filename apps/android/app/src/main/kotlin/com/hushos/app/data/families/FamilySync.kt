@@ -39,6 +39,8 @@ import com.hushos.app.data.vault.prepareLedger
 import com.hushos.app.data.vault.saveGroupPin
 import com.hushos.app.data.vault.sweepFamilyCopies
 import com.hushos.app.data.vault.trustAndPins
+import com.hushos.app.data.vault.refusalsKept
+import com.hushos.app.data.vault.rowsGone
 import kotlinx.coroutines.asContextElement
 import com.hushos.core.AcceptedRosters
 import com.hushos.core.AreaBlock
@@ -248,6 +250,9 @@ class FamilySync(
     internal fun chainLanded() { landings++ }
 
     /* Route 25, as the pass this sync runs in has it (asked at most once in it, and again after a call lands), else asked now. */
+    /* Every folder of a family's, as the server lists them now: one may not be open on this phone. */
+    fun folderWorkspaces(groupId: String): Set<String> = api.spaces()[groupId.lowercase()].orEmpty().mapTo(HashSet()) { it.workspaceId.lowercase() }
+
     private fun spaces(): Map<String, List<SpaceArea>> {
         val current = passSpaces.get() ?: return api.spaces()
         val at = landings
@@ -445,6 +450,7 @@ class FamilySync(
     /* One sync's work, inside the family's turn: an end other than accepted (afterAcceptance says that one) is the family's latest check too. */
     internal fun run(summary: GroupSummary): FamilyState {
         var accepted = false
+        vault.refusalsKept()
         try {
             return FamilyMarks.timed(FamilyMarks.CHECK, { state: FamilyState -> if (state is FamilyState.Accepted) "accepted" else "not accepted" }) { check(summary) }
                 .also { accepted = it is FamilyState.Accepted }
@@ -511,7 +517,7 @@ class FamilySync(
         accepted.remove(groupId.lowercase())
         ledger.uncommit(groupId, fork)
         chains.remove(groupId)
-        vault.forgetWorkspaces(knownAreas(groupId))
+        vault.forgetWorkspaces(knownAreas(groupId), rows = false)
         sweepCopies()
     }
 
@@ -646,6 +652,15 @@ class FamilySync(
         data class EndsLapsed(val plans: List<FamilyLapsedPlan>) : Leaving
     }
 
+    /* A device record nothing opens any more: its folders' rows and keys first (the sweep takes their copies), then the record. */
+    internal fun dropRecord(groupId: String) {
+        val areas = knownAreas(groupId)
+        vault.forgetWorkspaces(areas)
+        if (!vault.rowsGone(areas)) throw FamilyRecords.Unsaved()
+        records.delete(userId, groupId)
+        sweepCopies()
+    }
+
     /* The family folders this process or the device record knows of. */
     internal fun knownAreas(groupId: String): List<String> =
         (groupsOf.filterValues { it == groupId }.keys + areasOf[groupId].orEmpty() + records.read(userId, groupId)?.areas.orEmpty())
@@ -732,9 +747,7 @@ class FamilySync(
                 is ServedAcceptance.Fork -> return Acceptance.Forked(fork(answer.of, answer.version, answer.sides))
                 is ServedAcceptance.RecordUnreadable -> {
                     // Its folders' rows and keys go with it (the sweep takes their copies): nothing it tied stays open.
-                    vault.forgetWorkspaces(knownAreas(groupId))
-                    records.delete(userId, groupId)
-                    sweepCopies()
+                    dropRecord(groupId)
                     return Acceptance.RecordReset
                 }
                 is ServedAcceptance.Overtaken -> if (++overtaken >= 3) throw FamilyFailure(servedRaceMessage(answer.split))
@@ -784,7 +797,7 @@ class FamilySync(
         val dropped = (areasOf[groupId].orEmpty() + row?.areas.orEmpty() + kept).distinct()
             .filter { old -> proven.none { it.equals(old, ignoreCase = true) } && ownedBy(old, groupId) }
         // Let go of only once they are forgotten (never by a closed vault, which forgets nothing).
-        val reconciled = if (dropped.isNotEmpty() && !vault.closed) { vault.forgetWorkspaces(dropped); dropped } else emptyList()
+        val reconciled = if (dropped.isNotEmpty() && !vault.closed) { vault.forgetWorkspaces(dropped); if (vault.rowsGone(dropped)) dropped else emptyList() } else emptyList()
         // What was kept from it goes once this very check ends accepted (acceptedNow), and only when the family doesn't list it
         // at all (one listed with an id that doesn't check couldn't be checked, which deletes nothing).
         unlisted[groupId] = dropped.filter { old -> listed.none { it.workspaceId.equals(old, ignoreCase = true) } }
@@ -935,6 +948,7 @@ class FamilySync(
         // Roster calls kept for a family this account is no longer in can never land: they go with it, before the
         // record (a delete that fails stops the wipe with the record kept, and the next cleanup finds them again).
         outbox.deleteGroup(userId, groupId)
+        if (!vault.rowsGone(areas)) throw FamilyRecords.Unsaved()
         records.delete(userId, groupId)
         accepted.remove(groupId.lowercase())
         sweepCopies()
