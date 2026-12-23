@@ -1,0 +1,79 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_dbfe18094ac5e9 79,584-592
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_6e511343c8d138 14,116
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_9bd4d77114530b 458,683
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_473f4f2572f261 136-137,145,481-483
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/NodeCache.kt
+  s_4677cab5ae2f49::t_02a52722182b9a 44-49,56,138,141,146,153
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFile.kt
+  s_4677cab5ae2f49::t_0a85af72690e2b 1-57
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoKeeper.kt
+  s_4677cab5ae2f49::t_b0c78351722781 1-219
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoNews.kt
+  s_4677cab5ae2f49::t_324e7c1cfb42ef 1-70
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/VaultPhotos.kt
+  s_4677cab5ae2f49::t_11c40dfa0f5dbf 1-213
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4677cab5ae2f49::t_3cbc2f9ede64d3 172
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_7cf85afac0692e 102,222-223,315-316,319-321,326,422-431,924
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_35a256f6d5e70a 524,536,1850,1917,3993
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/PhotosHolder.kt
+  s_4677cab5ae2f49::t_eed86c487a7153 1-47
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_887918254a9404 389-390,394,943-944
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoKeeperTest.kt
+  s_4677cab5ae2f49::t_e707a99c2b1262 1-415
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_50c5f4c0e4d3db 20,143,459-467
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_886ff8fb6508bf 413,754,874,967
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_1683977659e852 133
+apps/ios/App/Photos/PhotosStore.swift
+  s_4677cab5ae2f49::t_0166ca20d03af4 1-49
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_4677cab5ae2f49::t_a8e34565d94e48 45
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_11bc3d44608f68 54-55
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/NodeTable.swift
+  s_4677cab5ae2f49::t_4976cd8be8c6b8 49-50,70-71,103,115-121
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoFile.swift
+  s_4677cab5ae2f49::t_da3aea200d5a75 1-30
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoKeeper.swift
+  s_4677cab5ae2f49::t_234c830e80016c 1-201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoNews.swift
+  s_4677cab5ae2f49::t_8a7b8575837376 1-53
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/Vault+Photos.swift
+  s_4677cab5ae2f49::t_9b07f32d21fea4 1-201
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Batch.swift
+  s_4677cab5ae2f49::t_0acfede92c5905 246-247,256,266
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_bfb111b2b5eae7 514,522,545,556,568
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_ce35c14c4923c2 10-11,24-30,59-60,62,68,256-263,294-295,385-387,721
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoKeeperTests.swift
+  s_4677cab5ae2f49::t_77af2cc4e3fbf7 1-424
+crates/hushos-core/src/drive/batch.rs
+  s_4677cab5ae2f49::t_0ea590c4e3d8a1 172-173,369,377,379-380,438,573,677,685,687-688,749,757-758,763
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b06e497bdd318cc8df1c4209605c4df45c76fd2e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
