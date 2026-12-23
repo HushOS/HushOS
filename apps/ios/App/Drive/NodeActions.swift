@@ -463,7 +463,8 @@ struct PromptField: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
-        field.accessibilityValue = invalid ? "Not valid" : nil
+        // Beside what is typed, never in its place: VoiceOver reads this instead of the text.
+        field.accessibilityValue = invalid ? [text, "Not valid"].filter { !$0.isEmpty }.joined(separator: ", ") : nil
         field.isEnabled = context.environment.isEnabled
     }
 
