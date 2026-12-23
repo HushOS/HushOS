@@ -1,0 +1,31 @@
+.github/undo.py
+  s_4677cab5ae2f49::t_2f0eab72c6665d 1-54
+.github/undo/fam.py
+  s_82abef855267c3::t_6cd0010a8f4772 1-99
+.github/workflows/cases.yml
+  s_82abef855267c3::t_26abae7504f6c7 1-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f85d2a4a4344314a815da72db2903e4a131a2301",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
