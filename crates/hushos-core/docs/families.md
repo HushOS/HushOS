@@ -574,6 +574,22 @@ Twin of the worker's device store and `accept` (`session-groups.ts`), the data l
     - An accepted chain never goes below the held one.
     - It reaches and passes through the record's pin whenever it is one.
 
+## A family read from the device (`device_ledger.rs`)
+
+The core's part of [the family folder draw](../../../docs/family-fast-open-design.md) (section 3): a family's folders read from what the device kept, before the server is asked. No app calls it yet. The web's twin is `groupKeepArea`, `groupOpenDevice` and `groupReadDevice` in `session-groups.ts`, with `device-ledgers.ts`.
+
+- `AreaLedger::keep_area` seals a folder's key as the chain record is sealed. The associated data adds the folder and the key's version: `["hushos/group/device-store",1,userId,groupId,"area-key",workspaceId,keyVersion]`. The bytes are `[u32 header length][{"idSeed","family"} as JSON][32 key bytes]`.
+    - It keeps a key only at the version the committed member list has now, and only once the stored guard covers that list (`GUARD_NOT_KEPT`). The web asks its worker's own guard debts instead of taking the guard.
+- `AreaLedger::open_device` takes the chain record, the family guard and the kept keys.
+    - The list is held to the guard and to the record's pin with nothing served (`accept_kept` in `group_trust.rs`). A list that disagrees is refused as a fork, one that doesn't reach a mark as an older list.
+    - The account must be a member on that list.
+    - A folder opens only at the version the list has now, never below the guard's, and only where the list names its top folder. Any other is left out.
+    - A refusal leaves the family to its sync. The app shows nothing for it.
+- What opens lies in an `AreaLedger` of its own inside the session's. No key, lineage or root seen crosses, and no write finds it.
+- `AreaLedger::read_device_node` gives an item's name and details and never its key.
+- A refused list, a fork, a wipe, a lock, another account and `close_device` end it. An opening that one of them overtook holds nothing (`begin_device`, `hold_device`).
+- Fixtures: `fixtures/device-ledger-cases.json`, with members on identity versions 2 and 3 side by side and a family key of either set. Both twins read it. `core-device-ledger.json` is what the core kept, for the web to open.
+
 ## Joining (`join.rs`)
 
 The whole newcomer side. Twin of the worker's join (`session-groups.ts`: `admission`, `groupJoinPreview`, `groupJoinCheck`, `groupAccept` with `joining`) and its escalation (`packages/crypto/src/groups/join-session.ts`).

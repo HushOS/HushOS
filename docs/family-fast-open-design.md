@@ -361,6 +361,10 @@ The web goes first: it already has a copy of each family folder and the write ga
 **The core,** after 7 has shown the shape holds, and after identity v3's seals and lists, which change the same signature checks:
 
 8. the kept keys under the device record's seal, the guard check against the record, and the device ledger;
+    - Built (`crates/hushos-core/src/groups/device_ledger.rs`). Nothing calls it yet. Both languages are held to the same cases, with members on identity versions 2 and 3 side by side (`fixtures/device-ledger-cases.json`).
+    - A row read from the device gives its name and details, never its key. So a download from a family row waits for the check on the phones too, as on the web. A thumbnail already on the phone and a file kept offline need no key.
+    - Not in it: who wrote a row, judged by the kept list. It comes with the members' keys and names (10), which it needs.
+    - The core won't keep a folder's key unless the app hands it the guard it stored, and that guard covers the accepted list.
 9. `AreaLedger::open_batch`, with the TypeScript twin, fixtures and fuzz.
 
 **The phones,** after the sealed kept files are in:
