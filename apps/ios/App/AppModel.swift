@@ -35,7 +35,8 @@ final class AppModel {
         didSet { LastEmail.save(lastEmail) }
     }
     /* A link that opened the app; acted on once signed in (or right away if already). */
-    var pendingLink: URL?
+    var pendingLink: URL? { didSet { if pendingLink != nil { linkTapped = .now } } }
+    private(set) var linkTapped = ContinuousClock.now
     /* This phone was removed from the account on another device: sign-in says so, until someone signs in. */
     var removedNotice = false
     /*

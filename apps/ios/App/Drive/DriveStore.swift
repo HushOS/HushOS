@@ -182,6 +182,8 @@ final class DriveStore {
     @ObservationIgnored var familyIndexedAreas: Set<String>?
     @ObservationIgnored var familyIndexing = false
     @ObservationIgnored var familyIndexAgain = false
+    /* Woken once the pass under way (`familyIndexing`) has shown what it read. */
+    @ObservationIgnored let familyIndexTurn = Turn()
     /* The family folders' rows search shows now: judged again with the listings and Recent (`rejudgeFamilies`). */
     @ObservationIgnored var searchShown: [Opened] = []
     /* This account's own workspace; items from elsewhere (shared with this account) say nothing about who can open them. */
@@ -208,6 +210,7 @@ final class DriveStore {
     var route: AppLink? {
         get { routing }
         set {
+            if newValue != nil { routedAt = .now }
             if editorOpen, let newValue {
                 heldRoute = newValue
                 editorLeaveAsked += 1
@@ -217,6 +220,10 @@ final class DriveStore {
         }
     }
     private var routing: AppLink?
+    /* When the last link or notice was tapped: an answer from before it can't say that what it names is gone (Following). */
+    @ObservationIgnored var routedAt = ContinuousClock.now
+    /* Moves with each round of the live sync that isn't offline (BrowseView's links that couldn't be opened yet). */
+    private(set) var looksAgain = 0
     @ObservationIgnored private var heldRoute: AppLink?
     @ObservationIgnored private var heldIntent: (@MainActor () -> Void)?
     @ObservationIgnored private var intentDropped: (@MainActor () -> Void)?
@@ -435,6 +442,12 @@ final class DriveStore {
     var familiesServed: Bool?
     var familyDetails: [String: GroupDetail] = [:]
     var familySyncing: Set<String> = []
+    /* Woken as each check in `familySyncing` ends. */
+    @ObservationIgnored let familySyncTurn = Turn()
+    /* When the server was asked for the families it last listed, and whether one this phone knows is left that it neither listed nor said is over. */
+    @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
+    /* When each family's last answered check began. */
+    @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
     /* Join screens open per family (a count: two screens for one family never turn the gate off for each other). While any is open the screen owns the family, so a background check neither clears nor forgets it. */
     var familyJoining: [String: Int] = [:]
 
@@ -708,6 +721,7 @@ final class DriveStore {
      * same-account sign-in from the Files sheet) starts again when its task is keyed on this.
      */
     var sessionKey: ObjectIdentifier { ObjectIdentifier(vault) }
+    var account: AccountOwner { AccountOwner(vault.api.session) }
 
     func adopt(_ next: Vault) async {
         guard next !== vault else { return }
@@ -912,21 +926,23 @@ final class DriveStore {
     /*
      * Pulls what changed since the cursor and redraws the lists it touched; then what this account
      * shares follows any change in its drive (the server leaves trashed items out of it, and a change
-     * can't say it was a restore), and always after a restore (`restored`).
+     * can't say it was a restore), and always after a restore (`restored`). Whether the server answered.
      */
-    func sync(restored: Bool = false, session: Session? = nil) async {
-        guard let session = session ?? beginSession() else { return }
+    @discardableResult
+    func sync(restored: Bool = false, session: Session? = nil) async -> Bool {
+        guard let session = session ?? beginSession() else { return false }
         let touched = await pull(session)
-        guard current(session), error != Self.sessionEnded else { return }
+        guard current(session), error != Self.sessionEnded else { return false }
         Task { await sharingLoads.afterSync(touched: touched, restored: restored) }
         // A landed file moved or deleted elsewhere before its folder was listed: its placeholder goes. So does the real row of
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
-        guard touched != nil, current(session) else { return }
+        guard touched != nil, current(session) else { return false }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
         Task { [vault] in await vault.payOwedPhotos() }
+        return true
     }
 
     /*
@@ -1174,17 +1190,6 @@ final class DriveStore {
         // A fresh catalogue may know it (a folder made elsewhere since the last sync).
         await sync()
         return known(id)
-    }
-
-    /* The folders from the top down to `item` (excluded), for a navigation path. */
-    func trail(to item: Opened) async -> [Opened] {
-        var chain: [Opened] = []
-        var cursor = item.node.parentId
-        while let id = cursor, id != rootId, chain.count < 64, let folder = await lookUp(id) {
-            chain.insert(folder, at: 0)
-            cursor = folder.node.parentId
-        }
-        return chain
     }
 
     /* Whose `item` is, for what is said about who can open it; `.unknown` until this account's own workspace is loaded. */
@@ -2905,6 +2910,8 @@ final class DriveStore {
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone.
             if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
+            if !offline { looksAgain += 1 }
             // A share's kept folders aren't in this drive's feed: they are listed again every half minute.
             tick += 1
             if tick % 3 == 0 { await syncKeptNow() }

@@ -2472,6 +2472,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     fun item(id: String): Opened? = nodes.find(id)
 
+    /* Whether a row of this drive by this id is here, not in the trash, and doesn't open: it is somewhere, and this phone can't show it. */
+    fun holdsClosed(id: String): Boolean = ownWorkspaceId?.let { nodes.unread(it, id) }?.let { it.trashedAt == null } == true
+
     /* A row by its workspace and id: never another workspace's row that has the same id (a personal file, a share). */
     fun item(workspaceId: String, id: String): Opened? =
         nodes.row(workspaceId, id)?.takeIf { !isFamilyWorkspace(workspaceId) || nodes.viaLedger(workspaceId, id) }

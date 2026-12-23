@@ -136,6 +136,17 @@ import java.io.File
 
 enum class Gate { CHECKING, SIGNED_OUT, SIGNED_IN }
 
+/*
+ * What a link or a notice names ("files:<folder>:<file>" or "node:<id>"), looked for. `since`: when it was tapped
+ * (System.nanoTime), since only what the server was asked after that says it is gone. `looking`: it isn't among what this
+ * phone holds, and may be somewhere this start hasn't read yet. `failed`: some of that couldn't be read, for the reason in
+ * `words`; the live sync looks again, as Try again does, each time under a new `asked`.
+ */
+data class Following(val request: String, val since: Long, val asked: Int = 0, val looking: Boolean = false, val failed: Boolean = false, val words: String? = null)
+
+/* Where it is: the folders down to it, the file itself last where it is one. */
+data class LinkedPlace(val folders: List<Opened>, val file: Opened?)
+
 /* Tests: runs right after a start's session check read the stored session, before the drive opens from it (another model acting there). */
 internal object StartHooks {
     @Volatile var afterSessionRead: (() -> Unit)? = null
@@ -319,6 +330,8 @@ data class DriveState(
     val accessLoads: Int = 0,
     /* A place a notice's action asked to open ("phone": On this phone); the shell goes there and clears it. */
     val request: String? = null,
+    /* The item a link or a notice names, looked for: Files waits for it in its place, and says why it can't open yet. */
+    val following: Following? = null,
     /* The list of what others shared could not be loaded (and nothing was loaded before). */
     val sharesFailed: Boolean = false,
     /* A link that came in while signed out: it opens once this phone is signed in. */
@@ -1852,14 +1865,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         families.tick()
         // A landed upload's folder whose listing failed, or was never made, is listed again: its row waits on nothing else.
         relistLanded(pendingUploads.waitingOn(state.value))
+        if (!state.value.unreachable) _state.update { st -> st.copy(following = st.following?.let { if (it.failed && !it.looking) it.copy(asked = it.asked + 1, looking = true) else it }) }
     }
 
     /*
      * `restored`: the sync follows a restore. What this account shares follows any change in its
      * drive (the server leaves trashed items out of it, and a change can't say it was a restore),
-     * and always a restore (SharingRefresh holds changes to one load per 10 s).
+     * and always a restore (SharingRefresh holds changes to one load per 10 s). Whether the server answered with the
+     * drive's changes.
      */
-    private suspend fun sync(quiet: Boolean = false, restored: Boolean = false) {
+    private suspend fun sync(quiet: Boolean = false, restored: Boolean = false): Boolean {
         // What a write's preflight filed that the screens haven't redrawn: named by this sync, and acknowledged only once it is
         // redrawn below. A cancel before then (the screen left) leaves it for the next sync.
         val from = vault
@@ -1889,7 +1904,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 owed.filterKeys { it !in unredrawn }
             })
         }
-        if (state.value.gate != Gate.SIGNED_IN) return
+        if (state.value.gate != Gate.SIGNED_IN) return false
         // A family refused since, whose folders weren't drawn, changes no folder here.
         settleLanded()
         viewModelScope.launch { sharingLoads.afterSync(touched, restored) }
@@ -1901,6 +1916,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             viewModelScope.launch { quietly { it.payOwedPhotos() } }
             settleKept()
         }
+        return touched != null
     }
 
     private var settlingKept = false
@@ -2427,22 +2443,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return id.takeIf { item.isFolder && item.node.trashedAt == null && ownDrive(id) }
     }
     // A navigation ends the viewer: what it leads to is never drawn under it.
-    fun openRequest(request: String) = _state.update { it.copy(request = request, viewing = null) }
+    fun openRequest(request: String) {
+        requestedAt = System.nanoTime()
+        _state.update { it.copy(request = request, viewing = null, following = null) }
+    }
+    /* When the request on its way was tapped (Following.since). */
+    private var requestedAt = 0L
 
-    private var pendingLink: String? = null
+    /* A link that waits, and when it was tapped. */
+    private var pendingLink: Pair<String, Long>? = null
 
     /*
      * A link the system handed the app (an https link to this server, or hushos://).
      * Signed out, it waits and opens after sign-in; otherwise it becomes a request
      * the screens act on: a tab, a folder, a file, or the link browser.
      */
-    fun openLink(link: String) {
+    fun openLink(link: String, tapped: Long = System.nanoTime()) {
         // Asked for on a website: finished in the browser, whichever server this phone uses (a plan chosen there waits).
         if (com.hushos.app.data.platform.AppLinks.isWebRegister(link)) { openInBrowser(link); return }
         // A link that started the app arrives before the saved server and session are restored: read once they are,
         // against the server this phone uses, not the default.
         if (state.value.gate == Gate.CHECKING) {
-            viewModelScope.launch { state.first { it.gate != Gate.CHECKING }; openLink(link) }
+            viewModelScope.launch { state.first { it.gate != Gate.CHECKING }; openLink(link, tapped) }
             return
         }
         // The emailed recovery link picks up recovery, signed in or not; it never waits for a sign-in.
@@ -2455,20 +2477,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Signed in from the stored session while the server hasn't answered for it yet: nothing opens under a session that
         // may have ended (an invitation, a share). It waits for the verdict (sessionVerdict), and for a sign-in after an end.
         if (state.value.gate != Gate.SIGNED_IN || state.value.sessionPending) {
-            pendingLink = link
+            pendingLink = link to tapped
             if (state.value.gate != Gate.SIGNED_IN) _state.update { it.copy(linkWaiting = true) }
             return
         }
-        route(link)
+        route(link, tapped)
     }
 
-    private fun routePendingLink() { pendingLink?.let { link -> pendingLink = null; route(link) } }
+    private fun routePendingLink() { pendingLink?.let { (link, tapped) -> pendingLink = null; route(link, tapped) } }
 
-    private fun route(link: String) {
+    private fun route(link: String, tapped: Long) {
+        requestedAt = tapped
         val origin = state.value.origin
         when (val result = com.hushos.app.data.platform.AppLinks.parse(link, origin)) {
             is com.hushos.app.data.platform.AppLinkResult.Open -> _state.update {
-                it.copy(viewing = null, request = when (val target = result.link) {
+                it.copy(viewing = null, following = null, request = when (val target = result.link) {
                     com.hushos.app.data.platform.AppLink.Home -> "home"
                     is com.hushos.app.data.platform.AppLink.Files -> "files:${target.folder.orEmpty()}:${target.preview.orEmpty()}"
                     is com.hushos.app.data.platform.AppLink.Shared -> "shared:${target.byMe}"
@@ -2798,6 +2821,104 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun find(id: String): Opened? {
         loadRoot().join()
         return quietly { vault -> vault.item(id) ?: runCatching { vault.resolve(id) }.getOrNull() }?.takeIf { it.node.trashedAt == null }
+    }
+
+    fun follow(request: String) = _state.update { it.copy(following = Following(request, since = requestedAt)) }
+    fun unfollow() = _state.update { it.copy(following = null) }
+    /* Try again: the words go until it is known again. */
+    fun followAgain() = _state.update { st -> st.copy(following = st.following?.let { Following(it.request, it.since, it.asked + 1) }) }
+
+    /*
+     * Where `following` leads. Null: it was replaced or ended meanwhile (another link, a sign-out), is gone, which is said, or
+     * can't be told yet, which its place in Files says.
+     */
+    suspend fun linkedPlace(following: Following): LinkedPlace? {
+        val from = vault ?: return null
+        fun stands() = vault === from && state.value.following?.let { it.request == following.request && it.asked == following.asked } == true
+        fun gone(): LinkedPlace? { unfollow(); notify("This isn’t available any more."); return null }
+        /* Null: not known, which its place says, or this was left. */
+        suspend fun sought(id: String): Sought? {
+            val found = seek(id, following.since) { if (stands()) _state.update { st -> st.copy(following = st.following?.copy(looking = true)) } }
+            if (!stands()) return null
+            if (found is Sought.Unknown) _state.update { st -> st.copy(following = st.following?.copy(looking = false, failed = true, words = found.words)) }
+            return found.takeIf { it !is Sought.Unknown }
+        }
+        val names = following.request.split(":")
+        val folders = ArrayList<Opened>()
+        var file: Opened? = null
+        if (names[1].isNotEmpty()) {
+            val found = sought(names[1]) ?: return null
+            if (found !is Sought.Here || (names[0] == "files" && !found.item.isFolder)) return gone()
+            folders.addAll(found.above)
+            if (!found.item.isFolder) file = found.item
+            // This drive's own top is Files itself; a family folder's is a folder to open.
+            else if (found.item.id != state.value.rootId) folders.add(found.item)
+        }
+        // "files:<folder>:<file>": a file gone from its folder still opens the folder.
+        val preview = names.getOrNull(2).orEmpty()
+        if (preview.isNotEmpty()) {
+            val found = sought(preview) ?: return null
+            file = (found as? Sought.Here)?.item?.takeIf { !it.isFolder }
+            if (file == null) notify("This isn’t available any more.")
+        }
+        unfollow()
+        return LinkedPlace(folders, file)
+    }
+
+    /* Where an item is, by its id alone. */
+    private sealed interface Sought {
+        /* Live, and so is each folder down to it (`above`, the top one first): a family's or a share's own top folder is among them. */
+        data class Here(val item: Opened, val above: List<Opened>) : Sought
+        /* In the Trash, or in a folder that is. */
+        data object Trashed : Sought
+        /* In nothing this account can open, which the server's answers since the tap say for certain. */
+        data object Nowhere : Sought
+        /* Not found, or not whole, and that is all that can be said: why, where there are words for it. */
+        data class Unknown(val words: String?) : Sought
+    }
+
+    /*
+     * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
+     * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
+     * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
+     * and it still isn't there. `looking`: told once that takes asking.
+     */
+    private suspend fun seek(id: String, since: Long, looking: () -> Unit): Sought {
+        item(id)?.let { held(id) }?.let { return it }
+        looking()
+        loadRoot().join()
+        held(id)?.let { return it }
+        val answered = sync(quiet = true)
+        held(id)?.let { return it }
+        if (!answered) return Sought.Unknown(com.hushos.app.data.platform.Problems.OFFLINE.takeIf { state.value.unreachable })
+        val unread = families.unread(id, since)
+        held(id)?.let { return it }
+        if (unread != null) return Sought.Unknown(unread)
+        // Here, under a folder that isn't, or not opening: there, and no more can be said.
+        return if (item(id) != null || vault?.holdsClosed(id) != false) Sought.Unknown(null) else Sought.Nowhere
+    }
+
+    /* An item from what this phone holds, with the folders above it: null when it, or a folder it must be in, isn't here. */
+    private suspend fun held(id: String): Sought? {
+        val root = state.value.rootId
+        return quietly { vault ->
+            fun row(id: String, workspaceId: String? = null): Opened? {
+                fun here() = if (workspaceId == null) vault.item(id) else vault.item(workspaceId, id)
+                return here() ?: runCatching { vault.resolve(id) }.getOrNull()?.let { here() }
+            }
+            val item = row(id) ?: return@quietly null
+            val ws = item.node.workspaceId
+            val above = ArrayList<Opened>()
+            var lowest = item
+            while (lowest.node.trashedAt == null) {
+                val folder = lowest.node.parentId?.takeIf { it != root && above.size < 256 } ?: return@quietly Sought.Here(item, above)
+                // Above what somebody shared there is nothing for this account to find.
+                val held = row(folder, ws) ?: return@quietly if (vault.ownWorkspaceId?.equals(ws, ignoreCase = true) == false && !vault.isFamilyWorkspace(ws)) Sought.Here(item, above) else null
+                above.add(0, held)
+                lowest = held
+            }
+            Sought.Trashed
+        }
     }
 
     /* Opens a HushOS link in the Shared tab's link browser, from wherever it was pasted or retyped. */
