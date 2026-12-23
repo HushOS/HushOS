@@ -64,22 +64,27 @@ private final class Outcome<T: Sendable>: @unchecked Sendable {
     }
 }
 
-/* What ends each live run, by id, reachable without the actor: a sign-out calls it from anywhere. */
-private final class LiveRuns: @unchecked Sendable {
+/*
+ * What ends each live run, in the order they came, which is the order they are let in; reachable
+ * without the actor, so a sign-out calls it from anywhere. The newest ends first and the one
+ * running last: ending that frees the slot, and nobody a sign-out is about to end may be let in
+ * meanwhile.
+ */
+final class LiveRuns: @unchecked Sendable {
     private let lock = NSLock()
-    private var ends: [UUID: @Sendable () -> Void] = [:]
+    private var ends: [(id: UUID, end: @Sendable () -> Void)] = []
 
     func track(_ id: UUID, _ end: @escaping @Sendable () -> Void) {
-        lock.lock(); ends[id] = end; lock.unlock()
+        lock.lock(); ends.append((id, end)); lock.unlock()
     }
 
     func untrack(_ id: UUID) {
-        lock.lock(); ends[id] = nil; lock.unlock()
+        lock.lock(); ends.removeAll { $0.id == id }; lock.unlock()
     }
 
     func endAll() {
-        lock.lock(); let all = Array(ends.values); lock.unlock()
-        for end in all { end() }
+        lock.lock(); let all = ends; lock.unlock()
+        for run in all.reversed() { run.end() }
     }
 }
 
@@ -107,7 +112,12 @@ public actor ToolRuns {
     private var waiters: [Waiter] = []
     private nonisolated let live = LiveRuns()
 
-    public init() {}
+    /* Makes the thread a run's work goes on. */
+    private let spawn: @Sendable (@escaping @Sendable () -> Void) -> Thread
+
+    public init() { self.init(spawn: { Thread(block: $0) }) }
+
+    init(spawn: @escaping @Sendable (@escaping @Sendable () -> Void) -> Thread) { self.spawn = spawn }
 
     /* Sign-out and account removal: every run ends, running or waiting, and none starts. */
     public nonisolated func cancelAll() {
@@ -168,8 +178,12 @@ public actor ToolRuns {
             }
             watcher.resume()
             let live = self.live
-            let thread = Thread {
-                let result = Result { try work(control) }.mapError { error -> Error in
+            let thread = spawn {
+                let result = Result {
+                    // A sign-out while the thread was starting: the work never begins.
+                    try control.check()
+                    return try work(control)
+                }.mapError { error -> Error in
                     if control.isCancelled() { return ToolCancelled() }
                     if control.timedOut() { return ToolFailed() }
                     return error as? ToolFailed ?? ToolFailed()

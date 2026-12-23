@@ -18,7 +18,6 @@ import com.hushos.core.VersionReader
 import com.hushos.core.toolBudgetBytes
 import com.hushos.core.toolFailedMessage
 import com.hushos.core.toolWatchdogMillis
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -58,11 +57,38 @@ sealed interface ToolRunState {
 /* A run that failed, in the person's words: the watchdog, or a tool that could not read the file. The cause stays for logs and tests. */
 class ToolFailed(message: String = toolFailedMessage(), cause: Throwable? = null) : Exception(message, cause)
 
-class ToolRuns {
+/*
+ * What ends each run of a harness, in the order they came. A sign-out ends the waiting ones first,
+ * the newest before the oldest, and the one let in last: ending that frees the slot, and nobody a
+ * sign-out is about to end may be let in meanwhile.
+ */
+internal class LiveRuns {
+    class Entry(val end: () -> Unit) {
+        @Volatile var letIn = false
+    }
+
+    private val entries = ArrayList<Entry>()
+
+    val size: Int get() = synchronized(entries) { entries.size }
+
+    fun track(end: () -> Unit): Entry = Entry(end).also { synchronized(entries) { entries.add(it) } }
+
+    fun untrack(entry: Entry) {
+        synchronized(entries) { entries.remove(entry) }
+    }
+
+    fun endAll() {
+        val (running, waiting) = synchronized(entries) { entries.asReversed().partition { it.letIn } }
+        for (entry in waiting + running) entry.end()
+    }
+}
+
+/* `spawn` makes the thread a run's work goes on. */
+class ToolRuns(private val spawn: (Runnable) -> Thread = { Thread(null, it, "tool-run", 8L shl 20) }) {
     private val slot = Mutex()
     private val current = MutableStateFlow<String?>(null)
     /* Every run of this harness, running or waiting, by what ends it: what a sign-out calls. */
-    private val live = ConcurrentHashMap.newKeySet<() -> Unit>()
+    private val live = LiveRuns()
 
     /* The run going now, by its label; null when none is. */
     val running: StateFlow<String?> get() = current
@@ -70,14 +96,9 @@ class ToolRuns {
     /* Runs a sign-out would end now: none once every run has finished. */
     internal val tracked: Int get() = live.size
 
-    private fun track(end: () -> Unit): () -> Unit {
-        live.add(end)
-        return { live.remove(end) }
-    }
-
     /* Sign-out and account removal: every run ends, running or waiting, and none starts. */
     fun cancelAll() {
-        for (end in live.toList()) end()
+        live.endAll()
     }
 
     /*
@@ -103,7 +124,7 @@ class ToolRuns {
         // One cancellation for the run's whole life, in place before anything is announced: a
         // sign-out reaches it waiting, being let in, or running. The control is the latch.
         val waiting = AtomicReference<kotlinx.coroutines.Job?>(null)
-        val untrack = track {
+        val entry = live.track {
             control.cancel()
             outcome.complete(Result.failure(CancellationException("Cancelled.")))
             waiting.get()?.cancel(CancellationException("Cancelled."))
@@ -123,6 +144,7 @@ class ToolRuns {
                         waiting.set(null)
                     }
                 }
+                entry.letIn = true
                 // Mutex's fast path takes a free slot without looking: a caller already cancelled stops here.
                 currentCoroutineContext().ensureActive()
                 if (control.isEnded()) throw CancellationException("Cancelled.")
@@ -134,9 +156,13 @@ class ToolRuns {
                 state(ToolRunState.Cancelled)
                 throw error
             }
-            val thread = Thread(null, {
+            val thread = spawn {
                 try {
-                    val result = runCatching { work(control) }.recoverCatching { error ->
+                    val result = runCatching {
+                        // A sign-out while the thread was starting: the work never begins.
+                        control.check()
+                        work(control)
+                    }.recoverCatching { error ->
                         when {
                             control.isCancelled() -> throw CancellationException("Cancelled.")
                             control.timedOut() -> throw ToolFailed()
@@ -150,11 +176,11 @@ class ToolRuns {
                     outcome.complete(result)
                 } finally {
                     control.finish()
-                    untrack()
+                    live.untrack(entry)
                     current.value = null
                     slot.unlock(token)
                 }
-            }, "tool-run", 8L shl 20)
+            }
             handedOver = true
             try {
                 thread.start()
@@ -183,7 +209,7 @@ class ToolRuns {
             // However this ended before the thread took over (a cancel, a state callback that threw,
             // a thread that would not start): the run is forgotten and the slot given back here.
             if (!handedOver) {
-                untrack()
+                live.untrack(entry)
                 if (slot.holdsLock(token)) {
                     current.value = null
                     slot.unlock(token)

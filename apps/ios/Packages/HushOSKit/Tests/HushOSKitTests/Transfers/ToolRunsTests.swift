@@ -209,6 +209,31 @@ import Testing
         #expect(try await runs.run("Next") { _ in 3 } == 3)
     }
 
+    @Test func aSignOutAsTheThreadStartsStartsNothing() async throws {
+        // cancelAll on the run's own thread: after the last look before it, before the work.
+        let signOut = SignOut()
+        let runs = ToolRuns(spawn: { body in Thread { signOut.runs?.cancelAll(); body() } })
+        signOut.runs = runs
+        let log = Log()
+        await #expect(throws: ToolCancelled.self) {
+            try await runs.run("Starting") { _ in log.add("ran"); return 0 }
+        }
+        try await eventually { await runs.running == nil }
+        #expect(log.items.isEmpty)
+    }
+
+    /* The harness its own threads sign out of; set once, before any run. */
+    private final class SignOut: @unchecked Sendable { var runs: ToolRuns? }
+
+    @Test func aSignOutEndsTheRunningOneLast() {
+        // Ending it frees the slot: one still to be ended would be let in and start.
+        let live = LiveRuns()
+        let log = Log()
+        for run in 0 ..< 8 { live.track(UUID()) { log.add("\(run)") } }
+        live.endAll()
+        #expect(log.items == ["7", "6", "5", "4", "3", "2", "1", "0"])
+    }
+
     @Test func theWatchdogFailsARunThatReportsNoProgress() async throws {
         let runs = ToolRuns()
         let log = Log()

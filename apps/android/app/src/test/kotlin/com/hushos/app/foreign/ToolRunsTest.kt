@@ -3,6 +3,7 @@ package com.hushos.app.foreign
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.vault.OpenedVersion
+import com.hushos.app.data.transfers.LiveRuns
 import com.hushos.app.data.transfers.PaddingDrains
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.transfers.StoreSource
@@ -250,6 +251,31 @@ class ToolRunsTest {
         }
         assertEquals(0, ran.get())
         assertEquals(3, withTimeout(5_000) { runs.run("Next") { 3 } })
+    }
+
+    @Test fun aSignOutAsTheThreadStartsStartsNothing() = runBlocking {
+        // cancelAll on the run's own thread: after the last look before it, before the work.
+        lateinit var runs: ToolRuns
+        runs = ToolRuns(spawn = { body -> Thread { runs.cancelAll(); body.run() } })
+        val ran = AtomicInteger()
+        try {
+            runs.run("Starting") { ran.incrementAndGet() }
+            fail("the run started after the sign-out")
+        } catch (_: CancellationException) {
+        }
+        eventually { runs.running.value == null }
+        assertEquals(0, ran.get())
+    }
+
+    @Test fun aSignOutEndsTheRunningOneLast() {
+        // Ending it frees the slot: one still to be ended would be let in and start.
+        val live = LiveRuns()
+        val ended = ArrayList<Int>()
+        val entries = (0 until 8).map { run -> live.track { ended.add(run) } }
+        // The third got the slot before the two that came first.
+        entries[2].letIn = true
+        live.endAll()
+        assertEquals(listOf(7, 6, 5, 4, 3, 1, 0, 2), ended)
     }
 
     @Test fun aSignOutAsARunStartsWaitingEndsIt() = runBlocking {
