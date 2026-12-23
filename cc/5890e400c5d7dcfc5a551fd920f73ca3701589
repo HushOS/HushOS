@@ -1,0 +1,27 @@
+crates/hushos-core/src/account/identity_v3.rs
+  s_4677cab5ae2f49::t_99d1b682cfd294 666
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_a157cf1ee5e44c 2228
+crates/hushos-core/src/groups/roster_calls/larger_key.rs
+  s_4677cab5ae2f49::t_fdd6906296c1c9 1-152
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_744b67ac560db5 2669-2681,2687-2688,3071-3072
+crates/hushos-core/src/groups/roster_calls/tests/larger_key.rs
+  s_4677cab5ae2f49::t_0bae16b8ec6be3 1-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cc5890e400c5d7dcfc5a551fd920f73ca3701589",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
