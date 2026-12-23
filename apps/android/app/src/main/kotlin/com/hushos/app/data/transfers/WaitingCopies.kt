@@ -88,8 +88,13 @@ object WaitingCopies {
             next.delete()
             throw error
         }
-        staged.delete()
+        letGo(staged)
         return copy
+    }
+
+    /* A file that is in the queue now, gone from where it was: emptied at least, so nothing takes it for one that isn't. */
+    fun letGo(file: File) {
+        if (!file.delete()) runCatching { java.io.FileOutputStream(file).close() }
     }
 
     /* Written and on the disk when it returns, so a phone that loses power later has the bytes the note counts. */

@@ -272,7 +272,8 @@ class WaitingCopiesTest {
 
     /*
      * One upload landed, one is cancelled and a failed one dismissed, on a disk that lets go of neither a copy nor its
-     * folder's name. Fails if one of them is sent again, or what says it is over goes before its copy.
+     * folder's name. Fails if one of them is sent again, or what says it is over goes before its copy; or if the cancelled
+     * one, its row refused by the disk too, is sent by a look before or after a restart, or offers a Retry once it has a row.
      */
     @Test
     fun aCopyTheDiskKeepsKeepsWhatSaysItIsOver() {
@@ -293,9 +294,27 @@ class WaitingCopiesTest {
             assertEquals(emptyList<UUID>(), waiting())
             assertEquals(listOf("Cancelled.txt", "Dismissed.txt"), rows().map { it.name }.sorted())
             assertTrue(Reservations.landed(app, landed.name))
+            val row = rows().single { it.name == "Cancelled.txt" }
+            assertFalse(TransferNotices.canRetry(row))
+            assertFalse("a cancelled upload was sent", TransferQueue.retry(app, row.copy(folder = trips, file = File(dismissed, WaitingCopies.COPY).path)))
         } finally {
             locked.forEach { it.setWritable(true) }
         }
+        val unsaid = queued("Unsaid.txt")
+        val shut = listOf(unsaid, queue)
+        shut.forEach { assertTrue(it.setWritable(false)) }
+        try {
+            refusing(rowsWritten) { TransferQueue.cancel(app, UUID.fromString(unsaid.name), File(unsaid, WaitingCopies.COPY).path).get() }
+            TransferQueue.sweep(app, emptyList())
+            assertEquals("held", listOf("Cancelled.txt", "Dismissed.txt") to emptyList<UUID>(), rows().map { it.name }.sorted() to waiting())
+            restarted()
+            sweep()
+            assertEquals(emptyList<UUID>(), waiting())
+            assertTrue("never offered again", rows().single { it.name == "Unsaid.txt" }.sourceGone())
+        } finally {
+            shut.forEach { it.setWritable(true) }
+        }
+        sweep()
         rows().forEach { TransferQueue.dismiss(app, it) }
         sweep()
         assertEquals(Triple(0, emptyList<FailedTransfer>(), emptyList<Reservations.Record>()), Triple(queue.list()!!.size, rows(), Reservations.all(app)))
@@ -320,5 +339,24 @@ class WaitingCopiesTest {
         val row = rows().single()
         assertEquals(Triple("Left.jpg", TransferQueue.NO_FOLDER, "sea"), Triple(row.name, row.reason, File(row.file!!).readText()))
         assertTrue(fresh.isFile)
+    }
+
+    /*
+     * The disk lets go of nothing in the photos' folder, so one stays there once the queue has it. Fails if a later look takes
+     * it in again, if it stays once it can go, or if a look at the queue asks for the next one.
+     */
+    @Test
+    fun aPhotoTheDiskKeepsIsTakenInOnce() {
+        val photo = TransferQueue.capture(app, "Left.jpg").apply { parentFile!!.mkdirs(); writeText("sea"); assertTrue(setLastModified(1_000L)) }
+        val looks = FailedTransfers.changes.value
+        val locked = listOf(photo, photo.parentFile!!)
+        locked.forEach { assertTrue(it.setWritable(false)) }
+        try { repeat(3) { sweep() } } finally { locked.forEach { it.setWritable(true) } }
+        assertEquals(listOf("Left.jpg") to 1, rows().map { it.name } to queue.list()!!.size)
+        assertEquals(looks, FailedTransfers.changes.value)
+        assertEquals("sea", photo.readText())
+        assertTrue(photo.setLastModified(System.currentTimeMillis()))
+        sweep()
+        assertEquals(Triple(false, listOf("Left.jpg"), 1), Triple(photo.exists(), rows().map { it.name }, queue.list()!!.size))
     }
 }

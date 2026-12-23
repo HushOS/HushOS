@@ -282,7 +282,39 @@ class PickedNamesTest {
         try { body() } finally { queue.setWritable(true); row.delete() }
     }
 
-    private fun taken(name: String) = java.io.File(TransferQueue.taken(app), name).apply { parentFile!!.mkdirs(); writeText("sea") }
+    private fun taken(name: String) = TransferQueue.capture(app, name).apply { parentFile!!.mkdirs(); writeText("sea") }
+    private fun copies() = queue.walkTopDown().filter { it.name == WaitingCopies.COPY && it.isFile }.map { it.readText() }.sorted().toList()
+
+    /* The server ends the session, and the same account signs in again after `between`. */
+    private fun sessionEndsAndComesBack(between: () -> Unit) {
+        val session = Shared.session(app)!!
+        DriveViewModel::class.java.getDeclaredMethod("leaveSession").apply { isAccessible = true }.invoke(model)
+        between()
+        Shared.writeSession(app, session)
+    }
+
+    /* The session ends while "Scan 1.pdf" is copied, and comes back once it is whole. */
+    private fun endedWhileScanning(meanwhile: () -> Unit) {
+        val copying = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val upload = model.uploadScan(scan({ copying.countDown(); go.await(20, TimeUnit.SECONDS) }), trips, "Scan 1.pdf")
+        eventually("copying") { copying.count == 0L }
+        sessionEndsAndComesBack {
+            meanwhile()
+            go.countDown()
+            eventually("over") { upload.isCompleted && TransferQueue.taken(app).list()!!.isEmpty() }
+        }
+    }
+
+    /* A shared scan of 100 000 bytes, `midway` run once most of it is on the disk, then `end`. */
+    private fun scan(midway: () -> Unit, end: () -> Int = { -1 }): Uri = Uri.parse("content://scanner/${System.nanoTime()}").also { uri ->
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) {
+            object : java.io.InputStream() {
+                private var at = 0
+                override fun read(): Int { if (at == 80_000) midway(); return if (at++ < 100_000) 1 else end() }
+            }
+        }
+    }
     private fun failed() = model.state.value.transfers.filter { it.failed }
 
     /*
@@ -321,6 +353,111 @@ class PickedNamesTest {
         failed().single().retry!!()
         eventually("queued") { queued().size == 1 }
         assertTrue(!scan.exists() && queue.walkTopDown().any { it.isFile && it.readText() == "receipt" })
+    }
+
+    /* Two scans the disk refused, of one name, retried at once. Fails if one takes the other's place, or its name. */
+    @Test
+    fun twoScansRetriedAtOnceBothArrive() {
+        val inTheWay = TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
+        val scans = listOf("receipt", "warranty").map { text -> java.io.File(app.cacheDir, "scanner/$text.pdf").apply { parentFile!!.mkdirs(); writeText(text) } }
+        val tried = scans.map { model.uploadScan(Uri.fromFile(it), trips, "Scan 1.pdf") }
+        eventually("tried") { tried.all { it.isCompleted } }
+        inTheWay.delete()
+        assertEquals(2, failed().size)
+        failed().forEach { it.retry!!() }
+        eventually("queued") { queued().size == 2 }
+        assertEquals(listOf("Scan 1 (2).pdf", "Scan 1.pdf") to listOf("receipt", "warranty"), queued() to copies())
+    }
+
+    /* The queue is looked at while a scan is copied, by a process that knows nothing of it, and the scan then breaks off. Fails if half of one is taken for a scan. */
+    @Test
+    fun halfAScanIsNoScan() {
+        val upload = model.uploadScan(scan({
+            WaitingCopies.forgetClaims()
+            TransferQueue.taken(app).listFiles()!!.forEach { assertTrue(it.length() > 0 && it.setLastModified(1_000L)) }
+            TransferQueue.sweep(app, emptyList())
+        }, end = { throw IOException("gone") }), trips)
+        eventually("over") { upload.isCompleted && notices.isNotEmpty() }
+        assertEquals(Triple(emptyList<String>(), emptyList<String>(), emptyList<String>()), Triple(FailedTransfers.of(app).all().map { it.name }, copies(), TransferQueue.taken(app).list()!!.toList()))
+    }
+
+    /*
+     * The session ends while a scan is copied, a photo's row waiting for its Retry, and the same account signs in again. Fails if
+     * either is gone, or has no row.
+     */
+    @Test
+    fun whatWasTakenWaitsForTheAccountToComeBack() {
+        val photo = taken("Photo 1.jpg")
+        onAFullDisk { val upload = model.uploadTaken(photo, trips); eventually("tried") { upload.isCompleted } }
+        endedWhileScanning {}
+        TransferQueue.sweep(app, emptyList())
+        assertEquals(listOf("Photo 1.jpg", "Scan 1.pdf"), FailedTransfers.of(app).all().map { it.name }.sorted())
+        assertEquals(2 to emptyList<String>(), copies().size to queued())
+    }
+
+    /* The account is wiped instead. Fails if the scan is there for whoever signs in next. */
+    @Test
+    fun whatWasTakenGoesWithTheAccount() {
+        endedWhileScanning { com.hushos.app.data.transfers.Reservations.wipe(app.filesDir) }
+        TransferQueue.sweep(app, emptyList())
+        assertEquals(emptyList<String>() to emptyList<String>(), FailedTransfers.of(app).all().map { it.name } to copies())
+    }
+
+    /* An upload is cancelled and the disk keeps its copy. Fails if its row offers a Retry, which "Retry failed" would press. */
+    @Test
+    fun aCancelledUploadOnlyOffersRemove() {
+        val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
+        eventually("queued") { upload.isCompleted && model.state.value.queued.any { it.name == "Notes.txt" } }
+        val shut = queue.listFiles()!!.toList() + queue
+        shut.forEach { assertTrue(it.setWritable(false)) }
+        try {
+            model.state.value.queued.single { it.name == "Notes.txt" }.cancel!!()
+            eventually("listed") { model.state.value.queued.any { it.failed } }
+        } finally {
+            shut.forEach { it.setWritable(true) }
+        }
+        val row = model.state.value.queued.single { it.failed }
+        assertEquals(listOf("Notes.txt", TransferQueue.CANCELLED, null), listOf(row.name, row.message, row.retry))
+        row.dismiss!!()
+        eventually("removed") { model.state.value.queued.none { it.failed } && copies().isEmpty() }
+    }
+
+    /* A copy whose folder nobody knows is retried, and its session ends while Files is read. Fails if it is queued with no account, or its row goes. */
+    @Test
+    fun aRetryWhoseSessionEndsWaitsForTheAccount() {
+        val dir = java.io.File(queue, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+        java.io.File(dir, WaitingCopies.COPY).writeText("sea")
+        JobNames.of(app).put(dir.name, "Beach.jpg")
+        TransferQueue.startupSweep(app)
+        eventually("its row") { model.state.value.queued.any { it.failed && it.retry != null } }
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) { asked.countDown(); answer.await(20, TimeUnit.SECONDS) } }
+        model.state.value.queued.single { it.failed }.retry!!()
+        eventually("Files is being read") { asked.count == 0L }
+        sessionEndsAndComesBack {
+            answer.countDown()
+            repeat(25) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)); Thread.sleep(20) }
+        }
+        assertEquals(emptyList<String>() to listOf("Beach.jpg"), queued() to FailedTransfers.of(app).all().map { it.name })
+    }
+
+    /*
+     * Three files are shared, and Android empties the cache of one before Save. Fails if the sheet closes without a word, if
+     * the others aren't added, or if they can be added a second time.
+     */
+    @Test
+    fun aSharedFileThatWentIsSaid() {
+        val files = listOf("One.txt", "Two.txt", "Three.txt").map { picked(it) }
+        val sheet = SaveViewModel(app)
+        sheet.start(android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(files)))
+        eventually("copied") { sheet.folder != null && sheet.items.size == 3 && sheet.items.all { it.copy != null } }
+        assertTrue(sheet.items[1].copy!!.delete())
+        sheet.save()
+        eventually("saved") { sheet.phase != SaveViewModel.Phase.SAVING }
+        assertEquals("“${sheet.items[1].name}” wasn’t added. Free up some space, then add it again.", sheet.problem)
+        assertEquals(Triple(SaveViewModel.Phase.READY, 2, false), Triple(sheet.phase, queued().size, sheet.canSave))
+        sheet.viewModelScope.cancel()
     }
 
     /*

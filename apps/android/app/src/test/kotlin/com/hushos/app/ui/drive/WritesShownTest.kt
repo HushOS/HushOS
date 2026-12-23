@@ -208,7 +208,7 @@ class WritesShownTest {
             File(dir, "content").writeText("sea")
             com.hushos.app.data.transfers.JobNames.of(app).put(dir.name, "Beach.jpg")
         }
-        TransferQueue.sweep(app, emptyList())
+        TransferQueue.startupSweep(app)
         eventually("their rows") { model.state.value.queued.count { it.failed && it.name == "Beach.jpg" } == 2 }
         model.state.value.queued.filter { it.failed }.forEach { it.retry!!() }
         fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().filter { !it.state.isFinished }.map { it.id }

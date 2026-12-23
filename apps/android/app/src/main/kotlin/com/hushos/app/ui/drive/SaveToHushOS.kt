@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,6 +97,12 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     private var vault: Vault? = null
     private var targets: com.hushos.app.data.transfers.SaveTargets? = null
     private val dir = File(context.cacheDir, "share/${UUID.randomUUID()}")
+    /* The items the queue took, by their place in `items`: a copy that isn't there any more says nothing of it, Android empties the cache too. */
+    private val queued = mutableStateMapOf<Int, Unit>()
+    private val waiting get() = items.withIndex().filter { (at, item) -> at !in queued && !item.unreadable }
+    val canSave get() = waiting.isNotEmpty()
+    /* Those whose copy went before the queue had it, until they are said. */
+    private val lost = ArrayList<String>()
     private var started = false
     private var handed = false
     private var copying: Job? = null
@@ -228,14 +235,17 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         problem = null
         viewModelScope.launch {
             copying?.join()
+            // A copy that went meanwhile (a full phone) can't be made again here: its item says so, and the rest is saved.
+            val (here, gone) = waiting.let { waiting -> withContext(Dispatchers.IO) { waiting.partition { it.value.copy?.isFile == true } } }
+            gone.forEach { (at, item) -> items[at] = item.copy(unreadable = true); lost.add(item.name) }
             val saved = withContext(Dispatchers.IO) {
                 com.hushos.app.data.transfers.attempt {
-                    // Those an earlier try queued, before the disk refused one, are gone from here.
                     // A name the folder already has gets " (2)", as an upload in the app does; a family folder's goes as the family's upload.
-                    saving.save(target, items.mapNotNull { item -> item.copy?.takeIf(File::isFile)?.let { com.hushos.app.data.transfers.SaveTargets.Outgoing(it, item.name, item.mime) } }) { copy, name, mime, folderId, family ->
+                    if (here.isNotEmpty()) saving.save(target, here.map { (_, item) -> com.hushos.app.data.transfers.SaveTargets.Outgoing(item.copy!!, item.name, item.mime) }) { copy, name, mime, folderId, family ->
                         TransferQueue.upload(context, copy, name, mime, folderId, null, family, from.api.session, generation = from.ledgerGeneration)
+                        queued[here.first { it.value.copy == copy }.index] = Unit
                     }
-                    Places.used(context, target)
+                    if (here.isNotEmpty()) Places.used(context, target)
                 }
             }
             saved.exceptionOrNull()?.let { error ->
@@ -246,6 +256,12 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }
                 }
                 problem = if (error is TransferQueue.NotQueued) TransferQueue.NOT_KEPT else words(error)
+                phase = Phase.READY
+                return@launch
+            }
+            if (lost.isNotEmpty()) {
+                problem = TransferQueue.notAddedWords(lost)
+                lost.clear()
                 phase = Phase.READY
                 return@launch
             }
@@ -291,7 +307,6 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
 private fun Items(model: SaveViewModel, change: () -> Unit) {
     val alpine = Alpine.colors
     val saving = model.phase == SaveViewModel.Phase.SAVING
-    val readable = model.items.filter { !it.unreadable }
     Column(Modifier.padding(bottom = AlpineSpace.S6)) {
         Text("Save to HushOS", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
         Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
@@ -323,7 +338,7 @@ private fun Items(model: SaveViewModel, change: () -> Unit) {
         }
         model.problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2)) }
         Button(
-            enabled = !saving && model.folder != null && readable.isNotEmpty(),
+            enabled = !saving && model.folder != null && model.canSave,
             onClick = model::save,
             modifier = Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S6).padding(top = AlpineSpace.S4).height(48.dp),
         ) { Text(if (saving) "Saving…" else "Save") }

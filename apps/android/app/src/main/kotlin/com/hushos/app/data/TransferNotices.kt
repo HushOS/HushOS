@@ -220,7 +220,7 @@ object TransferNotices {
 
     /* Not for a file that's gone, an account out of room, or a session that ended: Retry can't fix those. Nor one without a folder: the app knows yours. */
     fun canRetry(failed: FailedTransfer): Boolean =
-        !failed.sourceGone() && failed.reason != TransferQueue.NO_FOLDER && !TransferQueue.isNoRoom(failed.reason) && !failed.reason.contains("Sign in", ignoreCase = true)
+        !failed.sourceGone() && !failed.cancelled && failed.reason != TransferQueue.NO_FOLDER && !TransferQueue.isNoRoom(failed.reason) && !failed.reason.contains("Sign in", ignoreCase = true)
 
     /* Sign-out and account wipe: the gathered names, and any summary still showing them. */
     fun clear(context: Context) {

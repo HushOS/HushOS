@@ -815,7 +815,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         // A family upload a removal ended says so (its copy went with it), never "pick it again".
                         message = if (gone && failed.reason != com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) "The file isn’t there any more. Pick it again." else failed.reason,
                         dismiss = { viewModelScope.launch(Dispatchers.IO) { com.hushos.app.data.TransferQueue.dismiss(context, failed); failedChanged.value++ } },
-                        retry = if (gone) null else ({ retryRecorded(failed) }),
+                        retry = if (gone || failed.cancelled) null else ({ retryRecorded(failed) }),
                         node = failed.node, folder = failed.isFolder,
                     )
                 }
@@ -914,7 +914,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val job = java.util.UUID.randomUUID()
         val failed = if (row.reason != com.hushos.app.data.TransferQueue.NO_FOLDER) row else {
             val root = state.value.rootId ?: return@launch notify("This didn’t finish. Try again.")
+            val pressed = Pick(vault)
             val listed = if (root in state.value.folders || state.value.unreachable) emptyList() else catchUp(listOf(root))[root].orEmpty()
+            // The session may have ended while its folder was read: its row waits for the account.
+            if (!current(pressed)) return@launch
             // Nothing suspends between the name and its claim: two retried at once never settle on one.
             row.copy(folder = root, name = nameNow(row.name, root, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
         }
@@ -929,6 +932,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             com.hushos.app.data.TransferQueue.Retry.NOT_KEPT -> notify(failed.reason)
             else -> Unit
         }
+    }
+
+    /*
+     * The session is over, or the model goes, and with it the rows shown: a photo or a scan one of them held waits in the queue
+     * for a row of `from`'s account; null: the account leaves, and its files with it.
+     */
+    private fun letGoCopies(from: Vault?) {
+        val names = state.value.transfers.associate { it.id to it.name }
+        val left = stagedCopies.toMap()
+        stagedCopies.clear()
+        left.values.forEach(com.hushos.app.data.transfers.WaitingCopies::release)
+        if (from != null) left.filterValues { it.parentFile?.parentFile != stagedRoot }.forEach { (row, file) -> leaveTaken(file, from, names[row]) }
     }
 
     /* Takes in-app rows off the panel, and the copies failed ones kept. */
@@ -1065,6 +1080,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (own == null || stored == null || Auth.stillSignedIn(stored, own)) Shared.clearSession(context)
         }
         endFamilyCleanups()
+        letGoCopies(vault)
         vault?.close()
         vault?.areaLedger?.clear()
         vault = null
@@ -1412,6 +1428,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Closed off the main thread (closing waits for the family copies' lock, which a save may hold for a moment), but
         // still before Auth.signOut wipes the account's copies; nothing here uses it after this.
         val ending = vault
+        letGoCopies(null)
         vault = null
         families.reset()
         trustJoins.clear()
@@ -1508,6 +1525,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         contactStep = null
         endSignup()
         endFamilyCleanups()
+        letGoCopies(vault)
         vault?.close()
         vault?.areaLedger?.clear()
         vault = null
@@ -1565,8 +1583,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     override fun onCleared() {
         archiveBrowse?.close()
-        // Photos and scans still waiting for a Retry here: a sweep gives each a row.
-        stagedCopies.values.forEach(com.hushos.app.data.transfers.WaitingCopies::release)
+        letGoCopies(vault)
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
@@ -5157,11 +5174,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         internal fun letGo(): Boolean = --held <= 0
 
         internal fun notice(): String? = listOfNotNull(
-            when (if (unsaid) refused.size else 0) {
-                0 -> null
-                1 -> "“${refused[0]}” wasn’t added. Free up some space, then add it again."
-                else -> "${refused.size} files weren’t added. Free up some space, then add them again."
-            },
+            if (unsaid) com.hushos.app.data.TransferQueue.notAddedWords(refused) else null,
             when (unreplaced.size) {
                 0 -> null
                 1 -> "“${unreplaced[0]}” changed, so it wasn’t replaced. Add it again to choose."
@@ -5464,18 +5477,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * A photo the camera app wrote for this app, or a scan (TransferQueue.taken): the only copy there is. It goes up as it is,
      * without another copy on the way, and is gone from here only once the queue has it, or the person removes its row.
      */
-    fun uploadTaken(file: File, folder: String): kotlinx.coroutines.Job {
-        val pick = Pick(vault)
+    fun uploadTaken(file: File, folder: String, pick: Pick = Pick(vault)): kotlinx.coroutines.Job {
         com.hushos.app.data.transfers.WaitingCopies.claim(file)
         return viewModelScope.launch {
             try {
-                val from = pick.from?.takeIf { current(pick) } ?: return@launch
+                val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from)
                 addedTo(folder)
-                val name = nameNow(file.name, folder, emptyList(), emptyList())
+                val own = com.hushos.app.data.TransferQueue.capturedName(file)
+                val name = nameNow(own, folder, emptyList(), emptyList())
                 val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
                 val family = familyFolderOf(folder)
                 if (!ownDrive(folder) && family == null) uploadNow(file, name, mime, folder, null)
-                else if (!queue(file, name, mime, folder, null, family, from) && current(pick)) notKept(file, name) { uploadTaken(file, folder) }
+                else if (!queue(file, name, mime, folder, null, family, from, com.hushos.app.data.TransferQueue.captureJob(file))) {
+                    if (current(pick)) notKept(file, name) { uploadTaken(file, folder) } else leaveTaken(file, from)
+                }
             } finally {
                 if (file !in stagedCopies.values) com.hushos.app.data.transfers.WaitingCopies.release(file)
             }
@@ -5493,34 +5508,54 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         })
     }
 
-    /* A photo taken while the drive never opened (`intoFolder`), or whose screen went meanwhile: a row offers it, for `from`'s account. */
-    fun leaveTaken(file: File, from: Vault?) {
-        if (from != null) Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, file, from.ledgerGeneration) }.start()
+    /*
+     * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
+     * `from`'s account.
+     */
+    fun leaveTaken(file: File, from: Vault?, name: String? = null) {
+        val (session, generation) = (from ?: return).let { it.api.session to it.ledgerGeneration }
+        Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, file, generation, session, name ?: com.hushos.app.data.TransferQueue.capturedName(file)) }.start()
     }
 
     /*
      * A finished scan: Google's scanner leaves its PDF in this app's cache, which goes up as "Scan <date> <time>.pdf", as on
      * iOS. Moved, so it needs no room of its own; the scanner's own file goes only once it is whole here.
      */
-    fun uploadScan(pdf: Uri, folder: String): kotlinx.coroutines.Job {
+    fun uploadScan(pdf: Uri, folder: String,
+                   name: String = "Scan ${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))}.pdf"): kotlinx.coroutines.Job {
         val pick = Pick(vault)
+        // Its own place, whatever its name: two retried at once never meet.
+        val file = com.hushos.app.data.TransferQueue.capture(context, name)
         return viewModelScope.launch {
-            val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
-            val file = File(com.hushos.app.data.TransferQueue.taken(context), "Scan $stamp.pdf")
+            com.hushos.app.data.transfers.WaitingCopies.claim(file)
             val own = pdf.path?.let(::File)?.takeIf { pdf.scheme == "file" && it.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator) }
-            val moved = withContext(Dispatchers.IO) {
+            val moved = try { withContext(Dispatchers.IO) {
                 runCatching {
                     file.parentFile?.mkdirs()
                     if (own?.renameTo(file) != true) {
-                        context.contentResolver.openInputStream(pdf)!!.use { com.hushos.app.data.transfers.WaitingCopies.copyOut(it, file) }
+                        // Under its own name only once it is whole: a sweep takes whatever has one for the scan.
+                        val part = File(file.path + com.hushos.app.data.TransferQueue.PART)
+                        try {
+                            context.contentResolver.openInputStream(pdf)!!.use { com.hushos.app.data.transfers.WaitingCopies.copyOut(it, part) }
+                            if (!part.renameTo(file)) throw java.io.IOException("The scan couldn’t be kept.")
+                        } finally {
+                            part.delete()
+                        }
                         own?.delete()
                     }
-                }.onFailure { file.delete() }
+                    if (file.length() == 0L) throw java.io.IOException("The scan is empty.")
+                }
+            } } catch (gone: kotlinx.coroutines.CancellationException) {
+                // This screen went: a sweep looks after it.
+                com.hushos.app.data.transfers.WaitingCopies.release(file)
+                throw gone
             }
+            // `uploadTaken` holds it from here, also once the session is over: it waits for the account then (`leaveTaken`).
+            if (moved.isSuccess) return@launch uploadTaken(file, folder, pick).let {}
+            com.hushos.app.data.transfers.WaitingCopies.release(file)
             when {
-                !current(pick) -> file.delete()
-                moved.isSuccess && file.length() > 0 -> uploadTaken(file, folder)
-                own?.isFile == true -> notKept(own, file.name) { uploadScan(pdf, folder) }
+                !current(pick) -> own?.let { leaveTaken(it, pick.from, name) }
+                own?.isFile == true -> notKept(own, name) { uploadScan(pdf, folder, name) }
                 else -> {
                     file.delete()
                     notify("Couldn’t read the scan. Try scanning again.")

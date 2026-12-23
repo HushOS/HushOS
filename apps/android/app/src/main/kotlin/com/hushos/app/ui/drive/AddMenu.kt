@@ -135,7 +135,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
             return
         }
         val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
-        val file = File(com.hushos.app.data.TransferQueue.taken(context), "Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
+        val file = com.hushos.app.data.TransferQueue.capture(context, "Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
         photoFile = file.path
         runCatching { camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)) }
             .onFailure { photoFile = null; file.delete(); model.notify("This phone has no camera app.") }
