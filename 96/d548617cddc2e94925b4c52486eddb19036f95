@@ -1,0 +1,59 @@
+apps/web/src/components/drive/family-access.test.tsx
+  s_4677cab5ae2f49::t_866a90e3c31d91 42,60-64,66
+apps/web/src/components/drive/sharing/add-link-off.tsx
+  s_4677cab5ae2f49::t_a229ddd321d122 63
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_dd3d5572c6af50 76-99,238-239,249,391,1667
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_3bc340bfc837ad 759-761,851-853
+apps/web/src/components/drive/sharing/shared-by-me.test.tsx
+  s_4677cab5ae2f49::t_cc82ebe01ad535 38-39,51-60
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_c71a0416cc0fd7 2,73-75,83-84,95-103,210-232
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_7eaf9c1e517db8 411-412
+apps/web/src/components/families/family-sharing.test.tsx
+  s_4677cab5ae2f49::t_6bc8fb1010921c 21-26,28-31,51-55
+apps/web/src/components/families/family-sharing.tsx
+  s_4677cab5ae2f49::t_6a064fda568ccd 259-261
+apps/web/src/lib/drive/as-shown.ts
+  s_4677cab5ae2f49::t_497b8e430b7bfe 1-72
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_56c0a95c989f20 32,525,530-538
+apps/web/src/lib/drive/trash-nodes.test.ts
+  s_4677cab5ae2f49::t_3cecb5c942ed7f 1-125
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_b256769d23a6c9 3-4,87-91,101-108,185-265
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_fae32b769da0cf 4,67-75,92-98,182-196,199,219-220,230,307,316-317,322
+apps/web/src/lib/families/families.unanswered.test.tsx
+  s_4677cab5ae2f49::t_9b8b1e66fb63f3 83
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_d6bf4771b50fee 548-550,573
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_b8b41add35366b 116-117
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_f0ee4d779a55d2 12,20,2740,3601-3831
+packages/drive/src/client.rotation.test.ts
+  s_4677cab5ae2f49::t_2bef3eacbad0bc 21,952,955,991-993,1616
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_232a6f448cade5 106,1003-1007,2589-2590,2658-2662,2664-2665,2738-2780,7718-7720
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_bd305b75c110a1 13,16-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "96d548617cddc2e94925b4c52486eddb19036f95",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
