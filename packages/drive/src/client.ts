@@ -103,6 +103,7 @@ import {
     KEY_CHANGE_GIVE_UP_MS,
     NOT_CAUGHT_UP,
     ROW_UNSETTLED,
+    STILL_CATCHING_UP,
     WriteRefused,
     type Naming,
     type WriteGate,
@@ -999,6 +1000,11 @@ const WAIT_SAID_MS = 2_000;
  * that hangs is told, not left looking dead. Queued work has KEY_CHANGE_GIVE_UP_MS.
  */
 const PRESSED_WAIT_MS = 30_000;
+/*
+ * How long it waits for the feed (`awaitFeed`): a page just opened is at the head within a second or
+ * two. Past this the feed is out of reach, or there is much to take in, and the person is told.
+ */
+const PRESSED_CATCH_UP_MS = 5_000;
 const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Refused by the gate, unsent, for a key change of this tab's own alone. */
@@ -2580,8 +2586,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // At the head, and held back by a key change of this tab's alone.
         if (settledNow()) return KEY_CHANGE_PENDING;
         // Another device is blamed only for what was heard of it, never for a feed out of reach.
-        const unheard = buildPending || clearedFail < failSeq;
-        return unheard ? NOT_CAUGHT_UP : ROW_UNSETTLED;
+        if (clearedFail < failSeq) return NOT_CAUGHT_UP;
+        return buildPending ? STILL_CATCHING_UP : ROW_UNSETTLED;
     }
     /*
      * `writeRefusal` for a write about to be sealed or sent: one refused for being behind brings the
@@ -2649,10 +2655,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * batch may take minutes on a slow line, which no grace can tell from a feed out of reach. The
      * caller waits for `keysSettled`, as long as it takes, and says what it waits for.
      */
-    async function admitWrite(workspaceId: string) {
+    async function admitWrite(
+        workspaceId: string,
+        graceMs = options.writeGraceMs ?? 15_000,
+        naming: Naming = null,
+    ) {
         const startedIn = session;
-        const deadline = Date.now() + (options.writeGraceMs ?? 15_000);
-        for (let refused; (refused = writeRefusal(workspaceId));) {
+        const deadline = Date.now() + graceMs;
+        for (let refused; (refused = writeRefusal(workspaceId, naming));) {
             const left = deadline - Date.now();
             if (left <= 0 || refused === KEY_CHANGE_PENDING) throw new WriteRefused(refused);
             // One registration and one timer per wait, both gone on every way out, so a long outage
@@ -2724,6 +2734,49 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         deadline = Date.now() + PRESSED_WAIT_MS,
     ) {
         await aloud(workspaceId, options.onWait, () => keysBy(workspaceId, startedIn, deadline));
+    }
+    /*
+     * For what someone pressed, before anything is read or planned for it: a page just opened is still
+     * taking the feed in, so this waits for that a few seconds. Never asked inside an operation, as
+     * `admitWrite`. Still behind by then, or Drive locked meanwhile, it throws: the press is over, whatever
+     * comes in a moment later. A key change of this tab's own is no part of it: what is pressed waits
+     * that out itself. Whether it waited.
+     */
+    async function awaitFeed(workspaceId: string, naming: Naming = null) {
+        const startedIn = session;
+        if (!writeRefusal(workspaceId, naming)) return false;
+        const graceMs = Math.min(options.writeGraceMs ?? PRESSED_CATCH_UP_MS, PRESSED_CATCH_UP_MS);
+        try {
+            await aloud(workspaceId, options.onWait, () =>
+                admitWrite(workspaceId, graceMs, naming),
+            );
+        } catch (error) {
+            if (session === startedIn && !isKeysPending(error)) throw error;
+        }
+        if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        return true;
+    }
+    /*
+     * After such a wait, right before anything is sent: which of `shown` have changed since they were
+     * drawn, whoever changed them. A change of this session's own counts too: it may lie over another
+     * device's. Throws where the feed is behind again, since nobody can say then.
+     */
+    function changedSince(
+        workspaceId: string,
+        shown: readonly Pick<DriveNode, 'id' | 'changeSeq'>[],
+    ): ReadonlySet<string> {
+        const refused = writeRefusal(workspaceId, { items: shown.map(({ id }) => id) });
+        if (refused && refused !== KEY_CHANGE_PENDING) throw new WriteRefused(refused);
+        const changed = new Set<string>();
+        for (const { id, changeSeq } of shown) {
+            // As it was filed, whether or not it has opened yet.
+            const now = Math.max(
+                catalogue.get(id)?.changeSeq ?? 0,
+                plan?.byId.get(id)?.changeSeq ?? 0,
+            );
+            if (changeSeq !== null && now > changeSeq) changed.add(id);
+        }
+        return changed;
     }
     /*
      * `admitWrite` for work with no row of its own to wait in: a rotation's next batch, the folders a
@@ -7657,6 +7710,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         /* Rule 9's write gate for this client's workspace (write-gate.ts); `admitWrite` waits for it to open. */
         writeRefusal,
         admitWrite,
+        /* For a press, before it starts: waits for the feed; then names those of its items that changed. */
+        awaitFeed,
+        changedSince,
         admitQueued,
         keysSettled,
         recentNodes,

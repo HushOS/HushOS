@@ -29,6 +29,7 @@ import {
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
+import { asShown } from '@/lib/drive/as-shown';
 import { asSaved } from '@/lib/drive/saved-here';
 import {
     heldToSession,
@@ -521,12 +522,20 @@ export const beginTrash = (groupId: string | null) =>
     );
 // Each held to the session it began in (`stands`, sessionNow), an Undo to its trash's: a busy
 // request is sent again a second later, by then perhaps after a sign-out or a lock.
-export function trashNodes(
+export async function trashNodes(
     nodes: DriveNode[],
     stands: () => boolean,
     onMoved?: (ids: string[]) => void,
 ) {
-    return trashBatch(nodes, heldToSession(trashParts, stands), onMoved);
+    const parts = heldToSession(trashParts, stands);
+    // First of all, before anything is read of what is to go (lib/drive/as-shown.ts).
+    const { left, held } = await asShown(nodes, {
+        clientFor,
+        refuse: parts.refuse,
+        above: parts.ancestorsOf,
+    });
+    const result = await trashBatch(left, parts, onMoved);
+    return { ...result, error: result.error ?? held[0]?.error ?? null };
 }
 export function restoreNodes(
     nodes: DriveNode[],
