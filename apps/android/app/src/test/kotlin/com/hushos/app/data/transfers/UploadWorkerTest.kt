@@ -104,17 +104,14 @@ class UploadWorkerTest {
         val request = TransferQueue.uploadRequest(id, file, "text/plain", server.root, null, session = TransferQueue.accountTag(session))
         JobNames.of(app).put(id.toString(), "Notes.txt")
         val worker = TestListenableWorkerBuilder<UploadWorker>(app).setId(id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
-        val inner = server.extraRoutes
-        server.extraRoutes = { _, _, _, _ -> 426 to org.json.JSONObject().put("message", "Update HushOS to keep using it.").put("code", "unsupported") }
+        server.tooOld = true
         run(worker)
         TransferQueue.goOn(app)
         assertTrue("its copy is kept", file.exists())
         assertEquals(listOf(id.toString() to com.hushos.app.data.platform.Problems.UPDATE), FailedTransfers.of(app).all().map { it.id to it.reason })
 
-        val refused = 401 to org.json.JSONObject().put("message", "Sign in to open Drive.").put("code", "forbidden")
-        server.extraRoutes = { method, segments, query, body -> if (segments == listOf("drive", "workspace")) refused else inner?.invoke(method, segments, query, body) }
+        server.tooOld = false
         com.hushos.app.data.platform.AppUpdate.ask(session.origin)
-        server.extraRoutes = inner
         TransferQueue.goOn(app)
         assertTrue("its copy goes along", file.exists())
         assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
@@ -141,11 +138,11 @@ class UploadWorkerTest {
      */
     @Test
     fun aFileThatHasItsNewJobIsNotSentTwice() {
-        val (first, second) = waitingForTheUpdate(2)
-        for ((row, again) in listOf<Pair<FailedTransfer, () -> Unit>>(first to { TransferQueue.goOn(app) }, second to { assertTrue(TransferQueue.retry(app, second)) })) {
+        for (again in listOf<(FailedTransfer) -> Unit>({ TransferQueue.goOn(app) }, { assertTrue(TransferQueue.retry(app, it)) })) {
+            val row = waitingForTheUpdate(1).single()
             WorkManager.getInstance(app).enqueue(TransferQueue.uploadRequest(UUID.randomUUID(), File(row.file!!), row.mime, row.folder!!, null,
                 ledger = row.ledgerKey, session = TransferQueue.accountTag(Shared.session(app)!!)))
-            again()
+            again(row)
             assertEquals(1, jobs(row).size)
             assertFalse(FailedTransfers.of(app).has(row.id))
             FailedTransfers.of(app).record(row)

@@ -481,6 +481,9 @@ class FakeDrive : AutoCloseable {
     fun seedNodeWith(ws: String, parentId: String?, kind: String, metadata: NodeMetadata, id: String, key: ByteArray, parentEpoch: Long, epoch: Long): String =
         synchronized(lock) { seedNode(ws, parentId, kind, metadata, parentEpoch, id, key, epoch) }
 
+    /* The server serves this version of the app no more. */
+    @Volatile var tooOld = false
+
     /* Routes another fake answers first (the group routes, FamilyServer): null lets these answer. */
     var extraRoutes: ((method: String, segments: List<String>, query: Map<String, String>, body: JSONObject) -> Pair<Int, JSONObject>?)? = null
 
@@ -784,7 +787,10 @@ class FakeDrive : AutoCloseable {
             val body = if (raw.isEmpty()) JSONObject() else runCatching { JSONObject(String(raw)) }.getOrDefault(JSONObject())
             val public = path.startsWith("/api/drive/links/")
             val cookie = exchange.requestHeaders.getFirst("Cookie")
-            if (!public && cookie != "hushos-session=$token" && renewed.none { cookie == "hushos-session=$it" }) return send(exchange, 401, JSONObject().put("message", "Sign in"))
+            // The version is looked at before the session, as the server does (`client` in shared.server.ts).
+            val drive = path.startsWith("/api/drive/")
+            if (drive && tooOld) return send(exchange, 426, JSONObject().put("message", "Update HushOS to keep using it. On Android 10, use HushOS in your browser instead.").put("code", "unsupported"))
+            if (!public && cookie != "hushos-session=$token" && renewed.none { cookie == "hushos-session=$it" }) return send(exchange, 401, if (drive) JSONObject().put("message", "Sign in to open Drive.").put("code", "forbidden") else JSONObject().put("message", "Sign in"))
             val reply = route(method, path.removePrefix("/api"), query, body, exchange.requestHeaders.getFirst(LINK_TOKEN_HEADER))
             if (dropReply?.invoke(method, path.removePrefix("/api/")) == true) { exchange.close(); return }
             if (reply == null) {

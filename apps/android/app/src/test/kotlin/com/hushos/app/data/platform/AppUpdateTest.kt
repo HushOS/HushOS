@@ -94,6 +94,7 @@ class AppUpdateTest {
             assertEquals("$next", stays, AppUpdate.owed(here.origin))
             assertEquals(null, cookie)
         }
+        answer = refusal
         AppUpdate.heard(here.origin, refusal.second)
         here.stop(0)
         AppUpdate.ask(here.origin)

@@ -40,7 +40,8 @@ object AppUpdate {
 
     /*
      * Whether the server serves this version, by a read every version may make. Without the session, so no answer says anything
-     * about it: the server looks at the version first, and only a version it serves is told to sign in. Null for no answer, and for one of something in front of the server.
+     * about it: the server looks at the version first, and only a version it serves is told to sign in. Null for no answer, and
+     * for one of something in front of the server.
      */
     private fun serves(origin: String): Boolean? = runCatching {
         val connection = URL("$origin/api/drive/workspace").openConnection() as HttpURLConnection
