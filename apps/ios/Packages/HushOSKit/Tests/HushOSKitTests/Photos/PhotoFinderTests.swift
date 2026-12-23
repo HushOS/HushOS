@@ -49,7 +49,7 @@ extension OnFakeDrive {
         nonisolated(unsafe) static var fetched = 0
         /* What the store answers instead of the file. */
         nonisolated(unsafe) static var instead: (status: Int, bytes: Int)?
-        /* How many bytes short its answers come: something on the way cut them. */
+        /* How many bytes short its next answer comes: something on the way cut it. */
         nonisolated(unsafe) static var short = 0
         override func startLoading() {
             let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
@@ -67,6 +67,7 @@ extension OnFakeDrive {
             guard range.count == 2, range[0] <= range[1], range[1] < whole.count else { client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: whole.subdata(in: range[0] ..< range[1] + 1 - Self.short))
+            Self.short = 0
             client?.urlProtocolDidFinishLoading(self)
         }
     }
@@ -368,6 +369,9 @@ extension OnFakeDrive {
         Store.instead = (404, 0)
         _ = try here.goes(.send, try await here.look(three))
         Store.instead = nil
+        // Cut short on the way: asked for again, never taken for a file whose bytes are broken.
+        Store.short = 1
+        #expect(try await here.look(three) == .settled(three))
         // Signed out between two pieces: the rest is nobody's here.
         let item = try #require(await here.vault.item(big.id))
         await here.vault.setBeforeChunk { [epoch = here.epoch] _ in TemporaryCopies.endAccount(epoch) }
