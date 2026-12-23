@@ -350,9 +350,9 @@ struct SignInStepView: View {
                     .accessibilityElement(children: .combine)
                 }
                 if listing { ways } else { answer }
-                // One row under it: the other ways at the start, Start again at the end.
+                // One row under it: the other ways at the start, Start again at the end, or at the start when it stands alone.
                 ViewThatFits(in: .horizontal) {
-                    HStack { another; Spacer(minLength: Alpine.Space.s4); again }
+                    HStack { if offersOthers { another; Spacer(minLength: Alpine.Space.s4); again } else { again; Spacer(minLength: 0) } }
                     VStack(alignment: .leading, spacing: 0) { another; again }
                 }
                 .buttonStyle(.plain).disabled(busy)
@@ -377,8 +377,10 @@ struct SignInStepView: View {
         .onDisappear { asking.stop() }
     }
 
+    private var offersOthers: Bool { !step.others.isEmpty && !listing }
+
     @ViewBuilder private var another: some View {
-        if !step.others.isEmpty, !listing {
+        if offersOthers {
             Button { choosing = true } label: { Text("Use another way").frame(minHeight: Theme.control).contentShape(Rectangle()) }
         }
     }
