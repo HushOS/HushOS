@@ -1,13 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { useMemo, useState } from 'react';
-import {
-    beginAt,
-    NOTHING_PICKED,
-    rangeTo,
-    setAll,
-    toggle,
-    type RangeSelection,
-} from '@/lib/drive/range-selection';
+import { beginAt, NOTHING_PICKED, rangeTo, setAll, toggle } from '@/lib/drive/range-selection';
 import type { Photos } from '@/lib/photos/timeline';
 
 /* Each photo's row looked up once: a drag asks for those of all that is selected at every photo it passes. */
@@ -41,24 +34,21 @@ const idsBetween = (photos: Photos, from: number, to: number) =>
  * `scope`: whose photos these are; another's begin with nothing selected.
  */
 export function usePhotoSelection(photos: Photos, scope: string, catalogues: number) {
-    const [{ of, now }, set] = useState<{ of: string; now: RangeSelection }>({
-        of: scope,
-        now: NOTHING_PICKED,
-    });
+    const [now, change] = useState(NOTHING_PICKED);
     /* While a drag is on the way: the count is said at its end. */
     const [dragging, setDragging] = useState(false);
-    const current = of === scope ? now : NOTHING_PICKED;
-    const { picked } = current;
+    const [of, setOf] = useState(scope);
+    if (of !== scope) {
+        setOf(scope);
+        change(NOTHING_PICKED);
+        setDragging(false);
+    }
+    const { picked } = now;
     // The version stands in for the catalogues' contents.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const settled = useMemo(() => settledOnce(photos), [photos, catalogues]);
     const nodes = useMemo(() => chosenOf(photos, picked, settled), [photos, picked, settled]);
     const chosen = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
-    const change = (next: (now: RangeSelection) => RangeSelection) =>
-        set((held) => ({
-            of: scope,
-            now: next(held.of === scope ? held.now : NOTHING_PICKED),
-        }));
     return {
         nodes,
         chosen,
@@ -66,15 +56,15 @@ export function usePhotoSelection(photos: Photos, scope: string, catalogues: num
         dragging,
         setDragging,
         /* Whether a range has a photo to run from. */
-        anchored: current.anchor !== null && photos.indexOf(current.anchor) >= 0,
+        anchored: now.anchor !== null && photos.indexOf(now.anchor) >= 0,
         toggle: (photo: number) =>
             photos.settled(photo) && change((held) => toggle(held, photos.idAt(photo))),
-        begin: (photo: number) => change((held) => beginAt(held, photos.idAt(photo))),
-        rangeTo: (photo: number) => change((held) => rangeTo(held, photos.idAt(photo), photos)),
+        begin: (id: string) => change((held) => beginAt(held, id)),
+        rangeTo: (id: string) => change((held) => rangeTo(held, id, photos)),
         /* Those from `from` up to `to`, all or none: a month's, or the page's. */
         setAll: (on: boolean, from = 0, to = photos.count) =>
             change((held) => setAll(held, idsBetween(photos, from, to), on)),
-        clear: () => change(() => NOTHING_PICKED),
+        clear: () => change(NOTHING_PICKED),
     };
 }
 export type PhotoSelection = ReturnType<typeof usePhotoSelection>;

@@ -1,15 +1,18 @@
 import {
     deviceZone,
     photoAt,
-    photoHalves,
     photoIdAt,
+    photoPairings,
     PHOTO_ENTRY_BYTES,
     PHOTO_OWN,
     PHOTO_SHOWN,
     timelineOf,
+    type PhotoHalf,
+    type PhotoPairing,
 } from '@hushos/crypto/photo-index';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { PhotoIndex } from '@hushos/drive/photos';
+import { splitName } from '@/lib/drive/free-name';
 
 /*
  * What Photos draws (docs/photos-design.md 4): the photo index of the person's own drive and of each family
@@ -181,7 +184,7 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         };
     };
     const ids: string[] = [];
-    let halves: ReadonlyMap<string, readonly string[]>[] | undefined;
+    let pairings: ReadonlyMap<string, PhotoPairing>[] | undefined;
     return {
         months,
         count: slot.length,
@@ -221,28 +224,17 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             return node && client.rowSettled(node.id) ? node : null;
         },
         /*
-         * Photos with what stands hidden behind each: a Live Photo's video, a JPEG's RAW, where they are
-         * in one folder and settled too. What moves, copies, downloads or deletes a photo takes them along.
+         * Photos with what stands hidden behind each: a Live Photo's video, a JPEG's RAW (`halfOf`). What
+         * moves, copies, downloads or deletes a photo takes it along.
          */
         whole: (nodes: readonly DriveNode[]): DriveNode[] => {
-            halves ??= tables.map(({ table }) => photoHalves(table));
-            // Once each: a copy of a JPEG beside it has the same RAW.
-            const whole = nodes.flatMap((node) => {
+            pairings ??= tables.map(({ table }) => photoPairings(table));
+            return nodes.flatMap((node) => {
                 const at = those.findIndex((space) => space.workspaceId === node.workspaceId);
-                if (at < 0) return [node];
-                const { client } = those[at]!;
-                const behind = (halves![at]!.get(node.id) ?? []).flatMap((id) => {
-                    const half = client.catalogued(id);
-                    return half &&
-                        half.parentId === node.parentId &&
-                        isLive(client, half) &&
-                        client.rowSettled(id)
-                        ? [half]
-                        : [];
-                });
-                return [node, ...behind];
+                const pairing = pairings![at]?.get(node.id);
+                const half = pairing && halfOf(node, pairing, those[at]!);
+                return half ? [node, half] : [node];
             });
-            return [...new Map(whole.map((node) => [node.id, node])).values()];
         },
         clients: those.map(({ client }) => client),
         /* Whether a space's photos are among these: no more, once it closed. */
@@ -263,3 +255,34 @@ const isLive = (client: DriveClient, node: DriveNode) =>
     node.trashedAt === null &&
     node.openError === null &&
     client.ancestorsOf(node.id).every(({ trashedAt }) => trashedAt === null);
+
+/*
+ * What goes along with `node`: only what is certainly its own half, as a video left behind is a small thing
+ * and another photo's in the Trash isn't. A copy of a pair has the number of the first. So of several in a
+ * folder two belong together by their name before its ending, where no other of them has it; and so do
+ * two alone while the index is still being read, when the rest of them may be missing from it.
+ */
+function halfOf(node: DriveNode, { shown, hidden }: PhotoPairing, { client, index }: Space) {
+    const rows = (halves: readonly PhotoHalf[]) =>
+        halves.map((half) => ({ half, row: client.catalogued(half.id) }));
+    const all = [...rows(shown), ...rows(hidden)];
+    // One this device doesn't know may be in the folder too, under any name.
+    if (all.some(({ row }) => !row)) return null;
+    const here = (halves: readonly PhotoHalf[]) =>
+        rows(halves).filter(({ row }) => row!.parentId === node.parentId);
+    const named = ({ row }: { row: DriveNode | null }) => stemOf(row!.name) === stemOf(node.name);
+    let [pictures, behind] = [here(shown), here(hidden)];
+    const read = index.state.settled && !index.state.reading;
+    if (!read || pictures.length > 1 || behind.length > 1)
+        [pictures, behind] = [pictures.filter(named), behind.filter(named)];
+    const [picture, other] = [pictures[0], behind[0]];
+    if (pictures.length !== 1 || behind.length !== 1) return null;
+    // Replaced elsewhere, either may be of no pair any more.
+    const asRead = ({ half }: { half: PhotoHalf }, row: DriveNode) =>
+        row.currentVersion?.id === half.versionId && row.metadataVersion === half.detailsVersion;
+    const row = other!.row!;
+    const stands = asRead(picture!, node) && asRead(other!, row);
+    return stands && isLive(client, row) && client.rowSettled(row.id) ? row : null;
+}
+/* Names are one where only their case tells them apart: then neither says whose it is. */
+const stemOf = (name: string) => splitName(name)[0].toLowerCase();

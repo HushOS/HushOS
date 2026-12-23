@@ -7,13 +7,13 @@ import { scrollerOf, viewportHeight, type Scroller } from '@/components/drive/vi
  * aren't drawn count as well, and what it picks is its own (lib/drive/range-selection.ts).
  */
 export type RangeDrag = {
-    /* The item nearest a point on the screen, or -1 for none. */
-    itemAt: (x: number, y: number) => number;
-    onBegin: (item: number) => void;
+    /* The id of the item nearest a point on the screen: its place may change during a drag. */
+    itemAt: (x: number, y: number) => string | null;
+    onBegin: (item: string) => void;
     /* The drag is over `item` now, or the list has scrolled until it is. */
-    onReach: (item: number) => void;
-    /* Let go, with `item` the last it was over. */
-    onEnd: (item: number) => void;
+    onReach: (item: string) => void;
+    /* Let go, with `item` the last it was over. It may have left the list since. */
+    onEnd: (item: string) => void;
     /* What lies over the top of a page that scrolls as a whole, in pixels. */
     cover?: () => number;
 };
@@ -52,14 +52,14 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         const element = root.current!;
         let from: { id: number; x: number; y: number } | null = null;
         let at: { x: number; y: number } | null = null;
-        let over = -1;
+        let over: string | null = null;
         let frame = 0;
         let last = 0;
         /* A drag that ends where it began is no press on what is there. */
         let dragged = false;
         const reach = () => {
-            const item = at ? latest.current.itemAt(at.x, at.y) : -1;
-            if (item < 0 || item === over) return;
+            const item = at && latest.current.itemAt(at.x, at.y);
+            if (item === null || item === over) return;
             over = item;
             latest.current.onReach(item);
         };
@@ -87,7 +87,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             if (!at) {
                 if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < STARTS_AT) return;
                 const item = latest.current.itemAt(from.x, from.y);
-                if (item < 0) return;
+                if (item === null) return;
                 dragged = true;
                 latest.current.onBegin(item);
                 last = performance.now();
@@ -99,9 +99,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         const onUp = (event: PointerEvent) => {
             if (!from || event.pointerId !== from.id) return;
             cancelAnimationFrame(frame);
-            if (at) latest.current.onEnd(over);
-            from = at = null;
-            over = -1;
+            if (over !== null) latest.current.onEnd(over);
+            from = at = over = null;
             // The click it ends with, if it ends in one, comes before this.
             setTimeout(() => (dragged = false));
         };
@@ -116,6 +115,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
         window.addEventListener('pointercancel', onUp);
+        // A wheel brings others under a pointer that stands still.
+        window.addEventListener('scroll', reach, { capture: true, passive: true });
         return () => {
             cancelAnimationFrame(frame);
             element.removeEventListener('pointerdown', onDown);
@@ -123,6 +124,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
             window.removeEventListener('pointercancel', onUp);
+            window.removeEventListener('scroll', reach, { capture: true });
         };
     }, [root]);
 }

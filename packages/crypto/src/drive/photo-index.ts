@@ -288,31 +288,35 @@ export function photosShown(table: PhotoTable, standing: readonly (PhotoStanding
     });
 }
 
+/* A file as the index read it: what it says holds for this version and these details, and for no other. */
+export type PhotoHalf = Pick<PhotoEntry, 'id' | 'versionId' | 'detailsVersion'>;
+/* All files of one pair's number: the pictures, and the videos or RAWs that stand hidden behind them. */
+export type PhotoPairing = { shown: readonly PhotoHalf[]; hidden: readonly PhotoHalf[] };
+
 /*
- * The files that stand hidden behind a photo that is shown, by the shown one's id: a Live Photo's video, a
- * JPEG's RAW. Whether they are in one folder is for whoever has the rows to say, as the table doesn't.
+ * The pair each picture is in, by its id: a Live Photo's, or a JPEG's with its RAW. A copy of both has the
+ * number of the first, and a number says nothing across folders: which of them belong together is for
+ * whoever has the rows to say.
  */
-export function photoHalves(table: PhotoTable) {
+export function photoPairings(table: PhotoTable): ReadonlyMap<string, PhotoPairing> {
     const { bytes } = table;
-    const pairId = (slot: number) => hexAt(bytes, slot * PHOTO_ENTRY_BYTES + 64, 16);
-    const pairOf = (slot: number) => PAIRS[bytes[slot * PHOTO_ENTRY_BYTES + 50]!];
-    const hidden = new Map<string, string[]>();
+    const pairings = new Map<string, { shown: PhotoHalf[]; hidden: PhotoHalf[] }>();
     for (let slot = 0; slot < table.count; slot++) {
-        if (photoMarksAt(table, slot) & PHOTO_SHOWN) continue;
-        const pair = pairOf(slot);
-        if (pair !== 'live-video' && pair !== 'raw') continue;
-        const key = `${pair} ${pairId(slot)}`;
-        hidden.set(key, [...(hidden.get(key) ?? []), photoIdAt(table, slot)]);
+        const pair = PAIRS[bytes[slot * PHOTO_ENTRY_BYTES + 50]!];
+        const picture = pair === 'live-still' || pair === 'raw-jpeg';
+        const behind = pair === 'live-video' || pair === 'raw';
+        if (!picture && !(behind && !(photoMarksAt(table, slot) & PHOTO_SHOWN))) continue;
+        const kind = pair === 'live-still' || pair === 'live-video' ? 'live' : 'raw';
+        const key = `${kind} ${hexAt(bytes, slot * PHOTO_ENTRY_BYTES + 64, 16)}`;
+        const pairing = pairings.get(key) ?? { shown: [], hidden: [] };
+        pairings.set(key, pairing);
+        const { id, versionId, detailsVersion } = photoAt(table, slot);
+        pairing[picture ? 'shown' : 'hidden'].push({ id, versionId, detailsVersion });
     }
-    const halves = new Map<string, readonly string[]>();
-    if (!hidden.size) return halves;
-    for (let slot = 0; slot < table.count; slot++) {
-        const pair = pairOf(slot);
-        const other = pair === 'live-still' ? 'live-video' : pair === 'raw-jpeg' ? 'raw' : null;
-        const found = other && hidden.get(`${other} ${pairId(slot)}`);
-        if (found) halves.set(photoIdAt(table, slot), found);
-    }
-    return halves;
+    const byPicture = new Map<string, PhotoPairing>();
+    for (const pairing of pairings.values())
+        if (pairing.hidden.length) for (const { id } of pairing.shown) byPicture.set(id, pairing);
+    return byPicture;
 }
 
 /* How far, in minutes east, this device's clock is from UTC at a moment. */

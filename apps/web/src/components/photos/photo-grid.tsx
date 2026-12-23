@@ -314,8 +314,8 @@ export function PhotoGrid({
     }
     /* The range up to `photo`: from the last one pressed, or from `start` where nothing is selected. */
     function extendTo(photo: number, start = photo) {
-        if (!selection.selecting) selection.begin(start);
-        selection.rangeTo(photo);
+        if (!selection.selecting) selection.begin(photos.idAt(start));
+        selection.rangeTo(photos.idAt(photo));
     }
     function onPress(photo: number, { shiftKey, metaKey, ctrlKey }: Modifiers) {
         if (shiftKey) extendTo(photo);
@@ -328,20 +328,20 @@ export function PhotoGrid({
     }
     useRangeDrag(list, {
         itemAt(x, y) {
-            if (!layout?.count) return -1;
+            if (!layout?.count) return null;
             const { left, top } = list.current!.getBoundingClientRect();
-            return photoNear(layout, x - left, y - top);
+            return photos.idAt(photoNear(layout, x - left, y - top));
         },
-        onBegin(photo) {
+        onBegin(id) {
             // Kept drawn while it scrolls away: a finger's drag is its check's.
-            setActive(photos.idAt(photo));
+            setActive(id);
             selection.setDragging(true);
-            selection.begin(photo);
+            selection.begin(id);
         },
         onReach: selection.rangeTo,
-        onEnd(photo) {
+        onEnd(id) {
             selection.setDragging(false);
-            focusOn(photos.idAt(photo));
+            if (photos.indexOf(id) >= 0) focusOn(id);
         },
         cover: () => TOP_BAR_REM * (layout?.rem ?? 16),
     });
@@ -367,12 +367,13 @@ export function PhotoGrid({
     const [menuOpen, setMenuOpen] = useState(false);
     const menuAt = menuOn === null ? -1 : photos.indexOf(menuOn);
     const entries = menuAt >= 0 ? menu(menuAt) : null;
-    const offered = menuOpen && entries !== null;
+    // Asked for on one that nothing can be done with yet, or that went, it's dropped: never open later.
+    if (menuOpen && !entries) setMenuOpen(false);
     useEffect(() => {
-        if (!offered) return;
+        if (!menuOpen) return;
         onMenu(true);
         return () => onMenu(false);
-    }, [offered, onMenu]);
+    }, [menuOpen, onMenu]);
     const aim = (event: SyntheticEvent) => {
         const tile = event.target instanceof Element && event.target.closest('[data-tile]');
         const id = tile ? tile.querySelector<HTMLElement>('[data-photo]')!.dataset.photo! : null;
@@ -382,7 +383,7 @@ export function PhotoGrid({
     };
 
     return (
-        <ContextMenu open={offered} onOpenChange={setMenuOpen}>
+        <ContextMenu open={menuOpen} onOpenChange={setMenuOpen}>
             <ContextMenuTrigger
                 render={<section aria-label="Photos" />}
                 ref={list}

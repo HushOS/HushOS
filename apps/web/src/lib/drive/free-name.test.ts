@@ -1,6 +1,6 @@
 import { checkName } from '@hushos/crypto/drive';
 import { expect, test } from 'vitest';
-import { copyName, nextName } from '@/lib/drive/free-name';
+import { copyName, copyNames, nextName } from '@/lib/drive/free-name';
 
 /* A name that is taken gets a number in it, and is still one an item may have, or its file never lands. */
 test.each([
@@ -12,6 +12,25 @@ test.each([
     expect(nextName(name, new Set([name.toUpperCase()]))).toBe(next);
     expect(checkName(next)).toBe(next);
     expect(checkName(copyName(name, new Set([name])))).toContain('(copy)');
+});
+
+test('copies of a picture and its video keep one name between them, whatever is there already', () => {
+    const copies = (names: string[], ...taken: string[]) => copyNames(names, new Set(taken));
+    const pair = ['IMG_1.HEIC', 'IMG_1.MOV'];
+    expect(copies(pair)).toEqual(pair);
+    // A copy of the picture alone came before.
+    expect(copies(pair, ...pair, 'img_1 (copy).heic')).toEqual([
+        'IMG_1 (copy 2).HEIC',
+        'IMG_1 (copy 2).MOV',
+    ]);
+    expect(copies(pair, 'IMG_1.HEIC')).toEqual(['IMG_1 (copy).HEIC', 'IMG_1 (copy).MOV']);
+    // Two pictures of one name, the second with its video; and one that has nothing to do with them.
+    expect(copies(['IMG_1.HEIC', ...pair, 'Lease.pdf'], 'Lease.doc')).toEqual([
+        'IMG_1.HEIC',
+        'IMG_1 (copy).HEIC',
+        'IMG_1 (copy).MOV',
+        'Lease.pdf',
+    ]);
 });
 
 test('two long names cut to the same one still get two', () => {

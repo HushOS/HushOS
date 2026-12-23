@@ -9,7 +9,7 @@ import {
 } from '@tanstack/react-router';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, expect, test, vi } from 'vitest';
 
@@ -41,6 +41,7 @@ function photosOf(groupId: string | null) {
         count: those.length,
         read: [{ family: false, read: world.drive }],
         at: (photo: number) => those[photo],
+        idAt: (photo: number) => those[photo]!.id,
         settled: (photo: number) => those[photo] ?? null,
         indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
         holds: (space: Space) => mine.includes(space) && world.spaces[space] !== undefined,
@@ -70,6 +71,8 @@ vi.mock('@/components/drive/viewers/preview', () => ({
     Preview: (props: Record<string, unknown>) => {
         world.preview = props;
         const current = props.current as Node | null;
+        const onOpen = props.onOpen as (open: boolean) => void;
+        useEffect(() => onOpen(current !== null), [onOpen, current]);
         return (
             <div data-testid="who">
                 {current && (props.access as (of: Node) => ReactNode)(current)}
@@ -83,8 +86,10 @@ vi.mock('@/components/drive/list-actions', () => ({
         capsOf: () => ({ share: world.share, edit: true }),
         share: () => {},
         download: () => {},
+        barFor: () => ({}),
     }),
 }));
+vi.mock('@/components/drive/node-actions', () => ({ NodeSelectionBar: () => null }));
 vi.mock('@/components/drive/drive-shell', () => ({
     useDrive: () => ({ rootId: 'root', userId: 'me', workspaceId: 'own' }),
 }));
@@ -275,4 +280,18 @@ test('your own page without photos asks for the family again, when that is what 
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByRole('region', { name: 'No photos yet' });
     expect(world.again).toEqual([]);
+});
+
+test('the keys are the page’s where the address names a photo that isn’t here, and the viewer’s while one is open', async () => {
+    const user = userEvent.setup();
+    const { router } = await open('?preview=gone');
+    await screen.findByText('mine.jpg');
+    await user.keyboard('{Control>}a{/Control}');
+    expect(await screen.findByText('1 selected')).toBeInTheDocument();
+    await act(() => router.navigate({ to: '/app/photos', search: { preview: 'mine' } } as never));
+    await user.keyboard('{Escape}');
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    await act(() => router.navigate({ to: '/app/photos', search: {} } as never));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByText('1 selected')).toBeNull();
 });

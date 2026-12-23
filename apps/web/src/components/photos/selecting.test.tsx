@@ -1,7 +1,9 @@
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { CircleIcon } from 'lucide-react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { MenuEntry } from '@/components/drive/node-actions';
 import type { Photos } from '@/lib/photos/timeline';
 
 /*
@@ -62,7 +64,15 @@ afterEach(() => {
 });
 
 const opened = vi.fn();
-function Page({ photos, scope = 'yours' }: { photos: Photos; scope?: string }) {
+function Page({
+    photos,
+    scope = 'yours',
+    menu = () => null,
+}: {
+    photos: Photos;
+    scope?: string;
+    menu?: (photo: number) => MenuEntry[][] | null;
+}) {
     const selection = usePhotoSelection(photos, scope, 0);
     return (
         <div style={{ overflowY: 'auto' }}>
@@ -71,7 +81,7 @@ function Page({ photos, scope = 'yours' }: { photos: Photos; scope?: string }) {
                 marks={false}
                 family={null}
                 selection={selection}
-                menu={() => null}
+                menu={menu}
                 onMenu={() => {}}
                 onOpen={(photo) => opened(photos.idAt(photo))}
             />
@@ -185,6 +195,56 @@ test('photos that arrive above during a drag take nothing from it', () => {
     pointer('pointermove', window, middle(4));
     pointer('pointerup', window, middle(4));
     expect(picked()).toBe('e');
+});
+
+test('a drag whose last photo goes meanwhile ends all the same, and the keys go to no other in its place', () => {
+    const { rerender } = render(<Page photos={photosOf('abcdef', [6])} />);
+    pointer('pointerdown', check('b'), middle(1));
+    pointer('pointermove', window, middle(5));
+    rerender(<Page photos={photosOf('abcde', [5])} />);
+    pointer('pointerup', window, middle(5));
+    expect(picked()).toBe('bcde');
+    expect(document.querySelector('[data-photo]:focus')).toBeNull();
+    expect(tile('b')).toHaveAttribute('tabindex', '0');
+    // Others came above: the one it ended on has moved on.
+    pointer('pointerdown', check('b'), middle(1));
+    pointer('pointermove', window, middle(2));
+    rerender(<Page photos={photosOf('xyabcde', [7])} />);
+    pointer('pointerup', window, middle(2));
+    expect(tile('c')).toHaveFocus();
+});
+
+test('another library begins with nothing selected, and so does this one when it’s back', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Page photos={photosOf('abc', [3])} />);
+    await user.click(check('b'));
+    expect(picked()).toBe('b');
+    rerender(<Page photos={photosOf('bxy', [3])} scope="lee" />);
+    expect(picked()).toBe('');
+    rerender(<Page photos={photosOf('abc', [3])} />);
+    expect(picked()).toBe('');
+});
+
+test('a menu asked for on a photo that isn’t confirmed never opens later', () => {
+    const entries: MenuEntry[][] = [[{ label: 'Select', icon: CircleIcon, onSelect: () => {} }]];
+    const photos = photosOf('abc', [3]);
+    const page = (settled: string) => (
+        <Page
+            photos={photos}
+            menu={(photo) => (settled.includes('abc'[photo]!) ? entries : null)}
+        />
+    );
+    const { rerender } = render(page('ab'));
+    fireEvent.contextMenu(tile('c'));
+    rerender(page('abc'));
+    fireEvent.touchStart(tile('a'));
+    expect(screen.queryByRole('menu')).toBeNull();
+    // Nor again, once the photo it was open on has gone and come back.
+    fireEvent.contextMenu(tile('b'));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    rerender(page('ac'));
+    rerender(page('abc'));
+    expect(screen.queryByRole('menu')).toBeNull();
 });
 
 test('Shift and the arrows select from the photo they start at, and back', async () => {

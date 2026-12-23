@@ -108,7 +108,9 @@ function Timeline() {
         along: photos.whole,
         clear: selection.clear,
     });
-    const onMenu = usePhotoKeys(selection, list, preview === undefined);
+    /* Whether the viewer is open: an address may name a photo that isn't here, and an editor outlasts one. */
+    const [viewing, setViewing] = useState(false);
+    const onMenu = usePhotoKeys(selection, list, !viewing);
     const showWhose = (theirs: boolean) =>
         void navigate({ search: theirs ? { of: 'family' } : {} });
     const leaveEnded = useCallback(() => {
@@ -207,6 +209,7 @@ function Timeline() {
                 place={place}
                 onChange={(node) => (ended && !node ? leaveEnded() : show(node, node !== null))}
                 onEnded={ended ? leaveEnded : undefined}
+                onOpen={setViewing}
                 onDownload={(node) => list.download([node])}
                 onShare={current && list.capsOf([current]).share ? list.share : undefined}
                 onInfo={list.openInfo}
@@ -249,7 +252,7 @@ function entriesOf(
         select.push({
             label: 'Select up to here',
             icon: ListChecksIcon,
-            onSelect: () => selection.rangeTo(photo),
+            onSelect: () => selection.rangeTo(node.id),
         });
     return [select, ...list.entriesFor(node, selected ? selection.nodes : [node])];
 }

@@ -11,8 +11,8 @@ import {
     PHOTO_ENTRY_BYTES,
     photoAt,
     photoEntryOf,
-    photoHalves,
     photoIdAt,
+    photoPairings,
     PHOTO_SHOWN,
     photosShown,
     photoStillAt,
@@ -233,7 +233,7 @@ test('a photo has the files hidden behind it by their pair, and those alone', ()
         marks,
         pair: half,
     });
-    const halves = photoHalves(
+    const pairings = photoPairings(
         tableOf([
             made(1, 0, pair('live-video', 7)),
             made(2, PHOTO_SHOWN, pair('live-still', 7)),
@@ -244,12 +244,23 @@ test('a photo has the files hidden behind it by their pair, and those alone', ()
             made(6, 0, pair('live-video', 9)),
             made(7, PHOTO_SHOWN, pair('live-video', 10)),
             made(8, PHOTO_SHOWN, pair('live-still', 10)),
+            // A copy of the first pair, and of its picture alone.
+            made(9, PHOTO_SHOWN, pair('live-still', 7)),
+            made(10, 0, pair('live-video', 7)),
+            made(11, PHOTO_SHOWN, pair('live-still', 7)),
         ]),
     );
-    const last = (id: string) => Number(id.slice(-2));
-    expect([...halves].map(([id, behind]) => [last(id), behind.map(last)])).toEqual([
-        [2, [1]],
-        [4, [3]],
+    const last = ({ id }: { id: string }) => Number(id.slice(-2));
+    const said = [...pairings].map(([id, { shown, hidden }]) => [
+        last({ id }),
+        shown.map(last),
+        hidden.map(last),
+    ]);
+    expect(said).toEqual([
+        [2, [2, 9, 11], [1, 10]],
+        [9, [2, 9, 11], [1, 10]],
+        [11, [2, 9, 11], [1, 10]],
+        [4, [4], [3]],
     ]);
 });
 
