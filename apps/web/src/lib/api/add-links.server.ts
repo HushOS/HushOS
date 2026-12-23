@@ -261,6 +261,7 @@ const routes = new Elysia()
                         generation: epochSchema,
                         seal: t.Optional(t.Object(sealFields)),
                         title: t.Optional(sealFields.title),
+                        titleWas: t.Optional(sealFields.title),
                         spaceLimit: t.Optional(spaceSchema),
                         expiresAt: t.Optional(endSchema),
                     }),

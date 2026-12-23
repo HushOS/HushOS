@@ -189,6 +189,10 @@ export async function updateAddLink(
             input.title === undefined
                 ? undefined
                 : decodeEnvelope(input.title, SIZES.addFiles.title),
+        titleWas:
+            input.titleWas === undefined
+                ? undefined
+                : decodeEnvelope(input.titleWas, SIZES.addFiles.title),
         expiresAt: input.expiresAt === undefined ? undefined : endDate(input.expiresAt),
         spaceLimit: input.spaceLimit === undefined ? undefined : space(input.spaceLimit),
     });

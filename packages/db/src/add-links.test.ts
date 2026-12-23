@@ -214,6 +214,15 @@ describe('changing one', () => {
         expect(await change(link, { title: randomBytes(442) })).toEqual({ status: 'stale' });
     });
 
+    test('a new password that would put an older title back is refused, and one with the present title isn’t', async () => {
+        const link = await made(await folder());
+        const [title, seal] = [randomBytes(442), addLinkSeal()];
+        await change(link, { title });
+        expect(await change(link, { seal, titleWas: link.title })).toEqual({ status: 'stale' });
+        expect(await links.resolveAddLink(link.tokenHash)).toMatchObject({ generation: 1, title });
+        expect(await change(link, { seal, titleWas: title })).toMatchObject({ status: 'ok' });
+    });
+
     test('a title, an end date and the space change alone, with no new generation', async () => {
         const link = await made(await folder());
         const title = randomBytes(442);

@@ -1058,6 +1058,11 @@ export type AddLinkChange = {
     /* A new password, with the title sealed under it; `title` alone otherwise. */
     seal?: AddLinkSealInput;
     title?: string;
+    /*
+     * With `seal`, when its title is only the one the link had: that one, as it was sealed. `stale`
+     * when the title was changed since, which the seal would put back.
+     */
+    titleWas?: string;
     spaceLimit?: string | null;
     expiresAt?: string;
 };

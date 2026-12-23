@@ -293,8 +293,15 @@ const serverApi: DriveApi = {
         unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId })),
     waitingFiles: (after) =>
         unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
-    takeIn: (workspaceId, files) =>
-        unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
+    takeIn: async (workspaceId, files) => {
+        const said = await unwrapDrive(
+            api()['add-links'].waiting['take-in'].post({ workspaceId, files }),
+        );
+        // Each file is answered for itself, in an answer that is none of a refusal's.
+        if (said.results.some((file) => file.status === 'refused' && file.code === 'bad-signature'))
+            staleIdentity?.();
+        return said;
+    },
     deleteWaiting: (workspaceId, linkId, id) =>
         unwrapDrive(
             api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),

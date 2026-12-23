@@ -162,6 +162,8 @@ export type HeldFile = {
     details: OpenedDropDetails;
     /* Its last chunk opened, so the sizes it gives are the object's. */
     proven: boolean;
+    /* All it was opened from, to tell the same drop listed again from another under its object. */
+    opened: string;
 };
 
 const NOT_OPEN = 'Open the link again.';
@@ -389,6 +391,20 @@ export function createAddLinksSession(session: {
     async function openOne(file: SentFile, link: MakersLink, own: Made): Promise<OpenedSentFile> {
         const { workspaceId, linkId } = link;
         const at = { workspaceId, linkId, dropId: file.id, objectId: file.objectId };
+        const opened = JSON.stringify([
+            workspaceId,
+            linkId,
+            file.id,
+            file.keyEnvelope,
+            file.body,
+            file.contentSuite,
+            file.chunkCount,
+            file.contentNonce,
+            file.ciphertextSize,
+        ]);
+        // Listed again as it was: what is held stays, proven or being read just now.
+        const same = held.get(file.objectId);
+        if (same?.opened === opened) return { ...same.details, size: same.record.plaintextSize };
         const { record, details } = await openDrop(
             { keyEnvelope: decode(file.keyEnvelope), bodyEnvelope: decode(file.body) },
             own,
@@ -409,6 +425,7 @@ export function createAddLinksSession(session: {
             contentNonce: decode(file.contentNonce, 16) as Uint8Array<ArrayBuffer>,
             details,
             proven: false,
+            opened,
         });
         return { ...details, size: record.plaintextSize };
     }
@@ -447,6 +464,12 @@ export function createAddLinksSession(session: {
         if (!file) throw new CryptoError('This file isn’t open here. Try again.');
         return file;
     }
+    /* Whether its last chunk opened, for the very record that was read, if that is still held. */
+    function proved(file: HeldFile, opened: boolean) {
+        if (heldFile(file.objectId) !== file)
+            throw new CryptoError('This file isn’t open here. Try again.');
+        file.proven = opened;
+    }
 
     return {
         make,
@@ -459,6 +482,7 @@ export function createAddLinksSession(session: {
         report,
         openSent,
         heldFile,
+        proved,
         forgetSent: ({ objectIds }: AddLinkRequests['driveSentForget']) => ({
             forgotten: objectIds.filter(forgetFile).length,
         }),

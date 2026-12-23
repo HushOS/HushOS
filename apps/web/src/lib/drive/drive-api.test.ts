@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
  * write, and every write is refused while a client is behind, with nothing sent.
  */
 
-const sent = vi.hoisted(() => ({ methods: [] as string[] }));
+const sent = vi.hoisted(() => ({ methods: [] as string[], results: [] as object[] }));
 vi.mock('@/lib/platform/api-client', () => {
     const VERBS = new Set(['get', 'post', 'put', 'patch', 'delete']);
     // Answers whatever any route answers with, enough for the gate and the lists to read.
@@ -21,6 +21,7 @@ vi.mock('@/lib/platform/api-client', () => {
             shares: [],
             links: [],
             people: [],
+            results: sent.results,
         },
         error: null,
         status: 200,
@@ -42,7 +43,7 @@ vi.mock('@/lib/platform/api-client', () => {
     };
 });
 
-const { driveApi, writeGate } = await import('@/lib/drive/drive-api');
+const { driveApi, onStaleIdentity, writeGate } = await import('@/lib/drive/drive-api');
 
 /* Arguments for each request, shaped as callers send them. Typed over DriveApi: a new one needs its own. */
 const node = { id: 'n', idSeed: 's', parentId: 'p' };
@@ -197,4 +198,15 @@ describe('every Drive request', () => {
         await expect(driveApi.rotationWork('w', 'n')).rejects.toThrow(ROW_UNSETTLED);
         expect(sent.methods).toEqual([]);
     });
+});
+
+test('one file refused for its signature has the account’s keys opened again, though the request went through', async () => {
+    const stale = vi.fn();
+    onStaleIdentity(stale);
+    sent.results.push({ id: 'a', status: 'refused', code: 'stale' });
+    await driveApi.takeIn('w', []);
+    expect(stale).not.toHaveBeenCalled();
+    sent.results.push({ id: 'b', status: 'refused', code: 'bad-signature' });
+    expect((await driveApi.takeIn('w', [])).results).toHaveLength(2);
+    expect(stale).toHaveBeenCalledOnce();
 });

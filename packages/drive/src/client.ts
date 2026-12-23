@@ -7234,6 +7234,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         mounts = undefined;
         // A Shared by me request still out belongs to the account that locked: never joined by the next one's pass.
         sharedByMeRequest = undefined;
+        forgetAsked();
         // Names die with the keys; the mirror on disk is ciphertext and stays.
         generation++;
         building = undefined;
@@ -7263,7 +7264,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         setCatalogueState({ phase: 'idle', pulled: 0, opened: 0, error: null });
     }
 
-    const makersLinks = createMakersLinks({
+    const { forgetAsked, ...makersLinks } = createMakersLinks({
         worker,
         rpc,
         api,
@@ -7276,6 +7277,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         },
         epochs: folderEpochs,
         ready,
+        async filed(workspaceId) {
+            await buildCatalogue(workspaceId);
+            if (catalogueWorkspace !== workspaceId || catalogueState.phase !== 'ready')
+                throw new Error('Your files aren’t all here yet. Try again.');
+            return new Map(
+                catalogue
+                    .values()
+                    .flatMap(({ id, currentVersion }) =>
+                        currentVersion ? [[currentVersion.objectId, id] as const] : [],
+                    ),
+            );
+        },
     });
 
     return {

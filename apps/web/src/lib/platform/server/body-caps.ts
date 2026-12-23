@@ -30,6 +30,12 @@ export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
  */
 export const ROTATION_BODY_BYTES = 20 * MiB;
 
+/*
+ * Every part of a file sent through a link that lets people add files, listed by a visitor with no
+ * session: 10,000 parts at most, as for any upload, about 670 KB with the store's ETags.
+ */
+export const SENT_FILE_BODY_BYTES = 1 * MiB;
+
 type Cap = { method: string; path: RegExp; bytes: number; signedInFirst?: boolean };
 
 /* One key envelope per operator, up to 500, to version 3 keys all of them: about 1.2 MiB. */
@@ -57,6 +63,18 @@ export const BODY_CAPS: readonly Cap[] = [
         method: 'POST',
         path: /^\/drive\/uploads\/[^/]+\/complete$/,
         bytes: 2 * MiB,
+        signedInFirst: true,
+    },
+    {
+        method: 'POST',
+        path: /^\/drive\/add-links\/files\/[^/]+\/complete$/,
+        bytes: SENT_FILE_BODY_BYTES,
+    },
+    // 50 files taken in: about 6.7 KB each at the most, as they are in a backup's batch.
+    {
+        method: 'POST',
+        path: /^\/drive\/add-links\/waiting\/take-in$/,
+        bytes: 512 * KiB,
         signedInFirst: true,
     },
     // 50 files of a backup: about 6.6 KB each at the most, 330 KB in all; new keys for 50, the same.

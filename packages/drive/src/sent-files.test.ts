@@ -188,6 +188,40 @@ describe('beginning', () => {
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(SIZE) });
     });
 
+    test('asked again because the answer was lost, it goes on, with the last space, place and try taken', async () => {
+        const on = await link({ spaceLimit: BigInt(5 * SIZE) });
+        const ticket = await on.visit();
+        await used(`add:sends:visit:${openAddTicket(ticket)!.visitId}`, 295);
+        for (let i = 0; i < 4; i++) await sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const last = input(ticket);
+        const first = await sending.beginSentFile(on.token, ADDRESS, last);
+        const opened = store.opened.length;
+        expect(await sending.beginSentFile(on.token, ADDRESS, last)).toEqual(first);
+        expect([store.opened.length, store.dropped]).toEqual([opened, []]);
+        expect(await storage()).toEqual({ used: 0n, reserved: BigInt(5 * SIZE) });
+        // Another file under its id, and the same one from another visit, are no such thing.
+        for (const other of [input(ticket, { id: last.id }), { ...last, ticket: await on.visit() }])
+            await expect(sending.beginSentFile(on.token, ADDRESS, other)).rejects.toMatchObject({
+                name: 'DriveError',
+            });
+        const whole = { ticket, id: last.id, parts: PARTS };
+        expect(await sending.completeSentFile(on.token, ADDRESS, whole)).toEqual({
+            received: true,
+        });
+    });
+
+    test('asked twice at once, it is one upload, and the other is closed at the store', async () => {
+        const on = await link();
+        const once = input(await on.visit());
+        const both = await Promise.all(
+            [once, once].map((file) => sending.beginSentFile(on.token, ADDRESS, file)),
+        );
+        expect(both[0]).toEqual(both[1]);
+        expect(await rows()).toHaveLength(1);
+        expect(store.dropped).toHaveLength(store.opened.length - 1);
+        expect(await storage()).toEqual({ used: 0n, reserved: BigInt(SIZE) });
+    });
+
     const used = (what: string, times: number) =>
         Promise.all(
             Array.from({ length: times }, () =>

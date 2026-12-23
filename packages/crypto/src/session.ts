@@ -1782,7 +1782,10 @@ export function createCryptoSession() {
         closed: AbortController;
         /* Its reads from the store, so many at a time (CHUNKS_OUT). */
         slot: ReturnType<typeof slots>;
-        /* Called when its last chunk opens (driveSentRead). */
+        /*
+         * Told whether its last chunk opened (driveSentRead). A reader with one only proves its file:
+         * nothing it reads leaves the worker.
+         */
         whole?: (opened: boolean) => void;
     };
     /* By reader, never by object: two readers of one object hold a key each. */
@@ -2018,12 +2021,12 @@ export function createCryptoSession() {
                         thumbnailBytes: download.thumbnailBytes,
                     },
                 );
-                if (download.whole && index === download.chunkCount - 1) {
+                if (download.whole) {
                     const opened = await opening.then(
-                        () => true,
+                        (plaintext) => Boolean(plaintext.fill(0)),
                         () => false,
                     );
-                    download.whole(opened);
+                    if (index === download.chunkCount - 1) download.whole(opened);
                     if (!opened)
                         return {
                             ok: false,
@@ -2032,6 +2035,7 @@ export function createCryptoSession() {
                             message: 'This file could not be opened. It may be damaged.',
                             damaged: true,
                         };
+                    return { ok: true, plaintext: new Uint8Array(0), index };
                 }
                 const plaintext = await opening;
                 return {
@@ -4660,9 +4664,7 @@ export function createCryptoSession() {
                     chunkCount: chunks,
                     closed: new AbortController(),
                     slot: slots(CHUNKS_OUT),
-                    whole: (opened) => {
-                        file.proven = opened;
-                    },
+                    whole: (opened) => addLinks.proved(file, opened),
                 });
                 return { chunkCount: chunks };
             }

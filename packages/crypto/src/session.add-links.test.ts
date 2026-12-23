@@ -232,7 +232,14 @@ describe('a link that lets people add files', () => {
         expect(files).toEqual([{ ...details, size: content.length }]);
         // Not before the store's bytes have shown that the sizes are true.
         await expect(takeIn(call, waits.objectId)).rejects.toThrow(/can’t be added yet/);
-        expect((await prove(call, waits.objectId, url)).ok).toBe(true);
+        // The page learns that it opens, and nothing of what is in it.
+        expect(await prove(call, waits.objectId, url)).toEqual({
+            ok: true,
+            plaintext: new Uint8Array(0),
+            index: 1,
+        });
+        // Listed again meanwhile, as every look at what waits does.
+        await call('driveSentOpen', { userId: USER, links: [recordOf(link)], files: [waits] });
         const taken = await takeIn(call, waits.objectId);
 
         const at = { workspaceId: WS, nodeId: NODE };
@@ -294,6 +301,37 @@ describe('a link that lets people add files', () => {
         object[10]! ^= 1;
         expect((await prove(who.call, waits.objectId, url)).ok).toBe(true);
         await takeIn(who.call, waits.objectId);
+    });
+
+    test('a proof that ends after the server listed another file under that object counts for neither', async () => {
+        const who = await maker();
+        const link = await make(who.call);
+        const [page, elsewhere] = [worker(), worker()];
+        await openPage(page, link);
+        await openPage(elsewhere, link);
+        const { waits, url } = await send(page, bytes(5000), 1);
+        const object = stored.get(url)!;
+        const { waits: other } = await send(elsewhere, bytes(5000), 1);
+        stored.set(url, object);
+        const open = (file: SentFile) =>
+            who.call('driveSentOpen', { userId: USER, links: [recordOf(link)], files: [file] });
+        await open(waits);
+        const read = globalThis.fetch;
+        let answer = () => {};
+        const reading = new Promise<void>((begun) =>
+            vi.stubGlobal('fetch', async (...asked: Parameters<typeof fetch>) => {
+                begun();
+                await new Promise<void>((resolve) => (answer = resolve));
+                return read(...asked);
+            }),
+        );
+        const proof = prove(who.call, waits.objectId, url);
+        const refused = expect(proof).rejects.toThrow(/isn’t open here/);
+        await reading;
+        await open(other);
+        answer();
+        await refused;
+        await expect(takeIn(who.call, waits.objectId)).rejects.toThrow(/can’t be added yet/);
     });
 
     test('one that doesn’t open, or lies about its size, keeps nothing beside it out', async () => {

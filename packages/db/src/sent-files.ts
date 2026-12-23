@@ -148,6 +148,7 @@ export type BeginSentFile = {
 /*
  * Begins one: its bytes reserved, its rows there. `full` is one answer for the link's own limit, its
  * number of files and the drive's room, since how full somebody's drive is isn't a sender's to know.
+ * `begun`: the visit began it already, and is counted in all of that.
  */
 export async function beginSentFile(input: BeginSentFile) {
     return settlingPool(() =>
@@ -156,6 +157,8 @@ export async function beginSentFile(input: BeginSentFile) {
             const found = await visitedLocked(tx, visit);
             if (found.status !== 'ok') return found;
             const { link } = found;
+            const [own] = await read(tx, ofVisit(visit, input.id));
+            if (own) return { status: 'begun' as const, row: own };
             const size = object.ciphertextSize;
             const has = await held(tx, link.id, visit.visitId);
             const full = async () => {

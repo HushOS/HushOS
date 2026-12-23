@@ -12,11 +12,13 @@ import {
     type SendFileInput,
     type TakeInInput,
     type WaitingFilesView,
+    type TakenInView,
     type WaitingFileView,
 } from './api';
 import type { DriveNode, Rpc } from './client';
-import { CONTENT_SUITE, MAX_PART_URLS_PER_REQUEST } from './protocol';
+import { CONTENT_SUITE } from './protocol';
 import { holdFolder } from './walk-holds';
+import { isUnsent } from './write-gate';
 
 /*
  * Links that let people add files (docs/editable-links-design.md 3), as a client uses them: making and
@@ -40,6 +42,9 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
     | { opened?: undefined; error: 'link' | 'file' }
 );
 
+/* What became of one, or `here`: its object is a file's in that drive already, and stays that one's. */
+export type TakenIn = TakenInView | { id: string; status: 'here'; nodeId: string };
+
 const makers = (workspaceId: string, link: AddLinkView) => {
     if (!link.maker) throw new Error('Only whoever made this link can change it.');
     const { generation, record, title } = link.maker;
@@ -62,8 +67,18 @@ export function createMakersLinks(drive: {
     keyholder(create: boolean): Promise<string>;
     epochs(workspaceId: string, count: number): Promise<number>;
     ready(workspaceId: string): Promise<void>;
+    /*
+     * The item each object in the drive is the current version of, moved ones and the Trash included,
+     * from the device's own copy of the drive. Throws while that isn't whole.
+     */
+    filed(workspaceId: string): Promise<Map<string, string>>;
 }) {
     const { rpc, api } = drive;
+    /*
+     * What the server was asked to take in, by object, until it said what became of it or the drive
+     * shows it. Sent again as it was: under new ids the server couldn't tell that it had done it.
+     */
+    const asked = new Map<string, TakeInInput>();
 
     async function createAddLink(folder: DriveNode, choices: AddLinkChoices) {
         const userId = await drive.keyholder(true);
@@ -118,6 +133,25 @@ export function createMakersLinks(drive: {
         link: AddLinkView,
         change: Partial<AddLinkChoices>,
     ) {
+        try {
+            return await sendChange(workspaceId, link, change);
+        } catch (error) {
+            // A new password seals the title again: another device's newer one is read first.
+            if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
+            const { links } = await addLinks({ id: link.nodeId, workspaceId });
+            const now = links.find(({ id }) => id === link.id);
+            const titleAlone =
+                now?.maker?.generation === link.maker?.generation &&
+                now?.maker?.title !== link.maker?.title;
+            if (!now || !titleAlone) throw error;
+            return sendChange(workspaceId, now, change);
+        }
+    }
+    async function sendChange(
+        workspaceId: string,
+        link: AddLinkView,
+        change: Partial<AddLinkChoices>,
+    ) {
         const { at, title: sealedTitle } = makers(workspaceId, link);
         const { password, title, spaceLimit, expiresAt } = change;
         const sealed =
@@ -134,6 +168,7 @@ export function createMakersLinks(drive: {
             server.updateAddLink(workspaceId, link.id, {
                 generation: at.generation,
                 ...sealed,
+                ...('seal' in sealed && title === undefined ? { titleWas: sealedTitle } : {}),
                 ...(spaceLimit === undefined ? {} : { spaceLimit: decimal(spaceLimit) }),
                 ...(expiresAt === undefined ? {} : { expiresAt }),
             }),
@@ -198,8 +233,10 @@ export function createMakersLinks(drive: {
     }
     /*
      * Makes files of `folder` out of proven ones, up to MAX_UPLOAD_BATCH, in the drive their link is in.
-     * `name` is theirs, or another where that one is taken. `audience` says who can open the folder, as the person knows it
-     * (AudienceDigest): where somebody else can, that file is refused with the list.
+     * `name` is theirs, or another where that one is taken. `audience` says who can open the folder,
+     * as the person knows it (AudienceDigest): where somebody else can, that file is refused with the list.
+     * One whose object the drive has is left alone, whatever the server lists. One whose answer was
+     * lost goes again as it was, whatever folder and name are asked for now: `node` says where it is.
      * Answers in the order given.
      */
     async function takeIn(
@@ -210,12 +247,52 @@ export function createMakersLinks(drive: {
             photo: Omit<PhotoDetails, 'fingerprint'>;
         }[],
         audience: AudienceDigest,
-    ) {
+    ): Promise<TakenIn[]> {
+        const { workspaceId } = folder;
+        const filed = await drive.filed(workspaceId);
+        for (const objectId of asked.keys()) if (filed.has(objectId)) asked.delete(objectId);
+        const coming = files.filter(({ file }) => !filed.has(file.objectId));
+        const fresh = coming.filter(({ file }) => !asked.has(file.objectId));
+        const sealed = await sealTakeIn(folder, fresh, audience);
+        for (const [at, { file }] of fresh.entries()) asked.set(file.objectId, sealed[at]!);
+        let answers: TakenInView[] = [];
+        if (coming.length)
+            try {
+                const sending = coming.map(({ file }) => asked.get(file.objectId)!);
+                answers = (
+                    await drive.send(workspaceId, (server) => server.takeIn(workspaceId, sending))
+                ).results;
+            } catch (error) {
+                // Refused whole, or never sent: nothing came of these.
+                if (isUnsent(error) || (error instanceof DriveApiError && error.status < 500))
+                    for (const { file } of fresh) asked.delete(file.objectId);
+                throw error;
+            }
+        const said = new Map(coming.map(({ file }, at) => [file.objectId, answers[at]!]));
+        for (const [objectId, { status }] of said) if (status === 'refused') asked.delete(objectId);
+        await forgetWaiting(
+            files.filter(({ file }) => said.get(file.objectId)?.status !== 'refused'),
+        );
+        return files.map(
+            ({ file }) =>
+                said.get(file.objectId) ?? {
+                    id: file.id,
+                    status: 'here',
+                    nodeId: filed.get(file.objectId)!,
+                },
+        );
+    }
+    async function sealTakeIn(
+        folder: Parameters<typeof takeIn>[0],
+        files: Parameters<typeof takeIn>[1],
+        audience: AudienceDigest,
+    ): Promise<TakeInInput[]> {
+        if (!files.length) return [];
         const { workspaceId } = folder;
         const from = await drive.epochs(workspaceId, files.length);
         // Confirmed before the hold is taken: nothing waits on the server holding a key change up.
         await drive.ready(workspaceId);
-        const sealed = await holdFolder(drive.worker, workspaceId, folder, async () => {
+        return holdFolder(drive.worker, workspaceId, folder, async () => {
             const out: TakeInInput[] = [];
             for (const [at, { file, name, photo }] of files.entries()) {
                 const [{ id, seed }, version] = [
@@ -252,11 +329,6 @@ export function createMakersLinks(drive: {
             }
             return out;
         });
-        const { results } = await drive.send(workspaceId, (server) =>
-            server.takeIn(workspaceId, sealed),
-        );
-        await forgetWaiting(files.filter((_, at) => results[at]?.status !== 'refused'));
-        return results;
     }
     async function forgetWaiting(files: { file: Pick<WaitingFileView, 'objectId'> }[]) {
         const objectIds = files.map(({ file }) => file.objectId);
@@ -283,6 +355,8 @@ export function createMakersLinks(drive: {
         takeIn,
         deleteWaiting,
         forgetWaiting,
+        /* A lock: what was asked for is another session's. */
+        forgetAsked: () => asked.clear(),
     };
 }
 
@@ -290,9 +364,6 @@ export function createMakersLinks(drive: {
 export function addPageUrl(origin: string, token: string, secret: string) {
     return `${origin}/add/${token}#${secret}`;
 }
-
-/* A new ticket is asked for when the last has less than this left. */
-const TICKET_SPARE_MS = 60_000;
 
 export type AddPage = Awaited<ReturnType<typeof openAddPage>>;
 /*
@@ -318,21 +389,37 @@ export async function openAddPage(
         title: link.title,
     });
 
-    let visit = await api.visit(token, { pass });
-    let asking: Promise<string> | undefined;
-    /* The visit's ticket, a new one when the last is running out: its uploads go on. */
-    async function ticket() {
-        if (Date.parse(visit.endsAt) - Date.now() > TICKET_SPARE_MS) return visit.ticket;
-        asking ??= api
-            .visit(token, { pass, ticket: visit.ticket })
-            .then((next) => {
-                visit = next;
-                return next.ticket;
-            })
-            .finally(() => {
-                asking = undefined;
-            });
-        return asking;
+    let { ticket } = await api.visit(token, { pass });
+    let asking: Promise<void> | undefined;
+    /*
+     * One request of the visit. Its ticket ends after half an hour, which the server says and not this
+     * device's clock: then the page shows the pass again, once for all that wait, and the visit and its
+     * uploads go on. With a password changed since, that is refused and says so.
+     */
+    async function visiting<T>(ask: (ticket: string) => Promise<T>): Promise<T> {
+        const shown = ticket;
+        try {
+            return await ask(shown);
+        } catch (error) {
+            const over =
+                error instanceof DriveApiError &&
+                error.status === 403 &&
+                error.code === 'forbidden';
+            if (!over) throw error;
+            // Another request may have a new one by now.
+            if (ticket === shown) {
+                asking ??= api
+                    .visit(token, { pass, ticket: shown })
+                    .then((next) => {
+                        ticket = next.ticket;
+                    })
+                    .finally(() => {
+                        asking = undefined;
+                    });
+                await asking;
+            }
+            return ask(ticket);
+        }
     }
 
     /*
@@ -383,40 +470,33 @@ export async function openAddPage(
             reportId: id,
             operators,
         });
-        return api.report(token, {
-            id,
-            reportIdSeed: seed,
-            ...said,
-            ticket: await ticket(),
-            title: link.title,
-            keys: envelopes.map((e) => ({ operatorUserId: e.userId, keyEnvelope: e.keyEnvelope })),
-        });
-    }
-
-    const partUrls = async (id: string, from: number, count: number) =>
-        api.partUrls(token, id, { ticket: await ticket(), from, count });
-    /* Begins its upload. Asked again because the answer was lost, it goes on with the one that began. */
-    async function begin(file: Omit<SendFileInput, 'ticket'>): Promise<PartUrls> {
-        try {
-            return await api.begin(token, { ...file, ticket: await ticket() });
-        } catch (error) {
-            const begun =
-                error instanceof DriveApiError && error.status === 409 && error.code === 'conflict';
-            if (!begun) throw error;
-            return partUrls(file.id, 1, MAX_PART_URLS_PER_REQUEST).catch(() => {
-                throw error;
-            });
-        }
+        const keys = envelopes.map((e) => ({
+            operatorUserId: e.userId,
+            keyEnvelope: e.keyEnvelope,
+        }));
+        return visiting((ticket) =>
+            api.report(token, {
+                id,
+                reportIdSeed: seed,
+                ...said,
+                ticket,
+                title: link.title,
+                keys,
+            }),
+        );
     }
 
     return {
         title,
         prepare,
-        begin,
-        partUrls,
-        complete: async (id: string, parts: { partNumber: number; etag: string }[]) =>
-            api.complete(token, id, { ticket: await ticket(), parts }),
-        cancel: async (id: string) => api.cancel(token, id, { ticket: await ticket() }),
+        /* Begins its upload. Asked again because the answer was lost, it goes on with the one that began. */
+        begin: (file: Omit<SendFileInput, 'ticket'>): Promise<PartUrls> =>
+            visiting((ticket) => api.begin(token, { ...file, ticket })),
+        partUrls: (id: string, from: number, count: number) =>
+            visiting((ticket) => api.partUrls(token, id, { ticket, from, count })),
+        complete: (id: string, parts: { partNumber: number; etag: string }[]) =>
+            visiting((ticket) => api.complete(token, id, { ticket, parts })),
+        cancel: (id: string) => visiting((ticket) => api.cancel(token, id, { ticket })),
         report,
     };
 }
