@@ -287,15 +287,21 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     if (signingOut) SignOutQuestion(model) { signingOut = false }
 }
 
-/* Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss. */
+/* Signing out removes everything of the account from the phone (AccountStore): said of kept files, and of those that are nowhere else yet. */
 @Composable
 fun SignOutQuestion(model: DriveViewModel, close: () -> Unit) {
     val context = LocalContext.current
     val keptHere = remember { com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
+    val unsent by androidx.compose.runtime.produceState(0) { value = model.unsentFiles() }
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Sign out of HushOS?") },
-        text = { Text(if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.") },
+        text = {
+            Text(listOfNotNull(
+                if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.",
+                if (unsent == 1) "1 file that hasn’t been uploaded will be lost." else "$unsent files that haven’t been uploaded will be lost.".takeIf { unsent > 0 },
+            ).joinToString("\n"))
+        },
         confirmButton = { TextButton(onClick = { close(); model.signOut() }) { Text("Sign out", color = Alpine.colors.danger) } },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )

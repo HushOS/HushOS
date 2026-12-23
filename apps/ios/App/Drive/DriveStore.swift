@@ -660,12 +660,12 @@ final class DriveStore {
     /* Rows off the panel, and the files failed uploads kept for their retry. */
     private func removeRows(where which: (TransferItem) -> Bool) {
         for item in transfers where which(item) {
-            if let upload = pendingUploads.removeValue(forKey: item.id) { try? FileManager.default.removeItem(at: upload.url) }
+            if item.done, let upload = pendingUploads.removeValue(forKey: item.id) { try? FileManager.default.removeItem(at: upload.url) }
         }
         transfers.removeAll(where: which)
     }
 
-    /* A failed upload into a shared folder: what it needs to go again, kept until its row goes. */
+    /* An upload into a shared folder: what it needs to go again, kept until it is there or its row goes. */
     private struct PendingUpload {
         let url: URL
         let name: String
@@ -674,6 +674,16 @@ final class DriveStore {
         let replacing: Opened?
     }
     private var pendingUploads: [UUID: PendingUpload] = [:]
+
+    /*
+     * How many files a sign-out would take that aren't uploaded, whatever the list shows of them: those going up here, the
+     * queue's (waiting, under way, or failed with their file) and what Save to HushOS handed over that the queue hasn't taken yet.
+     */
+    var unsentFiles: Int {
+        let queue = BackgroundTransfers.shared, queued = queue.records.filter { $0.kind == .upload }
+        let handed = ShareHandoff.waiting().filter { note in note.owner == account && !queued.contains { $0.id == note.id } }
+        return pendingUploads.count + queued.count { $0.state == .failed ? queue.canRetry($0) : $0.state != .done } + handed.count
+    }
 
     /* Sends a failed upload again from the file it kept; the failed row makes way for the new one. */
     func retry(_ id: UUID) {
@@ -685,6 +695,7 @@ final class DriveStore {
     /* Uploads a picked file here and now; a failure keeps the file, so its row can send it again. */
     private func uploadNow(_ upload: PendingUpload) async -> Bool {
         let ticket = begin(.upload, upload.name)
+        pendingUploads[ticket] = upload
         if let index = transfers.firstIndex(where: { $0.id == ticket }) {
             transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
         }
@@ -700,11 +711,11 @@ final class DriveStore {
             }
         }
         finish(ticket, failed: !ok, message: why)
-        if ok {
-            try? FileManager.default.removeItem(at: upload.url)
-        } else if FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
-            pendingUploads[ticket] = upload
+        if !ok, FileManager.default.fileExists(atPath: upload.url.path), let index = transfers.firstIndex(where: { $0.id == ticket }) {
             transfers[index].canRetry = true
+        } else {
+            pendingUploads[ticket] = nil
+            if ok { try? FileManager.default.removeItem(at: upload.url) }
         }
         return ok
     }

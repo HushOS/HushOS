@@ -116,7 +116,7 @@ struct SettingsView: View {
             // Evidence runs: -HushOSPeople YES opens Contacts (DebugStart).
             .task { if DebugStart.people { showingPeople = true } }
             #endif
-            .signOutQuestion($signingOut, model: model)
+            .signOutQuestion($signingOut, model: model, store: store)
             // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
             .onFinishedAppearing { onScreen = true }
             .refreshable {
@@ -1236,13 +1236,15 @@ struct PolicyLinks: View {
 }
 
 extension View {
-    func signOutQuestion(_ asked: Binding<Bool>, model: AppModel) -> some View {
+    func signOutQuestion(_ asked: Binding<Bool>, model: AppModel, store: DriveStore) -> some View {
         alert("Sign out of HushOS?", isPresented: asked) {
             Button("Cancel", role: .cancel) {}
             Button("Sign out", role: .destructive) { Task { await model.signOut() } }
         } message: {
-            // Signing out removes the kept copies; say so only when there are some.
-            Text("You’ll need your email and password to get back in." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed."))
+            // Signing out removes the kept copies, and what is nowhere else yet; say so only when there are some.
+            let unsent = asked.wrappedValue ? store.unsentFiles : 0
+            Text("You’ll need your email and password to get back in." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed.")
+                + (unsent == 0 ? "" : unsent == 1 ? "\n1 file that hasn’t been uploaded will be lost." : "\n\(unsent) files that haven’t been uploaded will be lost."))
         }
     }
 }

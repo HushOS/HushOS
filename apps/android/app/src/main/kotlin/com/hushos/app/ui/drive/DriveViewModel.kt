@@ -803,6 +803,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var lastInfos: List<androidx.work.WorkInfo> = emptyList()
     /* Files a failed upload into a shared folder kept for its retry, by row. */
     private val stagedCopies = HashMap<String, File>()
+    /* The ones going up in this app now (`uploadNow`). */
+    private val sendingNow = HashSet<File>()
 
     // After the map above exists: initialisers and init blocks run in the order they are written.
     init { sweepStaged() }
@@ -5871,8 +5873,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun uploadNow(file: File, name: String, mime: String?, folder: String, replacing: Opened?): Boolean {
         val ticket = begin("upload", name)
         var reason: String? = null
-        val ok = write(folder, { reason = it }) { vault ->
-            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime)) { fraction -> progress(ticket, fraction) }
+        sendingNow.add(file)
+        val ok = try {
+            write(folder, { reason = it }) { vault ->
+                vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime)) { fraction -> progress(ticket, fraction) }
+            }
+        } finally {
+            sendingNow.remove(file)
         }
         if (ok) {
             dropStaged(file)
@@ -5887,6 +5894,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             })
         }
         return ok
+    }
+
+    /* How many files that aren't uploaded a sign-out takes (TransferQueue.unsent), those of the uploads this app runs itself among them. */
+    suspend fun unsentFiles(): Int {
+        val here = (stagedCopies.values + sendingNow).toSet().count { it.parentFile?.name != com.hushos.app.data.TransferQueue.TAKEN }
+        return here + withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.unsent(context) }.getOrDefault(0) }
     }
 
     private val stagedRoot get() = File(context.cacheDir, "staged")

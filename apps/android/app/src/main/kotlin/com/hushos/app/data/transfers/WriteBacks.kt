@@ -392,6 +392,17 @@ object WriteBacks {
     /* Tests: runs as an open has chosen which kept contents to start from, before copying them. */
     @Volatile internal var afterNewestChosen: (() -> Unit)? = null
 
+    /* One set aside by a rebuild: `<id>.q<number>`. */
+    private val ASIDE = Regex("^[^.]+\\.q(\\d+)$")
+
+    /* How many files have a save that isn't uploaded: pending in their slot, or closed and not kept there. */
+    internal fun unsent(context: Context): Int {
+        val slots = File(context.filesDir, "queue").listFiles { dir -> isSlot(dir.name) && hasPending(dir, dir.name) }.orEmpty().map { it.name }
+        val edits = File(context.filesDir, EDITS).walkTopDown().filter { it.isFile && (it.name.endsWith(".closed") || ASIDE.matches(it.name)) }
+            .map { edit -> runCatching { decodeTarget(sidecarOf(edit).readText()) }.getOrNull()?.let { slotOf(it.workspaceId, it.nodeId) } ?: edit.path }
+        return (slots + edits).toSet().size
+    }
+
     /* Every closed edit of `slot` on disk, by the number in its name: the saves never kept in the slot. Never throws. */
     fun closedEditsOf(context: Context, slot: String): List<Pair<Long, File>> = runCatching {
         File(context.filesDir, EDITS).walkTopDown().filter { it.isFile && it.name.endsWith(".closed") }.mapNotNull { closed ->
@@ -506,7 +517,7 @@ object WriteBacks {
         // (A generation whose description can't be read names no file to send to, and isn't kept.)
         val sending = dir.listFiles { f -> f.name.startsWith("sending-") }.orEmpty().mapNotNull { numberOfId(it.name.removePrefix("sending-")) }
         // Edits set aside before (a rebuild that stopped between an edit's rename and its row): `<id>.q<number>`.
-        val asides = runCatching { File(context.filesDir, EDITS).walkTopDown().filter { it.isFile && Regex("^[^.]+\\.q(\\d+)$").matches(it.name) }.toList() }
+        val asides = runCatching { File(context.filesDir, EDITS).walkTopDown().filter { it.isFile && ASIDE.matches(it.name) }.toList() }
             .getOrDefault(emptyList()).mapNotNull { aside ->
                 val target = runCatching { decodeTarget(sidecarOf(aside).readText()) }.getOrNull() ?: return@mapNotNull null
                 if (slotOf(target.workspaceId, target.nodeId) != slot) null else Triple(aside, target, aside.name.substringAfterLast(".q").toLongOrNull() ?: 0L)

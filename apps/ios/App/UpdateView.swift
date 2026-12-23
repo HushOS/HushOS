@@ -56,7 +56,7 @@ struct UpdateView: View {
                 if kept { NavigationLink { OnThisPhoneView() } label: { quiet("On this phone") }.buttonStyle(.plain) }
                 Button { signingOut = true } label: { quiet("Sign out") }.buttonStyle(.plain)
             }
-            .signOutQuestion($signingOut, model: model)
+            .signOutQuestion($signingOut, model: model, store: store)
             .padding(.horizontal, Alpine.Space.s8).padding(.bottom, Alpine.Space.s8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(Alpine.ground.ignoresSafeArea())

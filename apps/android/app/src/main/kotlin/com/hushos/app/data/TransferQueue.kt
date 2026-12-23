@@ -766,6 +766,22 @@ object TransferQueue {
         if (waited.any { !records.has(it.id) }) FailedTransfers.changed()
     }
 
+    /*
+     * How many files a sign-out would take that aren't uploaded: by what is on the disk, whatever the list shows of them. Queued
+     * ones (waiting, under way or failed with their copy), saves other apps made, and photos and scans not queued yet.
+     */
+    fun unsent(context: Context): Int {
+        val landed = LandedJobs.of(context)
+        val queue = File(context.filesDir, "queue")
+        val copies = queue.listFiles { dir ->
+            !WriteBacks.isSlot(dir.name) && !WaitingCopies.isDone(dir) && !landed.has(dir.name) && File(dir, WaitingCopies.COPY).isFile
+        }.orEmpty()
+        val captured = taken(context).listFiles { file ->
+            file.length() > 0 && !file.name.endsWith(PART) && File(queue, "${captureJob(file)}/${WaitingCopies.COPY}").length() != file.length()
+        }.orEmpty()
+        return copies.size + captured.size + WriteBacks.unsent(context)
+    }
+
     /* Removed from the list: the record, and the copy an upload kept for its retry. */
     fun dismiss(context: Context, failed: FailedTransfer) {
         // For the account it's pressed in, under the wipe's lock: after a sign-out nothing of it is written (a row list
