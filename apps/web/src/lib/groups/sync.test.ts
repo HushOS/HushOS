@@ -370,6 +370,62 @@ describe('syncing a family', () => {
         expect(await checks()).toBe(2);
     });
 
+    test('a newer list found wrong while the keys were asked for has them asked for again', async () => {
+        const h = harness({ head: 6 });
+        await knownFamily(h);
+        const accept = h.results.groupAccept!;
+        const opened = vi.spyOn(h.ctx, 'openIdentity');
+        let judged = 0;
+        // Version 7 comes with the second look, naming keys the server had only after the first answer.
+        h.results.groupAccept = (input) => {
+            const result = accept(input) as { view: object };
+            const before = judged++ === 0;
+            const ownEntryWrongAt = before ? [6] : opened.mock.calls.length < 2 ? [6, 7] : [];
+            return { ...result, view: { ...result.view, ownEntryWrongAt } };
+        };
+        expect(await syncGroup(h.ctx, GROUP)).toMatchObject({
+            status: 'accepted',
+            view: { ownEntryWrongAt: [] },
+        });
+        // One more wrong list at every look: no answer to go by, and nothing is stored.
+        const record = (await h.store.chain(USER, GROUP))?.envelope;
+        let version = 7;
+        h.results.groupAccept = (input) => {
+            const result = accept(input) as { view: object };
+            return {
+                ...result,
+                record: 'never',
+                view: { ...result.view, ownEntryWrongAt: [version++] },
+            };
+        };
+        await expect(syncGroup(h.ctx, GROUP)).rejects.toThrow('Couldn’t reach HushOS.');
+        expect((await h.store.chain(USER, GROUP))?.envelope).toBe(record);
+    });
+
+    test('a call the first look found landed goes from the outbox after a second one', async () => {
+        const h = harness({ head: 6 });
+        await knownFamily(h);
+        await h.store.putOutbox({
+            id: 'landed-elsewhere',
+            userId: USER,
+            groupId: GROUP,
+            envelope: 'sealed:null',
+        });
+        const accept = h.results.groupAccept!;
+        // The worker lets go of a landed call as it names it: once.
+        const landed = ['landed-elsewhere'];
+        h.results.groupAccept = (input) => {
+            const result = accept(input) as { view: object };
+            return {
+                ...result,
+                dropped: landed.splice(0),
+                view: { ...result.view, ownEntryWrongAt: [6] },
+            };
+        };
+        expect((await syncGroup(h.ctx, GROUP, { flush: false } as never)).status).toBe('accepted');
+        expect(await h.store.outbox(USER, GROUP)).toEqual([]);
+    });
+
     test('a record that no longer opens is deleted and the family checked again against the settings pin, and said so', async () => {
         const h = harness({ head: 6 });
         await knownFamily(h);
