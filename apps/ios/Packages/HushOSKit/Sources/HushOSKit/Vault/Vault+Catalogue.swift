@@ -378,6 +378,7 @@ extension Vault {
             // A build reads this device's copy again. From here, in its turn, never from when it was asked for: a write under way
             // holds the turn, its rows are still the server's, and its next request would be refused.
             if building { catalogueCaughtUp = false }
+            let emptied = emptyings
             var lastError: Error?
             let decoder = JSONDecoder()
             // The workspace key as the next batch was chosen: one that changed since leaves that batch's failures to retry.
@@ -443,9 +444,12 @@ extension Vault {
                         // what they hold and the trashed fall out, read with the rows so they are of the same mirror.
                         let read = mirror.shapes(workspaceId, recent: feedHasTree ? 0 : recentPick)
                         catalogueMarks.endInterval("Read mirror", reading)
-                        if let picked = read?.recent {
-                            recentPicked = picked
-                            feed.wantRows(ids: picked.ids)
+                        if let picked = read?.recent { recentPicked = picked }
+                        // The Trash with it when a screen waits for that: the feed holds one such list. No more than a thousand
+                        // of it, as these open ahead of everything, on the actor.
+                        let trashed: [String] = trashWanted && !feedHasTree ? (read?.rows ?? []).lazy.filter(\.trashed).prefix(1_000).map(\.id) : []
+                        if let first = read?.recent.map({ $0.ids + trashed }) ?? (trashed.isEmpty ? nil : Array(trashed)) {
+                            feed.wantRows(ids: first)
                             openWanted = true
                         }
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
@@ -483,7 +487,7 @@ extension Vault {
                         // A 401 that came while the last page or batch was out: the report isn't taken in under it.
                         if let ended = sessionEnded() { throw ended }
                         // Caught up only while the last session got to the end: the caller says so once it did.
-                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false }
+                        if report.failure != nil || !report.reachedHead { catalogueCaughtUp = false } else { emptyingsPulled = emptied }
                         return (report, lastError, feed)
                     }
                 }
@@ -903,11 +907,51 @@ extension Vault {
     public func catalogueTrash() -> [(item: Opened, parentTrashed: Bool)]? {
         // Not from a partial tree, nor from this device's copy before a pull reached the end of the feed (`catalogueCaughtUp`):
         // Empty Trash asks about what it counted, and deletes everything the server holds.
-        // Nor while a session's rows are still opening: one newly trashed may wait for its batch.
-        guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
+        // Nor while a session's rows are still opening: one newly trashed may wait for its batch. Nor before what the server
+        // emptied is out of it.
+        guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, emptyingsPulled == emptyings, let feed = catalogueFeed else { return nil }
         return feed.all(standing: .trashed).compactMap { own($0) }.sorted(by: Opened.byTrashed).map { item in
             (item, item.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
         }
+    }
+
+    /*
+     * The Trash as this device's copy has it, for looking at while the server is asked: its rows open ahead of the rest when
+     * the drive starts opening for it, and nothing of it is restored, deleted or counted before `trashList` answered. Nil
+     * without a whole copy, and for a drive the server refused.
+     */
+    public func trashFromDevice() async -> TrashList? {
+        guard catalogueStands() else { return nil }
+        trashWanted = true
+        if catalogueState == .idle { _ = startBuild() }
+        // Looked through the tree for once, then only at the rows still to be tried: they come a batch at a time, the rest of a
+        // large drive's after them.
+        var untried: [String] = []
+        let found = await whileOpening {
+            untried.removeAll(where: tried)
+            return untried.isEmpty ? heldTrash(&untried) : nil
+        }
+        return catalogueStands() ? found : nil
+    }
+
+    /* Whether this row of the own drive was tried: it is open, or doesn't open here. */
+    private func tried(_ id: String) -> Bool {
+        own(id) != nil || shownWorkspace.map { catalogueClosed[NodeRef(workspaceId: $0.workspaceId, nodeId: id)] != nil } == true
+    }
+
+    /*
+     * The device's copy of the Trash once every row of it was tried, or nil with those `untried`; one that doesn't open is
+     * `trashList`'s to say.
+     */
+    func heldTrash(_ untried: inout [String]) -> TrashList? {
+        guard let feed = listingFeed else { return nil }
+        let ids = feed.all(standing: .trashed)
+        untried = ids.filter { !tried($0) }
+        guard untried.isEmpty else { return nil }
+        let rows = ids.compactMap(own)
+        return TrashList(rows: rows.sorted(by: Opened.byTrashed).map { row in
+            trashRow(row, parentTrashed: row.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
+        })
     }
 
     /* What is in this account's Trash and doesn't open here: said to be missing, never left out in silence. */

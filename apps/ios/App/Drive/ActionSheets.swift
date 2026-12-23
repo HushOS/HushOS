@@ -845,14 +845,14 @@ struct ItemTagsSheet: View {
                         .background(Alpine.surface, in: Capsule())
                         .highContrastEdge(Capsule())
                         Button("Add", action: create).buttonStyle(PrimaryCapsuleStyle())
-                            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(read == nil || query.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                     .textCase(nil)
                     .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s2, trailing: 0))
                 }
                 Section {
                     if loaded && shown.isEmpty {
-                        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        if read == nil || query.trimmingCharacters(in: .whitespaces).isEmpty {
                             Text(store.tagsRead(in: workspace) ? "No tags yet" : unread).foregroundStyle(Alpine.inkMuted).alpineRow()
                         } else {
                             Button { create() } label: {
@@ -862,8 +862,10 @@ struct ItemTagsSheet: View {
                         }
                     }
                     ForEach(shown) { tag in
-                        let on = selected.contains(tag.id)
+                        // Before the list is read: what this phone kept, to look at.
+                        let on = read == nil ? registry.tags(of: item.id).contains { $0.id == tag.id } : selected.contains(tag.id)
                         Button {
+                            guard read != nil else { return }
                             if on { selected.remove(tag.id) } else { selected.insert(tag.id) }
                         } label: {
                             HStack(spacing: Alpine.Space.s3) {
@@ -907,7 +909,7 @@ struct ItemTagsSheet: View {
                         dismiss()
                         let workspace = workspace
                         // Only what was turned on or off here, onto the list as the save reads it: another member's tag stays.
-                        Task { await store.editTags(in: workspace) { registry in try registry.applyChoice(to: nodeId, read: before, chosen: chosen) } }
+                        Task { await store.changeTag(in: workspace) { registry in try registry.applyChoice(to: nodeId, read: before, chosen: chosen) } }
                     }
                     .disabled(read == nil)
                 }
@@ -935,14 +937,14 @@ struct ItemTagsSheet: View {
 
     private func create() {
         let name = query.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
+        guard read != nil, !name.isEmpty else { return }
         query = ""
         if let existing = registry.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             selected.insert(existing.id)
             return
         }
         Task {
-            await store.editTags(in: workspace) { registry in _ = try registry.add(name: name) }
+            await store.changeTag(in: workspace) { registry in _ = try registry.add(name: name) }
             if let created = registry.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { selected.insert(created.id) }
         }
     }

@@ -184,6 +184,8 @@ class FakeDrive : AutoCloseable {
     /* What the Trash and versions listings say of rows as `mayDelete`, by id; nothing of the others, as a server from before it. */
     @Volatile var mayDelete: Map<String, Boolean> = emptyMap()
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
+    /* `id` put back from the Trash by another device. */
+    fun putBack(id: String) = synchronized(lock) { node(id).trashedAt = null; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
     /*
