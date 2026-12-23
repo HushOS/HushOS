@@ -1,6 +1,6 @@
 import { authRepository, openAddTicket, sentFilesRepository } from '@hushos/db';
 import { SIZES } from '@hushos/crypto/sizes';
-import type { PartUrls, SentFileBegun } from './api';
+import type { PartUrls, SendFileInput, SentFileBegun } from './api';
 import { CHUNK_SIZE, CONTENT_SUITE, MAX_PART_URLS_PER_REQUEST, UPLOAD_TTL_HOURS } from './protocol';
 import {
     addressLimit,
@@ -99,24 +99,10 @@ export function requireOpen(status: string) {
     if (status === 'changed') throw linkChanged();
 }
 
-export type SentFileInput = {
-    ticket: string;
-    /* The sender's own, bound into what it sealed. */
-    id: string;
-    objectId: string;
-    objectIdSeed?: string;
-    keyEnvelope: string;
-    body: string;
-    contentSuite: number;
-    chunkCount: number;
-    contentNonce: string;
-    ciphertextSize: string;
-};
-
 export async function beginSentFile(
     token: string,
     address: string,
-    input: SentFileInput,
+    input: SendFileInput,
 ): Promise<SentFileBegun> {
     const visit = await visiting(token, address, input.ticket);
     const found = await sentFilesRepository.visitedLink(visit);

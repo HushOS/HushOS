@@ -15,6 +15,7 @@ import { isLeaving } from '@/lib/auth/auth-view';
 import {
     contactPins,
     familyCheckedOnAccount,
+    marksKeyReady,
     openIdentity,
     trustedSigners,
 } from '@/lib/trust/contacts';
@@ -172,6 +173,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
             areas.get(workspaceId)?.state.write === 'writable' && searchable(groupId, workspaceId),
         onWait: sayWaiting,
         onKept: saidKept,
+        openSettingsKey: (account, create) => marksKeyReady(account, create, null),
         mirror:
             typeof indexedDB === 'undefined'
                 ? undefined

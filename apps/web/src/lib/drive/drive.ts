@@ -13,6 +13,7 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import {
+    marksKeyReady,
     openIdentity,
     resealAll,
     resealedAll,
@@ -104,6 +105,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     resealedAll: async () => resealedAll(unlockedUser()),
     linkApi,
     reportApi,
+    openSettingsKey: (userId, create) => marksKeyReady(userId, create, null),
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),
 });
 // A lock, an unlock or a sign-out: no write's rows are held over from the session before.

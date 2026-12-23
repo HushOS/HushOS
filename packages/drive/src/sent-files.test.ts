@@ -7,6 +7,7 @@ import { addLinkInput, closeDatabase, resetDatabase } from '../../db/test/helper
 import { folder, member, minted, root, type Account } from '../test/fixtures';
 import { startAddVisit } from './add-links';
 import { endAddLinks } from './jobs';
+import type { SendFileInput } from './api';
 import * as sending from './sent-files';
 import { hashToken } from './server';
 import type { ObjectStore } from './storage';
@@ -65,7 +66,7 @@ async function link(over: Partial<Parameters<typeof addLinkInput>[1]> = {}) {
         (await startAddVisit(token, ADDRESS, b64(pass), earlier)).ticket;
     return { id: input.id, token, visit };
 }
-function input(ticket: string, over: Partial<sending.SentFileInput> = {}): sending.SentFileInput {
+function input(ticket: string, over: Partial<SendFileInput> = {}): SendFileInput {
     const object = minted('object', owner.workspaceId);
     return {
         ticket,

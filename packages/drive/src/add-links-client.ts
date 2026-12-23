@@ -1,0 +1,422 @@
+import type { DropDetails, OpenedSentFile, PhotoDetails } from '@hushos/crypto';
+import { newId } from '@hushos/crypto/ids';
+import {
+    DriveApiError,
+    type PartUrls,
+    type AddLinkView,
+    type AddPageApi,
+    type AudienceDigest,
+    type DriveApi,
+    type OpenAddLinkView,
+    type ReportCategory,
+    type SendFileInput,
+    type TakeInInput,
+    type WaitingFilesView,
+    type WaitingFileView,
+} from './api';
+import type { DriveNode, Rpc } from './client';
+import { CONTENT_SUITE, MAX_PART_URLS_PER_REQUEST } from './protocol';
+import { holdFolder } from './walk-holds';
+
+/*
+ * Links that let people add files (docs/editable-links-design.md 3), as a client uses them: making and
+ * managing them and taking in what came (part of the Drive client), and the visitor's page, which has
+ * no account. Every key stays in the worker (@hushos/crypto, session-add-links.ts).
+ */
+
+/* What a link's maker chooses. */
+export type AddLinkChoices = {
+    /* Shown to whoever opens it; '' for none. */
+    title: string;
+    password: string | null;
+    /* Bytes; null for no limit of its own. */
+    spaceLimit: bigint | null;
+    expiresAt: string;
+};
+/* A file that waits, with what its sender says of it: `error` for one that can't be added. */
+export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
+    | { opened: OpenedSentFile; error?: undefined }
+    /* `link`: the link's record doesn't open on this device, which says nothing of the file. */
+    | { opened?: undefined; error: 'link' | 'file' }
+);
+
+const makers = (workspaceId: string, link: AddLinkView) => {
+    if (!link.maker) throw new Error('Only whoever made this link can change it.');
+    const { generation, record, title } = link.maker;
+    return {
+        at: { workspaceId, nodeId: link.nodeId, linkId: link.id, generation, record },
+        title,
+    };
+};
+const decimal = (bytes: bigint | null) => bytes?.toString() ?? null;
+
+/* The maker's half, for `createDriveClient`, which lends it the ways it asks and writes. */
+export function createMakersLinks(drive: {
+    worker: Rpc;
+    rpc: Rpc;
+    /* Reads, and writes that name what they seal for: both confirm the drive first (`ready`). */
+    api: DriveApi;
+    /* One write of the gated api (`sendAdmitted`). */
+    send<T>(workspaceId: string, send: (server: DriveApi) => Promise<T>): Promise<T>;
+    /* The account here, once its settings key is open in the worker. `create`: a first one may be made. */
+    keyholder(create: boolean): Promise<string>;
+    epochs(workspaceId: string, count: number): Promise<number>;
+    ready(workspaceId: string): Promise<void>;
+}) {
+    const { rpc, api } = drive;
+
+    async function createAddLink(folder: DriveNode, choices: AddLinkChoices) {
+        const userId = await drive.keyholder(true);
+        const { workspaceId } = folder;
+        const { id: linkId, seed: linkIdSeed } = await newId('link', workspaceId);
+        const { token, secret, ...seal } = await rpc('driveAddLinkMake', {
+            userId,
+            workspaceId,
+            nodeId: folder.id,
+            linkId,
+            password: choices.password,
+            title: choices.title,
+        });
+        const { link } = await drive.send(workspaceId, (server) =>
+            server.createAddLink(workspaceId, folder.id, {
+                ...seal,
+                linkId,
+                linkIdSeed,
+                token,
+                spaceLimit: decimal(choices.spaceLimit),
+                expiresAt: choices.expiresAt,
+            }),
+        );
+        return { link, token, secret };
+    }
+    /* A folder's live links, and what each it has or had could undo. */
+    const addLinks = (folder: Pick<DriveNode, 'id' | 'workspaceId'>) =>
+        api.addLinks(folder.workspaceId, folder.id);
+    /* The titles of one's own links, in their order: '' for none, null for a link that doesn't open here. */
+    async function addLinkTitles(workspaceId: string, links: AddLinkView[]) {
+        if (!links.length) return [];
+        const userId = await drive.keyholder(false);
+        const { titles } = await rpc('driveAddLinkTitles', {
+            userId,
+            links: links.map((link) => {
+                const { at, title } = makers(workspaceId, link);
+                return { ...at, title };
+            }),
+        });
+        return titles;
+    }
+    /* The whole address of one's own link. */
+    async function addLinkUrl(workspaceId: string, link: AddLinkView, origin: string) {
+        const userId = await drive.keyholder(false);
+        const { at } = makers(workspaceId, link);
+        const { token, secret } = await rpc('driveAddLinkSecret', { userId, ...at });
+        return addPageUrl(origin, token, secret);
+    }
+    /* What was left out stays. A new password ends every page that is open; the address stays. */
+    async function updateAddLink(
+        workspaceId: string,
+        link: AddLinkView,
+        change: Partial<AddLinkChoices>,
+    ) {
+        const { at, title: sealedTitle } = makers(workspaceId, link);
+        const { password, title, spaceLimit, expiresAt } = change;
+        const sealed =
+            password === undefined && title === undefined
+                ? {}
+                : await rpc('driveAddLinkChange', {
+                      userId: await drive.keyholder(false),
+                      ...at,
+                      password,
+                      title,
+                      sealedTitle,
+                  });
+        const { link: changed } = await drive.send(workspaceId, (server) =>
+            server.updateAddLink(workspaceId, link.id, {
+                generation: at.generation,
+                ...sealed,
+                ...(spaceLimit === undefined ? {} : { spaceLimit: decimal(spaceLimit) }),
+                ...(expiresAt === undefined ? {} : { expiresAt }),
+            }),
+        );
+        return changed;
+    }
+    const stopAddLink = (workspaceId: string, linkId: string) =>
+        drive.send(workspaceId, (server) => server.stopAddLink(workspaceId, linkId));
+    /* Turns it off, deletes what waits and moves what is still the link's alone to the Trash. */
+    const undoAddLink = (workspaceId: string, linkId: string) =>
+        drive.send(workspaceId, (server) => server.undoAddLink(workspaceId, linkId));
+
+    /* A page of what waits in every drive, opened in the worker, which holds it until it is let go. */
+    async function waitingFiles(after?: string) {
+        const page = await api.waitingFiles(after);
+        return { files: await openWaiting(page), links: page.links, after: page.after };
+    }
+    async function openWaiting({ links, files }: WaitingFilesView): Promise<WaitingFile[]> {
+        if (!files.length) return [];
+        const userId = await drive.keyholder(false);
+        const { files: opened } = await rpc('driveSentOpen', {
+            userId,
+            links: links.map(({ id, workspaceId, nodeId, generation, record }) => ({
+                linkId: id,
+                workspaceId,
+                nodeId,
+                generation,
+                record,
+            })),
+            files,
+        });
+        const drives = new Map(links.map(({ id, workspaceId }) => [id, workspaceId]));
+        return files.flatMap((file, at) => {
+            const workspaceId = drives.get(file.linkId);
+            const said = opened[at];
+            if (!workspaceId || !said) return [];
+            return [
+                'error' in said
+                    ? { file, workspaceId, ...said }
+                    : { file, workspaceId, opened: said },
+            ];
+        });
+    }
+    /*
+     * Reads the last chunk of a file that waits, which proves its sizes: without it the file isn't
+     * taken in. False for one that is damaged; it throws where it couldn't be told.
+     */
+    async function proveWaiting(file: Pick<WaitingFileView, 'objectId' | 'url'>) {
+        const reader = `sent:${crypto.randomUUID()}`;
+        const { chunkCount } = await rpc('driveSentRead', { reader, objectId: file.objectId });
+        try {
+            const read = await rpc(
+                'driveDownloadChunk',
+                { reader, url: file.url, index: chunkCount - 1 },
+                { idleTimeoutMs: 120_000 },
+            );
+            if (!read.ok && !read.damaged) throw new Error(read.message);
+            return read.ok;
+        } finally {
+            await drive.worker('driveDownloadClose', { reader }).catch(() => {});
+        }
+    }
+    /*
+     * Makes files of `folder` out of proven ones, up to MAX_UPLOAD_BATCH, in the drive their link is in.
+     * `name` is theirs, or another where that one is taken. `audience` says who can open the folder, as the person knows it
+     * (AudienceDigest): where somebody else can, that file is refused with the list.
+     * Answers in the order given.
+     */
+    async function takeIn(
+        folder: Pick<DriveNode, 'id' | 'workspaceId' | 'keyEpoch'>,
+        files: {
+            file: Pick<WaitingFileView, 'id' | 'linkId' | 'objectId'>;
+            name: string;
+            photo: Omit<PhotoDetails, 'fingerprint'>;
+        }[],
+        audience: AudienceDigest,
+    ) {
+        const { workspaceId } = folder;
+        const from = await drive.epochs(workspaceId, files.length);
+        // Confirmed before the hold is taken: nothing waits on the server holding a key change up.
+        await drive.ready(workspaceId);
+        const sealed = await holdFolder(drive.worker, workspaceId, folder, async () => {
+            const out: TakeInInput[] = [];
+            for (const [at, { file, name, photo }] of files.entries()) {
+                const [{ id, seed }, version] = [
+                    await newId('node', workspaceId),
+                    await newId('version', workspaceId),
+                ];
+                const place = {
+                    id,
+                    parentId: folder.id,
+                    parentKeyEpoch: folder.keyEpoch,
+                    keyEpoch: from + at,
+                };
+                const { contentKeyEnvelope, versionSignature, ...envelopes } = await rpc(
+                    'driveSentTakeIn',
+                    {
+                        workspaceId,
+                        objectId: file.objectId,
+                        versionId: version.id,
+                        node: place,
+                        name,
+                        photo,
+                    },
+                );
+                out.push({
+                    linkId: file.linkId,
+                    id: file.id,
+                    audience,
+                    node: { ...place, idSeed: seed, ...envelopes },
+                    versionId: version.id,
+                    versionIdSeed: version.seed,
+                    contentKeyEnvelope,
+                    versionSignature,
+                });
+            }
+            return out;
+        });
+        const { results } = await drive.send(workspaceId, (server) =>
+            server.takeIn(workspaceId, sealed),
+        );
+        await forgetWaiting(files.filter((_, at) => results[at]?.status !== 'refused'));
+        return results;
+    }
+    async function forgetWaiting(files: { file: Pick<WaitingFileView, 'objectId'> }[]) {
+        const objectIds = files.map(({ file }) => file.objectId);
+        if (objectIds.length) await drive.worker('driveSentForget', { objectIds }).catch(() => {});
+    }
+    /* Deletes one that waits, for good. */
+    async function deleteWaiting({ file, workspaceId }: Pick<WaitingFile, 'file' | 'workspaceId'>) {
+        await drive.send(workspaceId, (server) =>
+            server.deleteWaiting(workspaceId, file.linkId, file.id),
+        );
+        await forgetWaiting([{ file }]);
+    }
+
+    return {
+        createAddLink,
+        addLinks,
+        addLinkTitles,
+        addLinkUrl,
+        updateAddLink,
+        stopAddLink,
+        undoAddLink,
+        waitingFiles,
+        proveWaiting,
+        takeIn,
+        deleteWaiting,
+        forgetWaiting,
+    };
+}
+
+/* Not `/s/`: released apps open every address there themselves, and don't know this kind. */
+export function addPageUrl(origin: string, token: string, secret: string) {
+    return `${origin}/add/${token}#${secret}`;
+}
+
+/* A new ticket is asked for when the last has less than this left. */
+const TICKET_SPARE_MS = 60_000;
+
+export type AddPage = Awaited<ReturnType<typeof openAddPage>>;
+/*
+ * A visitor's page, once the address and the password have opened it: refused before anything but the
+ * token was sent when the password is wrong or the keys aren't the ones the address names. `served` is
+ * what the server just said of the link, to save asking it twice.
+ */
+export async function openAddPage(
+    rpc: Rpc,
+    api: AddPageApi,
+    { token, secret, password }: { token: string; secret: string; password: string | null },
+    served?: OpenAddLinkView,
+) {
+    const { link } = served ?? (await api.open(token));
+    const { id: linkId, workspaceId } = link;
+    const { title, pass } = await rpc('driveAddPageOpen', {
+        workspaceId,
+        linkId,
+        secret,
+        password,
+        salt: link.salt,
+        box: link.box,
+        title: link.title,
+    });
+
+    let visit = await api.visit(token, { pass });
+    let asking: Promise<string> | undefined;
+    /* The visit's ticket, a new one when the last is running out: its uploads go on. */
+    async function ticket() {
+        if (Date.parse(visit.endsAt) - Date.now() > TICKET_SPARE_MS) return visit.ticket;
+        asking ??= api
+            .visit(token, { pass, ticket: visit.ticket })
+            .then((next) => {
+                visit = next;
+                return next.ticket;
+            })
+            .finally(() => {
+                asking = undefined;
+            });
+        return asking;
+    }
+
+    /*
+     * Seals one file's key and details for the link's maker, for `begin`. Its chunks are then
+     * encrypted and sent as any upload's (driveUploadEncrypt, driveUploadSend, by `objectId`).
+     */
+    async function prepare(
+        plaintextSize: number,
+        details: DropDetails,
+        thumbnail?: Uint8Array | null,
+    ): Promise<Omit<SendFileInput, 'ticket'>> {
+        const { id: objectId, seed: objectIdSeed } = await newId('object', workspaceId);
+        const id = crypto.randomUUID();
+        const sealed = await rpc('driveSentPrepare', {
+            workspaceId,
+            linkId,
+            dropId: id,
+            objectId,
+            plaintextSize,
+            thumbnail,
+            details,
+        });
+        return {
+            id,
+            objectId,
+            objectIdSeed,
+            contentSuite: CONTENT_SUITE,
+            ...sealed,
+            ciphertextSize: String(sealed.ciphertextSize),
+        };
+    }
+    /*
+     * Reports this page to whoever runs the server, with its title's key sealed to them and nothing
+     * else: no file and nothing of the folder, which the page doesn't know.
+     */
+    async function report(input: {
+        category: ReportCategory;
+        reason: string;
+        reporterEmail: string | null;
+        operators: Awaited<ReturnType<DriveApi['reportOperators']>>['operators'];
+    }) {
+        const { operators, ...said } = input;
+        if (!operators.length) throw new Error('Nobody here can take reports yet.');
+        const { id, seed } = await newId('report', workspaceId);
+        const { envelopes } = await rpc('driveSealPageReport', {
+            workspaceId,
+            linkId,
+            reportId: id,
+            operators,
+        });
+        return api.report(token, {
+            id,
+            reportIdSeed: seed,
+            ...said,
+            ticket: await ticket(),
+            title: link.title,
+            keys: envelopes.map((e) => ({ operatorUserId: e.userId, keyEnvelope: e.keyEnvelope })),
+        });
+    }
+
+    const partUrls = async (id: string, from: number, count: number) =>
+        api.partUrls(token, id, { ticket: await ticket(), from, count });
+    /* Begins its upload. Asked again because the answer was lost, it goes on with the one that began. */
+    async function begin(file: Omit<SendFileInput, 'ticket'>): Promise<PartUrls> {
+        try {
+            return await api.begin(token, { ...file, ticket: await ticket() });
+        } catch (error) {
+            const begun =
+                error instanceof DriveApiError && error.status === 409 && error.code === 'conflict';
+            if (!begun) throw error;
+            return partUrls(file.id, 1, MAX_PART_URLS_PER_REQUEST).catch(() => {
+                throw error;
+            });
+        }
+    }
+
+    return {
+        title,
+        prepare,
+        begin,
+        partUrls,
+        complete: async (id: string, parts: { partNumber: number; etag: string }[]) =>
+            api.complete(token, id, { ticket: await ticket(), parts }),
+        cancel: async (id: string) => api.cancel(token, id, { ticket: await ticket() }),
+        report,
+    };
+}

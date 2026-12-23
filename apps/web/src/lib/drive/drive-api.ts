@@ -1,4 +1,10 @@
-import { DriveApiError, type DriveApi, type LinkApi, type ReportApi } from '@hushos/drive/api';
+import {
+    DriveApiError,
+    type AddPageApi,
+    type DriveApi,
+    type LinkApi,
+    type ReportApi,
+} from '@hushos/drive/api';
 import { givenShares, receivedShares } from '@hushos/drive/people';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
 import { createWriteGate } from '@hushos/drive/write-gate';
@@ -267,6 +273,32 @@ const serverApi: DriveApi = {
         ),
     revokeLink: (workspaceId, linkId) =>
         unwrapDrive(api().links({ id: linkId }).delete({ workspaceId })),
+    createAddLink: (workspaceId, nodeId, input) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                ['add-links'].post({ workspaceId, ...input }),
+        ),
+    addLinks: (workspaceId, nodeId) =>
+        unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    updateAddLink: (workspaceId, linkId, input) =>
+        unwrapDrive(
+            api()
+                ['add-links']({ id: linkId })
+                .patch({ workspaceId, ...input }),
+        ),
+    stopAddLink: (workspaceId, linkId) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
+    undoAddLink: (workspaceId, linkId) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId })),
+    waitingFiles: (after) =>
+        unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
+    takeIn: (workspaceId, files) =>
+        unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
+    deleteWaiting: (workspaceId, linkId, id) =>
+        unwrapDrive(
+            api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),
+        ),
     trashListing: (workspaceId, after) =>
         unwrapDrive(
             api()
@@ -359,6 +391,23 @@ export const linkApi: LinkApi = {
                 query: { versions: versionIds.join(',') },
             }),
         ),
+};
+
+/* The page of a link that lets people add files: no session either, and the token in the same header. */
+const addPage = () => anonymousApiClient().drive['add-links'];
+export const addPageApi: AddPageApi = {
+    open: (token) => unwrapDrive(addPage().open.get(linkHeaders(token))),
+    visit: (token, input) => unwrapDrive(addPage().visits.post(input, linkHeaders(token))),
+    begin: (token, input) => unwrapDrive(addPage().files.post(input, linkHeaders(token))),
+    partUrls: (token, id, input) =>
+        unwrapDrive(addPage().files({ id }).parts.post(input, linkHeaders(token))),
+    complete: (token, id, input) =>
+        unwrapDrive(addPage().files({ id }).complete.post(input, linkHeaders(token))),
+    cancel: (token, id, input) =>
+        unwrapDrive(addPage().files({ id }).delete(input, linkHeaders(token))),
+    // With the session where there is one: the report is then theirs, as one of an item is.
+    report: (token, input) =>
+        unwrapDrive(apiClient().drive['add-links'].reports.post(input, linkHeaders(token))),
 };
 
 const admin = () => apiClient().admin;

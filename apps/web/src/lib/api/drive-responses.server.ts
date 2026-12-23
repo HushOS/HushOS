@@ -693,6 +693,7 @@ export const capabilitiesResponse = t.Object({
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
     filesV4: t.Optional(t.Literal(true)),
+    addLinks: t.Optional(t.Literal(true)),
 });
 
 /* POST /drive/workspaces/:id/epochs: the epochs reserved, both ends included. */

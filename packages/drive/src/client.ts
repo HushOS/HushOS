@@ -41,6 +41,7 @@ import {
 } from './catalogue';
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
+import { createMakersLinks } from './add-links-client';
 import type { TreeMirror } from './mirror';
 import type { OwedPhoto } from './transfers';
 import { foldersOver, openersOf, type Noted, type Opener } from './openers';
@@ -493,6 +494,11 @@ export type DriveClientOptions = {
     linkApi?: LinkApi;
     /* The operator's surface for reports; without it, reports cannot be opened here. */
     reportApi?: ReportApi;
+    /*
+     * Opens this account's settings key in the worker, which links for adding files are kept under:
+     * with `create`, making a first one where the account has none. Without it there are no such links here.
+     */
+    openSettingsKey?: (userId: string, create: boolean) => Promise<unknown>;
     /*
      * Decides which keys the granters of a listing's shares are trusted with, each on
      * their own and answered in the order asked: the pinned ones
@@ -1007,6 +1013,7 @@ const SEALS: ReadonlySet<string> = new Set([
     'driveSealMetadata',
     'driveSealReport',
     'driveSealShare',
+    'driveSentTakeIn',
     'familySharesRepair',
     'familySharesSign',
 ]);
@@ -1015,6 +1022,7 @@ const SEALS: ReadonlySet<string> = new Set([
  * something, and waits for `ready` (a request this list doesn't know of waits too).
  */
 const READS: ReadonlySet<string> = new Set([
+    'addLinks',
     'capabilities',
     'changes',
     'children',
@@ -1030,6 +1038,7 @@ const READS: ReadonlySet<string> = new Set([
     'storageBreakdown',
     'trashListing',
     'versions',
+    'waitingFiles',
     'workspace',
     'workspaceGrants',
 ]);
@@ -7254,7 +7263,23 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         setCatalogueState({ phase: 'idle', pulled: 0, opened: 0, error: null });
     }
 
+    const makersLinks = createMakersLinks({
+        worker,
+        rpc,
+        api,
+        send: (ws, send) => sendAdmitted(ws, undefined, () => send(server), { waits: true }),
+        async keyholder(create) {
+            if (!currentUserId || !options.openSettingsKey) throw new Error('Open Drive first.');
+            const userId = currentUserId;
+            await options.openSettingsKey(userId, create);
+            return userId;
+        },
+        epochs: folderEpochs,
+        ready,
+    });
+
     return {
+        ...makersLinks,
         open,
         close,
         ready,

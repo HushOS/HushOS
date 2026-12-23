@@ -9,7 +9,14 @@ import {
     undoLinkRepository,
     visitOfTicket,
 } from '@hushos/db';
-import type { AddLinksView, AddLinkView, OpenAddLinkView } from './api';
+import type {
+    AddLinkChange,
+    AddLinkInput,
+    AddLinkSealInput,
+    AddLinksView,
+    AddLinkView,
+    OpenAddLinkView,
+} from './api';
 import {
     b64,
     decodeEnvelope,
@@ -60,15 +67,6 @@ function space(value: string | null) {
     return bytes;
 }
 
-/* What a password goes into, sealed on the maker's device; `passHash` is SHA-256 of the pass. */
-export type AddLinkSealInput = {
-    salt: string;
-    box: string;
-    title: string;
-    makerRecord: string;
-    passHash: string;
-    hasPassword: boolean;
-};
 const sealed = (input: AddLinkSealInput) => ({
     salt: decodeEnvelope(input.salt, 16),
     box: decodeEnvelope(input.box, SIZES.addFiles.box),
@@ -111,14 +109,7 @@ export async function createAddLink(
     userId: string,
     workspaceId: string,
     nodeId: string,
-    input: AddLinkSealInput & {
-        linkId: string;
-        linkIdSeed?: string;
-        token: string;
-        /* Bytes, as a decimal string; null for no limit of its own. */
-        spaceLimit: string | null;
-        expiresAt: string;
-    },
+    input: AddLinkInput,
 ) {
     requireMadeFor(workspaceId, [{ kind: 'link', id: input.linkId, seed: input.linkIdSeed }]);
     await requireMember(userId, workspaceId);
@@ -181,15 +172,7 @@ export async function updateAddLink(
     userId: string,
     workspaceId: string,
     linkId: string,
-    input: {
-        /* The link's as the maker's device last saw it. */
-        generation: number;
-        /* A new password: everything it goes into, the title with it. */
-        seal?: AddLinkSealInput;
-        title?: string;
-        expiresAt?: string;
-        spaceLimit?: string | null;
-    },
+    input: AddLinkChange,
 ) {
     await requireMember(userId, workspaceId);
     // The title goes with the seal: beside one, it would have been sealed under the old password.
