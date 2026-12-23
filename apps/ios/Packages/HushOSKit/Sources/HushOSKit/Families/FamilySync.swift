@@ -533,16 +533,10 @@ public actor FamilySync: FamilyJudge {
     }
 
     func reconcile(listed: [GroupSummary]) async -> (removed: [String], failed: [String: String]) {
-        let shown = Set(listed.map { $0.id.lowercased() })
-        settledUnlisted.subtract(shown)
-        var held = Set(records.groups(userId: userId))
-        held.formUnion(groupsOf.values.map { $0.lowercased() })
-        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
-        held.formUnion(Offline.keptFamilies())
-        held.subtract(settledUnlisted)
+        settledUnlisted.subtract(listed.map { $0.id.lowercased() })
         var wiped: [String] = []
         var failed: [String: String] = [:]
-        for groupId in held.subtracting(shown).sorted() where FamilyRecords.valid(groupId) {
+        for groupId in unlisted(listed).sorted() {
             switch await checkUnlisted(groupId) {
             case .kept: break
             case .wiped:
@@ -557,6 +551,18 @@ public actor FamilySync: FamilyJudge {
         // pass, still in its session, lets it go (backgroundPass).
         if listed.contains(where: { $0.state == "active" }) || !unsettled(listed).isEmpty || !failed.isEmpty { wantWork(true) }
         return (wiped, failed)
+    }
+
+    /*
+     * The families this phone knows that `listed` doesn't name, but for those the server said this account isn't in. Any left
+     * once they were asked about (`listReconciling`) may still hold what is looked for.
+     */
+    public func unlisted(_ listed: [GroupSummary]) -> Set<String> {
+        var held = Set(records.groups(userId: userId))
+        held.formUnion(groupsOf.values.map { $0.lowercased() })
+        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
+        held.formUnion(Offline.keptFamilies())
+        return held.filter(FamilyRecords.valid).subtracting(settledUnlisted).subtracting(listed.map { $0.id.lowercased() })
     }
 
     private enum Unlisted: Sendable { case kept, wiped, failed(String) }

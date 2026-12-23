@@ -25,6 +25,7 @@
         "./mirror": "./src/mirror.ts",
         "./openers": "./src/openers.ts",
         "./people": "./src/people.ts",
+        "./photos": "./src/photos.ts",
         "./catalogue": "./src/catalogue.ts",
         "./tags": "./src/tags.ts",
         "./backup": "./src/backup.ts",

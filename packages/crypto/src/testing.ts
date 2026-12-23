@@ -2,6 +2,9 @@ import { encryptKey } from './primitives/aead';
 import { encode, wrappingKey } from './primitives/keys';
 import { accountKeyContext, ENVELOPE_VERSION } from './protocol';
 
+/* The seal of the photo index, for a test to make a damaged or a foreign one. */
+export { openPhotoIndex, sealPhotoIndex } from './drive/photo-index-seal';
+
 /*
  * For tests only: a new account's envelope over `root`, sealed under the export key of a password
  * registered outside a session, such as one longer than a new password may be.

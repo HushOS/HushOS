@@ -5,7 +5,9 @@ import { hybridSignerFromSeed, signingKeyFromSeed } from '../test/helpers';
 import { readFileSync } from 'node:fs';
 import {
     deviceSessionStatement,
+    historyListStatement,
     keysStatement,
+    listedVersion,
     metadataRekeyedStatement,
     metadataSigned,
     metadataStatement,
@@ -546,5 +548,72 @@ describe('which form a writer signature holds in', () => {
                 metadataSigned(fields, signer.sign(metadataStatement(fields, 'resealed'))),
             ),
         ).toBeNull();
+    });
+});
+
+/* What the clients sign and check, in crates/hushos-core/fixtures/history-cases.json. */
+describe('the lists that close a file’s past keys', () => {
+    const cases = JSON.parse(
+        readFileSync(
+            new URL('../../../crates/hushos-core/fixtures/history-cases.json', import.meta.url),
+            'utf8',
+        ),
+    );
+    const bytes = (value: string) => Buffer.from(value, 'base64url');
+    const maybe = (value: string | null) => (value === null ? null : bytes(value));
+
+    test('a version has the clients’ 32 bytes, and one nobody signed has none', () => {
+        const taken = cases.versions.filter(
+            (each: { refused: boolean; listVersion: number }) =>
+                !each.refused && each.listVersion === 1,
+        );
+        expect(taken.length).toBeGreaterThan(3);
+        expect(taken.some((each: { listed: string | null }) => each.listed === null)).toBe(true);
+        for (const { name, version, listed } of taken) {
+            const made = listedVersion({
+                ...version,
+                contentKeyEnvelope: bytes(version.contentKeyEnvelope),
+                signerId: version.writer[1],
+                signature: maybe(version.signature),
+                rekeySignature: maybe(version.rekeySignature),
+            });
+            expect(made?.toString('base64url') ?? null, name).toBe(listed);
+        }
+    });
+
+    test('a list is signed over the same bytes, and nothing but them', () => {
+        const statementOf = ({ list, listed }: { list: any; listed: string }) =>
+            historyListStatement({
+                workspaceId: list.workspaceId,
+                nodeId: list.nodeId,
+                keyId: bytes(list.closes[1]),
+                signerId: list.signer.userId,
+                signerKeyVersion: list.signer.keyVersion,
+                listed: bytes(listed),
+            });
+        for (const each of cases.lists) {
+            expect(statementOf(each).toString(), each.name).toBe(each.statement);
+            expect(
+                verifySignature(
+                    bytes(each.signingPublicKey),
+                    statementOf(each),
+                    bytes(each.signature),
+                ),
+                each.name,
+            ).toBe(true);
+        }
+        const others = cases.refusedLists.filter(
+            ({ list }: { list: any }) => list.version === 1 && list.closes[0] === 'key',
+        );
+        expect(others.length).toBeGreaterThan(5);
+        for (const each of others)
+            expect(
+                verifySignature(
+                    bytes(each.signingPublicKey),
+                    statementOf(each),
+                    bytes(each.signature),
+                ),
+                each.name,
+            ).toBe(false);
     });
 });

@@ -150,7 +150,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 - The temporary folder is never backed up and needs no mark.
 - Group folders and the mirror are `completeUntilFirstUserAuthentication`: background transfers need them while locked.
 - `TemporaryCopies.sweep` runs in the app and the Files extension.
-- What was opened from a share goes with the share (`DriveStore.dropOpenedCopies`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `Vault.within` says which are in a share still listed.
+- What was opened from a share goes with the share (`DriveStore.dropOpenedCopies`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `Vault.within` says which are in a share still listed. While something else of that drive is shared, only the server's answer for the file ends it (`Vault.sharedItemEnd`): `DriveStore.goneFromShares` asks once per list, for the viewer and the copy under it together. After it, look again at what is on screen and whether a newer list came (`current(look)`) before anything is deleted. A file in its owner's Trash closes and the app says so; what was kept of it stays, as it may come back.
 
 ### Errors people read
 
@@ -557,7 +557,8 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - `twoStepMethods` (`StepMethodsField`) goes with `login/finish` and `two-step/challenge`, beside `twoStep: 1`, which never changes.
     - Sent only to a server whose `login/start` advertised it (the core's `stepMethodsAdvertised`). Refused with 400 or 422, the same request goes once more without it.
     - The advert is kept per server origin in `state/step-methods.json` (`StepAdverts`), written once the session is stored, wiped with the account. Never seen (a session from before this build): sent once, and a refusal remembered, unless the request is refused without the field too. A remembered "does not read it" is believed for a day (`StepAdverts.noFor`), then the server counts as never seen again: it may have been updated since.
-- A step's methods are the server's order, never reordered (`StepOffer.methods`). The screen opens on the first; the rest are behind one Menu, Use another way.
+- A step's methods are the server's order, never reordered (`StepOffer.methods`). At a sign-in each way is a page whose title says what to do (`StepMethod.title`), and Use another way is a page of rows (`WayRow`, `needs`). Back from a way picked there is the rows again (`SignInStep.picked`), and asks nothing; in a form that changes the account the same rows open in place.
+    - The app's code is typed in six cells (`CodeCells`, the sign-up code's too). At a sign-in the sixth digit sends it (`SignInStep.typed(code:)`), a refused one empties them, and Try again appears only for one that got no verdict. A change to the account is always sent by its own button.
     - A key is offered only with its `keyRequest`, on a phone that can use one for this server.
     - The line above the fields is `StepOffer.note`: update, or usual way, never both.
 - At a sign-in the step starts its default by itself, once (`SignInStepView.start`): the key's sheet (a closed one says nothing) or the request to another device. Elsewhere the system's sheet opens only from a press. `SignInStep.press` and `StepUp.prove` return a `StepSending` and ask nothing; `StepSending.answer(key:)` asks the key, and is called by `AppModel.answerStep` and `StepUpModel.answer` inside the button's task.

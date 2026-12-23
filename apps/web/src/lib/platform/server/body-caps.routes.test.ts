@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { BODY_CAPS, DEFAULT_BODY_BYTES } from '@/lib/platform/server/body-caps';
 import { loadApiModule, type ApiRoute } from '@/test/api-app';
 
@@ -9,6 +9,7 @@ import { loadApiModule, type ApiRoute } from '@/test/api-app';
  * write under them before Elysia parses anything.
  */
 test('every named cap matches a route the API serves', async () => {
+    vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
     const { apiApp } = await loadApiModule();
     const routes = apiApp.routes as unknown as ApiRoute[];
     const filled = (path: string) =>

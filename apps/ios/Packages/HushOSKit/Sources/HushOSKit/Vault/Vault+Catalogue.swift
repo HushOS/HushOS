@@ -876,6 +876,9 @@ extension Vault {
     /* One opened item by id, when this device knows it (the catalogue opens the whole drive). */
     public func openedItem(_ id: String) -> Opened? { opened.ref(for: id).flatMap(trustedRow) }
 
+    /* Whether a row by this id is here, not in the trash, and doesn't open: it is somewhere, and this phone can't show it. */
+    public func holdsClosed(_ id: String) -> Bool { catalogueClosed.contains { $0.key.nodeId == id.lowercased() && $0.value.trashedAt == nil } }
+
     /* Everything live in this workspace, for Recent, search and tags: the crate's answer, the top folder included. */
     public func catalogueAll() -> [Opened] {
         guard catalogueStands(), let feed = catalogueFeed else { return [] }
