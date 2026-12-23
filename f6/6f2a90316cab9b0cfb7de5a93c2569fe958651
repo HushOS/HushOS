@@ -1,0 +1,31 @@
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_a94d51a821c83d 227,232,234-235,244-251
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_61ceca6d63e67b 747,1259,1262,1297,1303-1308,1310-1311,1317,1320-1321,1325,1328,1389,2418,2593,2596,2598,2625,2627,2642,2645-2646,2651-2652,2654-2658,2662-2666,2668,2672
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_be6228cf9933c4 55,347
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_d7d5d89c1a1b84 20,42,166-167,171,174,177
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ShareLists.swift
+  s_4677cab5ae2f49::t_e52758ab36095b 66-69,71-72,74-80,109-110,112-115,119-124,142,149,152,159-164,166,171-175,177,181-182,184-185,187,189
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ShareListsTests.swift
+  s_4677cab5ae2f49::t_f78394e80414b0 167,192-194
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/SharedHoldTests.swift
+  s_4677cab5ae2f49::t_55f7e1c83c05d3 138-139,141-142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f66f2a90316cab9b0cfb7de5a93c2569fe958651",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
