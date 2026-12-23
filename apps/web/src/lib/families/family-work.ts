@@ -26,8 +26,8 @@ const queued = new Map<string, () => void>();
 
 /*
  * After a sync of the family: what is due, then the walks. `onChanged` runs
- * when what was due moved something (a roster landed), so the pages sync again
- * and show it; a walk that ends says so itself (walks.ts familyWalkEndings).
+ * when a removal ended or what was due moved something (a roster landed), so
+ * the pages sync again and show it; a walk that ends says so itself (walks.ts familyWalkEndings).
  */
 export function startFamilyWork(
     userId: string,
@@ -56,12 +56,13 @@ export function startFamilyWork(
             // A removal confirmed here that stopped part way goes on, before anything else that is due.
             // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
             const removed = await continueRemovals(ctx, groupId, options.family);
+            if (removed) options.onChanged();
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
-            if (report.done.length > 0 || removed) options.onChanged();
+            if (report.done.length > 0) options.onChanged();
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it
             // saw it listed while they were here.

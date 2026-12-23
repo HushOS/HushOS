@@ -424,6 +424,7 @@ async function acceptOnce(
             result = await look();
             wrongAsServed.set(mine, before);
         }
+        if (!wrongAt()) wrongAsServed.delete(mine);
         if (result.status === 'record-unreadable') {
             await ctx.store.deleteChain(ctx.userId, groupId);
             return result;

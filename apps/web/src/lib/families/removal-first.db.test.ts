@@ -268,6 +268,111 @@ describe('a confirmed removal is finished before anything else', () => {
     });
 });
 
+describe('a confirmed removal goes on until it ended', () => {
+    const managed = async () => {
+        const f = await family();
+        await f.a.open(f.groupId);
+        await stageChange(f.a.ctx, f.groupId, {
+            kind: 'roles',
+            userId: f.bob.userId,
+            roles: ['members'],
+        });
+        return f;
+    };
+    const demoteAndRemove = async (f: Family) =>
+        removeMember(f.a.ctx, f.groupId, {
+            confirmed: entryOf((await listed(f.a, f.groupId)).view, f.bob),
+            first: 'Bob',
+            family: FAMILY,
+            demoteFirst: true,
+        });
+
+    test('a manager is stopped managing first by somebody whose own keys are new', async () => {
+        const f = await managed();
+        await f.alice.replaceKeys(f.a);
+        expect(await demoteAndRemove(f)).toEqual({ status: 'removed' });
+        const { view } = await listed(f.a, f.groupId);
+        expect(entryOf(view, f.alice).keyVersion).toBe(2);
+    });
+
+    test('and goes on later where taking those in got no answer', async () => {
+        const f = await managed();
+        const said = ends(f.a);
+        await f.alice.replaceKeys(f.a);
+        const unanswered = vi.spyOn(f.a.ctx.api, 'postRoster').mockRejectedValue(busy());
+        expect(await demoteAndRemove(f)).toMatchObject({ status: 'pending' });
+        unanswered.mockRestore();
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
+    });
+
+    test('only this account’s own new keys go on the list before it', async () => {
+        const f = await managed();
+        await f.alice.replaceKeys(f.a);
+        await f.bob.replaceKeys(f.b);
+        const taken = vi.spyOn(f.a.ctx.api, 'postRoster');
+        expect(await demoteAndRemove(f)).toEqual({ status: 'removed' });
+        expect(taken).toHaveBeenCalledTimes(1);
+        const { view } = await listed(f.a, f.groupId);
+        expect([f.alice, f.bob].map((who) => entryOf(view, who).keyVersion)).toEqual([2, 1]);
+    });
+
+    test('one of somebody changed since makes way for the other', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        await f.a.open(f.groupId);
+        await keptRemoval(f, f.mallory, 'Mallory');
+        const { ctx } = f.a;
+        const [changed] = await ctx.store.removals(ctx.userId, f.groupId);
+        await keptRemoval(f);
+        await stageChange(ctx, f.groupId, {
+            kind: 'roles',
+            userId: f.mallory.userId,
+            roles: ['billing'],
+        });
+        await f.bob.replaceKeys(f.b);
+        await f.mallory.replaceKeys(f.m);
+        // The browser's store gives them in no order that means anything: the changed one last.
+        const removals = ctx.store.removals.bind(ctx.store);
+        vi.spyOn(ctx.store, 'removals').mockImplementation(async (...asked) =>
+            (await removals(...asked)).sort(
+                (a, b) => Number(a.id === changed!.id) - Number(b.id === changed!.id),
+            ),
+        );
+        await continueRemovals(ctx, f.groupId, FAMILY);
+        expect(said).toEqual([
+            `${FAMILY} changed while you were working on it. Try again.`,
+            `Bob is no longer in ${FAMILY}.`,
+        ]);
+        expect(entryOf((await listed(f.a, f.groupId)).view, f.mallory).status).toBe('active');
+    });
+
+    test('whoever leaves by themselves while it waits is out, and said to be', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        await f.a.open(f.groupId);
+        await keptRemoval(f);
+        await groups.leave(f.bob.userId, f.groupId);
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
+        expect(entryOf((await listed(f.a, f.groupId)).view, f.bob).status).toBe('left');
+    });
+
+    test('one who leaves right before their changes are paused is marked at the next look', async () => {
+        const f = await family();
+        const { synced } = await f.a.open(f.groupId);
+        vi.spyOn(f.a.ctx.api, 'removalPreview').mockImplementationOnce(async () => {
+            await groups.leave(f.bob.userId, f.groupId);
+            return { plans: [] };
+        });
+        expect(await remove(f.a, f.groupId, synced.view, f.bob)).toMatchObject({
+            status: 'pending',
+        });
+        expect(await continueRemovals(f.a.ctx, f.groupId, FAMILY)).toBe(true);
+        expect(entryOf((await listed(f.a, f.groupId)).view, f.bob).status).toBe('left');
+    });
+});
+
 describe('a member’s keys come from one answer', () => {
     test('keys replaced once more while somebody is removed are the ones taken', async () => {
         const f = await family();
