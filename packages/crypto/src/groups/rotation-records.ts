@@ -954,8 +954,11 @@ export async function rekeyNode(input: {
         });
     }
     // A key from before the running change goes with what the file had then: whatever a batch made since was undone.
-    const undone = node.fromBefore || input.goesBack ? node.history?.before : undefined;
-    const hadEpoch = undone?.keyEpoch ?? node.keyEpoch;
+    const had = node.fromBefore || input.goesBack ? node.history?.before : undefined;
+    const hadEpoch = had?.keyEpoch ?? node.keyEpoch;
+    // But for what a manager's device puts right, which it found in the entries as they are.
+    const compared = !!input.replaced?.past;
+    const undone = compared ? undefined : had;
     const ring =
         node.history === undefined
             ? null
@@ -974,7 +977,7 @@ export async function rekeyNode(input: {
                   back: input.replaced?.past,
                   signer: by(),
                   closer: input.closer,
-                  goesBack: input.goesBack,
+                  goesBack: input.goesBack || (compared && node.fromBefore),
               });
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {

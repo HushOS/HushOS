@@ -76,6 +76,17 @@ const inOrder = (a: Uint8Array, b: Uint8Array) => {
     for (let at = 0; at < LISTED_BYTES; at++) if (a[at] !== b[at]) return a[at]! - b[at]!;
     return 0;
 };
+/* A list without the lines of versions that turned out to be under another key than the one they were named with. */
+function without(listed: Uint8Array, moved: readonly Uint8Array[]) {
+    let left = listed;
+    for (const line of moved)
+        for (let at = 0; at < left.length; at += LISTED_BYTES)
+            if (inOrder(left.subarray(at, at + LISTED_BYTES), line) === 0) {
+                left = Uint8Array.of(...left.subarray(0, at), ...left.subarray(at + LISTED_BYTES));
+                break;
+            }
+    return left;
+}
 /* The digests of a list, those it had and the ones found since: each once, in the order everybody makes it in. */
 export function listOf(had: Uint8Array, found: readonly Uint8Array[]) {
     if (had.length % LISTED_BYTES !== 0) throw new CryptoError('Invalid list.');
@@ -154,7 +165,7 @@ export async function rekeyRing(input: {
         // somebody made it who is here now. Who has left knew the key too, and the entry may have named another list.
         for (const { keyId, keyEnvelope, closed } of history.entries) {
             const own = held.get(keyId);
-            if (keyEnvelope || !closed || !own) continue;
+            if (keyEnvelope || past.has(keyId) || !closed || !own) continue;
             const list = await historyListBy(
                 {
                     version: LIST_VERSION,
@@ -162,7 +173,7 @@ export async function rekeyRing(input: {
                     closes: { key: decode(keyId, KEY_ID_BYTES) },
                     signer: { userId: closed.signerId, keyVersion: closed.signerKeyVersion },
                 },
-                decodeList(closed.listed),
+                listedBytes(closed.listed),
                 decode(closed.signature),
                 await input.closer(closed.signerId),
             );
@@ -182,7 +193,13 @@ export async function rekeyRing(input: {
         };
         for (const version of history.unnamed)
             if (!back?.names.has(version.id)) await name(version, await nameOf(version));
-        for (const { version, key } of back?.names.values() ?? []) await name(version, key);
+        // The comparison goes by what was kept there; a key this device has of before may still open it.
+        const moved: Uint8Array[] = [];
+        for (const { version, key } of back?.names.values() ?? []) {
+            await name(version, key ?? (await nameOf(version)));
+            const line = await lineOf(version);
+            if (line) moved.push(line);
+        }
 
         // Each key that ends here and has no list: the server's digest of what is under it, or the list itself
         // with the versions just found.
@@ -196,11 +213,12 @@ export async function rekeyRing(input: {
             let count: number;
             let digest: Uint8Array;
             if (again) ({ count, digest } = again);
-            else if (open && !extra.length)
+            else if (open && !extra.length && !moved.length)
                 [count, digest] = [open.count, decode(open.digest, LISTED_BYTES)];
             else {
                 if (open && open.listed === null) throw new CryptoError('Invalid list.');
-                const listed = listOf(open ? listedBytes(open.listed!) : new Uint8Array(0), extra);
+                const had = open ? listedBytes(open.listed!) : new Uint8Array(0);
+                const listed = listOf(without(had, moved), extra);
                 [count, digest] = [listed.length / LISTED_BYTES, await digestOf(listed)];
             }
             const list: HistoryList = {

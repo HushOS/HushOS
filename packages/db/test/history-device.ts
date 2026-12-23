@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, historyListBy, openHistoryEntry } from '@hushos/crypto/history';
+import type { PastRepair } from '@hushos/crypto/replaced-history';
 import { rekeyRing } from '@hushos/crypto/ring';
 import { and, eq, isNull } from 'drizzle-orm';
 import { signerFor } from './helpers';
@@ -133,6 +134,8 @@ export async function ringOf(
     next: { key: Uint8Array; epoch: number },
     history: HistoryWork | undefined,
     held: readonly Item[] = [],
+    /* What a manager's device puts right with it. */
+    back: PastRepair | null = null,
 ): Promise<RingInput> {
     const text = (bytes: Uint8Array) => buffer(bytes).toString('base64url');
     const bytes = (value: string) => Buffer.from(value, 'base64url');
@@ -176,6 +179,7 @@ export async function ringOf(
         keyEpoch: item.epoch,
         fresh: next.key,
         targetEpoch: next.epoch,
+        back,
         signer: { userId: by, keyVersion: 1, signingKey: signerFor(by).secretKey },
         closer: (userId) => ({ keys: [signerFor(userId).publicKey], linksLoaded: true }),
     });

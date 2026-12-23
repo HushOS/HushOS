@@ -148,14 +148,16 @@ async function entry(
     const ctx = { ...at, keyId: decode(of.id), keyEpoch: under.epoch };
     return encode(await sealHistoryEntry(ctx, under.key, { key: of.key, list, upgrade }));
 }
-/* By a member or the manager; `STRANGER` was never on the list of members. */
+/* A member or the manager; `STRANGER` was never on the list of members. */
+const signerNow = (userId: string) =>
+    userId === STRANGER ? null : { keys: [signing[userId]!.publicKey], linksLoaded: true };
 const checked = (row: ServedPast['entries'][number]) => {
     const { keyId, listed, signature, signerId: signer } = row as Row;
     return historyListBy(
         listFor(keyId, signer),
         listedBytes(listed),
         decode(signature),
-        signer === STRANGER ? null : { keys: [signing[signer]!.publicKey], linksLoaded: true },
+        signerNow(signer),
     );
 };
 const judge = (of: File, said: Partial<PastInput> = {}) =>
@@ -170,39 +172,31 @@ const judge = (of: File, said: Partial<PastInput> = {}) =>
         ...said,
     });
 
-/* The digest of what an entry's list signs, as the server says it (history.ts, historyWork, in packages/db). */
-async function statementOf({ keyId, listed, signerId }: Row) {
-    const bytes = listedBytes(listed);
-    const { statementDigest } = await signHistoryList(
-        listFor(keyId, signerId),
-        bytes.length / 32,
-        await digestOf(bytes),
-        signing[signerId]!.privateKey,
-    );
-    return encode(statementDigest);
-}
-
 /* The manager's key change with what goes back in it, and what is there for a reader then. */
-async function after(of: File, back: Awaited<ReturnType<typeof judge>>) {
+async function after(
+    of: File,
+    back: Awaited<ReturnType<typeof judge>>,
+    /* Keys it had before, that this device kept of an earlier change. */
+    before: readonly Key[] = [],
+) {
     const fresh = await keyAt(4);
     const ring = await rekeyRing({
         ...at,
         history: {
-            entries: await Promise.all(
-                of.past.entries.map(async (each) => ({
-                    ...each,
-                    statement: each.keyEnvelope ? null : await statementOf(each as Row),
-                })),
-            ),
+            entries: of.past.entries.map((each) => ({
+                ...each,
+                closed: each.keyEnvelope ? null : { ...each, signerId: each.signerId },
+            })),
             open: [],
             unnamed: of.past.versions.filter(({ keyId }) => keyId === null),
         },
-        keys: [of.present],
+        keys: [of.present, ...before],
         keyEpoch: of.present.epoch,
         fresh: fresh.key,
         targetEpoch: fresh.epoch,
         back: back.repair,
         signer: { userId: MANAGER, keyVersion: 1, signingKey: signing[MANAGER]!.privateKey },
+        closer: signerNow,
     });
     const opened = new Map(
         await Promise.all(
@@ -417,6 +411,18 @@ test('a version nothing opens loses a wrong name, holds up nothing else, and kee
     of.past.versions = [{ ...lost, keyId: null }];
     of.past.entries = (await file()).past.entries.slice(0, 0);
     expect(await judge(of)).toEqual({ repair: null, wait: 'unnamed' });
+});
+
+test('a version nothing kept opens is named by a key this device has from an earlier change', async () => {
+    const of = await file();
+    const before = await keyAt(1);
+    const found = await version(3, before.key);
+    of.past.versions = [{ ...found, keyId: of.second.id }];
+    const verdict = await judge(of);
+    expect(verdict.wait).toBe('unnamed');
+    const { ring, confirms } = await after(of, verdict, [before]);
+    expect(ring.named).toEqual([{ versionId: found.id, key: { id: before.id, epoch: 1 } }]);
+    expect(await confirms(found, before, [found])).toBe('confirmed');
 });
 
 test('with a key missing here nothing is written, and nothing let go of', async () => {

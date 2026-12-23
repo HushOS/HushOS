@@ -354,26 +354,36 @@ export async function planRing(
     }
     // A past key is never the present one.
     if (under.has(named(ring.keyId))) return 'stale';
-    const sent = new Set(ring.entries.map((entry) => named(entry.keyId)));
     const had = new Map((await entriesOf(tx, [nodeId])).map((row) => [named(row.key_id), row]));
+    // A key that only versions given another name here were named with: it has no entry, and needs none.
+    const unused = new Set(
+        versions
+            .filter((version) => version.key_id !== null && names.has(version.id))
+            .map((version) => named(version.key_id!))
+            .filter((key) => !under.has(key) && !had.has(key)),
+    );
+    const used = <T extends { keyId: Buffer }>(all: readonly T[]) =>
+        all.filter((each) => !unused.has(named(each.keyId)));
+    const [entries, lists] = [used(ring.entries), used(ring.closes)];
+    const sent = new Set(entries.map((entry) => named(entry.keyId)));
     // One there is goes along though nothing is under it any more: what was replaced may name it, and a
     // release from before past keys leaves it as it deletes the last version under it.
-    if (sent.size !== ring.entries.length) return 'stale';
+    if (sent.size !== entries.length) return 'stale';
     if ([...sent].some((key) => !under.has(key) && !had.has(key))) return 'stale';
     if ([...under.keys()].some((key) => !sent.has(key))) return 'stale';
 
-    if (!once(ring.closes.map((each) => named(each.keyId)))) return 'stale';
-    const [identity] = ring.closes.length
+    if (!once(lists.map((each) => named(each.keyId)))) return 'stale';
+    const [identity] = lists.length
         ? await tx
               .select({ keyVersion: accountIdentities.keyVersion })
               .from(accountIdentities)
               .where(eq(accountIdentities.userId, signer.userId))
         : [];
     // As for a signature that doesn't hold: the account has no keys that could have made one.
-    if (ring.closes.length && !identity) return 'bad-signature';
+    if (lists.length && !identity) return 'bad-signature';
     const signerKeyVersion = identity?.keyVersion ?? 0;
     const closes: RingPlan['closes'] = new Map();
-    for (const { keyId, signature } of ring.closes) {
+    for (const { keyId, signature } of lists) {
         const key = named(keyId);
         const there = under.get(key);
         if (!there) return 'stale';
@@ -399,21 +409,16 @@ export async function planRing(
         const row = had.get(key);
         return row !== undefined && (!row.key_envelope || row.key_epoch !== input.keyEpoch);
     };
-    const shut = ring.entries
-        .filter((entry) => !entry.keyEnvelope)
-        .map((entry) => named(entry.keyId));
+    const shut = entries.filter((entry) => !entry.keyEnvelope).map((entry) => named(entry.keyId));
     // What opens one that isn't sealed under the file's present key is only ever given to a holder.
-    if (
-        !holder &&
-        ring.entries.some((entry) => entry.keyEnvelope && leftBefore(named(entry.keyId)))
-    )
+    if (!holder && entries.some((entry) => entry.keyEnvelope && leftBefore(named(entry.keyId))))
         return 'unsupported';
     const nameless = [...names].flatMap(([id, key]) => (key ? [] : [byId.get(id)!]));
     if (!holder && !(shut.every(leftBefore) && nameless.every((version) => version.unopened)))
         return 'unsupported';
     return {
         input: ring,
-        entries: ring.entries.map((entry) => ({ ...entry, had: had.has(named(entry.keyId)) })),
+        entries: entries.map((entry) => ({ ...entry, had: had.has(named(entry.keyId)) })),
         closes,
         signerKeyVersion,
         incomplete: shut.length + nameless.length > 0,
