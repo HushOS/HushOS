@@ -1,0 +1,132 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "01fdd21d-b20a-457c-8704-d09cef4ae633",
+    "prevIds": ["dcd1c6ad-6c56-41ae-afeb-2c3d61b0f948"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "link_wrote"],
+            "writes": [
+                "s|col|public.drive_report_items.link_wrote",
+                "n|col|public.drive_report_items.link_wrote",
+                "e|col|public.drive_report_items.link_wrote"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "link_alone"],
+            "writes": [
+                "s|col|public.drive_report_items.link_alone",
+                "n|col|public.drive_report_items.link_alone",
+                "e|col|public.drive_report_items.link_alone"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_report_items", "removed_at"],
+            "writes": [
+                "s|col|public.drive_report_items.removed_at",
+                "n|col|public.drive_report_items.removed_at",
+                "e|col|public.drive_report_items.removed_at"
+            ],
+            "reads": ["n|tbl|public.drive_report_items", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_report_items",
+                "drive_report_items_marked_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_report_items_marked_idx",
+                "n|idx|public.drive_report_items_marked_idx",
+                "e|idx|public.drive_report_items_marked_idx",
+                "n|rel|public.drive_report_items_marked_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_report_items",
+                "n|sch|public",
+                "n|col|public.drive_report_items.report_id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "link_wrote",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "link_alone",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "removed_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_report_items",
+                "name": "drive_report_items_marked_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "report_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "link_wrote or removed_at is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        }
+    ]
+}

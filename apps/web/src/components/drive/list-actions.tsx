@@ -349,22 +349,44 @@ export function useListActions({
         };
     }
 
+    /* The items the open dialogs are about. */
+    const about = [
+        renaming,
+        versionsOf,
+        infoOf,
+        sharing,
+        reporting,
+        extractFor?.archive,
+        ...(moving ?? []),
+        ...(copying ?? []),
+        ...(tagging?.nodes ?? []),
+        ...(colouring ?? []),
+        ...(pdfFor?.images ?? []),
+        ...(convertFor?.images ?? []),
+        ...(pagesFor?.files ?? []),
+        ...(compressFor?.nodes ?? []),
+    ].filter((node) => node != null);
     // Delete or Enter in one of these acts on its controls, never the items behind.
-    const open =
-        renaming !== null ||
-        moving !== null ||
-        copying !== null ||
-        versionsOf !== null ||
-        infoOf !== null ||
-        sharing !== null ||
-        reporting !== null ||
-        tagging !== null ||
-        colouring !== null ||
-        pdfFor !== null ||
-        convertFor !== null ||
-        pagesFor !== null ||
-        extractFor !== null ||
-        compressFor !== null;
+    const open = about.length > 0;
+    function close() {
+        for (const set of [
+            setRenaming,
+            setVersionsOf,
+            setInfoOf,
+            setSharing,
+            setReporting,
+            setExtractFor,
+            setMoving,
+            setCopying,
+            setTaggingState,
+            setColouring,
+            setPdfFor,
+            setConvertFor,
+            setPagesFor,
+            setCompressFor,
+        ])
+            set(null);
+    }
 
     /* A tool started: the selection it ran on is let go, and a lock while it loads drops it. */
     function start<M>(load: () => Promise<M>, run: (module: M) => void) {
@@ -568,6 +590,8 @@ export function useListActions({
         trashing,
         download,
         open,
+        about,
+        close,
         dialogs,
         /* Each a menu's own way in, for a list's keys and its details panel. */
         rename: (node: DriveNode) => capsOf([node]).change && setRenaming(node),

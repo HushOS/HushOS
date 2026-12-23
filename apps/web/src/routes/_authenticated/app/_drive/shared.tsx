@@ -74,6 +74,7 @@ import {
 import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { afterTrustChanged } from '@/lib/trust/integrity';
 import { rotateAfterRevoke } from '@/lib/drive/rotation';
+import { useClosesWithShare } from '@/lib/drive/share-ended';
 import { cue } from '@/lib/platform/sounds';
 import { NOT_UNLISTED } from '@/lib/families/family-share-words';
 import { copySecret } from '@/lib/platform/clipboard';
@@ -203,6 +204,10 @@ function WithMe() {
             editor: (node) => roles.get(`${node.workspaceId}:${node.id}`) === 'editor',
         },
     });
+    useClosesWithShare(previewing ? [previewing, ...list.about] : list.about, () => {
+        setPreviewing(null);
+        list.close();
+    });
     // A row renamed or coloured from here is read again once its dialog closes: the list is the
     // shares as the server lists them, not a folder the change refreshes.
     const queryClient = useQueryClient();
@@ -214,8 +219,8 @@ function WithMe() {
     }, [list.open, queryClient]);
 
     if (shares.isPending) return <SkeletonRows />;
-    if (shares.isError)
-        return <Failed error={shares.error} onRetry={() => void shares.refetch()} />;
+    // Asked again and not answered: the list stays, with whatever is open from it.
+    if (!shares.data) return <Failed error={shares.error} onRetry={() => void shares.refetch()} />;
     if (shares.data.length === 0)
         return (
             <EmptyState

@@ -185,7 +185,12 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
     },
     { paths: [`${DRIVE}/tags/`, `${LIB}/drive/tag`], specs: ['catalogue', 'palette'] },
     {
-        paths: [`${DRIVE}/sharing/`, `${LIB}/trust/`, `${LIB}/drive/sealed-copy`],
+        paths: [
+            `${DRIVE}/sharing/`,
+            `${LIB}/trust/`,
+            `${LIB}/drive/sealed-copy`,
+            `${LIB}/drive/share-ended`,
+        ],
         specs: [...TRUST, 'clean-copies', 'editing-access'],
     },
     {

@@ -335,5 +335,5 @@ Left open: six findings of the second review round, all races between a write ma
 ## 9. Open questions
 
 1. **Is the Mac app public before Finder can write?** It saves since 2026-12-04. What is left before that: where it is sold, updates, and what it keeps in the clear.
-2. **What does CI cost for macOS?** Settled: about 17 minutes a run, and often no Mac. GitHub cancels a job none took after a quarter of an hour, so HushOSKit has a workflow of its own that no pull request waits for (`.github/workflows/kit.yml`): on `main`, by hand, and on a pull request labelled `mac`.
+2. **What does CI cost for macOS?** Settled: about 17 minutes for HushOSKit and 8 to 15 for the two apps, side by side, and often no Mac. GitHub cancels a job none took after a quarter of an hour, so HushOSKit has a workflow of its own that no pull request waits for (`.github/workflows/kit.yml`): on `main`, by hand, and on a pull request labelled `mac`.
 3. **When does the public roadmap change?** Settled: "Desktop apps" moved to Now with step 3, where `CONTRIBUTING.md` already had it.

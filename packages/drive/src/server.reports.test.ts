@@ -10,6 +10,7 @@ import {
     resetDatabase,
     setTestAdmin,
 } from '../../db/test/helpers';
+import { driveWithInbox } from '../../db/test/taking';
 import { folder, member, report, root, share, type Account } from '../test/fixtures';
 import * as server from './server';
 
@@ -110,5 +111,62 @@ describe('the suite of a report key', () => {
         await reseal(1224);
         expect(await stored()).toEqual([112, 1224]);
         expect((await server.openReport(operator.userId, id)).keyEnvelope).toBe(b64(old));
+    });
+});
+
+/* A stranger can add to somebody's folder, so what is in it isn't always theirs. */
+describe('what came through a link', () => {
+    let d: Awaited<ReturnType<typeof driveWithInbox>>;
+    let sent: { id: string; keyEpoch: number };
+    beforeEach(async () => {
+        d = await driveWithInbox();
+        sent = await d.takenIn(await d.waiting(await d.link()));
+    });
+    async function byOwner(node: { id: string; keyEpoch: number }) {
+        const body = report(d.owner, node, operator, { reason: 'Not mine.', via: { share: true } });
+        const from = { userId: d.owner.userId, address: '198.51.100.9', network: '198.51.100.9' };
+        await server.fileReport(from, body);
+        return body.id;
+    }
+
+    test('is reported by whose Drive it is in, which says so; what they put there is not', async () => {
+        const own = await d.folder(d.inbox);
+        for (const node of [own, d.inbox])
+            expect(await refusal(byOwner(node))).toEqual({ status: 409, code: 'invalid' });
+        const id = await byOwner(sent);
+        const found = await server.getReport(id);
+        expect(found.report).toMatchObject({ via: 'drive', uploader: { userId: d.owner.userId } });
+        expect(found.items).toEqual([
+            { nodeId: sent.id, fromLink: true, changedSince: false, removed: false },
+        ]);
+
+        // Nobody is told of a Drive or a share that a release has forgotten.
+        await server.resolveReport(operator.userId, id, { status: 'dismissed', hold: false });
+        expect((await server.getReport(id)).report.via).toBeNull();
+    });
+
+    test('is removed by itself; the folder only by who was told what people put there', async () => {
+        await d.folder(d.inbox);
+        await share(d.owner, d.inbox, reporter, 'viewer');
+        const body = report(d.owner, d.inbox, operator, { reason: 'Look.', via: { share: true } });
+        const from = { userId: reporter.userId, address: '198.51.100.7', network: '198.51.100.7' };
+        await server.fileReport(from, body);
+        const { unseen, ...told } = await server.reportRemoval(body.id, [d.inbox.id]);
+        expect([told.peoples, unseen]).toEqual([2, 0]);
+        await d.folder(d.inbox);
+        const removing = (nodeIds: string[]) =>
+            server.resolveReport(operator.userId, body.id, {
+                status: 'removed',
+                hold: true,
+                nodeIds,
+                ...told,
+            });
+        expect(await refusal(removing([d.inbox.id]))).toEqual({ status: 409, code: 'stale' });
+        expect(await refusal(removing([d.top.id]))).toEqual({ status: 404, code: 'not-found' });
+        expect((await removing([sent.id])).report.status).toBe('removed');
+        expect((await server.getReport(body.id)).items).toEqual([
+            // Its folder was shared since.
+            { nodeId: sent.id, fromLink: true, changedSince: true, removed: true },
+        ]);
     });
 });

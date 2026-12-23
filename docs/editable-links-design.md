@@ -294,13 +294,13 @@ What then keeps one link from filling the drive unnoticed:
 
 - A report names the account that owns the space as the uploader, and that account can be suspended. For something added through a link that may be the victim. The operator must see "Came through a link. Sender unknown.", from the row's `writer_link`, and the review page must not offer suspension first. Unknown is all we know: a link's requests carry no session, so the sender may have an account, or be the owner.
 - The owner can report something added through their link. Today they are told "You cannot report your own files." The evidence is theirs to seal: they hold the keys.
-- **Removing what a stranger added must not remove the owner's things.** Today "remove" takes the reported item with everything in it, ends its shares and can't be restored (`resolveReport`, `removeNodeIn`). Once strangers can add to a folder, one could add something illegal, report the folder, and have the owner's files removed with it. This holds however the folder was reached, a view link or a share included, and for files sent to an "add files" link too. So the snapshot of any report records, for each row, whether the item is the link's alone and whether the link wrote the version, as it was then, and the operator removes rows, not the folder:
+- **Removing what a stranger added must not remove the owner's things.** Today "remove" takes the reported item with everything in it, ends its shares and can't be restored (`resolveReport`). Once strangers can add to a folder, one could add something illegal, report the folder, and have the owner's files removed with it. This holds however the folder was reached, a view link or a share included, and for files sent to an "add files" link too. So the snapshot of any report records, for each row, whether the item is the link's alone and whether the link wrote the version, as it was then, and the operator removes rows, not the folder:
     - an item that is the link's alone, asked again when it is removed, goes as today. If a person has put something into it since, what the link added goes one by one;
     - a version the link wrote over a person's file is removed by itself. The file stays, says "This version was removed", and its earlier versions can be restored;
     - removing the reported folder itself, or a version a person wrote, stays possible, as a separate choice that first says how many items people put there.
 - **The page of an "add files" link is reported as a page, not as a folder.** The folder and what is in it aren't what the visitor saw. This is its own kind of report, with no item, no snapshot of a folder and no key of one:
     - the evidence is the title: the server keeps the sealed title as it was, and the report carries the title's key sealed to the operators, so a reporter can't invent one;
-    - "Remove" **ends that link and nothing else**. It never reaches `removeNodeIn`. The folder, files already added and files waiting stay the owner's.
+    - "Remove" **ends that link and nothing else**. It never reaches the removal of items (`removeNodesIn`). The folder, files already added and files waiting stay the owner's.
 
 A page that says "Add files" under our name is useful to a phisher ("Upload your passport"). It always says, in the same place, that HushOS isn't the one asking.
 
@@ -557,7 +557,7 @@ Each fails on something a person, an operator or an attacker would notice.
 2. **Add files, keys:** the box, the secret, the pass, the maker's record, the title, the drop and the sender's name, in TypeScript and Rust, with fixtures (section 17). It needs the pieces of report suite 3 from the identity work (ML-KEM-1024, `agreeX25519`, `sealBodyKey`), which turn nothing on.
 3. **Add files, server:** the link's kind, tickets, waiting files, space, the reserve and its notices, `created_link` and `others_seq` with the check of section 8, the report of a page, and for operators, what came through a link and removing it item by item. Not reachable from any client.
 
-    In five PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), undoing it (`created_link`, `others_seq`, section 8), and the notices, reports and what operators do (3d).
+    In seven PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), undoing it (`created_link`, `others_seq`, section 8), and in three the notices, what operators see and remove, and the report of a page (3d).
 
     **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until step 4. While it is off its routes aren't there.
     - **What the released apps sign over a file a link brought** had to be known first, since the server refuses a copy, a move, a new name or a key change of one that is signed as somebody's own writing (3c). None of them does. Read from the code at the tags, v1.0.0 to v1.16.0, for the web, iPhone, Android and the Mac; no old app was run. Each of them signs a record made from another by what that one was: a saved one as saved, one that is locked again, unsigned or signed under a key the app doesn't hold as locked again. What an app couldn't check it sends as locked again or not at all. So nothing they do with such a file is refused.
@@ -609,6 +609,13 @@ Each fails on something a person, an operator or an attacker would notice.
     - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
     - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.
     - A phone from before step 4 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
+
+    **Reports**, as built, for operators; what a report says and what is removed don't wait for the switch.
+    - A snapshot says of each file whether a link wrote what it held then, and whether anybody had renamed, moved or shared it since, or shared a folder it was in (`link_wrote`, `link_alone`). The review page and the evidence file say "Came through a link. Sender unknown."
+    - The operator picks what to remove among the items of the snapshot, or takes the reported folder whole. Nothing is chosen for a folder until they do. Before either, the page says how many items people put there would go: those a person made, and those a link brought that a person has saved a version of, or is saving one to. It also says how many items the report doesn't show: those that came later, were more than it holds, or wait to be taken in. When one came or changed in a folder by the time it is done, it is refused, and the page counts again.
+    - Whose Drive it is may report a file whose version a link wrote. The API takes it; the apps offer it in step 4.
+    - The page says "Owner", not "Uploader". With something in the report that came through a link, "Suspend" asks once more, with why.
+    - Still to come: the page of an "add files" link as a report of its own kind, and, in step 6, removing one version a link wrote over a person's file.
 
     What is there to start from since this note was written:
     - **#788** (uploads in batches) has the shape taking in needs: up to 50 files a request, each in its own transaction and safe to repeat. Sent files still need their own table. They are left out of the 72 hours after which a refused upload is dropped, since the sender is gone and can't send again. The store drops unfinished uploads after 3 days, which is longer than a visit.

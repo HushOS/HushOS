@@ -1,8 +1,8 @@
 name: HushOSKit
 
-# HushOSKit, the Swift the iPhone app and the Mac app share, compiled and tested on a Mac, and the
-# Mac app compiled (docs/client-design.md, step 2). The iPhone's own run of the suite, in a
-# simulator, stays by hand. Its own workflow, not a job in ci.yml: GitHub is short of Macs, cancels
+# HushOSKit, the Swift the iPhone app and the Mac app share, compiled and tested on a Mac, and beside
+# it, in a job of its own, both apps compiled (docs/client-design.md, step 2). The iPhone's own run
+# of the suite, in a simulator, stays by hand. Its own workflow, not a job in ci.yml: GitHub is short of Macs, cancels
 # a job none took after a quarter of an hour, and marks the whole run failed. No pull request waits
 # for one. Its kit tests run on a developer's Mac before it merges (apps/ios/AGENTS.md). It runs:
 #   - on main, when a push can change the outcome, for the newest such commit: an older run that
@@ -44,6 +44,7 @@ jobs:
             actions: write
         outputs:
             kit: ${{ steps.paths.outputs.kit }}
+            apps: ${{ steps.paths.outputs.apps }}
         steps:
             - uses: actions/checkout@v7
               with:
@@ -52,21 +53,29 @@ jobs:
               with:
                   bun-version: 1.4.5
             - name: What main's earlier runs tested
-              id: earlier
+              id: kit
               continue-on-error: true
               env:
                   GH_TOKEN: ${{ github.token }}
               run: bun scripts/ci-runs.ts tested kit.yml 'HushOSKit on macOS'
+            - name: And compiled
+              id: apps
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bun scripts/ci-runs.ts tested kit.yml 'Apps on macOS'
             - name: Classify the changed files
               id: paths
               env:
-                  TESTED: ${{ steps.earlier.outputs.tested }}
-                  WAITING: ${{ steps.earlier.outputs.waiting }}
+                  KIT_TESTED: ${{ steps.kit.outputs.tested }}
+                  KIT_WAITING: ${{ steps.kit.outputs.waiting }}
+                  APPS_TESTED: ${{ steps.apps.outputs.tested }}
+                  APPS_WAITING: ${{ steps.apps.outputs.waiting }}
               run: |
-                  # Whether any file named on the input, changed since $BASE, can change how HushOSKit does on
-                  # a Mac: the kit, the
-                  # crates it is built on, and the fixtures its tests read from elsewhere (Checkout.file).
-                  touches_kit() {
+                  # Whether any file named on the input, changed since $BASE, can change how $PART does on a Mac.
+                  # kit: HushOSKit, the crates it is built on, and the fixtures its tests read from elsewhere
+                  # (Checkout.file). apps: all that the iPhone app and the Mac app are compiled from.
+                  touches() {
                       local file
                       while IFS= read -r file; do
                           if scripts/version-only.sh "$BASE" HEAD "$file"; then
@@ -74,19 +83,24 @@ jobs:
                           fi
                           case "$file" in
                               # First: some of the fixtures are Markdown.
-                              apps/ios/Packages/*/Tests/*) return 0 ;;
+                              apps/ios/Packages/*/Tests/*)
+                                  if [ "$PART" = kit ]; then return 0; fi
+                                  ;;
                               crates/hushos-push/* | crates/hushos-core/fuzz/* | *.md) ;;
                               apps/ios/Packages/* | apps/ios/scripts/build-core.sh | .github/actions/ios-toolchain/*) return 0 ;;
-                              # The Mac app, and what it is made of outside its folder.
-                              apps/macos/* | apps/ios/Files/* | apps/ios/Privacy/* | packages/tokens/generated/Alpine.swift) return 0 ;;
                               # The Xcode the job runs with; a release changes the version beside it.
                               apps/ios/project.yml)
-                                  if ! cmp -s <(git show "$BASE:$file" | grep xcodeVersion) <(git show "HEAD:$file" | grep xcodeVersion); then
+                                  if [ "$PART" = apps ] || ! cmp -s <(git show "$BASE:$file" | grep xcodeVersion) <(git show "HEAD:$file" | grep xcodeVersion); then
                                       return 0
                                   fi
                                   ;;
                               crates/* | Cargo.toml | Cargo.lock | .cargo/* | rust-toolchain* | .github/workflows/kit.yml) return 0 ;;
-                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*) return 0 ;;
+                              e2e/fixtures/archives/* | e2e/fixtures/images/* | e2e/fixtures/pdfs/*)
+                                  if [ "$PART" = kit ]; then return 0; fi
+                                  ;;
+                              apps/ios/* | apps/macos/* | packages/tokens/generated/Alpine.swift)
+                                  if [ "$PART" = apps ]; then return 0; fi
+                                  ;;
                           esac
                       done
                       return 1
@@ -97,23 +111,33 @@ jobs:
                       local BASE=$1 files
                       [ -n "$BASE" ] && git merge-base --is-ancestor "$BASE" HEAD || return 0
                       files=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE" HEAD) || return 0
-                      [ -z "$files" ] || touches_kit <<< "$files"
+                      [ -z "$files" ] || touches <<< "$files"
                   }
                   # Compared with the last commit it passed on, and not with one whose run failed, was
                   # stopped or gave up on a Mac. A newer one that is being tested, or waits for its Mac,
                   # will do as well.
-                  kit=true
-                  if ! since "$TESTED" || { [ -n "$WAITING" ] && ! since "$WAITING"; }; then
-                      kit=false
-                  fi
-                  echo "kit=$kit" >> "$GITHUB_OUTPUT"
-                  echo "HushOSKit on a Mac: $kit"
+                  needed() {
+                      local PART=$1 needed=true
+                      if ! since "$2" || { [ -n "$3" ] && ! since "$3"; }; then
+                          needed=false
+                      fi
+                      echo "$PART=$needed" >> "$GITHUB_OUTPUT"
+                      echo "$PART on a Mac: $needed"
+                  }
+                  needed kit "$KIT_TESTED" "$KIT_WAITING"
+                  needed apps "$APPS_TESTED" "$APPS_WAITING"
             - name: Take the place of older runs that wait for a Mac
-              if: steps.paths.outputs.kit == 'true'
+              if: steps.paths.outputs.kit == 'true' || steps.paths.outputs.apps == 'true'
               continue-on-error: true
               env:
                   GH_TOKEN: ${{ github.token }}
-              run: bun scripts/ci-runs.ts kit-newest
+                  KIT: ${{ steps.paths.outputs.kit }}
+                  APPS: ${{ steps.paths.outputs.apps }}
+              run: |
+                  jobs=()
+                  if [ "$KIT" = true ]; then jobs+=('HushOSKit on macOS'); fi
+                  if [ "$APPS" = true ]; then jobs+=('Apps on macOS'); fi
+                  bun scripts/ci-runs.ts kit-newest "${jobs[@]}"
 
     # The attempt left out is the one again.yml starts once no Mac came for 48 (MAC_TRIES in
     # scripts/ci-runs.ts). A person's re-run always asks for one.
@@ -154,7 +178,7 @@ jobs:
             - name: Build the Rust crates for macOS
               run: apps/ios/scripts/build-core.sh macos
             # A step of its own, tried three times: one stalled download from GitHub failed the suite before
-            # a test had run, and opened an issue. The Mac app takes them from the same cache.
+            # a test had run, and opened an issue.
             - name: Fetch the Swift packages
               working-directory: apps/ios/Packages/HushOSKit
               run: |
@@ -172,21 +196,90 @@ jobs:
               env:
                   SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 3
               run: swift test
-            # The Mac app itself, unsigned: nobody's certificate is here, and Finder isn't asked to load it.
-            - name: Compile the Mac app
-              run: |
-                  command -v xcodegen > /dev/null || brew install --quiet xcodegen
-                  cd apps/macos
-                  xcodegen generate --quiet
-                  xcodebuild -project HushOSMac.xcodeproj -scheme HushOS -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath DerivedData -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
 
-    # Nothing waits for this suite, so a failure on main must not go unseen: one open issue collects
+    # Both apps with their extensions, as `bun run ios:build` and `bun run macos:build` do: for the simulator
+    # and unsigned, since nobody's certificate is here, and no test. On runners of three cores: about eight
+    # minutes, and a quarter of an hour when the crates changed.
+    apps:
+        name: Apps on macOS
+        needs: changes
+        if: >-
+            !cancelled() && !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') &&
+            (github.event_name == 'workflow_dispatch' ||
+            (github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.apps == 'true') ||
+            (github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
+            contains(github.event.pull_request.labels.*.name, 'mac') &&
+            (github.event.action != 'labeled' || github.event.label.name == 'mac')))
+        runs-on: xcode-27
+        outputs:
+            sha: ${{ steps.commit.outputs.sha }}
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ inputs.ref }}
+            - name: Commit under test
+              id: commit
+              run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            - uses: ./.github/actions/ios-toolchain
+              id: toolchain
+            - name: Fail without the project's Xcode
+              if: steps.toolchain.outputs.ready != 'true'
+              run: |
+                  echo "::error title=Apps not compiled::This runner lacks the Xcode apps/ios/project.yml names."
+                  exit 1
+            # The built core and its Swift, some 23 MB: most changes leave the crates alone, and then no Rust is
+            # built. The key names all that goes into them; a changed profile (`env` below) needs a new name here.
+            - name: What the core is built with
+              id: with
+              run: echo "tools=rust-$(rustc --version | cut -d' ' -f2)-xcode-$(xcodebuild -version | awk '/Build/ { print $3 }')" >> "$GITHUB_OUTPUT"
+            - name: Restore the built core
+              id: core
+              uses: actions/cache/restore@v6
+              with:
+                  path: |
+                      apps/ios/Packages/HushOSCore/Sources
+                      apps/ios/Packages/HushOSCore/HushOSNative.xcframework
+                  key: apple-core-no-lto-${{ steps.with.outputs.tools }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'crates/**', '!crates/hushos-push/**', '!crates/hushos-core/fuzz/**', 'apps/ios/scripts/build-core.sh') }}
+            - name: Build the Rust crates for the simulator and for macOS
+              if: steps.core.outputs.cache-hit != 'true'
+              env:
+                  CARGO_PROFILE_RELEASE_LTO: 'off'
+                  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+              run: apps/ios/scripts/build-core.sh ios-sim macos
+            - name: Save the built core
+              if: steps.core.outputs.cache-hit != 'true'
+              uses: actions/cache/save@v6
+              with:
+                  path: |
+                      apps/ios/Packages/HushOSCore/Sources
+                      apps/ios/Packages/HushOSCore/HushOSNative.xcframework
+                  key: ${{ steps.core.outputs.cache-primary-key }}
+            - name: Fetch the Swift packages
+              run: |
+                  bun run ios:project
+                  bun run macos:project
+                  for try in 1 2 3; do
+                      (cd apps/ios && xcodebuild -resolvePackageDependencies -project HushOS.xcodeproj -scheme HushOS -derivedDataPath DerivedData -quiet) &&
+                          (cd apps/macos && xcodebuild -resolvePackageDependencies -project HushOSMac.xcodeproj -scheme HushOS -derivedDataPath DerivedData -quiet) && exit 0
+                      echo "Try $try failed."
+                      sleep 10
+                  done
+                  echo "::error title=Apps not compiled::The Swift packages couldn't be fetched in three tries."
+                  exit 1
+            - name: Compile the iPhone app
+              run: bun run ios:build
+            - name: Compile the Mac app
+              if: ${{ !cancelled() && steps.toolchain.outputs.ready == 'true' }}
+              run: bun run macos:build
+
+    # Nothing waits for these, so a failure on main must not go unseen: one open issue collects
     # them. Only a failure: a job no Mac took says nothing about the code.
     kit-report:
         name: Report a HushOSKit failure on main
-        needs: kit
+        needs: [kit, apps]
         if: >-
-            always() && needs.kit.result == 'failure' && github.ref == 'refs/heads/main' &&
+            always() && (needs.kit.result == 'failure' || needs.apps.result == 'failure') && github.ref == 'refs/heads/main' &&
             (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main' || inputs.ref == 'refs/heads/main')
         runs-on: ubuntu-latest
         concurrency:
@@ -203,5 +296,5 @@ jobs:
                   GH_REPO: ${{ github.repository }}
                   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
                   # The run's own when the checkout failed.
-                  SHA: ${{ needs.kit.outputs.sha || github.sha }}
-              run: scripts/report-on-main.sh HushOSKit "$SHA" "the failed test is in the job's log"
+                  SHA: ${{ needs.kit.outputs.sha || needs.apps.outputs.sha || github.sha }}
+              run: scripts/report-on-main.sh HushOSKit "$SHA" "the failed test, or the app that doesn't compile, is in the job's log"
