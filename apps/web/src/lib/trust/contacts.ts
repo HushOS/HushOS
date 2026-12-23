@@ -1469,15 +1469,10 @@ export type Lookup = {
 
 /* Whether a served identity has all four keys and its keys statement holds; not by itself a reason to trust it. */
 async function keysHold(contactUserId: string, served: Served) {
-    if (
-        served.identityVersion === 1 ||
-        !served.mlDsaPublicKey ||
-        !served.kemPublicKey ||
-        !served.keysSignature
-    )
-        return false;
+    if (!served.mlDsaPublicKey || !served.kemPublicKey || !served.keysSignature) return false;
     const { valid } = await authClient.rpc('identityVerifyKeys', {
         userId: contactUserId,
+        identityVersion: served.identityVersion ?? null,
         identity: {
             keyVersion: served.keyVersion,
             encryptionPublicKey: served.encryptionPublicKey,

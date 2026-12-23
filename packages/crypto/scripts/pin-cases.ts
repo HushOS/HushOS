@@ -7,8 +7,9 @@ import { keyCommitment, pinKeysOfServed } from '../src/trust/pins';
  * Writes crates/hushos-core/fixtures/pin-cases.json: the pin rules of
  * docs/optional-verification.md 2 (first-seen pins, key commitments, a pin
  * compared with served keys, the guard's rule without a chain, a kept
- * admission told by its keys, whose keys an old key version was, and how the
- * 0.10.0 apps read a first-seen pin),
+ * admission told by its keys, whose keys an old key version was, which links can
+ * be read, which served identities hold, and how the 0.10.0 apps read a
+ * first-seen pin),
  * as cases both twins must decide alike: packages/drive/src/pin-cases.test.ts
  * and crates/hushos-core/tests/pin_cases.rs. Every expected outcome is stated
  * here by hand; only the keys, their digests and their commitments are
@@ -483,6 +484,59 @@ const versions = [
     },
 ];
 
+/*
+ * Links as a server sends them, over the identities of web-identity-v3.json: the one that replaced
+ * the first identity, changed as a case says, then the upgrade. A pin of the second one, which stands
+ * after the changed link, is held against the third. One link that can't be read refuses them all.
+ */
+const links = [
+    { name: 'as they are served', set: {}, follows: true },
+    { name: 'a succession of before, without a kind', drop: ['kind'], follows: true },
+    { name: 'a succession without its consent', drop: ['consent'], follows: true },
+    { name: 'a field nobody knows yet', set: { note: 1 }, follows: true },
+    { name: 'a kind nobody knows yet', set: { kind: 'handover' }, follows: false },
+    { name: 'a kind every object has by name', set: { kind: 'constructor' }, follows: false },
+    { name: 'a null kind', set: { kind: null }, follows: false },
+    { name: 'the fields of another kind', set: { kind: 'upgrade' }, follows: false },
+    ...['oldKeyVersion', 'newKeyVersion', 'newKemPublicKey', 'signature'].map((field) => ({
+        name: `no ${field}`,
+        drop: [field],
+        follows: false,
+    })),
+    { name: 'a null key', set: { oldSigningPublicKey: null }, follows: false },
+    { name: 'a key that is a number', set: { newMlDsaPublicKey: 1 }, follows: false },
+    { name: 'a version that is text', set: { oldKeyVersion: '1' }, follows: false },
+    { name: 'a version below none', set: { oldKeyVersion: -1 }, follows: false },
+    { name: 'a version and a half', set: { newKeyVersion: 1.5 }, follows: false },
+    { name: 'a version past counting', set: { newKeyVersion: 2 ** 53 }, follows: false },
+];
+
+/* Identities of web-identity-v3.json (`keysSignatureOf`: with another one’s keys statement) and the version the server says they are. */
+const servedIdentities = [
+    { name: 'version 2', identity: 'second', identityVersion: 2, holds: true },
+    { name: 'version 3', identity: 'third', identityVersion: 3, holds: true },
+    {
+        name: 'called version 1 beside all four keys',
+        identity: 'second',
+        identityVersion: 1,
+        holds: false,
+    },
+    {
+        name: 'larger keys called version 1',
+        identity: 'third',
+        identityVersion: 1,
+        holds: false,
+    },
+    { name: 'without a version', identity: 'third', identityVersion: null, holds: false },
+    {
+        name: 'another identity’s keys statement',
+        identity: 'third',
+        keysSignatureOf: 'stranger',
+        identityVersion: 3,
+        holds: false,
+    },
+];
+
 const { fingerprint: _print, ...unprinted } = seen1;
 const readers = {
     shapes: {
@@ -539,7 +593,7 @@ await writeFile(
     fixture,
     `${JSON.stringify(
         {
-            about: 'First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.',
+            about: 'First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), which links can be read (`links`, followIdentityLinks/identity_links_read) and which served identities hold (`servedIdentities`, verifyServedContact/served_identity_verify), both over the identities of web-identity-v3.json, and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.',
             groupId: GROUP,
             trust,
             comparisons,
@@ -547,6 +601,8 @@ await writeFile(
             guards,
             admissions,
             versions,
+            links,
+            servedIdentities,
             readers,
         },
         null,

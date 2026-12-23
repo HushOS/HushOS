@@ -60,12 +60,11 @@ data class ServedIdentity(
      * to trust anyone; a words check over the version 3 fingerprint is.
      */
     fun keysHold(userId: String): Boolean {
-        if (identityVersion < 2) return false
         val version = keyVersion ?: return false
         val mlDsa = mlDsaPublicKey ?: return false
         val kem = kemPublicKey ?: return false
         val signature = keysSignature ?: return false
-        return runCatching { servedIdentityVerify(userId, PublicIdentity(version, encryptionPublicKey, signingPublicKey, mlDsa, kem, signature)) }.getOrDefault(false)
+        return runCatching { servedIdentityVerify(userId, PublicIdentity(version, encryptionPublicKey, signingPublicKey, mlDsa, kem, signature), identityVersion.toLong()) }.getOrDefault(false)
     }
 
     /* As the core compares them; no key version reads as 0, which never makes a succession. */

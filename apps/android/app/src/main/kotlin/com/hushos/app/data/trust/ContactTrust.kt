@@ -139,6 +139,7 @@ internal fun Settings.setPin(target: ContactPin, ifOver: ContactPin?, verify: Bo
 
 /* A legacy (or malformed) pin as a first-seen pin of the served keys (2.5, `pin_first_seen_of_legacy`); null when the rule doesn't apply. */
 private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
+    if (!contact.upgraded) return null
     val served = contact.served
     val identity = PublicIdentity(served.keyVersion ?: return null, served.encryptionPublicKey, served.signingPublicKey,
         served.mlDsaPublicKey ?: return null, served.kemPublicKey ?: return null, served.keysSignature ?: return null)

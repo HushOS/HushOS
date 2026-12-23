@@ -23,7 +23,7 @@ import {
     publicIdentity,
     type IdentityEnvelope,
 } from './account/identity';
-import { followIdentityLinks, verifyServedIdentity, type MemberLink } from './account/identity-v3';
+import { followIdentityLinks, verifyServedContact, type MemberLink } from './account/identity-v3';
 import {
     createGroupSession,
     isGroupMessage,
@@ -320,6 +320,8 @@ type BaseRequests = {
     /* Whether the keys statement of a served identity of version 2 or 3 holds; pure, needs no unlock. Not a reason to trust. */
     identityVerifyKeys: {
         userId: string;
+        /* As the server says it; version 1, or none, holds for nobody. */
+        identityVersion: number | null;
         identity: {
             keyVersion: number;
             encryptionPublicKey: string;
@@ -2974,8 +2976,8 @@ export function createCryptoSession() {
                 }
             }
             case 'identityVerifyKeys': {
-                const { userId, identity } = message.input;
-                return { valid: await verifyServedIdentity(userId, identity) };
+                const { userId, identity, identityVersion } = message.input;
+                return { valid: await verifyServedContact(userId, identity, identityVersion) };
             }
             case 'settingsKeyCreate':
             case 'settingsKeyOpen': {

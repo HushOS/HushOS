@@ -395,7 +395,7 @@ extension Vault {
 
     /* A legacy (or malformed) pin as a first-seen pin of the served keys (2.5, `pin_first_seen_of_legacy`); nil when the rule doesn't apply. */
     private func firstSeenOfLegacy(_ pin: ContactPin, _ contact: Contact) -> ContactPin? {
-        guard let version = contact.keyVersion, let mlDsa = contact.mlDsaPublicKey, let kem = contact.kemPublicKey,
+        guard contact.upgraded, let version = contact.keyVersion, let mlDsa = contact.mlDsaPublicKey, let kem = contact.kemPublicKey,
               let statement = contact.keysSignature else { return nil }
         let served = PublicIdentity(keyVersion: version, encryptionPublicKey: contact.encryptionPublicKey, signingPublicKey: contact.signingPublicKey,
                                     mlDsaPublicKey: mlDsa, kemPublicKey: kem, keysSignature: statement)

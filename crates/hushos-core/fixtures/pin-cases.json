@@ -1,5 +1,5 @@
 {
-    "about": "First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.",
+    "about": "First-seen pins (docs/optional-verification.md 2): pinTrust/pin_trust and keyCommitment/key_commitment (`trust`), comparePin/compare_pin (`comparisons`), pinOfServed/pin_of_served (`servedPins`), guardAgrees/guard_agrees without a chain (`guards`), a kept admission read by readOutboxEntry/outbox_entry_read with the admin’s pin by its key commitment (`admissions`), whose keys a key version was (`versions`, keysAt/contact_keys_at), which links can be read (`links`, followIdentityLinks/identity_links_read) and which served identities hold (`servedIdentities`, verifyServedContact/served_identity_verify), both over the identities of web-identity-v3.json, and the 0.10.0 apps’ pin readers (`readers`). Written by packages/crypto/scripts/pin-cases.ts, outcomes stated by hand; read by packages/drive/src/pin-cases.test.ts and crates/hushos-core/tests/pin_cases.rs.",
     "groupId": "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b",
     "trust": [
         {
@@ -1430,6 +1430,159 @@
             },
             "keyVersion": 4,
             "expected": null
+        }
+    ],
+    "links": [
+        {
+            "name": "as they are served",
+            "set": {},
+            "follows": true
+        },
+        {
+            "name": "a succession of before, without a kind",
+            "drop": ["kind"],
+            "follows": true
+        },
+        {
+            "name": "a succession without its consent",
+            "drop": ["consent"],
+            "follows": true
+        },
+        {
+            "name": "a field nobody knows yet",
+            "set": {
+                "note": 1
+            },
+            "follows": true
+        },
+        {
+            "name": "a kind nobody knows yet",
+            "set": {
+                "kind": "handover"
+            },
+            "follows": false
+        },
+        {
+            "name": "a kind every object has by name",
+            "set": {
+                "kind": "constructor"
+            },
+            "follows": false
+        },
+        {
+            "name": "a null kind",
+            "set": {
+                "kind": null
+            },
+            "follows": false
+        },
+        {
+            "name": "the fields of another kind",
+            "set": {
+                "kind": "upgrade"
+            },
+            "follows": false
+        },
+        {
+            "name": "no oldKeyVersion",
+            "drop": ["oldKeyVersion"],
+            "follows": false
+        },
+        {
+            "name": "no newKeyVersion",
+            "drop": ["newKeyVersion"],
+            "follows": false
+        },
+        {
+            "name": "no newKemPublicKey",
+            "drop": ["newKemPublicKey"],
+            "follows": false
+        },
+        {
+            "name": "no signature",
+            "drop": ["signature"],
+            "follows": false
+        },
+        {
+            "name": "a null key",
+            "set": {
+                "oldSigningPublicKey": null
+            },
+            "follows": false
+        },
+        {
+            "name": "a key that is a number",
+            "set": {
+                "newMlDsaPublicKey": 1
+            },
+            "follows": false
+        },
+        {
+            "name": "a version that is text",
+            "set": {
+                "oldKeyVersion": "1"
+            },
+            "follows": false
+        },
+        {
+            "name": "a version below none",
+            "set": {
+                "oldKeyVersion": -1
+            },
+            "follows": false
+        },
+        {
+            "name": "a version and a half",
+            "set": {
+                "newKeyVersion": 1.5
+            },
+            "follows": false
+        },
+        {
+            "name": "a version past counting",
+            "set": {
+                "newKeyVersion": 9007199254740992
+            },
+            "follows": false
+        }
+    ],
+    "servedIdentities": [
+        {
+            "name": "version 2",
+            "identity": "second",
+            "identityVersion": 2,
+            "holds": true
+        },
+        {
+            "name": "version 3",
+            "identity": "third",
+            "identityVersion": 3,
+            "holds": true
+        },
+        {
+            "name": "called version 1 beside all four keys",
+            "identity": "second",
+            "identityVersion": 1,
+            "holds": false
+        },
+        {
+            "name": "larger keys called version 1",
+            "identity": "third",
+            "identityVersion": 1,
+            "holds": false
+        },
+        {
+            "name": "without a version",
+            "identity": "third",
+            "identityVersion": null,
+            "holds": false
+        },
+        {
+            "name": "another identity’s keys statement",
+            "identity": "third",
+            "keysSignatureOf": "stranger",
+            "identityVersion": 3,
+            "holds": false
         }
     ],
     "readers": {

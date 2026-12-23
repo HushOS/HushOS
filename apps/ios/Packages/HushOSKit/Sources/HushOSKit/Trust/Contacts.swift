@@ -227,16 +227,16 @@ public enum ContactError: Error, LocalizedError, Equatable {
 }
 
 /*
- * Whether a served identity is version 2 or 3 and its keys statement holds (the core checks both
+ * Whether a served identity is version 2 or 3 and its keys statement holds (the core checks the version, and both
  * halves of the hybrid signature over all four keys, the account and the key version).
  */
 func keysHold(userId: String, _ served: ServedContactKeys, identityVersion: Int?, keysSignature: String?) -> Bool {
-    guard let identityVersion, identityVersion >= 2, let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey,
+    guard let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey,
           let keysSignature else { return false }
     return servedIdentityVerify(userId: userId, identity: PublicIdentity(
         keyVersion: version, encryptionPublicKey: served.encryptionPublicKey, signingPublicKey: served.signingPublicKey,
         mlDsaPublicKey: mlDsa, kemPublicKey: kem, keysSignature: keysSignature
-    ))
+    ), identityVersion: identityVersion.map(Int64.init))
 }
 
 extension Auth {

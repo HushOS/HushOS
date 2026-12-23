@@ -429,6 +429,11 @@ describe('a contact who upgraded', () => {
         w.serve(theirs);
         await expect(trustGrantee(ME, MAYA, theirs)).rejects.toBeInstanceOf(AccountChangedError);
         expect(await w.pin()).toEqual(legacy);
+        // Called version 1 by the server, with all four keys beside it.
+        const one = { ...contact, identityVersion: 1 as const };
+        w.serve(one);
+        await expect(trustGrantee(ME, MAYA, one)).rejects.toBeInstanceOf(AccountChangedError);
+        expect(await w.pin()).toEqual(legacy);
         w.serve(contact);
         expect(await trustGrantee(ME, MAYA, contact)).toEqual(keysOf(contact));
         expect(await pinTrust(await w.pin())).toBe('seen');
@@ -643,6 +648,8 @@ describe('a lying server', () => {
             const { contact, links } = await lie(await her.upgrade(), her);
             serve(contact, links ?? (contact.upgrade ? [contact.upgrade] : []));
             await expect(trustGrantee(ME, MAYA, contact)).rejects.toThrow();
+            // A link that came and doesn't hold is no reason to ask for the rest: that says who is pinned here.
+            if (contact.upgrade) expect(auth.contactSuccession).not.toHaveBeenCalled();
             await expect(trustGrantee(ME, MAYA, contact, { follow: true })).rejects.toBeInstanceOf(
                 AccountChangedError,
             );

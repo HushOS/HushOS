@@ -29,7 +29,7 @@ import {
     type SuccessionLink,
 } from './identity';
 import { openHalf, wrapHalf, type WrappedHalf } from './identity-halves';
-import { linkEnds } from './identity-links';
+import { linkEnds, readableLinks } from './identity-links';
 
 /*
  * Version 3 of a person's identity (docs/identity-v3-design.md 1 and 2):
@@ -375,6 +375,19 @@ export async function verifyServedIdentity(
     return isMlDsa87PublicKey(identity.mlDsaPublicKey)
         ? verifyIdentityKeysV3(userId, identity)
         : verifyIdentityKeys(userId, identity);
+}
+
+/*
+ * The same for a contact, by what the server says of them (the core's
+ * served_identity_verify). An identity it calls version 1, or gives no version,
+ * holds for nobody, all four keys beside it or not: a pin is never made of one.
+ */
+export async function verifyServedContact(
+    userId: string,
+    identity: ServedKeys & { keysSignature: string },
+    identityVersion: number | null,
+) {
+    return (identityVersion ?? 1) >= 2 && verifyServedIdentity(userId, identity);
 }
 
 /* A new version 3 identity from fresh random seeds: a new account's, or what replaces an old one. */
@@ -775,6 +788,9 @@ export function verifyLink(
  * must be the last link's own. Version 2's may have risen in between, and only
  * never falls.
  *
+ * A link that can't be read refuses them all, wherever it stands
+ * (readableLinks), as the phones do.
+ *
  * A pin from before ML-DSA has no key to match here, and is null like any that
  * doesn't: firstSeenOfLegacy (trust/first-seen.ts) takes it along an upgrade.
  */
@@ -784,6 +800,7 @@ export async function followIdentityLinks(
     served: ServedKeys,
     links: MemberLink[],
 ): Promise<{ replaced: boolean } | null> {
+    if (!readableLinks(links)) return null;
     try {
         let start = 0;
         for (; start < links.length; start++) {
