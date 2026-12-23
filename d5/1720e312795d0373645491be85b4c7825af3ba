@@ -1,0 +1,51 @@
+crates/hushos-core/fixtures/backup-record-cases.json
+  s_4677cab5ae2f49::t_4a34c8d1181f98 6437,6465-6467,6507,6535-6537,6580,6608-6610,6657-6659,6662-6664,6741-6743,6822-6858
+crates/hushos-core/fixtures/backup-record-cases.md
+  s_4677cab5ae2f49::t_2fa8008b4af967 38,43-47
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_6cc4696a5016ec 1589-1590,1602-1616
+crates/hushos-core/src/drive/backup_record.rs
+  s_4677cab5ae2f49::t_42304ee6538f62 36,206-210,212,560-562,564-565,890-891,894-896,899-900
+crates/hushos-core/src/drive/photo.rs
+  s_4677cab5ae2f49::t_1c8c2da5412aa5 320,729-734
+crates/hushos-core/tests/backup_record_cases.rs
+  s_4677cab5ae2f49::t_da60159f4a9fea 109-111,236-239
+docs/photos-design.md
+  s_4677cab5ae2f49::t_8cb107dfbe68dd 468,472-475
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_18fe579c41abd8 59-60,2202-2203,2210-2227,2230,2243,2246
+packages/crypto/scripts/backup-record-cases.ts
+  s_4677cab5ae2f49::t_edf40014254e15 937,939-944,946-948,969-975
+packages/crypto/src/drive/backup-record.test.ts
+  s_4677cab5ae2f49::t_407736cd29b87f 450,462-465,471-472
+packages/crypto/src/drive/backup-record.ts
+  s_4677cab5ae2f49::t_42e16608f90a49 30,132-134,136,174,321-322,325-344,505-509,511-512
+packages/crypto/src/drive/photo.test.ts
+  s_4677cab5ae2f49::t_5bab8b0f1e54fe 113-117
+packages/crypto/src/drive/photo.ts
+  s_4677cab5ae2f49::t_9b0d5c024e44e7 208,280-281
+packages/crypto/src/session.drive.test.ts
+  s_4677cab5ae2f49::t_d57d842a79e38b 4-5,15,20,2704-2764
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_20b14350be8706 72-80,232-238,649-658,1253-1263,2191-2216,3746-3747,3751,3754-3772
+packages/drive/src/backup.test.ts
+  s_4677cab5ae2f49::t_ddefeb3cc487ce 2,92,95-100,102,104-119,228,230,234-236
+packages/drive/src/backup.ts
+  s_4677cab5ae2f49::t_15af7d1ea2175c 17-18,49-50,86-91,93-96,111,144,161,165-170,172-173,223,226,242
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d51720e312795d0373645491be85b4c7825af3ba",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
