@@ -201,9 +201,11 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
     - The item sheet scrolls; Keep downloaded sits right under Rename, so it is reachable without scrolling.
     - On this phone lists a kept folder's files as kept (one flat list, from their records) when the session can't open the folder in the tree: a family's or a share's without a connection. A file there has no removal of its own (`removedAlone`), since that would take the whole folder; the folder's is in the page's bar.
     - Family folders: [Kept files of family folders](docs/families.md#kept-files-of-family-folders).
-- `KeptStore` keeps files sealed (`kept/`, docs/phone-lock-design.md section 3). Changes run under `FamilyCopies.LOCK`. Nothing in the app calls it yet.
+- `KeptStore` keeps files sealed (`kept/`, docs/phone-lock-design.md section 3). Changes run under `FamilyCopies.LOCK`.
     - Every question has three answers: there, none, can't tell. Only "none" lets a key or a list be begun, and "can't tell" deletes nothing.
     - What is to go is written into `kept/going` (ids, in clear) before its first file is deleted, and `finish` runs before every other change. Never delete a pair any other way. A pair the list doesn't name is adopted at the next start, never deleted.
+    - What the last account's kept files left behind stands under a mark (`KeptOwed`, `files/kept-owed`), on the disk before the first of them is deleted and gone after the last. It holds up nobody's sign-in. While it stands nothing kept is listed, found, opened or begun; every way in asks `isOwed`, and whatever puts something there asks under `FamilyCopies.LOCK`. It is tried again at each sign-in, start, look at what is kept and keep, and only `KeptOwed.clear` takes it away. A disk that won't take the mark deletes nothing kept and lets nobody sign in (`AccountStore.claim`).
+    - A readable file is deleted only for a removal, a newer sealed version, or that mark, never because no list names it. A removal writes the versions down first (`offline/going.json`) and `dropRemoved` finishes exactly those, but not one kept again since.
     - A field added to `KeptList` raises its version.
     - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
 

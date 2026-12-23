@@ -725,9 +725,12 @@ private struct KeptCopyViewer: View {
     }
 
     private func copy() async -> URL? {
+        // Held to what stood as it was asked for: nothing let go of while the drive is waited for is copied out again.
+        let vault = store.vault, gate = vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId)
         var own = store.myWorkspace
-        if own == nil { own = try? await store.vault.displayWorkspaceId() }
-        return try? await Offline.openedCopy(entry, own: own, gate: store.vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId))
+        // Only a sealed file that is no family's is put by whose drive it is.
+        if own == nil, entry.sealed == true, entry.groupId == nil { own = try? await vault.displayWorkspaceId() }
+        return try? await Offline.openedCopy(entry, own: own, gate: gate)
     }
 
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, asked again once its copy is made. */

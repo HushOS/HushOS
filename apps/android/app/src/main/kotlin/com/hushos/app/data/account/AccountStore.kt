@@ -4,7 +4,7 @@ import android.content.Context
 import com.hushos.app.data.FamilyWalkWork
 import com.hushos.app.data.TransferNotices
 import com.hushos.app.data.TransferQueue
-import com.hushos.app.data.drive.KeptStore
+import com.hushos.app.data.drive.KeptOwed
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Places
@@ -42,7 +42,14 @@ import java.io.File
  * The files are plain directories so a JVM test can hold the rule to them; what lives
  * in preferences and SQLite goes through `forgetStores`.
  */
-class AccountStore(private val files: File, private val cache: File, private val noBackup: File, private val forgetStores: () -> Unit = {}) {
+class AccountStore(
+    private val files: File, private val cache: File, private val noBackup: File,
+    /* What was kept (KeptOwed): whether nothing of it can show any more. */
+    private val leaveKept: () -> Boolean = { KeptOwed(files).leave() },
+    /* What an earlier account left of it under that mark, tried again. */
+    private val dropOwed: () -> Unit = { KeptOwed(files).clear() },
+    private val forgetStores: () -> Unit = {},
+) {
     private val ownerFile = File(files, "account-owner")
     /* A sign-out begun and not finished: there from before anything of the account goes until all of it went. Nobody is signed in while it is (Shared.session). */
     private val leavingFile = File(files, LEAVING)
@@ -53,15 +60,19 @@ class AccountStore(private val files: File, private val cache: File, private val
     /*
      * Before `userId` signs in: another account's data, or data nobody is recorded as
      * owning (kept before this store existed), is removed first. The same account
-     * signing in again (after its session ended) keeps what it kept.
+     * signing in again (after its session ended) keeps what it kept. False, and nothing claimed, while what the last account
+     * kept is neither gone nor marked as owed: it would be on the next account's list.
      */
-    fun claim(userId: String) {
+    fun claim(userId: String): Boolean {
         val owner = owner()
-        if (owner == null || !owner.equals(userId, ignoreCase = true)) wipe(keepRecoveryFor = userId)
+        if (owner == null || !owner.equals(userId, ignoreCase = true)) { if (!wiped(keepRecoveryFor = userId).kept) return false }
+        // This account's own stay, but for what an earlier one left under its mark, if it can go by now (`wiped` tries it too).
+        else dropOwed()
         // A recovery marker is this account's or nobody's.
         RecoveryWords.keepOnlyFor(userId)
         files.mkdirs()
         ownerFile.writeText(userId)
+        return true
     }
 
     /* A session already signed in when this store first runs: its data is its own. */
@@ -84,8 +95,15 @@ class AccountStore(private val files: File, private val cache: File, private val
 
     private fun mark(): Boolean = runCatching { files.mkdirs(); leavingFile.writeText("") }.isSuccess
 
-    /* Sign-out and account deletion: every account file, decrypted or not, and the owner. Whether all of them went: the disk can refuse. */
-    fun wipe(keepRecoveryFor: String? = null): Boolean {
+    /*
+     * Sign-out and account deletion: every account file, decrypted or not, and the owner. Whether all of them went: the disk can
+     * refuse. What was kept may stay behind the mark that says so (KeptOwed).
+     */
+    fun wipe(keepRecoveryFor: String? = null): Boolean = wiped(keepRecoveryFor).let { it.kept && it.rest }
+
+    private class Wiped(val kept: Boolean, val rest: Boolean)
+
+    private fun wiped(keepRecoveryFor: String?): Wiped {
         var gone = true
         // No file tool goes on reading the account's files, and none starts. The results runs
         // handed on are the save path's to drop; the budget they were counted in starts empty.
@@ -101,6 +119,7 @@ class AccountStore(private val files: File, private val cache: File, private val
         // with ACCOUNT_FILES below).
         SaveRuns.abandonAll()
         SaveRunJournal.endAccount(files)
+        var kept = leaveKept()
         for (name in ACCOUNT_FILES) gone = File(files, name).deleteRecursively() && gone
         // What this process held of the account's saves (numbers given, bounds last read) goes with them.
         WriteBacks.forgetHere()
@@ -121,7 +140,9 @@ class AccountStore(private val files: File, private val cache: File, private val
         // never leaves family copies with nothing that names them. The family guard went with the contact guard's folder.
         gone = FamilyRecords.deleteAll(noBackup) && gone
         forgetStores()
-        return (ownerFile.delete() || !ownerFile.exists()) && gone
+        // A full disk didn't take the mark: what else went made room for it.
+        if (!kept) kept = leaveKept()
+        return Wiped(kept, (ownerFile.delete() || !ownerFile.exists()) && gone)
     }
 
     companion object {
@@ -132,13 +153,13 @@ class AccountStore(private val files: File, private val cache: File, private val
         internal fun leaving(files: File): Boolean = File(files, LEAVING).exists()
 
         /*
-         * Under filesDir: kept files, the upload queue's copies, the node-to-parent index, failed transfers and the ones
+         * Under filesDir, beside what was kept (`leaveKept`): the upload queue's copies, the node-to-parent index, failed transfers and the ones
          * awaiting a notification, and the upload reservations ledger: another account's session can't settle them (a
          * workspace's 404 would read as released), so they go with the account, and the server's expiry releases them.
          */
-        private val ACCOUNT_FILES = listOf("offline", KeptStore.DIR, "queue", "files-parents.json", FailedTransfers.FILE, FailedTransfers.STAGED, TransferNotices.OUTCOMES, ShareSeals.FILE, PendingRotations.FILE, KeptLooks.FILE, KeptLooks.FILE + ".next", KeptLooks.REPLACED_FILE, KeptLooks.REPLACED_FILE + ".next", RestoredMarks.FILE, RestoredMarks.FILE + ".next", LandedJobs.DIR, WriteBacks.LANDINGS, WriteBacks.NUMBERS, WriteBacks.EDITS, JobNames.FILE, JobNames.STAGED, Reservations.FILE, Reservations.NEXT, PushNotifications.SEEN, PushAsk.FILE, PromptLimit.FILE, SaveRunJournal.FILE, SaveRunJournal.STAGING)
+        private val ACCOUNT_FILES = listOf("queue", "files-parents.json", FailedTransfers.FILE, FailedTransfers.STAGED, TransferNotices.OUTCOMES, ShareSeals.FILE, PendingRotations.FILE, KeptLooks.FILE, KeptLooks.FILE + ".next", KeptLooks.REPLACED_FILE, KeptLooks.REPLACED_FILE + ".next", RestoredMarks.FILE, RestoredMarks.FILE + ".next", LandedJobs.DIR, WriteBacks.LANDINGS, WriteBacks.NUMBERS, WriteBacks.EDITS, JobNames.FILE, JobNames.STAGED, Reservations.FILE, Reservations.NEXT, PushNotifications.SEEN, PushAsk.FILE, PromptLimit.FILE, SaveRunJournal.FILE, SaveRunJournal.STAGING)
 
-        fun of(context: Context): AccountStore = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) {
+        fun of(context: Context): AccountStore = AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir, leaveKept = { Offline.clear(context) }, dropOwed = { Offline.dropOwed(context) }) {
             // Jobs queued for that account would run under the next one's session.
             androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(TransferQueue.TAG)
             // The family walks too: the next account's session would run them.
@@ -146,7 +167,6 @@ class AccountStore(private val files: File, private val cache: File, private val
             // Finished jobs keep their names in WorkManager's records; failed ones stay on the panel until dealt with,
             // so they go here too, or the next account would see them.
             androidx.work.WorkManager.getInstance(context).pruneWork()
-            Offline.clear(context)
             // Finished-transfer notifications name the account's files.
             TransferNotices.clear(context)
             // The folder last added to (Save to HushOS and the shortcuts start there).

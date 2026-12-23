@@ -52,6 +52,8 @@ internal object KeptLists {
     }
 
     private fun read(context: Context, generation: Long): State {
+        // The last account's are still here: nobody's to see, and nothing is kept beside them (KeptOwed).
+        if (Offline.isOwed(context)) return State.Unsure(KeptDoubt.UNREADABLE)
         // Nothing sealed yet, as on every phone before its first start with this version: no key is asked for.
         if (root(context).list().isNullOrEmpty()) return State.Clear
         val session = Shared.session(context) ?: return State.Unsure(KeptDoubt.UNREADABLE)
@@ -114,10 +116,12 @@ internal object KeptLists {
      */
     fun start(context: Context, userId: String, session: String, generation: Long, accountKey: ByteArray, served: () -> SettingsKeyEnvelope): KeptStore.Recovered? = synchronized(starting) {
         if (started?.second == session && started?.first.of(context) != null) return null
+        // While something of the last account's stays, the store refuses everything below (KeptStore.locked).
+        Offline.dropOwed(context)
         val store = store(context, userId, generation)
         val key = when (val answer = store.openKey(accountKey)) {
             is KeptPresence.There -> answer.value
-            KeptPresence.None -> store.makeKey(accountKey, served(), first = { Offline.dropStrays(context) })
+            KeptPresence.None -> store.makeKey(accountKey, served())
             is KeptPresence.CannotTell -> if (answer.doubt == KeptDoubt.NEEDS_SETTINGS_KEY) store.renewKey(accountKey, served()) else throw KeptUnsure(answer.doubt)
         }
         val old = { Offline.clearLists(context) }
@@ -133,8 +137,8 @@ internal object KeptLists {
         synchronized(lock) {
             if (generation != Reservations.generation) throw com.hushos.app.data.vault.SessionEnded()
             held = null
-            sealed(context)?.let { Offline.dropReadable(context, it.entries, superseded = true) }
-            Offline.dropUnnamed(context)
+            sealed(context)?.let { Offline.dropSuperseded(context, it.entries) }
+            Offline.dropRemoved(context)
             started = Held(root(context), generation, of(context)) to session
         }
         Offline.changed()

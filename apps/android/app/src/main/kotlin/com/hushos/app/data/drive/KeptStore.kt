@@ -120,7 +120,7 @@ internal data class KeptList(
  */
 internal class KeptStore(private val root: File, private val userId: String, private val within: (() -> Unit) -> Boolean = { it(); true }, private val room: () -> Long = { root.usableSpace }, private val step: (String) -> Unit = {}) {
     companion object {
-        /* Under filesDir; the account's (AccountStore.ACCOUNT_FILES). */
+        /* Under filesDir; the account's (KeptOwed). */
         const val DIR = "kept"
         const val FAMILY = "family"
         const val KEY = "kept-key"
@@ -180,11 +180,11 @@ internal class KeptStore(private val root: File, private val userId: String, pri
 
     /*
      * One change of what is kept, whole. The viewers, the families' checks and a sign-out wait for the same lock, so it is held
-     * for one file at a time.
+     * for one file at a time. Nothing is put beside what the last account left (KeptOwed).
      */
     private fun <T> locked(body: () -> T): T = synchronized(FamilyCopies.LOCK) {
         var result: Result<T>? = null
-        within { result = runCatching(body) }
+        within { result = runCatching { if (KeptOwed.stands(root.absoluteFile.parentFile!!)) throw KeptUnsure(KeptDoubt.UNREADABLE) else body() } }
         (result ?: throw SessionEnded()).getOrThrow()
     }
 
@@ -212,12 +212,12 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     /*
      * The kept key, made where there is none: `served` is the settings key's envelope as the server has just given it, never the
      * one this process holds. Two threads can both find none, so it looks again under the lock. One that doesn't open is
-     * replaced only once the last card is gone. `first`: what has to be done before there is one at all.
+     * replaced only once the last card is gone.
      */
-    fun makeKey(accountKey: ByteArray, served: SettingsKeyEnvelope, first: () -> Unit = {}): KeptFileKey = locked {
+    fun makeKey(accountKey: ByteArray, served: SettingsKeyEnvelope): KeptFileKey = locked {
         when (val answer = openKey(accountKey)) {
             is KeptPresence.There -> return@locked answer.value
-            KeptPresence.None -> first()
+            KeptPresence.None -> {}
             is KeptPresence.CannotTell -> if (answer.doubt != KeptDoubt.DAMAGED || hasCards()) throw KeptUnsure(answer.doubt)
         }
         store(keptFileKeyCreate(userId, accountKey, served).file, accountKey)

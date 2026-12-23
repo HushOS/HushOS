@@ -1032,6 +1032,37 @@ class DriveViewModelTest {
     }
 
     /*
+     * A file, kept or not, is opened twice, and its folder is let go of while the second open waits for the first: what was
+     * cleared is not written again. Fails if the one that waited is held only to what stood when its turn came.
+     */
+    @Test
+    fun anOpenThatWaitedWritesNothingOfAFolderLetGoOfMeanwhile() = opensAfterItsFolderWent(kept = false)
+
+    @Test
+    fun norDoesOneOfAKeptFile() = opensAfterItsFolderWent(kept = true)
+
+    private fun opensAfterItsFolderWent(kept: Boolean) {
+        servesFiles()
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        val tapped = model.state.value.folders.getValue(trips).single()
+        val vault = model.currentVault!!
+        if (kept) kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.keepDownloaded(vault.resolve(tapped.id)) }
+        val file = java.io.File(vault.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}/${tapped.name}")
+        val turn = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val first = model.viewModelScope.launch { com.hushos.app.data.drive.OneCopy.at(file) { turn.await() } }
+        val second = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
+        eventually("the second waits") { tapped.id in model.state.value.opening }
+        // As a family's folder opens its rows; only such a folder is ever let go of.
+        vault.nodes.row(tapped.node.workspaceId, tapped.id)!!.let { vault.nodes.put(it, vault.nodes.key(it)!!, viaLedger = true) }
+        vault.familyEpochs.compute(tapped.node.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to com.hushos.app.data.families.FamilyWords.OPEN_AGAIN }
+        turn.complete(Unit)
+        eventually("both are over") { first.isCompleted && second.isCompleted }
+        assertEquals(null, second.getCompleted())
+        assertEquals(emptyList<String>(), file.parentFile!!.list().orEmpty().toList())
+    }
+
+    /*
      * A file was opened, then saved here as a new version, and is handed on from a row no listing has drawn again yet: what
      * goes out is the new version, though the old one's copy is still on disk. Fails if a photo whose location was just
      * removed is sent with it.

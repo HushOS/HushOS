@@ -1985,7 +1985,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * stopped takes its kept copies with it.
      */
     private fun refreshKeptFolders(withShares: Boolean = false) {
-        if (withShares) viewModelScope.launch(Dispatchers.IO) { Offline.dropMissed(context) }
+        if (withShares) viewModelScope.launch(Dispatchers.IO) { Offline.dropLeftovers(context) }
         val folders = Offline.folders(context)
         val own = vault?.ownWorkspaceId
         val entries = Offline.entries(context)
@@ -5552,7 +5552,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             familyState = group?.let { families.states[it] })
     }
 
-    /* What a removal couldn't delete goes later (Offline.dropMissed): said, as it isn't off this phone yet. */
+    /* What a removal couldn't delete goes later (Offline.dropLeftovers): said, as it isn't off this phone yet. */
     private fun sayStillHere(gone: Boolean) { if (!gone) notify("Something went wrong. Try again.") }
 
     /* A kept folder off the phone (from one of its files, or On this phone): everything that came with it goes. */
@@ -5614,26 +5614,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         // A family file's copy goes in its family folder's own, which a removal deletes whole (none without one).
         val versionId = version?.id ?: item.node.currentVersion?.id ?: "current"
-        val familyVault = currentVault?.takeIf { it.isFamilyWorkspace(item.node.workspaceId) }
-        // A family folder let go of meanwhile (a removal) hands nothing to another app: what it was before anything began.
-        val epoch = familyVault?.familyEpoch(item.node.workspaceId)
+        val opening = currentVault ?: return null
+        val familyVault = opening.takeIf { it.isFamilyWorkspace(item.node.workspaceId) }
+        // A folder let go of meanwhile (a removal) hands nothing to another app, nor is anything of it written: held to this
+        // vault and this count, taken before anything is waited for.
+        val epoch = opening.familyEpoch(item.node.workspaceId)
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
-        val folder = currentVault?.openedCopyFolder(item) ?: return null
+        val folder = opening.openedCopyFolder(item) ?: return null
         val file = File(folder, "${item.id}/$versionId/${item.name}")
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
         var reason: String? = null
         val ok = try {
-            com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (kept == null || file.length() == kept.size)) true else io({ reason = it }) { vault ->
-                if (vault.copySealed(kept, file, item.node.workspaceId)) return@io true
-                vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
+            com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (kept == null || file.length() == kept.size)) true else ioOn(opening, { reason = it }) { vault ->
+                if (vault.copySealed(kept, file, item.node.workspaceId, epoch)) return@ioOn true
+                vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
                 true
             } ?: false }
         } finally {
             // Cancelled too (the screen that asked went away): the ring goes with it.
             _state.update { it.copy(opening = it.opening - item.id) }
         }
-        val invalidated = if (familyVault != null && epoch != null) familyVault.familyWordsSince(item.node.workspaceId, epoch) else null
+        val invalidated = familyVault?.familyWordsSince(item.node.workspaceId, epoch)
         if (invalidated != null) {
             // Nothing deleted: what this download wrote went with the forget, and a copy there now is a newer download's.
             if (!quiet) notify("Couldn’t open “${item.name}”. $invalidated")

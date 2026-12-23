@@ -46,7 +46,7 @@ sealed interface KeptFile {
         override fun archive(tar: Boolean, control: RunControl): ZipArchiveSession =
             KeptFileSource(copy.objectFile).let { if (tar) ZipArchiveSession.openSealedTar(it, copy.card.content, control) else ZipArchiveSession.openSealed(it, copy.card.content, control) }
         override fun photoInfo(control: RunControl): PhotoInfo = reader(control).use { photoInfo(it) }
-        override val size: Long by lazy { reader().use { it.size().toLong() } }
+        override val size: Long get() = copy.card.content.plaintextSize.toLong()
         override fun bytes(control: RunControl): ByteArray = reader(control).use { reader ->
             ImagesPdf.readWhole(size) { offset, length -> reader.readAt(offset.toULong(), length.toULong()) }
         }

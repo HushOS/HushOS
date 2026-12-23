@@ -187,13 +187,13 @@ struct KeptStore {
     /*
      * The kept key, made where there is none: `served` is the settings key's envelope as the server has just given it, never the
      * one this process holds. The app and its extensions can both find none, so it looks again under the lock. One that doesn't
-     * open is replaced only once the last card is gone. `first`: what has to be done before there is one at all.
+     * open is replaced only once the last card is gone.
      */
-    func makeKey(accountKey: Data, served: SettingsKeyEnvelope, first: () throws -> Void = {}) throws -> KeptFileKey {
+    func makeKey(accountKey: Data, served: SettingsKeyEnvelope) throws -> KeptFileKey {
         try locked {
             switch openKey(accountKey: accountKey) {
             case .there(let key): return key
-            case .none: try first()
+            case .none: break
             case .cannotTell(.damaged) where !hasCards(): break
             case .cannotTell(let doubt): throw doubt
             }
@@ -273,7 +273,7 @@ struct KeptStore {
      * before this, so one that is there holds them: what was removed from it since never comes back out of them. One that can't
      * be told is `recover`'s, and they stay until it is.
      */
-    func begin(_ key: KeptFileKey, old: () -> KeptList?, drop: () -> Void) throws {
+    func begin(_ key: KeptFileKey, old: () throws -> KeptList?, drop: () -> Void) throws {
         try locked {
             if case .none = openList(key) { try save(old() ?? KeptList(), key) }
             guard case .there = openList(key) else { return }
@@ -545,7 +545,7 @@ struct KeptStore {
      * they are there. `old`: the lists in clear, while there are any (`begin`); a lost list is begun with them.
      */
     func recover(_ key: KeptFileKey, now: Date = Date(), coming: (KeptPlace) -> Bool = { _ in false },
-                 leaving: (_ groupId: String, _ workspaceId: String) -> Bool = { _, _ in false }, old: () -> KeptList? = { nil }) throws -> Recovered {
+                 leaving: (_ groupId: String, _ workspaceId: String) -> Bool = { _, _ in false }, old: () throws -> KeptList? = { nil }) throws -> Recovered {
         func removing(_ place: KeptPlace) -> Bool { place.groupId.map { leaving($0, place.workspaceId) } == true }
         try locked {
             if case .cannotTell(let doubt) = openList(key) {
@@ -599,12 +599,12 @@ struct KeptStore {
     }
 
     /* The end of a start's check: `pairs` as they were seen, each asked again before the list takes it. */
-    private func takeBack(_ key: KeptFileKey, _ pairs: [Seen], _ unopened: [KeptPlace: KeptDoubt], _ old: () -> KeptList?) throws -> Recovered {
+    private func takeBack(_ key: KeptFileKey, _ pairs: [Seen], _ unopened: [KeptPlace: KeptDoubt], _ old: () throws -> KeptList?) throws -> Recovered {
         var doubt: KeptDoubt?
         if case .cannotTell(let answer) = openList(key) { doubt = answer }
         let lost = doubt == .damaged || doubt == .missing
         if let doubt, !lost { throw doubt }
-        var list = lost ? old() ?? KeptList() : try current(key)
+        var list = try lost ? old() ?? KeptList() : current(key)
         var found = Recovered()
         var known: [KeptPlace.Item: Int] = [:]
         // By their id alone: kept before their drive was recorded (KeptPlace.names).
@@ -711,13 +711,16 @@ struct KeptStore {
     /*
      * One change at a time, the app's and its extensions', under the lock the lists of readable copies have too, and the copies'
      * lock before it (`within`). Every copy on the phone waits for that one, so it is held for one file at a time; it doesn't
-     * nest, so nothing in here asks for it again.
+     * nest, so nothing in here asks for it again. Nothing is put beside what the last account left (KeptOwed).
      */
     private func locked<T>(_ body: () throws -> T) throws -> T {
         var result: T?
         let stands = try within {
-            try makeFolder(root)
-            result = try Offline.changing(body)
+            result = try Offline.changing {
+                if Offline.isOwed { throw KeptDoubt.unreadable }
+                try makeFolder(root)
+                return try body()
+            }
         }
         guard stands else { throw CancellationError() }
         guard let result else { throw KeptDoubt.unreadable }
@@ -740,11 +743,11 @@ struct KeptStore {
         return errno == ENOENT ? .none : .cannotTell(.unreadable)
     }
 
-    private static func names(in folder: URL) throws -> [String] {
+    static func names(in folder: URL) throws -> [String] {
         do { return try FileManager.default.contentsOfDirectory(atPath: folder.path) } catch CocoaError.fileReadNoSuchFile { return [] } catch { throw KeptDoubt.unreadable }
     }
 
-    private static func ids(in folder: URL) throws -> [String] { try names(in: folder).filter { UUID(uuidString: $0) != nil } }
+    static func ids(in folder: URL) throws -> [String] { try names(in: folder).filter { UUID(uuidString: $0) != nil } }
 
     /* Every version's folder here, whatever is in it. */
     private func places() throws -> [KeptPlace] {
@@ -802,7 +805,7 @@ struct KeptStore {
     }
 
     /* Through the drive's own cache where the disk can (F_FULLFSYNC); a file or a folder's names. */
-    private static func flush(_ url: URL) throws {
+    static func flush(_ url: URL) throws {
         let file = Darwin.open(url.path, O_RDONLY | O_CLOEXEC)
         guard file >= 0 else { throw KeptDoubt.unreadable }
         defer { close(file) }

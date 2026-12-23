@@ -47,6 +47,8 @@ internal object KeptRemovals {
         held?.let { if (it.first == file.path) return it.second }
         return synchronized(LOCK) {
             held?.let { if (it.first == file.path) return it.second }
+            // The last account's (KeptOwed): none of them says anything of this one's.
+            if (Offline.isOwed(context)) return@synchronized emptyList<Removal>().also { held = file.path to it }
             Offline.objects(Offline.readText(file)).map { json ->
                 fun text(name: String) = if (json.isNull(name)) null else json.optString(name).ifEmpty { null }
                 Removal(json.getString("id"), json.getString("user"), json.getString("group"), text("workspace"), text("family"),
@@ -58,6 +60,8 @@ internal object KeptRemovals {
     /* Whether it is on disk; a disk that refuses it (a full one) leaves it to this process alone (`note`). */
     private fun write(context: Context, list: List<Removal>): Boolean {
         held = file(context).path to list
+        // Nothing of this account's is kept beside what the last one left, so there is nothing yet for a note to outlive the process for.
+        if (Offline.isOwed(context)) return true
         return runCatching {
             beforeWrite?.invoke()
             if (list.isEmpty()) { file(context).delete(); return true }

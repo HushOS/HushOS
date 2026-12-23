@@ -122,7 +122,7 @@ public enum Unbacked {
         try? url.setResourceValues(values)
     }
 
-    /* At launch: the mark on everything that exists, and lists left in the defaults by an earlier version moved out. */
+    /* At launch: the mark on everything that exists, lists left in the defaults by an earlier version moved out, and what the last account left tried again. */
     public static func apply() {
         let files = FileManager.default
         for name in names {
@@ -134,6 +134,7 @@ public enum Unbacked {
         }
         moveLooseFiles(in: group)
         migrate()
+        if Offline.isOwed { Task.detached(priority: .utility) { Offline.dropOwed() } }
     }
 
     /*

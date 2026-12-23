@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import os
 import Testing
 @testable import HushOSKit
 
@@ -754,13 +755,16 @@ import Testing
             let place = try phone.place(), out = phone.home.appendingPathComponent("opened/long.bin"), gate = gate, begun = Last(), go = Last()
             try phone.keep(place, Self.long, name: "long.bin")
             KeptLists.opened(try phone.key(), userId: phone.userId)
+            let late = Date(timeIntervalSinceNow: 60)
             let first = Task {
                 try await Offline.copySealed(place, to: out, gate: gate) { at in
                     begun.value = at
-                    while go.value == 0 { usleep(1000) }
+                    while go.value == 0, Date() < late { usleep(1000) }
                 }
             }
-            while begun.value == 0 { try await Task.sleep(for: .milliseconds(1)) }
+            defer { go.value = 1 }
+            while begun.value == 0, Date() < late { try await Task.sleep(for: .milliseconds(1)) }
+            try #require(begun.value > 0, "the first copy never began")
             let second = try? await Offline.copySealed(place, to: out, gate: gate)
             let early = try? Data(contentsOf: out)
             go.value = 1
@@ -802,7 +806,14 @@ import Testing
             try put("family/\(ids[6])/\(ids[2])/\(ids[7])/\(ids[1])/home.txt")
             try put("\(ids[7])/\(ids[1])/cut-off.txt.part")
             try put("none/\(ids[1])/nobody.txt")
-            let found = Offline.found().sorted { $0.name < $1.name }
+            // At every depth: a folder that can't be listed is no empty one.
+            for path in ["", "drives", "drives/\(ids[2])", "drives/\(ids[2])/\(ids[3])", "family", "family/\(ids[6])", "family/\(ids[6])/\(ids[2])", "family/\(ids[6])/\(ids[2])/\(ids[7])/\(ids[1])"] {
+                let folder = Offline.root().appendingPathComponent(path, isDirectory: true)
+                try mode(0, folder)
+                #expect(throws: KeptDoubt.unreadable, "\(path)") { try Offline.found() }
+                try mode(0o700, folder)
+            }
+            let found = try Offline.found().sorted { $0.name < $1.name }
             #expect(found.map(\.name) == ["alone.txt", "home.txt", "newer.txt"])
             #expect(found.map(\.id) == [ids[0], ids[7], ids[3]])
             #expect(found.map(\.workspaceId) == [nil, ids[2], ids[2]])
@@ -871,7 +882,7 @@ import Testing
             #expect(try phone.list().entries.isEmpty)
             #expect(phone.has(file))
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
-            Offline.dropUnnamed()
+            Offline.dropRemoved()
             #expect(!phone.has(file))
         }
     }
@@ -891,22 +902,22 @@ import Testing
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
             #expect(Offline.forgetUnshared(own: UUID().uuidString.lowercased(), shared: []).isEmpty)
             #expect(try phone.list().entries.isEmpty)
-            Offline.dropMissed()
+            Offline.dropRemoved()
             #expect(phone.has(file))
 
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
             let list = phone.path("list"), good = try Data(contentsOf: list)
             try Data(count: good.count).write(to: list)
-            Offline.dropMissed()
+            Offline.dropRemoved()
             #expect(phone.has(file))
             try good.write(to: list)
             // Nor while the Files extension has the lists: it is still to be done.
             let other = open(Offline.lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
             try #require(flock(other, LOCK_EX | LOCK_NB) == 0)
-            Offline.dropMissed()
+            Offline.dropRemoved()
             #expect(phone.has(file))
             close(other)
-            Offline.dropMissed()
+            Offline.dropRemoved()
             #expect(!phone.has(file))
         }
     }
@@ -1010,43 +1021,208 @@ import Testing
         }
     }
 
+    /* A readable file, where its entry says. */
+    private func readable(_ entry: Offline.Entry) throws -> URL {
+        let file = Offline.file(for: entry)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(entry.name.utf8).write(to: file)
+        return file
+    }
+
+    private func mode(_ permissions: Int, _ folder: URL) throws { try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: folder.path) }
+
     /*
-     * A start clears readable files that nothing names, and only those: none while the list doesn't open or is lost, none of a
-     * file that a stop moved to its drive's folder before the list said so, and nothing of a keep that is under way.
+     * What removals couldn't delete goes at a later look, wherever it was put, and nothing else does: not a file that the list
+     * doesn't name and nobody removed, not one of the removed that was kept again since, though it is the same version, and none
+     * while the list can't be told or is lost. Fails if a readable file is deleted because a list doesn't name it.
      */
-    @Test func aStartTakesOnlyReadableFilesNothingNames() throws {
+    @Test func onlyWhatARemovalWroteDownIsDeletedLater() throws {
         try onPhone { phone in
             let key = try phone.key(), group = UUID().uuidString.lowercased()
-            func readable(_ entry: Offline.Entry) throws -> URL {
-                let file = Offline.file(for: entry)
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(entry.name.utf8).write(to: file)
-                return file
-            }
             func byDrive(_ entry: Offline.Entry) -> Offline.Entry { var entry = entry; entry.byDrive = true; return entry }
-            let named = phone.entry(try phone.place(), "named.txt"), moved = phone.entry(try phone.place(), "moved.txt")
-            let familys = phone.entry(try phone.place(family: group), "familys.txt")
-            let stay = [try readable(named), try readable(byDrive(moved)), try readable(familys)]
-            // The last is of the named one's id, but no family's own.
-            let go = [try readable(phone.entry(try phone.place(), "a.txt")), try readable(byDrive(phone.entry(try phone.place(), "b.txt"))),
-                      try readable(phone.entry(try phone.place(family: group), "c.txt")), try readable(phone.entry(try phone.place(named.id, family: group), "d.txt"))]
-            try phone.store().change(key) { $0.entries = [named, moved, familys] }
+            let again = phone.entry(try phone.place(), "again.txt")
+            let removed = [again, phone.entry(try phone.place(), "a.txt"), byDrive(phone.entry(try phone.place(), "b.txt")), phone.entry(try phone.place(family: group), "c.txt")]
+            let nobodys = [try readable(phone.entry(try phone.place(), "d.txt")), try readable(byDrive(phone.entry(try phone.place(), "e.txt"))),
+                           // Of a removed one's id, another version and another family's.
+                           try readable(phone.entry(try phone.place(removed[1].id, family: group), "f.txt"))]
+            let files = try removed.map(readable)
+            try phone.store().change(key) { $0.entries = removed }
             KeptLists.opened(key, userId: phone.userId)
-            let (card, object) = try phone.seal("coming.txt", Data("coming".utf8))
-            let coming = try phone.store().partial(try phone.place(), card.content)
-            try object.write(to: coming)
+            for file in files { try mode(0o500, file.deletingLastPathComponent()) }
+            for entry in removed { #expect(!Offline.forget(entry)) }
+            #expect(try phone.list().entries.isEmpty)
+            for file in files { try mode(0o700, file.deletingLastPathComponent()) }
+            try #require(Offline.write([again]))
 
             let list = phone.path("list"), good = try Data(contentsOf: list)
             try Data(count: good.count).write(to: list)
-            Offline.dropUnnamed()
-            #expect((stay + go).allSatisfy(phone.has), "deleted while the list can't be told")
+            Offline.dropRemoved()
+            #expect((files + nobodys).allSatisfy(phone.has), "deleted while the list can't be told")
             try FileManager.default.removeItem(at: list)
-            Offline.dropUnnamed()
-            #expect((stay + go).allSatisfy(phone.has), "deleted while the list is lost")
+            Offline.dropRemoved()
+            #expect((files + nobodys).allSatisfy(phone.has), "deleted while the list is lost")
             try good.write(to: list)
-            Offline.dropUnnamed()
-            #expect(stay.allSatisfy(phone.has) && phone.has(coming))
-            #expect(!go.contains(where: phone.has))
+            Offline.dropRemoved()
+            #expect(([files[0]] + nobodys).allSatisfy(phone.has))
+            #expect(!files.dropFirst().contains(where: phone.has))
+            #expect(!phone.has(Offline.root().appendingPathComponent(Offline.removedFile)))
+        }
+    }
+
+    /*
+     * A removal that can't be written down, or whose list can't be changed, is none: the file stays, on the list, now and after
+     * the next look. Fails if its bytes go first, or with only the memory of this process to say that they were to.
+     */
+    @Test(arguments: ["offline", "kept"]) func aRemovalThatCantBeWrittenDownTakesNothing(at name: String) throws {
+        try onPhone { phone in
+            let key = try phone.key(), entry = phone.entry(try phone.place(), "plan.txt"), folder = phone.home.appendingPathComponent(name, isDirectory: true)
+            let file = try readable(entry)
+            try phone.store().change(key) { $0.entries = [entry] }
+            KeptLists.opened(key, userId: phone.userId)
+            try mode(0o500, folder)
+            #expect(!Offline.forget(entry))
+            try mode(0o700, folder)
+            #expect(phone.has(file))
+            Offline.dropRemoved()
+            #expect(phone.has(file))
+            #expect(Offline.entries() == [entry])
+        }
+    }
+
+    // MARK: What the last account left
+
+    /*
+     * The disk keeps something of what an account that left had kept: a file, readable or sealed, the list that names it, or a
+     * folder it doesn't even let anyone look into. The next one sees none of it, and nothing is kept beside it. Once it can go
+     * it does, and files are kept again. Fails if the next account is shown the last one's file, or if a folder that can't be
+     * listed passes for an empty one.
+     */
+    @Test(arguments: ["offline", "kept", "state"], [0o500, 0]) func whatTheLastAccountLeftIsShownToNobody(at name: String, _ permissions: Int) throws {
+        try onPhone { phone in
+            let place = try phone.place(), next = try Phone(), readableOne = phone.entry(try phone.place(), "tax.txt"), folder = phone.home.appendingPathComponent(name, isDirectory: true)
+            try phone.keep(place, "theirs")
+            _ = try readable(readableOne)
+            try #require(Offline.store([readableOne], Offline.entriesFile))
+            try #require(Offline.store(Offline.Families(removed: [Offline.Removal(family: "Lindqvist family", name: "Tax return.pdf", count: 1)]), Offline.familiesFile))
+            try mode(permissions, folder)
+            #expect(Offline.owed.leave())
+            KeptLists.clear()
+
+            #expect(Offline.isOwed)
+            #expect(Offline.entries().isEmpty && Offline.keptFolders().isEmpty && !Offline.isKnown())
+            #expect(Offline.families() == Offline.Families(), "what the last account was still to be told")
+            #expect(!Offline.write([readableOne]) && !Offline.writeFolders([]))
+            #expect(throws: KeptDoubt.unreadable) { try next.key() }
+            Offline.dropOwed()
+            #expect(Offline.isOwed)
+
+            try mode(0o700, folder)
+            Offline.dropOwed()
+            #expect(!Offline.isOwed)
+            #expect(["offline", "kept", "state/\(Offline.entriesFile)"].allSatisfy { !phone.has(phone.home.appendingPathComponent($0)) })
+            let mine = try next.place()
+            try next.keep(mine, "mine")
+            #expect(try next.read(mine) == "mine")
+        }
+    }
+
+    /* A disk that won't take the mark: nothing is deleted, as nothing would say what was left. Fails if a file goes before it is written. */
+    @Test func nothingOfAnAccountGoesBeforeItIsMarked() throws {
+        try onPhone { phone in
+            let place = try phone.place(), entry = phone.entry(try phone.place(), "tax.txt"), local = phone.home.appendingPathComponent("local", isDirectory: true)
+            try phone.keep(place, "theirs")
+            let file = try readable(entry)
+            try #require(Offline.store([entry], Offline.entriesFile))
+            try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+            try mode(0o500, local)
+            #expect(!Offline.owed.leave())
+            try mode(0o700, local)
+            #expect(phone.has(file) && phone.has(phone.file(place, "object")) && phone.has(phone.home.appendingPathComponent("state/\(Offline.entriesFile)")))
+        }
+    }
+
+    /*
+     * The account leaves while another part of HushOS has the lists, and finishes a copy after everything went: that is still the
+     * last account's, and goes at the next look or the next sign-in, without a new start: then files are kept again. Fails if the
+     * mark goes without the lock, when nothing would say whose the copy is.
+     */
+    @Test(arguments: [false, true]) func aCopyFinishedAfterTheAccountLeftIsTheLastOnes(signingIn: Bool) throws {
+        try onPhone { phone in
+            let entry = phone.entry(try phone.place(), "tax.txt")
+            _ = try readable(entry)
+            let other = open(Offline.lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            defer { close(other) }
+            try #require(flock(other, LOCK_EX | LOCK_NB) == 0)
+            Offline.forgetAll()
+            let late = try readable(entry)
+            flock(other, LOCK_UN)
+            #expect(Offline.isOwed)
+            if signingIn {
+                let store = AccountStore(root: phone.home, temporary: phone.home.appendingPathComponent("tmp"), emptyMirror: { true })
+                try store.claim(AccountOwner(userId: "bob", origin: "https://hush.example"), whole: true)
+            } else { Offline.dropOwed() }
+            #expect(!phone.has(late) && !Offline.isOwed)
+            let next = try Phone(), mine = try next.place()
+            try next.keep(mine, "mine")
+            #expect(try next.read(mine) == "mine")
+        }
+    }
+
+    /*
+     * What the last account left is tried again by the app and the Files sheet at the same moment, and the next account keeps a
+     * file as soon as one of them is through. Fails if the other goes on deleting then: it would take the new file.
+     */
+    @Test func aKeepAsWhatWasLeftIsTriedAgainStays() throws {
+        try onPhone { phone in
+            let left = try readable(phone.entry(try phone.place(), "tax.txt")), folder = left.deletingLastPathComponent()
+            try mode(0o500, folder)
+            try #require(Offline.owed.leave() && Offline.isOwed)
+            try mode(0o700, folder)
+            let home = phone.home, mine = try phone.place(), done = DispatchSemaphore(value: 0), failure = OSAllocatedUnfairLock<String?>(initialState: nil)
+            nonisolated(unsafe) let phone = phone
+            KeptOwed.$looked.withValue({
+                Thread {
+                    Offline.$home.withValue(home) {
+                        Offline.dropOwed()
+                        do { try phone.keep(mine, "mine") } catch { failure.withLock { $0 = "\(error)" } }
+                    }
+                    done.signal()
+                }.start()
+                // Held back by the lock, or through already: either way this one goes on after a second.
+                if done.wait(timeout: .now() + 1) == .success { done.signal() }
+            }) { Offline.dropOwed() }
+            done.wait()
+            #expect(failure.withLock { $0 } == nil)
+            #expect(!phone.has(left) && !Offline.isOwed)
+            #expect(try phone.read(mine) == "mine")
+        }
+    }
+
+    /*
+     * The one look finds something owed and waits for the other, which is through with it and keeps a file before it lets go of
+     * the lists. Fails if the one that waited doesn't ask again: it would take the new file for the last account's.
+     */
+    @Test func aRetryThatWaitedTakesNothingKeptMeanwhile() throws {
+        try onPhone { phone in
+            let left = try readable(phone.entry(try phone.place(), "tax.txt")), folder = left.deletingLastPathComponent()
+            try mode(0o500, folder)
+            try #require(Offline.owed.leave() && Offline.isOwed)
+            try mode(0o700, folder)
+            let home = phone.home, mine = try phone.place(), done = DispatchSemaphore(value: 0)
+            _ = try Offline.changing {
+                KeptOwed.$looked.withValue({
+                    Thread {
+                        Offline.$home.withValue(home) { Offline.dropOwed() }
+                        done.signal()
+                    }.start()
+                    // It has asked, and waits for the lists.
+                    usleep(500_000)
+                }) { Offline.dropOwed() }
+                try phone.keep(mine, "mine")
+            }
+            done.wait()
+            #expect(!phone.has(left) && !Offline.isOwed)
+            #expect(try phone.read(mine) == "mine")
         }
     }
 
@@ -1158,17 +1334,44 @@ import Testing
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("other".utf8).write(to: file)
             try #require(Offline.write(sealed + [other]))
-            Offline.forget(try #require(sealed.first))
+            Offline.dropSuperseded(of: sealed)
+            #expect(phone.has(file))
+            #expect(Offline.forget(try #require(sealed.first)), "the other's file taken for what couldn't go")
             #expect(phone.has(file))
             #expect(Offline.allEntries().map(\.name) == ["other.txt"])
             // Nor once the list can't be told, which says of nothing that it is there.
             try Data(count: 200).write(to: phone.root.appendingPathComponent("list"))
-            Offline.dropReadable(of: sealed)
+            Offline.dropSuperseded(of: sealed)
             #expect(phone.has(file))
         }
     }
 
-    private final class Last: @unchecked Sendable { var value: UInt64 = 0 }
+    /*
+     * An older readable version may lie in the folder by its id alone or in its drive's: both go with the sealed file, or at a
+     * later look. Fails if one layout is forgotten, when a file somebody removed would stay readable.
+     */
+    @Test(arguments: [false, true]) func anOlderReadableVersionGoesFromBothLayouts(removed: Bool) throws {
+        try onPhone { phone in
+            let place = try phone.place()
+            try phone.keep(place, "sealed")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let entry = try #require(Offline.allEntries().first)
+            let older = try [true, false].map { byDrive in
+                var before = Offline.Entry(id: entry.id, name: "before.txt", versionId: UUID().uuidString.lowercased(), size: nil, mime: nil,
+                                           keptAt: entry.keptAt, workspaceId: entry.workspaceId, folderId: nil)
+                before.byDrive = byDrive
+                return try readable(before)
+            }
+            if removed { #expect(Offline.forget(entry)) } else { Offline.dropSuperseded(of: [entry]) }
+            #expect(!older.contains(where: phone.has))
+            #expect(phone.has(phone.file(place, "object")) == !removed)
+        }
+    }
+
+    private final class Last: Sendable {
+        private let held = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+        var value: UInt64 { get { held.withLock { $0 } } set { held.withLock { $0 = newValue } } }
+    }
 
     /* Signed out while it is copied: nothing readable stays behind. */
     @Test func aSignOutLeavesNothingCopiedOut() async throws {
@@ -1189,7 +1392,7 @@ import Testing
                     }
                 }
                 #expect(last.value == end)
-                #expect(!phone.has(out) && !phone.has(out.appendingPathExtension("part")))
+                #expect(((try? FileManager.default.contentsOfDirectory(atPath: out.deletingLastPathComponent().path)) ?? []).isEmpty)
             }
         }
     }

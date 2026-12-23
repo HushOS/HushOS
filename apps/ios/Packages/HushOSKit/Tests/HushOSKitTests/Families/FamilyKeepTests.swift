@@ -263,30 +263,49 @@ extension OnFakeDrive {
         }
 
         /*
-         * What the account before couldn't have deleted is still on the phone as this one first keeps anything sealed: it goes, or
-         * nothing is begun until it can. This account's own readable file stays. Fails if the other's is on this one's list.
+         * The last account couldn't delete a file it had kept, one this account has too. Nothing is begun until it can go; till
+         * then it isn't opened for this account either. Then this account keeps its own. Fails if the other's is on this one's
+         * list, or opens as this one's.
          */
         @Test func whatTheAccountBeforeLeftNeverComesOnTheList() async throws {
             let kit = try kit()
             try await on(kit) { phone in
-                let row = try #require(await phone.vault.item(kit.letter.ref))
-                let file = try #require(Offline.file(for: row, family: kit.family.groupId))
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data("mine".utf8).write(to: file)
-                try #require(Offline.remember(row, family: kit.family.groupId))
-                let left = kit.home.appendingPathComponent("offline/\(UUID().uuidString.lowercased())/\(UUID().uuidString.lowercased())", isDirectory: true)
-                try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
-                try Data("left".utf8).write(to: left.appendingPathComponent("theirs.txt"))
-                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: left.path)
+                let row = try #require(await phone.vault.item(kit.letter.ref)), group = kit.family.groupId
+                let file = try #require(Offline.file(for: row, family: group)), folder = file.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data("theirs".utf8).write(to: file)
+                try #require(Offline.localCopy(of: row, family: group) != nil)
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+                Offline.forgetAll()
                 await #expect(throws: KeptDoubt.unreadable) { try await phone.vault.startKept() }
-                #expect(Offline.entries().map(\.id) == [kit.letter.id])
-                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: left.path)
+                #expect(Offline.entries().isEmpty && Offline.localCopy(of: row, family: group) == nil)
+                #expect(try Offline.keptFile(of: row, family: group) == nil)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
 
-                // Without a list in clear, what is here is found by where it is: only this account's by then.
                 try await phone.vault.startKept()
-                #expect(Offline.entries().map(\.id) == [kit.letter.id])
-                #expect(kit.files == ["Letter.txt"])
+                #expect(!FileManager.default.fileExists(atPath: file.path))
+                #expect(Offline.entries().isEmpty && Offline.isKnown())
             }
+        }
+
+        /* A removal that a stop, or the disk, cut short, with the file off the list: the next start finishes it. Fails if the file stays readable. */
+        @Test func aRemovalCutShortIsFinishedByTheNextStart() async throws {
+            let kit = try kit()
+            try await on(kit) { phone in
+                try await phone.vault.startKept()
+                let entry = Offline.Entry(id: Self.mine, name: "mine.txt", versionId: Self.theirs, size: 3, mime: nil, keptAt: "2026-12-22T10:00:00Z",
+                                          workspaceId: kit.family.workspaceId, folderId: nil)
+                let file = Offline.file(for: entry), version = file.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+                try Data("abc".utf8).write(to: file)
+                try #require(Offline.write([entry]))
+                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version.path)
+                #expect(!Offline.forget(entry))
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version.path)
+                #expect(kit.files.contains("mine.txt"))
+            }
+            try await on(kit) { phone in try await phone.vault.startKept() }
+            #expect(kit.files.isEmpty)
         }
 
         /*
@@ -345,8 +364,8 @@ extension OnFakeDrive {
 
         /*
          * A start comes while a file's newer version is on its way: the older one, still readable, stays until that one is kept,
-         * and what came down is kept. And one that found its version readable, with nothing to name it, isn't recorded once a
-         * start has taken that.
+         * and what came down is kept. And one that found its version readable, with nothing to name it, isn't recorded once the
+         * removal that had left it there is finished.
          */
         @Test func aStartTakesNothingFromAKeepUnderWay() async throws {
             let kit = try kit()
@@ -361,15 +380,10 @@ extension OnFakeDrive {
                 try await phone.vault.pullFamily(kit.family.workspaceId)
                 let (keep, directory) = try await fetched(kit.letter.id, kit, phone)
 
-                let left = kit.home.appendingPathComponent("offline/\(UUID().uuidString.lowercased())/\(UUID().uuidString.lowercased())", isDirectory: true)
-                try FileManager.default.createDirectory(at: left, withIntermediateDirectories: true)
-                try Data("left".utf8).write(to: left.appendingPathComponent("left.txt"))
-
                 let next = try await kit.family.phone(kit.server)
                 defer { next.done() }
                 try await next.vault.startKept()
                 #expect(FileManager.default.fileExists(atPath: file.path))
-                #expect(!FileManager.default.fileExists(atPath: left.path), "what nothing names outlived a start")
                 guard case .landed = await FamilyKeeps(vault: phone.vault, families: phone.sync).finish(keep, from: directory) else { Issue.record("not kept"); return }
                 #expect(Offline.entries().first.flatMap(Offline.bytes) == Data("after".utf8))
 
@@ -380,14 +394,23 @@ extension OnFakeDrive {
                 let found = try #require(Offline.file(for: mine))
                 try FileManager.default.createDirectory(at: found.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data("found".utf8).write(to: found)
+                // Removed, and its bytes couldn't go yet: a keep finds them as the removal is finished.
+                func removed() throws {
+                    try #require(Offline.remember(mine))
+                    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: found.deletingLastPathComponent().path)
+                    try #require(!Offline.forget(Offline.KeptID(mine, family: nil)))
+                    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: found.deletingLastPathComponent().path)
+                }
+                try removed()
                 try #require(Offline.renameReadable(mine))
-                Offline.dropUnnamed()
+                Offline.dropRemoved()
                 await #expect(throws: DriveAPIError.self) { try await phone.vault.recordKept(mine, folder: nil, gate: gate) }
                 #expect(!Offline.isKept(Offline.KeptID(mine, family: nil)))
 
                 // The Files extension's start, which holds the list as the keep comes to record it.
                 try FileManager.default.createDirectory(at: found.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data("found".utf8).write(to: found)
+                try removed()
                 let home = kit.home
                 await withCheckedContinuation { held in
                     Thread {
@@ -395,7 +418,7 @@ extension OnFakeDrive {
                             _ = Offline.changing { () -> Void in
                                 held.resume()
                                 Thread.sleep(forTimeInterval: 0.5)
-                                Offline.dropUnnamed()
+                                Offline.dropRemoved()
                             }
                         }
                     }.start()

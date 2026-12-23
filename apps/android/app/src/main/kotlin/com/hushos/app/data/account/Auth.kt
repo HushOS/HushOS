@@ -780,7 +780,7 @@ object Auth {
             // Another account's data on this phone goes before this one's session exists, and that account's session goes
             // first, so nothing still at work for it (a rollback mark) writes after the wipe.
             if (!AccountStore.of(context).owner().equals(user.id, ignoreCase = true)) Shared.clearSession(context)
-            AccountStore.of(context).claim(user.id)
+            if (!AccountStore.of(context).claim(user.id)) throw AuthFailure(STILL_LEAVING)
             Shared.writeOrigin(context, origin)
             Shared.Session(origin, token, user.id, user.email).also { Shared.writeSession(context, it) }
         } }.getOrElse { refused ->

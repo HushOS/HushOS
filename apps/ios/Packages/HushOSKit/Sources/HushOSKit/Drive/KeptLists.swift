@@ -63,6 +63,8 @@ enum KeptLists {
     nonisolated(unsafe) private static var opened: [String: Opened] = [:]
 
     static func of() -> State {
+        // The last account's are still here: nobody's to see, and nothing is kept beside them (KeptOwed).
+        if Offline.isOwed { return .unsure(.unreadable) }
         let root = KeptStore.root()
         return turn.withLock {
             // Looked at before it is read: one written meanwhile is read again by the next to ask.
@@ -173,11 +175,13 @@ extension Vault {
     }
 
     private func prepareKept() async throws {
+        // While something of the last account's stays, the store refuses everything below (`KeptStore.locked`).
+        try await KeptLists.apart { Offline.dropOwed() }
         let accountKey = try unlockAccount()
         let key: KeptFileKey
         switch keptStore.openKey(accountKey: accountKey) {
         case .there(let opened): key = opened
-        case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey(), first: Offline.dropStrays)
+        case .none: key = try keptStore.makeKey(accountKey: accountKey, served: try await servedSettingsKey())
         case .cannotTell(.needsSettingsKey): key = try keptStore.renewKey(accountKey: accountKey, served: try await servedSettingsKey())
         case .cannotTell(let doubt): throw doubt
         }
@@ -193,8 +197,8 @@ extension Vault {
             // A list that was lost has the lists in clear in it now, if they were still here.
             try store.begin(key, old: { nil }, drop: Offline.dropClearLists)
             session.whileOpen {
-                Offline.dropReadable(of: Offline.allEntries(), superseded: true)
-                Offline.dropUnnamed()
+                Offline.dropSuperseded(of: Offline.allEntries())
+                Offline.dropRemoved()
             }
         }
         // Folders proven a family's while the list couldn't be told: what was kept of them as a share's goes now.

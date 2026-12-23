@@ -14,6 +14,7 @@ import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.FamilyKeeps
 import com.hushos.app.data.drive.KeptLists
+import com.hushos.app.data.drive.KeptOwed
 import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.KeptUnsure
 import com.hushos.app.data.drive.Offline
@@ -244,6 +245,11 @@ class FamilyKeepsTest {
         assertTrue(File(app.filesDir, "kept/list").delete())
         newProcess()
         val next = vault()
+        // A folder that can't be listed is no empty one: a list begun without it would lose what is in it.
+        val families = File(app.filesDir, "offline/family")
+        assertTrue(families.setReadable(false))
+        assertThrows(java.io.IOException::class.java) { next.startKept() }
+        assertTrue(families.setReadable(true))
         next.startKept()
         assertEquals(listOf("early" to false, "rome" to false, "marker-family" to true), listOf(early, rome, family.fileId).map { text(it) to entry(it)!!.sealed })
         assertEquals("Rome.txt" to family.workspaceId.lowercase(), entry(rome)!!.name to entry(rome)!!.workspaceId)
@@ -253,21 +259,114 @@ class FamilyKeepsTest {
     }
 
     /*
-     * What the account before couldn't have deleted is still on the phone as this one first keeps anything sealed: it goes, or
-     * nothing is begun until it can. This account's own readable file stays. Fails if the other's is on this one's list.
+     * The last account couldn't delete a file it had kept, one this account has too. This one is shown none of it, nor is it
+     * opened for this account, and nothing is begun until it can go; then this account keeps its own. The same where the disk
+     * doesn't even say what is in the folder. Fails if the other's is on this one's list, or opens as this one's.
      */
     @Test
     fun whatTheAccountBeforeLeftNeverComesOnTheList() {
         val mine = server.file(server.root, "mine.txt", "mine".toByteArray())
         val phone = vault().also { it.buildCatalogue() }
-        fun left() = File(app.filesDir, "offline/${UUID.randomUUID()}/${UUID.randomUUID()}/theirs.txt").apply { parentFile!!.mkdirs(); writeText("left") }.parentFile!!
-        val first = left()
-        assertTrue(first.setWritable(false))
-        assertThrows(KeptUnsure::class.java) { phone.startKept() }
-        assertEquals(emptyList<Offline.Entry>(), Offline.entries(app))
-        assertTrue(first.setWritable(true))
-        keepReadable(app, phone.resolve(mine), "mine".toByteArray())
-        phone.startKept()
+        val row = phone.resolve(mine)
+        val key = Offline.Key(mine, row.node.workspaceId)
+        for (locked in listOf<(File, Boolean) -> Boolean>(File::setWritable, File::setReadable)) {
+            keepReadable(app, row, "theirs".toByteArray())
+            val version = Offline.versionFolder(app, key, row.node.currentVersion!!.id)!!
+            File(app.filesDir, "offline/removed.json").writeText("""[{"id":"1","family":null,"name":"Tax return.pdf","count":1}]""")
+            assertTrue(locked(version, false))
+            assertTrue("the sign-out waits for it", Offline.clear(app))
+            assertThrows(KeptUnsure::class.java) { phone.startKept() }
+            assertEquals(emptyList<Offline.Entry>(), Offline.entries(app))
+            assertFalse(Offline.isKnown(app))
+            assertNull(Offline.copy(app, key, row))
+            Offline.dropLeftovers(app)
+            assertTrue(KeptOwed.stands(app.filesDir))
+
+            assertTrue(locked(version, true))
+            phone.startKept()
+            assertFalse(version.exists() || KeptOwed.stands(app.filesDir))
+            phone.keepDownloaded(row)
+            assertEquals(listOf(mine) to listOf("mine"), Offline.entries(app).map { it.id } to bytes())
+            Offline.clear(app)
+        }
+    }
+
+    /* What the last account had to be told of a family's files, still on the disk, names one: it is not this account's to read. */
+    @Test
+    fun aNoticeOfTheAccountBeforeIsNotShown() {
+        val offline = File(app.filesDir, "offline")
+        // Not even to be listed, in the second: it isn't gone for that.
+        for (locked in listOf<(File, Boolean) -> Boolean>(File::setWritable, File::setReadable)) {
+            offline.mkdirs()
+            File(offline, "removed.json").writeText("""[{"id":"1","family":null,"name":"Tax return.pdf","count":1}]""")
+            assertEquals(1, Offline.removed(app).size)
+            assertTrue(locked(offline, false))
+            try {
+                assertTrue(Offline.clear(app))
+                assertTrue(KeptOwed.stands(app.filesDir))
+                assertEquals(emptyList<Offline.Removed>(), Offline.removed(app))
+            } finally { assertTrue(locked(offline, true)) }
+            Offline.dropOwed(app)
+            assertFalse(offline.exists() || KeptOwed.stands(app.filesDir))
+        }
+    }
+
+    /*
+     * The one look finds something owed and waits for the other, which is through with it and keeps a file before it lets go of
+     * the lists. Fails if the one that waited doesn't ask again: it would take the new file for the last account's.
+     */
+    @Test
+    fun aRetryThatWaitedTakesNothingKeptMeanwhile() {
+        val mine = server.file(server.root, "mine.txt", "mine".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        val row = phone.resolve(mine)
+        val theirs = File(app.filesDir, "offline/${UUID.randomUUID()}/${UUID.randomUUID()}/theirs.txt").apply { parentFile!!.mkdirs(); writeText("left") }
+        assertTrue(theirs.parentFile!!.setWritable(false))
+        assertTrue(Offline.clear(app) && KeptOwed.stands(app.filesDir))
+        assertTrue(theirs.parentFile!!.setWritable(true))
+        val other = Thread { Offline.dropOwed(app) }
+        KeptOwed.looked = {
+            KeptOwed.looked = null
+            other.start()
+            // It has asked, and waits for the lists.
+            Thread.sleep(500)
+        }
+        try {
+            synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) {
+                Offline.dropOwed(app)
+                phone.keepDownloaded(row)
+            }
+        } finally { KeptOwed.looked = null }
+        other.join(30_000)
+        assertFalse(theirs.exists() || KeptOwed.stands(app.filesDir))
+        assertEquals(listOf(mine) to listOf("mine"), Offline.entries(app).map { it.id } to bytes())
+    }
+
+    /*
+     * What the last account left is tried again by two looks at the same moment, and this account keeps a file as soon as one of
+     * them is through. Fails if the other goes on deleting then: it would take the new file.
+     */
+    @Test
+    fun aKeepAsWhatWasLeftIsTriedAgainStays() {
+        val mine = server.file(server.root, "mine.txt", "mine".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        val row = phone.resolve(mine)
+        val theirs = File(app.filesDir, "offline/${UUID.randomUUID()}/${UUID.randomUUID()}/theirs.txt").apply { parentFile!!.mkdirs(); writeText("left") }
+        assertTrue(theirs.parentFile!!.setWritable(false))
+        assertTrue(Offline.clear(app) && KeptOwed.stands(app.filesDir))
+        assertTrue(theirs.parentFile!!.setWritable(true))
+        var failure: Throwable? = null
+        val other = Thread { failure = runCatching { Offline.dropOwed(app); phone.keepDownloaded(row) }.exceptionOrNull() }
+        KeptOwed.looked = {
+            KeptOwed.looked = null
+            other.start()
+            // Held back by the lock, or through already: either way this one goes on after two seconds.
+            other.join(2000)
+        }
+        try { Offline.dropOwed(app) } finally { KeptOwed.looked = null }
+        other.join(30_000)
+        assertNull(failure)
+        assertFalse(theirs.exists() || KeptOwed.stands(app.filesDir))
         assertEquals(listOf(mine) to listOf("mine"), Offline.entries(app).map { it.id } to bytes())
     }
 
@@ -311,6 +410,21 @@ class FamilyKeepsTest {
             assertEquals("found: $found", listOf(mine to true), Offline.entries(app).map { it.id to it.sealed })
             assertEquals(listOf("newer"), bytes())
         }
+    }
+
+    /* A sealed file is removed while the list can't be told: it is still here and still on the list, and isn't said to be gone. */
+    @Test
+    fun aSealedFileIsntSaidToBeGoneWhileTheListCannotBeTold() {
+        keep(family.fileId)
+        val kept = entry(family.fileId)!!
+        val list = File(app.filesDir, "kept/list")
+        val good = list.readBytes()
+        list.writeBytes(ByteArray(good.size))
+        newProcess()
+        assertFalse(Offline.forget(app, kept.key))
+        list.writeBytes(good)
+        newProcess()
+        assertEquals(listOf(kept) to listOf("marker-family"), Offline.entries(app) to bytes())
     }
 
     /*
@@ -366,11 +480,13 @@ class FamilyKeepsTest {
     }
 
     /*
-     * A start clears readable files that nothing names, and only those: none while the list doesn't open or is lost, and nothing
-     * of a keep that is under way, whose older version is the only one until it lands.
+     * What removals couldn't delete goes at a later look, and nothing else does: not a file that the list doesn't name and nobody
+     * removed, not one of the removed that was kept again since, though it is the same version, and none while the list doesn't
+     * open or is lost. Nor does a start take anything of a keep that is under way, whose older version is the only one until it
+     * lands. Fails if a readable file is deleted because a list doesn't name it.
      */
     @Test
-    fun aStartTakesOnlyReadableFilesNothingNames() {
+    fun onlyWhatARemovalWroteDownIsDeletedLater() {
         val mine = server.file(server.root, "mine.txt", "one".toByteArray())
         val rome = server.file(family.rootId, "Rome.txt", "rome".toByteArray())
         val phone = appVault()
@@ -381,18 +497,29 @@ class FamilyKeepsTest {
         fun leftover(id: String, family: String?) = File(Offline.versionFolder(app, Offline.Key(id, this.family.workspaceId, family), java.util.UUID.randomUUID().toString())!!, "left.txt")
             .run { parentFile!!.mkdirs(); writeText("left") }
         leftover(java.util.UUID.randomUUID().toString(), null)
-        // Of an id that is kept, but not as the family's.
+        // Of a removed one's id, but not as the family's.
         leftover(mine, family.groupId)
+        val removed = listOf(mine, rome).map { entry(it)!! }
+        val versions = removed.map { Offline.versionFolder(app, it.key, it.versionId)!! }
+        assertTrue(versions.all { it.setWritable(false) })
+        for (entry in removed) assertFalse(Offline.forget(app, entry.key))
+        assertEquals(emptyList<Offline.Entry>(), Offline.entries(app))
+        assertTrue(versions.all { it.setWritable(true) })
+        keepReadable(app, phone.resolve(mine), "older".toByteArray())
+
         val list = File(app.filesDir, "kept/list")
         val good = list.readBytes()
         for (lost in listOf(false, true)) {
             if (lost) assertTrue(list.delete()) else list.writeBytes(ByteArray(good.size))
             newProcess()
-            Offline.dropUnnamed(app)
+            Offline.dropRemoved(app)
             assertEquals("lost: $lost", listOf("left", "left", "older", "rome"), bytes())
         }
         list.writeBytes(good)
         newProcess()
+        Offline.dropRemoved(app)
+        assertEquals(listOf("left", "left", "older"), bytes())
+        assertFalse("still to be done", File(app.filesDir, "offline/going.json").exists())
 
         server.newVersion(mine, "newer".toByteArray())
         phone.sync()
@@ -402,11 +529,34 @@ class FamilyKeepsTest {
                 started = true
                 newProcess()
                 vault().startKept()
-                assertEquals(listOf("older", "rome"), File(app.filesDir, "offline").walk().filter { it.extension == "txt" }.map { it.readText() }.sorted().toList())
+                assertEquals(listOf("left", "left", "older"), File(app.filesDir, "offline").walk().filter { it.extension == "txt" }.map { it.readText() }.sorted().toList())
             }
         }
         assertTrue(started)
-        assertEquals(listOf("newer", "rome"), bytes())
+        assertEquals(listOf("left", "left", "newer"), bytes())
+    }
+
+    /*
+     * A removal that can't be written down, or whose list can't be changed, is none: the file stays, on the list, now and after
+     * the next start. Fails if its bytes go first, or with only the memory of this process to say that they were to.
+     */
+    @Test
+    fun aRemovalThatCantBeWrittenDownTakesNothing() {
+        val mine = server.file(server.root, "mine.txt", "one".toByteArray())
+        val phone = vault().also { it.buildCatalogue() }
+        keepReadable(app, phone.resolve(mine), "older".toByteArray())
+        phone.startKept()
+        val entry = entry(mine)!!
+        for (name in listOf("offline", "kept")) {
+            val folder = File(app.filesDir, name)
+            assertTrue(folder.setWritable(false))
+            assertFalse(name, Offline.forget(app, entry.key))
+            assertTrue(folder.setWritable(true))
+            assertEquals(name, listOf("older"), bytes())
+            newProcess()
+            vault().startKept()
+            assertEquals(name, listOf(entry) to listOf("older"), Offline.entries(app) to bytes())
+        }
     }
 
     /*
@@ -537,7 +687,7 @@ class FamilyKeepsTest {
         assertTrue(version.setWritable(false))
         assertEquals(emptyList<String>(), Offline.forgetUnshared(app, emptyList(), listOf(entry)))
         assertNull(entry(plan))
-        Offline.dropMissed(app)
+        Offline.dropRemoved(app)
         assertEquals(listOf("plan"), bytes())
 
         assertTrue(version.setWritable(true))
@@ -545,11 +695,11 @@ class FamilyKeepsTest {
         val good = list.readBytes()
         list.writeBytes(ByteArray(good.size))
         newProcess()
-        Offline.dropMissed(app)
+        Offline.dropRemoved(app)
         assertEquals(listOf("plan"), bytes())
         list.writeBytes(good)
         newProcess()
-        Offline.dropMissed(app)
+        Offline.dropRemoved(app)
         assertEquals(emptyList<String>(), bytes())
     }
 
@@ -767,7 +917,7 @@ class FamilyKeepsTest {
         // Nor once the list can't be told, which says of nothing that it is there.
         File(app.filesDir, "kept/list").writeBytes(ByteArray(200))
         newProcess()
-        Offline.dropReadable(app, listOf(sealed))
+        Offline.dropSuperseded(app, listOf(sealed))
         assertTrue(file.isFile)
     }
 

@@ -60,7 +60,7 @@ internal fun Vault.mayJudge(index: AreaIndex, seq: Int): Boolean =
 internal fun Vault.forgetByFeed(index: AreaIndex, key: Offline.Key, folder: Boolean): Boolean = synchronized(familyCopiesLock) {
     if (!mayForget(index, key, folder)) return false
     if (seqOf(key, folder) == null) return true
-    // Off the list, it is kept no more: bytes that couldn't be deleted yet are Offline.dropMissed's.
+    // Off the list, it is kept no more: bytes that couldn't be deleted yet are Offline.dropLeftovers'.
     (if (folder) Offline.forgetFolder(context, key) else Offline.forget(context, key)) || seqOf(key, folder) == null
 }
 

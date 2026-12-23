@@ -157,9 +157,7 @@ public enum Offline {
         changing { () -> Bool in
             let brought = entries(of: folder)
             // All at once: the list is written once for them, not once for each.
-            var gone = removeSealed(brought)
-            if !dropReadable(of: brought) { gone = false }
-            for entry in brought where entry.sealed != true && !forget(entry) { gone = false }
+            let gone = forget(brought)
             // One that couldn't go is still kept with it, and is asked for with it again.
             guard isKnown(), entries(of: folder).isEmpty else { return false }
             writeFolders(allFolders().filter { $0 != folder })
@@ -240,9 +238,9 @@ public enum Offline {
 
     // MARK: The lists in clear, of earlier versions
 
-    /* For the sealed list to begin with. One that can't be read is left where it is (`dropClearLists`). Without the files' own, they are found by where they are: only what this account kept is here by then (`dropStrays`). */
-    static func clearLists() -> KeptList {
-        KeptList(entries: load([Entry].self, entriesFile) ?? found(), folders: load([KeptFolder].self, foldersFile) ?? [],
+    /* For the sealed list to begin with. One that can't be read is left where it is (`dropClearLists`). Without the files' own, they are found by where they are. */
+    static func clearLists() throws -> KeptList {
+        KeptList(entries: try load([Entry].self, entriesFile) ?? found(), folders: load([KeptFolder].self, foldersFile) ?? [],
                  failures: load([String: KeepFailure].self, failuresFile) ?? [:])
     }
 
@@ -250,16 +248,17 @@ public enum Offline {
      * What an earlier HushOS kept and is still readable, by where it is, for a list that was lost with none in clear left: on
      * the list again, so that it is shown, can be removed and goes with its family. Of a file in the folder by id alone its
      * drive isn't known, as of any kept before that was recorded, nor of any the folder it came with. Of two versions the newer one.
+     * A folder that can't be listed isn't an empty one: it throws, and no list is begun without what is in it.
      */
-    static func found() -> [Entry] {
-        let files = FileManager.default
-        func entries(_ folder: URL, workspace: String?, family: String?) -> [Entry] {
-            ids(folder).compactMap { id in
+    static func found() throws -> [Entry] {
+        func entries(_ folder: URL, workspace: String?, family: String?) throws -> [Entry] {
+            try KeptStore.ids(in: folder).compactMap { id in
                 let item = folder.appendingPathComponent(id, isDirectory: true)
-                let versions = ids(item).compactMap { version -> (version: String, file: URL, at: Date, size: Int)? in
+                let versions = try KeptStore.ids(in: item).compactMap { version -> (version: String, file: URL, at: Date, size: Int)? in
                     let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
-                    let inside = (try? files.contentsOfDirectory(at: item.appendingPathComponent(version, isDirectory: true), includingPropertiesForKeys: Array(keys))) ?? []
-                    guard let file = inside.first(where: { $0.pathExtension != "part" }), let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
+                    let folder = item.appendingPathComponent(version, isDirectory: true)
+                    guard let file = try KeptStore.names(in: folder).map({ folder.appendingPathComponent($0) }).first(where: { $0.pathExtension != "part" }),
+                          let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
                     return (version, file, values.contentModificationDate ?? .distantPast, values.fileSize ?? 0)
                 }
                 return versions.max { $0.at < $1.at }.map {
@@ -268,80 +267,77 @@ public enum Offline {
                 }
             }
         }
-        return drives().flatMap { entries($0.folder, workspace: $0.workspace, family: $0.family) }
+        return try drives().flatMap { try entries($0.folder, workspace: $0.workspace, family: $0.family) }
     }
-
-    private static func ids(_ folder: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { UUID(uuidString: $0) != nil } }
 
     /* Every folder that readable files of a drive are in, by their ids. */
-    private static func drives() -> [(folder: URL, workspace: String?, family: String?)] {
+    private static func drives() throws -> [(folder: URL, workspace: String?, family: String?)] {
         let drives = root().appendingPathComponent("drives", isDirectory: true), families = root().appendingPathComponent("family", isDirectory: true)
-        return [(root(), nil, nil)]
-            + ids(drives).map { (drives.appendingPathComponent($0, isDirectory: true), $0, nil) }
-            + ids(families).flatMap { group in
+        return try [(root(), nil, nil)]
+            + KeptStore.ids(in: drives).map { (drives.appendingPathComponent($0, isDirectory: true), $0, nil) }
+            + KeptStore.ids(in: families).flatMap { group in
                 let family = families.appendingPathComponent(group, isDirectory: true)
-                return ids(family).map { (family.appendingPathComponent($0, isDirectory: true), $0, group) }
+                return try KeptStore.ids(in: family).map { (family.appendingPathComponent($0, isDirectory: true), $0, group) }
             }
     }
 
+    // MARK: What is still to go
+
+    static var owed: KeptOwed { KeptOwed(root: home ?? Unbacked.group) }
+    /* Whether something of the last account's is still here (KeptOwed): asked before anything kept is looked for or put here. */
+    static var isOwed: Bool { owed.stands }
+
+    /* The last account's, tried again. Another part of HushOS that has the lists may be at it: then at the next look. */
+    static func dropOwed() {
+        guard isOwed else { return }
+        _ = changing { owed.clear() }
+    }
+
     /*
-     * What is still readable and on the list no more: a removal cut short left it. Only by a sealed list that is open, never by
-     * one that can't be told or was lost. Any entry of that id and family keeps it, whichever drive it names: a stop may have
-     * moved it and not said so yet (`separate`).
+     * Readable copies that are leaving, by their place in `root()` down to the version: written down before the list stops naming
+     * them, so what a stop or the disk left of them is known for that. Nothing else that the list doesn't name is ever deleted for it.
      */
-    static func dropUnnamed() {
+    static let removedFile = "going.json"
+
+    private static func removed() throws -> [String] {
+        let bytes: Data
+        do { bytes = try Data(contentsOf: root().appendingPathComponent(removedFile)) } catch CocoaError.fileReadNoSuchFile { return [] }
+        return (try? JSONDecoder().decode([String].self, from: bytes)) ?? []
+    }
+
+    /* On the disk when this returns: false when it isn't, and nothing may go then. */
+    private static func note(_ versions: [URL]) -> Bool {
+        if versions.isEmpty { return true }
+        guard let before = try? removed() else { return false }
+        let within = root().path.count + 1
+        let all = Set(before + versions.map { String($0.path.dropFirst(within)) }).sorted()
+        return write(removed: all)
+    }
+
+    private static func write(removed: [String]) -> Bool {
+        let file = root().appendingPathComponent(removedFile)
+        if removed.isEmpty { return KeptOwed.delete(file) }
+        return Unbacked.write(removed, removedFile, in: root()) && (try? KeptStore.flush(file)) != nil && (try? KeptStore.flush(root())) != nil
+    }
+
+    /*
+     * What was written down goes, exactly those versions. One the list names, readable, stays: it was kept again since, or the stop
+     * came before the list changed. None while the list can't be told, nor while another part of HushOS has it: the next look does it.
+     */
+    static func dropRemoved() {
+        guard !KeptOwed.isGone(root().appendingPathComponent(removedFile)) else { return }
         _ = changing { () -> Void in
-            guard let kept = KeptLists.sealed else { return }
-            drop(allBut: kept.entries)
-        }
-    }
-
-    /*
-     * Before this account first keeps anything sealed: a readable file that its list in clear doesn't name is what couldn't be
-     * deleted as the last account left. It goes, or nothing is begun: found later, it would be on this account's list.
-     */
-    static func dropStrays() throws {
-        let list = (lists ?? Unbacked.state).appendingPathComponent(entriesFile), listed = load([Entry].self, entriesFile)
-        // A disk that doesn't answer, or a list still in the defaults, is not a list that names nothing.
-        if listed == nil, FileManager.default.fileExists(atPath: list.path) && (try? Data(contentsOf: list)) == nil || home == nil && defaults.data(forKey: key) != nil {
-            throw KeptDoubt.unreadable
-        }
-        guard changing({ drop(allBut: listed ?? []) }) == true else { throw KeptDoubt.unreadable }
-    }
-
-    /* Every readable file that no entry of `named` names; whether they all went. */
-    @discardableResult
-    private static func drop(allBut named: [Entry]) -> Bool {
-        let named = Set(named.map { KeptID(id: $0.id, workspaceId: nil, family: $0.groupId) })
-        var gone = true
-        for drive in drives() {
-            for id in ids(drive.folder) where !named.contains(KeptID(id: id, workspaceId: nil, family: drive.family)) {
-                if !delete(drive.folder.appendingPathComponent(id, isDirectory: true)) { gone = false }
+            guard isListed(), let places = try? removed() else { return }
+            let named = Set(allEntries().filter { $0.sealed != true }.map { file(for: $0).deletingLastPathComponent().path.lowercased() })
+            let left = places.filter { place in
+                let version = root().appendingPathComponent(place)
+                if named.contains(version.path.lowercased()) || KeptOwed.delete(version) {
+                    rmdir(version.deletingLastPathComponent().path)
+                    return false
+                }
+                return true
             }
-        }
-        return gone
-    }
-
-    /* Where a removal left a file that the list names no more (`delete`), by the folder everything readable is in. */
-    private static let missed = OSAllocatedUnfairLock<Set<String>>(initialState: [])
-
-    /* A readable file, or all of an item, off the phone. False when it is still here: tried again by `dropMissed`. */
-    @discardableResult
-    private static func delete(_ place: URL) -> Bool {
-        try? FileManager.default.removeItem(at: place)
-        guard FileManager.default.fileExists(atPath: place.path) else { return true }
-        missed.withLock { _ = $0.insert(root().path) }
-        return false
-    }
-
-    /* What a removal couldn't delete, tried again without waiting for the next start. */
-    static func dropMissed() {
-        guard missed.withLock({ $0.contains(root().path) }) else { return }
-        // Still to be done while another part of HushOS has the lists, or none can be told.
-        _ = changing { () -> Void in
-            guard KeptLists.sealed != nil else { return }
-            missed.withLock { _ = $0.remove(root().path) }
-            dropUnnamed()
+            _ = write(removed: left)
         }
     }
 
@@ -469,36 +465,48 @@ public enum Offline {
         } catch { return false }
     }
 
+    /* The list without exactly these: one kept anew since they were read stays. */
+    private static func others(than entries: [Entry]) -> [Entry] {
+        let gone = Dictionary(entries.map { ($0.keptID, $0) }, uniquingKeysWith: { first, _ in first })
+        return allEntries().filter { gone[$0.keptID] != $0 }
+    }
+
     /*
-     * What is still readable, from an earlier HushOS, of those of `entries` that are sealed. The older version goes last, so a
-     * stop leaves it with nothing on the list to name it. `superseded`: only of other versions than the one the list names.
-     * Never a folder that a readable entry is still in.
+     * Where readable versions of `entries` may be: in each one's own folder, and for a sealed one in every folder an earlier HushOS
+     * may have put them in. Never one that another readable entry is still in.
      */
-    @discardableResult
-    static func dropReadable(of entries: [Entry], superseded: Bool = false) -> Bool {
-        let files = FileManager.default
-        guard entries.contains(where: { $0.sealed == true }), (try? files.contentsOfDirectory(atPath: root().path))?.isEmpty == false else { return true }
-        guard let kept = KeptLists.sealed else { return false }
-        var gone = true
-        let taken = Set(kept.entries.filter { $0.sealed != true }.map { folder(for: $0).path })
-        for entry in entries where entry.sealed == true {
-            for byDrive in entry.groupId == nil && entry.workspaceId != nil ? [true, false] : [false] {
-                let place = folder(entry.id, workspace: entry.workspaceId ?? "", family: entry.groupId, byDrive: byDrive)
-                guard !taken.contains(place.path), let versions = try? files.contentsOfDirectory(at: place, includingPropertiesForKeys: nil) else { continue }
-                for version in versions where !superseded || version.lastPathComponent.lowercased() != entry.versionId.lowercased() {
-                    if !delete(version) { gone = false }
-                }
-                _ = rmdir(place.path)
+    private static func folders(of entries: [Entry]) -> [URL] {
+        let taken = Set(others(than: entries).filter { $0.sealed != true }.map { folder(for: $0).path })
+        return entries.flatMap { entry in
+            entry.sealed != true ? [folder(for: entry)] : (entry.groupId == nil && entry.workspaceId != nil ? [true, false] : [false])
+                .map { folder(entry.id, workspace: entry.workspaceId ?? "", family: entry.groupId, byDrive: $0) }
+        }.filter { !taken.contains($0.path) }
+    }
+
+    private static func versions(in place: URL) throws -> [URL] { try KeptStore.names(in: place).map { place.appendingPathComponent($0, isDirectory: true) } }
+
+    /*
+     * What is still readable of other versions than those the list has of `entries`, sealed: the older one goes last, once the newer
+     * is sealed and named, and at the next start when it can't go now.
+     */
+    static func dropSuperseded(of entries: [Entry]) {
+        let sealed = entries.filter { $0.sealed == true }
+        guard !sealed.isEmpty, KeptLists.sealed != nil, (try? FileManager.default.contentsOfDirectory(atPath: root().path))?.isEmpty == false else { return }
+        let named = Set(sealed.map { "\($0.id)/\($0.versionId)".lowercased() })
+        for place in folders(of: sealed) {
+            for version in (try? versions(in: place)) ?? [] where !named.contains("\(place.lastPathComponent)/\(version.lastPathComponent)".lowercased()) {
+                _ = KeptOwed.delete(version)
             }
+            rmdir(place.path)
         }
-        return gone
     }
 
     /* A test's own folder in place of the app group's, so one suite's kept files are never another's. */
     @TaskLocal static var home: URL?
 
     static var lists: URL? { home?.appendingPathComponent("state", isDirectory: true) }
-    static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? { Unbacked.read(type, name, in: lists) }
+    /* What is there under the last account's mark is that account's (KeptOwed). */
+    static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? { isOwed ? nil : Unbacked.read(type, name, in: lists) }
     @discardableResult
     static func store<T: Encodable>(_ value: T?, _ name: String) -> Bool { Unbacked.write(value, name, in: lists) }
 
@@ -637,7 +645,7 @@ public enum Offline {
 
     /* The local copy, when it is the current version. `family`: the family whose folder the item is in; only what was kept as that family's answers. */
     public static func localCopy(of item: Opened, family groupId: String? = nil) -> URL? {
-        guard let url = file(for: item, family: groupId), FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard !isOwed, let url = file(for: item, family: groupId), FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url
     }
 
@@ -666,7 +674,7 @@ public enum Offline {
      * Older ones of the file go.
      */
     static func renameReadable(_ item: Opened) -> Bool {
-        guard let destination = file(for: item) else { return false }
+        guard !isOwed, let destination = file(for: item) else { return false }
         let files = FileManager.default, version = destination.deletingLastPathComponent()
         if !files.fileExists(atPath: destination.path) {
             guard let earlier = ((try? files.contentsOfDirectory(at: version, includingPropertiesForKeys: nil)) ?? []).first(where: { $0.pathExtension != "part" }),
@@ -697,7 +705,7 @@ public enum Offline {
                                 folderId: keptWith, groupId: at.groupId)
                 // A new name alone is the list's: the card keeps the one it was sealed with.
                 guard (try? kept.store.record(now, kept.key) { $0.failures[at.key] = nil }) != nil else { return false }
-                if let existing, existing.sealed != true, let sealed = entry(at) { dropReadable(of: [sealed], superseded: true) }
+                if let existing, existing.sealed != true, let sealed = entry(at) { dropSuperseded(of: [sealed]) }
                 return true
             }
             list.append(Entry(id: item.id, name: item.name, versionId: item.node.currentVersion?.id ?? "", size: item.size, mime: item.metadata.mime,
@@ -731,21 +739,22 @@ public enum Offline {
         } ?? false
     }
 
-    /*
-     * Exactly this copy, off the list first: cut short, it never comes back by itself, and what is left of it goes at the next
-     * start (`dropUnnamed`), or sooner when it couldn't be deleted (`dropMissed`). A sealed one is written down as meant to go
-     * instead (KeptStore.send). False when anything of it is still here, on the list or not.
-     */
     @discardableResult
-    static func forget(_ entry: Entry) -> Bool {
-        changing { () -> Bool in
-            let gone = removeSealed([entry])
-            if entry.sealed == true { return dropReadable(of: [entry]) && gone }
-            let others = allEntries().filter { $0 != entry }
-            guard gone, write(others) else { return false }
-            let place = folder(for: entry)
-            // This account's own and a share's are found by their node's folder alone: one of the same id still kept keeps it.
-            return others.contains(where: { folder(for: $0) == place }) || delete(place)
+    static func forget(_ entry: Entry) -> Bool { forget([entry]) }
+
+    /*
+     * Exactly these copies. Each is written down as meant to go before the list changes, a sealed one by KeptStore (`send`) and a
+     * readable one here (`note`), so none comes back by itself, and what a stop or the disk left goes at a later look
+     * (`dropLeftovers`). False when anything of them is still here, on the list or not.
+     */
+    private static func forget(_ entries: [Entry]) -> Bool {
+        if entries.isEmpty { return true }
+        return changing { () -> Bool in
+            guard isKnown(), let versions = try? folders(of: entries).flatMap(versions), note(versions), removeSealed(entries) else { return false }
+            let left = others(than: entries)
+            guard left.count == allEntries().count || write(left) else { return false }
+            dropRemoved()
+            return versions.allSatisfy(KeptOwed.isGone)
         } ?? false
     }
 
@@ -777,21 +786,16 @@ public enum Offline {
     public static func forgetAll() {
         // The account is leaving: what it kept goes whether or not the lock is had. The Files extension adds nothing here,
         // and a copy of the app's own on its way is refused by its session (TemporaryCopies.endAccount, before this).
-        let forget = {
-            store(nil as [Entry]?, entriesFile)
-            store(nil as [KeptFolder]?, foldersFile)
-            store(nil as [String: KeepFailure]?, failuresFile)
-            store(nil as Families?, familiesFile)
+        func forget(alone: Bool) {
+            _ = owed.leave(alone: alone)
             defaults.removeObject(forKey: key)
             defaults.removeObject(forKey: foldersKey)
             defaults.removeObject(forKey: failuresKey)
             // Left by an earlier version that recorded the owner here (AccountStore records it now).
             defaults.removeObject(forKey: "offline.owner")
-            try? FileManager.default.removeItem(at: root())
-            try? FileManager.default.removeItem(at: KeptStore.root())
             KeptLists.clear()
         }
-        if changing(forget) == nil { forget() }
+        if changing({ forget(alone: true) }) == nil { forget(alone: false) }
     }
 }
 
@@ -803,8 +807,11 @@ extension Vault {
         return isFamilyWorkspace(workspace) == (kept.groupId != nil) ? item(NodeRef(workspaceId: workspace, nodeId: kept.id)) : nil
     }
 
-    /* What a removal couldn't delete goes, if it can by now: asked at every look at what is kept. */
-    public nonisolated func dropMissed() { copySession.whileOpen { Offline.dropMissed() } }
+    /* What a removal couldn't delete, and what the last account left, goes if it can by now: asked at every look at what is kept. */
+    public nonisolated func dropLeftovers() {
+        Offline.dropOwed()
+        copySession.whileOpen { Offline.dropRemoved() }
+    }
 
     /* A folder kept on this phone from now on; false when it couldn't be, or this session ended. */
     public nonisolated func rememberFolder(_ folder: Opened, family groupId: String? = nil) -> Bool {
@@ -856,8 +863,8 @@ extension Vault {
             Offline.forget(Offline.KeptID(item, family: nil))
             throw FamilyFailure(message: FamilyWords.couldntCheckKeys)
         }
-        // A readable copy that no entry named may have gone since it was found (`dropUnnamed`, in the Files extension too, so
-        // looked for in the change that records it): the next try fetches it.
+        // A readable copy that no entry named may have gone since it was found (its removal finished meanwhile, in the Files
+        // extension too, so looked for in the change that records it): the next try fetches it.
         guard try gate.perform({
             Offline.changing { (Offline.isSealed(item) || Offline.localCopy(of: item) != nil) && Offline.remember(item, folder: folder) } ?? false
         }) else { throw Offline.notRecorded }

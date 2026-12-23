@@ -150,10 +150,13 @@ object Offline {
     }
 
     /* Written beside and moved over, so a process dying mid-write never leaves half a record. */
-    internal fun save(file: File, array: JSONArray) {
+    internal fun save(file: File, array: JSONArray, flushed: Boolean = false) {
         file.parentFile?.mkdirs()
         val next = File(file.path + ".next")
-        next.writeText(array.toString())
+        java.io.FileOutputStream(next).use { out ->
+            out.write(array.toString().toByteArray())
+            if (flushed) out.fd.sync()
+        }
         if (!next.renameTo(file)) throw java.io.IOException("not moved")
     }
 
@@ -195,9 +198,7 @@ object Offline {
     fun forgetFolder(context: Context, key: Key): Boolean = removing {
         val brought = recorded(context).filter(key::brought)
         // All at once: the list is written once for them, not once for each.
-        removeSealed(context, brought)
-        var gone = dropReadable(context, brought)
-        for (entry in brought) if (!entry.sealed && !forget(context, entry.key)) gone = false
+        val gone = forget(context, brought, brought.mapNotNull { folderOf(context, it.key) })
         // One that couldn't go is still kept with it, and is asked for with it again.
         if (!isKnown(context) || recorded(context).any(key::brought)) return@removing false
         val list = recordedFolders(context)
@@ -223,7 +224,7 @@ object Offline {
 
     /*
      * The lists in clear for the sealed one to begin with. One that can't be read is left where it is (`dropClearLists`). Without
-     * the files' own, they are found by where they are: only what this account kept is here by then (`dropStrays`).
+     * the files' own, they are found by where they are.
      */
     internal fun clearLists(context: Context): KeptList {
         val (entries, folders, failures) = clearTexts(context)
@@ -233,13 +234,14 @@ object Offline {
     /*
      * What an earlier HushOS kept and is still readable, by where it is, for a list that was lost with none in clear left: on
      * the list again, so that it is shown, can be removed and goes with its family. Of a file of no family its drive isn't
-     * known, as of any kept before that was recorded, nor of any the folder it came with. Of two versions the newer one.
+     * known, as of any kept before that was recorded, nor of any the folder it came with. Of two versions the newer one. A
+     * folder that can't be listed isn't an empty one: it throws, and no list is begun without what is in it.
      */
     private fun found(context: Context): List<Entry> {
-        fun entries(folder: File, workspaceId: String?, family: Family?) = names(folder).mapNotNull { id ->
-            val versions = File(folder, id).let { item -> names(item).mapNotNull { version -> whole(File(item, version), "")?.let { version to it } } }
+        fun entries(folder: File, workspaceId: String?, family: Family?) = ids(folder).mapNotNull { item ->
+            val versions = ids(item).mapNotNull { version -> inside(version).firstOrNull { it.isFile && !it.name.endsWith(".part") }?.let { version.name to it } }
             versions.maxByOrNull { it.second.lastModified() }?.let { (version, file) ->
-                Entry(id, file.name, version, file.length(), null, Instant.ofEpochMilli(file.lastModified()).toString(), workspaceId, family = family)
+                Entry(item.name, file.name, version, file.length(), null, Instant.ofEpochMilli(file.lastModified()).toString(), workspaceId, family = family)
             }
         }
         return drives(context).flatMap { (folder, workspaceId, family) -> entries(folder, workspaceId, family) }
@@ -249,48 +251,58 @@ object Offline {
     private fun drives(context: Context): List<Triple<File, String?, Family?>> {
         val families = File(root(context), FAMILY)
         return listOf(Triple(root(context), null, null)) +
-            names(families).flatMap { group -> names(File(families, group)).map { Triple(File(File(families, group), it), it, Family(group, null)) } }
+            ids(families).flatMap { group -> ids(group).map { Triple(it, it.name, Family(group.name, null)) } }
+    }
+
+    /* What a folder has in it; throws where that can't be told. */
+    private fun inside(folder: File): List<File> = folder.listFiles()?.toList() ?: if (KeptOwed.isGone(folder)) emptyList() else throw java.io.IOException("not listed")
+    private fun ids(folder: File): List<File> = inside(folder).filter { FamilyRecords.valid(it.name) }
+
+    // What is still to go
+
+    /* Whether something of the last account's is still here (KeptOwed): asked before anything kept is looked for or put here. */
+    internal fun isOwed(context: Context): Boolean = KeptOwed.stands(context.filesDir)
+
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private fun owed(context: Context) = KeptOwed(context.filesDir) { read = null; prefs(context).edit().clear().commit() }
+
+    /* The last account's, tried again. */
+    fun dropOwed(context: Context) { if (isOwed(context)) synchronized(LOCK) { owed(context).clear() } }
+
+    /* What a removal couldn't delete, and what the last account left, goes if it can by now: asked at every look at what is kept. */
+    fun dropLeftovers(context: Context) { dropOwed(context); dropRemoved(context) }
+
+    /*
+     * Readable copies that are leaving, by their place in this folder down to the version: written down before the list stops naming
+     * them, so what a stop or the disk left of them is known for that. Nothing else that the list doesn't name is ever deleted for it.
+     */
+    private fun removedFiles(context: Context) = File(root(context), "going.json")
+
+    private fun going(context: Context): List<String> {
+        val text = try { String(java.nio.file.Files.readAllBytes(removedFiles(context).toPath())) } catch (_: java.nio.file.NoSuchFileException) { return emptyList() }
+        return runCatching { JSONArray(text).let { all -> (0 until all.length()).map(all::getString) } }.getOrDefault(emptyList())
+    }
+
+    /* On the disk when this returns: throws when it isn't, and nothing may go then. */
+    private fun note(context: Context, versions: List<File>) {
+        if (versions.isNotEmpty()) save(removedFiles(context), JSONArray((going(context) + versions.map { it.relativeTo(root(context)).path }).distinct()), flushed = true)
     }
 
     /*
-     * What is still readable and on the list no more: a removal cut short left it. Only by a sealed list that is open, never by
-     * one that can't be told or was lost. Any entry of that id and family keeps it, whichever drive it names.
+     * What was written down goes, exactly those versions. One the list names, readable, stays: it was kept again since, or the
+     * stop came before the list changed. None while the list can't be told: the next look does it.
      */
-    internal fun dropUnnamed(context: Context) = synchronized(LOCK) {
-        val kept = KeptLists.sealed(context) ?: return@synchronized
-        drop(context, kept.entries)
-    }
-
-    /*
-     * Before this account first keeps anything sealed: a readable file that its list in clear doesn't name is what couldn't be
-     * deleted as the last account left. It goes, or nothing is begun: found later, it would be on this account's list.
-     */
-    internal fun dropStrays(context: Context) = synchronized(LOCK) {
-        if (!drop(context, whole(prefs(context).getString(KEY, null), ::entry).orEmpty())) throw KeptUnsure(KeptDoubt.UNREADABLE)
-    }
-
-    /* Every readable file that no entry of `named` names; whether they all went. */
-    private fun drop(context: Context, named: List<Entry>): Boolean {
-        fun name(id: String, family: Family?) = id.lowercase() to family?.groupId?.lowercase()
-        val names = named.mapTo(HashSet()) { name(it.id, it.family) }
-        var gone = true
-        for ((folder, _, family) in drives(context)) for (id in names(folder)) if (name(id, family) !in names && !delete(File(folder, id))) gone = false
-        return gone
-    }
-
-    /* Whether a removal left a file that the list names no more (`delete`). */
-    @Volatile private var missed = false
-
-    /* A readable file, or all of an item, off the phone. False when it is still here: tried again by `dropMissed`. */
-    private fun delete(place: File): Boolean = place.deleteRecursively().also { if (!it) missed = true }
-
-    /* What a removal couldn't delete, tried again without waiting for the next start: asked at every look at what is kept. */
-    fun dropMissed(context: Context) {
-        if (missed) synchronized(LOCK) {
-            if (KeptLists.sealed(context) == null) return
-            missed = false
-            dropUnnamed(context)
+    internal fun dropRemoved(context: Context) = synchronized(LOCK) {
+        if (KeptOwed.isGone(removedFiles(context)) || !isListed(context)) return
+        val places = try { going(context) } catch (_: java.io.IOException) { return }
+        val named = recorded(context).filter { !it.sealed }.mapNotNullTo(HashSet()) { versionFolder(context, it.key, it.versionId)?.path?.lowercase() }
+        val left = places.filterNot { place ->
+            val version = File(root(context), place)
+            (version.path.lowercase() in named || KeptOwed.delete(version)).also { if (it) version.parentFile?.delete() }
         }
+        if (left.isEmpty()) removedFiles(context).delete()
+        else if (left.size < places.size) runCatching { save(removedFiles(context), JSONArray(left)) }
+        Unit
     }
 
     /* Null for a list that isn't read whole: part of a list is not the list. */
@@ -375,7 +387,7 @@ object Offline {
     fun file(context: Context, entry: Entry): File = versionFolder(context, entry.key, entry.versionId).let { whole(it, entry.name) ?: File(it ?: File(root(context), "none"), leaf(entry.name)) }
 
     /* The copy of exactly this version, under any name: `key` is the row's own (Vault.keepKey), so a share's row never gets a family's. */
-    fun copy(context: Context, key: Key, item: Opened): File? = item.node.currentVersion?.let { whole(versionFolder(context, key, it.id), item.name) }
+    fun copy(context: Context, key: Key, item: Opened): File? = item.node.currentVersion?.takeIf { !isOwed(context) }?.let { whole(versionFolder(context, key, it.id), item.name) }
 
     /*
      * Records a kept file whose version is on disk: `via` is the kept folder it comes with (a folder takes over a file kept on
@@ -406,7 +418,7 @@ object Offline {
             // A new name alone is the list's: the card keeps the one it was sealed with.
             if (earlier == now) return@synchronized
             KeptLists.with(context) { store.record(now, this.key) }
-            if (earlier != null && !earlier.sealed) dropReadable(context, listOf(now), superseded = true)
+            if (earlier != null && !earlier.sealed) dropSuperseded(context, listOf(now))
             return@synchronized
         }
         copy!!
@@ -431,28 +443,44 @@ object Offline {
             write(context, list.map { if (it.id == item.id && it.workspaceId == null) it.copy(workspaceId = item.node.workspaceId) else it })
     }
 
-    /* Every kept file and its entry: the account is leaving this phone (AccountStore). Written at once, before the next account signs in. */
-    @android.annotation.SuppressLint("ApplySharedPref")
-    fun clear(context: Context) = synchronized(LOCK) {
-        prefs(context).edit().clear().commit()
-        root(context).deleteRecursively()
-        KeptLists.root(context).deleteRecursively()
-        KeptLists.clear()
-        KeptRemovals.clear()
+    /*
+     * Every kept file and its entry: the account is leaving this phone (AccountStore). Written at once, before the next account
+     * signs in. Whether nothing of it can show any more (KeptOwed.leave).
+     */
+    fun clear(context: Context): Boolean = synchronized(LOCK) {
+        owed(context).leave().also {
+            KeptLists.clear()
+            KeptRemovals.clear()
+        }
     }
 
     /*
-     * A kept file off the phone: its record, and every version of it here, recorded or not. The record first, on the disk before
-     * the rest: cut short, it never comes back by itself, and what is left of it goes at the next start (`dropUnnamed`),
-     * or sooner when it couldn't be deleted (`dropMissed`). False when anything of it is still here, on the list or not.
+     * A kept file off the phone: its record, and every version of it here, recorded or not. False when anything of it is still
+     * here, on the list or not.
      */
-    fun forget(context: Context, key: Key): Boolean = removing {
-        // Its entry couldn't go with it, and would bring it back.
-        if (!isKnown(context)) return@removing false
-        removeSealed(context, recorded(context).filter(key::names))
+    fun forget(context: Context, key: Key): Boolean = removing { forget(context, recorded(context).filter(key::names), listOfNotNull(folderOf(context, key))) }
+
+    /*
+     * Exactly these entries, and every readable version in their `folders`, but in one that another readable entry is still in.
+     * Each is written down as meant to go before the list changes, a sealed one by KeptStore (`send`) and a readable one here
+     * (`note`), so none comes back by itself, and what a stop or the disk left goes at a later look (`dropLeftovers`).
+     */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private fun forget(context: Context, entries: List<Entry>, folders: List<File>): Boolean {
+        // An entry that can't go with its file would bring it back.
+        if (!isKnown(context)) return false
+        val gone = entries.toSet()
+        val taken = recorded(context).filter { !it.sealed && it !in gone }.mapNotNullTo(HashSet()) { folderOf(context, it.key) }
+        val versions = folders.filter { it !in taken }.flatMap(::inside)
+        // Of a list that was lost it can't be told which of them it named.
+        if (versions.isNotEmpty() && !isListed(context)) return false
+        note(context, versions)
+        removeSealed(context, entries)
         val list = recorded(context)
-        if (list.any(key::names)) write(context, list.filterNot(key::names), atOnce = true)
-        folderOf(context, key)?.let(::delete) != false
+        val left = list.filterNot(gone::contains)
+        if (left.size < list.size) write(context, left, atOnce = true)
+        dropRemoved(context)
+        return versions.all(KeptOwed::isGone)
     }
 
     /* A disk that didn't answer, or an account that left meanwhile, is no more than a removal that didn't happen: whoever asked may ask again. */
@@ -493,21 +521,18 @@ object Offline {
     } == true
 
     /*
-     * What is still readable, from an earlier HushOS, of those of `entries` that are sealed. The older version goes last, so a
-     * stop leaves it with nothing on the list to name it. `superseded`: only of other versions than the one the list names.
-     * Never a folder that a readable entry is still in.
+     * What is still readable of other versions than those the list has of `entries`, sealed: the older one goes last, once the
+     * newer is sealed and named, and at the next start when it can't go now. Never in a folder that a readable entry is still in.
      */
-    internal fun dropReadable(context: Context, entries: List<Entry>, superseded: Boolean = false): Boolean = synchronized(LOCK) {
-        if (entries.none { it.sealed } || root(context).list().isNullOrEmpty()) return true
-        val kept = KeptLists.sealed(context) ?: return false
-        var gone = true
-        val taken = kept.entries.filter { !it.sealed }.mapNotNull { folderOf(context, it.key) }.toSet()
+    internal fun dropSuperseded(context: Context, entries: List<Entry>) = synchronized(LOCK) {
+        val kept = KeptLists.sealed(context)?.entries
+        if (kept == null || entries.none { it.sealed } || root(context).list().isNullOrEmpty()) return
+        val taken = kept.filter { !it.sealed }.mapNotNullTo(HashSet()) { folderOf(context, it.key) }
         for (entry in entries) {
             val place = folderOf(context, entry.key)?.takeIf { entry.sealed && it !in taken } ?: continue
-            for (version in place.listFiles() ?: continue) if (!superseded || !version.name.equals(entry.versionId, ignoreCase = true)) if (!delete(version)) gone = false
+            for (version in place.listFiles() ?: continue) if (!version.name.equals(entry.versionId, ignoreCase = true)) version.deleteRecursively()
             place.delete()
         }
-        gone
     }
 
     /* What came down of `key` that nothing records: gone, whole when nothing of it is kept, else only this version. */
@@ -539,13 +564,13 @@ object Offline {
     private fun names(folder: File): List<String> = folder.list().orEmpty().filter(FamilyRecords::valid)
 
     /* Every family something was kept from, by the records and by the bytes (a process that died before it recorded one). */
-    fun families(context: Context): Set<String> =
+    fun families(context: Context): Set<String> = if (isOwed(context)) emptySet() else
         (recorded(context).mapNotNull { it.family?.groupId } + recordedFolders(context).mapNotNull { it.family?.groupId } + names(File(root(context), FAMILY)) +
             names(File(KeptLists.root(context), KeptStore.FAMILY)))
             .map { it.lowercase() }.toSet()
 
     /* The family folders of `groupId` something was kept from. */
-    fun workspaces(context: Context, groupId: String): Set<String> =
+    fun workspaces(context: Context, groupId: String): Set<String> = if (isOwed(context)) emptySet() else
         (recorded(context).filter { it.family?.groupId.equals(groupId, ignoreCase = true) }.mapNotNull { it.workspaceId } +
             recordedFolders(context).filter { it.family?.groupId.equals(groupId, ignoreCase = true) }.map { it.workspaceId } +
             familyFolders(context, groupId).flatMap(::names)).map { it.lowercase() }.toSet()
@@ -564,7 +589,7 @@ object Offline {
 
     private fun removedFile(context: Context) = File(root(context), "removed.json")
 
-    fun removed(context: Context): List<Removed> = objects(readText(removedFile(context))).map { Removed(it.getString("id"), it.text("family"), it.text("name"), it.getInt("count")) }
+    fun removed(context: Context): List<Removed> = if (isOwed(context)) emptyList() else objects(readText(removedFile(context))).map { Removed(it.getString("id"), it.text("family"), it.text("name"), it.getInt("count")) }
 
     private fun writeRemoved(context: Context, list: List<Removed>) {
         if (list.isEmpty()) { removedFile(context).delete(); return }

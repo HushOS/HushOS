@@ -102,21 +102,59 @@ import Testing
         return descriptor
     }
 
-    /*
-     * The disk doesn't let a kept file go: the account isn't said to be gone, so it is wiped again, and in the Files sheet nobody
-     * signs in over what is left of it. Fails if the next account finds the file.
-     */
-    @Test(arguments: ["offline", "kept"]) func anAccountWhoseKeptFilesCouldntGoIsWipedAgain(at name: String) throws {
+    /* A folder of kept files that the disk lets nobody change (`permissions` put back by the test). */
+    private func stuck(_ name: String) throws -> URL {
         let folder = phone.folder.appendingPathComponent("group/\(name)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("old".utf8).write(to: folder.appendingPathComponent("theirs.txt"))
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
-        #expect(!phone.wipe())
-        #expect(throws: SessionBusy.self) { try phone.store.claim(AccountOwner(someoneElse), whole: true) }
-        #expect(phone.store.wouldWipe(AccountOwner(someoneElse)))
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        try mode(0o500, folder)
+        return folder
+    }
+    private func mode(_ permissions: Int, _ folder: URL) throws { try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: folder.path) }
+
+    /*
+     * The disk doesn't let a kept file go: that holds up nobody, in the app or the Files sheet, and what is left stays marked as
+     * the last account's through the next sign-in. The one after that tries it again, whoever signs in, and takes nothing the
+     * account now here kept since. Fails if a sign-in is refused for it, takes the mark away, or leaves files that can go by then.
+     */
+    @Test(arguments: ["offline", "kept"], [false, true]) func keptFilesThatCouldntGoStayOwedThroughASignIn(at name: String, whole: Bool) throws {
+        let folder = try stuck(name), owed = KeptOwed(root: phone.folder.appendingPathComponent("group"))
         #expect(phone.wipe())
-        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!phone.store.wouldWipe(AccountOwner(someoneElse)))
+        #expect(owed.stands)
+        try mode(0o700, folder)
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!owed.stands && !FileManager.default.fileExists(atPath: folder.path))
+        phone.keep("new")
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(phone.data == "new")
+    }
+
+    /* The next account is the first to sign in once they can go. Fails if its offline files are refused until the app is started again. */
+    @Test(arguments: ["offline", "kept"], [false, true]) func aSignInTriesWhatWasLeftFirst(at name: String, whole: Bool) throws {
+        let folder = try stuck(name), owed = KeptOwed(root: phone.folder.appendingPathComponent("group"))
+        #expect(phone.wipe() && owed.stands)
+        try mode(0o700, folder)
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!owed.stands && !FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /*
+     * Nor does it take the mark that says so: then nothing kept is deleted, the wipe stays owed, and nobody signs in over it, in
+     * the app either. Fails if the next account's sign-in clears the wipe that didn't happen.
+     */
+    @Test(arguments: [false, true]) func aWipeThatCouldntBeMarkedStaysOwedAndLetsNobodyIn(whole: Bool) throws {
+        let folder = try stuck("kept"), local = phone.folder.appendingPathComponent("group/local", isDirectory: true)
+        try mode(0o700, folder)
+        try mode(0o500, local)
+        #expect(!phone.wipe())
+        #expect(throws: SessionBusy.self) { try phone.store.claim(AccountOwner(someoneElse), whole: whole) }
+        try mode(0o700, local)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("theirs.txt").path) && phone.data == "old")
+        #expect(phone.store.owed() == OwedWipe(ended))
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!FileManager.default.fileExists(atPath: folder.path) && phone.data == nil && phone.store.owed() == nil)
     }
 
     /*

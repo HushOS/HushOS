@@ -34,6 +34,8 @@ extension Offline {
      * It reads the file's first and last piece: never on the main thread.
      */
     static func keptFile(_ place: KeptPlace?, readable url: URL?, family groupId: String?, workspace: String?) throws -> (KeptFile, Hold?)? {
+        // Readable or not, nothing here is this account's while the last one's isn't gone (KeptOwed).
+        if isOwed { return nil }
         var sealed: KeptStore.Copy?
         if let place, let kept = KeptLists.sealed, case .there(let copy) = kept.store.open(place, kept.key) { sealed = copy }
         guard sealed != nil || url.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else { return nil }
