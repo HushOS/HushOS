@@ -152,7 +152,7 @@ describe('what came through a link', () => {
         const from = { userId: reporter.userId, address: '198.51.100.7', network: '198.51.100.7' };
         await server.fileReport(from, body);
         const { unseen, ...told } = await server.reportRemoval(body.id, [d.inbox.id]);
-        expect([told.peoples, unseen]).toEqual([2, 0]);
+        expect([told.peoples, unseen]).toEqual([1, 0]);
         await d.folder(d.inbox);
         const removing = (nodeIds: string[]) =>
             server.resolveReport(operator.userId, body.id, {

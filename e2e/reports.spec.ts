@@ -200,7 +200,8 @@ test('removing the content stops the link and the owner’s restore; suspending 
     await check(operator.getByRole('checkbox', { name: 'Pick notes.md' }));
     await expect(operator.getByText('Includes 1 item people put there.')).toBeVisible();
     await check(operator.getByRole('radio', { name: 'The whole folder' }));
-    await expect(operator.getByText('Includes 2 items people put there.')).toBeVisible();
+    // The folder itself is what the report is about, so it isn't counted.
+    await expect(operator.getByText('Includes 1 item people put there.')).toBeVisible();
     // Held: a report closed without one is released, its keys deleted (the last test checks).
     await check(operator.getByRole('checkbox', { name: 'Keep the bytes on hold after closing' }));
     await operator.getByRole('button', { name: 'Remove', exact: true }).click();
