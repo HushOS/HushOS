@@ -120,7 +120,7 @@ private fun Vault.pullArea(index: AreaIndex) {
     val check = familyState.acceptedCheck(index.groupId)
     index.check = null
     // From before anything is asked: what a let-go meanwhile makes void is never kept (FamilyMirror.commit).
-    val letGoes = families.letGoes(index.workspaceId)
+    val letGoes = familyMirror.letGoes(index.workspaceId)
     index.feed.reopen(index.pending.keys.toList())
     while (true) {
         val read = readArea(index, letGoes)
@@ -134,7 +134,7 @@ private fun Vault.pullArea(index: AreaIndex) {
         index.cursor = read.at.cursor.toInt()
         index.check = check
         // What the next launch may draw from this copy before it asks: only what this very check vouches for, under a top folder that opened.
-        if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) families.confirm(index.workspaceId, read.at, letGoes)
+        if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) familyMirror.confirm(index.workspaceId, read.at, letGoes)
         return
     }
 }
@@ -146,13 +146,13 @@ private fun Vault.topOpen(index: AreaIndex): Boolean =
 private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
     val handed = LinkedHashMap<String, ULong>()
     val deleted = HashSet<String>()
-    var at = families.state(index.workspaceId)
+    var at = familyMirror.state(index.workspaceId)
     try {
         var step = index.feed.begin()
         while (true) {
             if (!stands(index)) throw FamilyIndexStale()
             val answer: FeedAnswer = when (val now = step) {
-                is FeedStep.ReadState -> FeedAnswer.State(families.state(index.workspaceId).also { at = it })
+                is FeedStep.ReadState -> FeedAnswer.State(familyMirror.state(index.workspaceId).also { at = it })
                 is FeedStep.Ask -> {
                     val body = api.changesBody(index.workspaceId, now.since.toLong(), now.limit.toInt())
                     // Read as this app reads it before any of it is kept: a row it can't read would stand at the cursor and never come again.
@@ -161,12 +161,12 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
                     for (change in page.changes) if (change.kind == "tombstone") change.nodeId?.let { deleted.add(it) }
                     FeedAnswer.Page(body)
                 }
-                is FeedStep.Commit -> when (families.commit(index.workspaceId, now.batch, letGoes)) {
+                is FeedStep.Commit -> when (familyMirror.commit(index.workspaceId, now.batch, letGoes)) {
                     FamilyMirror.Committed.COMMITTED -> { at = now.batch.next; FeedAnswer.Committed }
                     FamilyMirror.Committed.MOVED -> FeedAnswer.Moved
                     FamilyMirror.Committed.LET_GO -> throw FamilyIndexStale()
                 }
-                is FeedStep.ReadRows -> families.shapes(index.workspaceId).let { (state, rows) -> at = state; FeedAnswer.Rows(state, rows) }
+                is FeedStep.ReadRows -> familyMirror.shapes(index.workspaceId).let { (state, rows) -> at = state; FeedAnswer.Rows(state, rows) }
                 is FeedStep.Open -> { for (row in now.rows) handed[row.id] = row.changeSeq; FeedAnswer.Opened(emptyList()) }
                 is FeedStep.Finished -> return AreaReading(now.report, handed, deleted, at)
             }
@@ -217,7 +217,7 @@ private fun Vault.drop(index: AreaIndex, read: AreaReading) {
 private fun Vault.openArea(index: AreaIndex, handed: Map<String, ULong>) {
     for (part in handed.entries.chunked(500)) {
         if (!stands(index)) throw FamilyIndexStale()
-        val kept = families.bodies(index.workspaceId, part.map { it.key })
+        val kept = familyMirror.bodies(index.workspaceId, part.map { it.key })
         for ((id, change) in part) {
             val body = kept[id]?.takeIf { it.first == change }?.second
             if (body == null) {

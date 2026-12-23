@@ -293,14 +293,14 @@ class AreaIndexTest {
     @Test
     fun onlyAnAcceptedCheckMarksWhatItRead() {
         val vault = indexed()
-        assertTrue(vault.families.confirmed(family.workspaceId))
+        assertTrue(vault.familyMirror.confirmed(family.workspaceId))
         vault.familyState.checkEnded(family.groupId, ok = false)
         server.touch(family.fileId)
         vault.indexAreas(areas)
-        assertFalse("marked though no check was accepted", vault.families.confirmed(family.workspaceId))
+        assertFalse("marked though no check was accepted", vault.familyMirror.confirmed(family.workspaceId))
         vault.familyState.checkEnded(family.groupId, ok = true)
         vault.indexAreas(areas)
-        assertTrue(vault.families.confirmed(family.workspaceId))
+        assertTrue(vault.familyMirror.confirmed(family.workspaceId))
     }
 
     /* Sam changes the folder's keys: until this phone has the new one, the folder's own row doesn't open and nothing is marked. */
@@ -312,10 +312,10 @@ class AreaIndexTest {
         phone.vault.indexAreas(areas)
         family.replaceKeys()
         phone.vault.indexAreas(areas)
-        assertFalse(phone.vault.families.confirmed(family.workspaceId))
+        assertFalse(phone.vault.familyMirror.confirmed(family.workspaceId))
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         phone.vault.indexAreas(areas)
-        assertTrue(phone.vault.families.confirmed(family.workspaceId))
+        assertTrue(phone.vault.familyMirror.confirmed(family.workspaceId))
     }
 
     /*
@@ -329,11 +329,13 @@ class AreaIndexTest {
         val phone = family.phone()
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         phone.vault.indexAreas(areas)
+        assertTrue(phone.vault.familyMirror.confirmed(family.workspaceId))
         phone.sync.refuse(family.groupId)
         assertEquals(emptyList<String>(), phone.vault.areaAll().map { it.id })
-        assertEquals(listOf(family.workspaceId.lowercase()), phone.vault.families.workspaces())
+        assertEquals(listOf(family.workspaceId.lowercase()), phone.vault.familyMirror.workspaces())
+        assertFalse("may still be drawn at launch", phone.vault.familyMirror.confirmed(family.workspaceId))
         phone.vault.forgetWorkspaces(listOf(family.workspaceId))
-        assertEquals(emptyList<String>(), phone.vault.families.workspaces())
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
     }
 
     /* The folder is let go of while its feed is being answered. Fails if that answer is written to the phone after it. */
@@ -344,7 +346,7 @@ class AreaIndexTest {
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
         whenTheFolderIsAsked { phone.vault.forgetWorkspaces(listOf(family.workspaceId)) }
         phone.vault.indexAreas(areas)
-        assertEquals(emptyList<String>(), phone.vault.families.workspaces())
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
         assertEquals(emptySet<String>(), phone.vault.indexedAreas())
     }
 }

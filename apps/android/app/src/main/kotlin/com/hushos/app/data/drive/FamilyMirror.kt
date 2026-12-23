@@ -87,7 +87,7 @@ class FamilyMirror(private val mirror: Mirror) {
         val next = batch.next
         db.execSQL(
             "INSERT OR REPLACE INTO feed_states (workspace_id, generation, cursor, whole, filling_from, confirmed) VALUES (?, ?, ?, ?, ?, 0)",
-            arrayOf(workspace, signed(next.generation), signed(next.cursor), if (next.whole) 1 else 0, next.fillingFrom?.let(::signed)),
+            arrayOf<Any?>(workspace, signed(next.generation), signed(next.cursor), if (next.whole) 1 else 0, next.fillingFrom?.let(::signed)),
         )
         Committed.COMMITTED
     }
@@ -130,15 +130,18 @@ class FamilyMirror(private val mirror: Mirror) {
 
     /*
      * These folders let go of: their thumbnails go, and nothing asked for before is kept after. Their rows go too, unless the
-     * family is only refused (`rows` false): what this phone holds of it stays unread until a check accepts it again. All of
+     * family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed, until a check accepts it again. All of
      * it or none.
      */
     fun letGo(workspaceIds: Collection<String>, rows: Boolean = true) {
         if (workspaceIds.isEmpty()) return
         mirror.write { db ->
             for (workspace in workspaceIds.mapTo(LinkedHashSet()) { it.lowercase() }) {
-                db.execSQL("INSERT OR REPLACE INTO let_goes (workspace_id, count) VALUES (?, ?)", arrayOf(workspace, letGoes(workspace) + 1))
-                if (!rows) continue
+                db.execSQL("INSERT OR REPLACE INTO let_goes (workspace_id, count) VALUES (?, ?)", arrayOf<Any?>(workspace, letGoes(workspace) + 1))
+                if (!rows) {
+                    db.execSQL("UPDATE feed_states SET confirmed = 0 WHERE workspace_id = ?", arrayOf(workspace))
+                    continue
+                }
                 db.delete("feed_rows", "workspace_id = ?", arrayOf(workspace))
                 db.delete("feed_states", "workspace_id = ?", arrayOf(workspace))
             }

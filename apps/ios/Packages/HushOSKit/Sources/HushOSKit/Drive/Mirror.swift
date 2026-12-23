@@ -527,17 +527,19 @@ final class Mirror {
 
     /*
      * A family's folders let go of: their thumbnails go, and nothing asked for before is kept after, in any process. Their rows
-     * go too, unless the family is only refused (`rows` false): what this phone holds of it stays unread until a check accepts
-     * it again. All of it or none, and whether it did.
+     * go too, unless the family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed, until a
+     * check accepts it again. All of it or none, and whether it did.
      */
     @discardableResult
     func letGo(of workspaces: Set<String>, rows: Bool = true) -> Bool {
         transaction {
             addWhose()
+            addConfirmed()
             return Set(workspaces.map { $0.lowercased() }).allSatisfy { id in
                 guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1),
                       run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [id]) else { return false }
-                return !rows || run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [id]) && run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [id])
+                guard rows else { return run("UPDATE feed_states SET confirmed = 0 WHERE workspace_id = ?", bind: [id]) }
+                return run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [id]) && run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [id])
             }
         }
     }

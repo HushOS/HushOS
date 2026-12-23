@@ -341,9 +341,10 @@ extension OnFakeDrive {
             let phone = try await indexed(family, server, file: file)
             defer { phone.done() }
             let (mirror, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            #expect(mirror.confirmed(folder))
             await phone.sync.refuse(family.groupId)
             #expect(await phone.vault.familyIndexed().isEmpty)
-            #expect(mirror.workspaces().contains(folder))
+            #expect(mirror.workspaces().contains(folder) && !mirror.confirmed(folder))
             server.lock.withLock { (server.notMember, server.listed) = (true, false) }
             _ = await phone.sync.sync(family.summary)
             #expect(!mirror.workspaces().contains(folder))
