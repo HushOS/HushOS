@@ -14,14 +14,15 @@ import Testing
     /* One phone: its account, and a folder of its own in place of the app group's. */
     final class Phone {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("kept-store-\(UUID().uuidString)", isDirectory: true)
-        let userId = UUID().uuidString.lowercased()
+        let userId: String
         let accountKey: Data
         let settings: SettingsKeyEnvelope
-        let drive = UUID().uuidString.lowercased()
+        let drive: String
         /* A start late enough that nobody can still be writing the parts it finds. */
         let later = Date(timeIntervalSinceNow: 2 * 86_400)
 
-        init() throws {
+        init(userId: String = UUID().uuidString.lowercased(), drive: String = UUID().uuidString.lowercased()) throws {
+            (self.userId, self.drive) = (userId, drive)
             accountKey = try randomBytes(length: 32)
             settings = try settingsKeyCreate(userId: userId, accountKey: accountKey).envelope
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -1795,6 +1796,40 @@ import Testing
             let list = KeptList(entries: [phone.entry(try phone.place(), "a", folder: folder.id)], folders: [folder], failures: ["f": failure])
             try phone.store().change(try phone.key()) { $0 = list }
             #expect(try phone.list() == list)
+        }
+    }
+}
+
+extension OnFakeDrive {
+    @Suite struct KeepWantedTests {
+        /*
+         * Removed or cancelled while what came down is put together: it is recorded nowhere and nothing of it stays, and the version
+         * kept before is still the one that opens. Wanted, the same lands. Fails if a keep is recorded without asking (what somebody
+         * removed was back), or if what it had put in its place outlives it.
+         */
+        @Test(arguments: [false, true]) func aKeepNobodyWantsAnyMoreLeavesNothing(keptBefore: Bool) async throws {
+            let server = try FakeDrive()
+            let phone = try KeptStoreTests.Phone(userId: server.session.userId, drive: server.workspace)
+            try await Offline.$home.withValue(phone.home) {
+                let vault = try await AttributesTests().readyVault(server)
+                await vault.adopt(accountKey: phone.accountKey)
+                _ = try phone.key()
+                if keptBefore { try phone.keep(try phone.place(server.f), "version one") }
+                try await vault.startKept()
+
+                let item = try #require(await vault.item(server.f)), words = Data("ten bytes.".utf8)
+                let plan = KeepPlan(nodeId: item.id, versionId: try #require(item.node.currentVersion?.id), name: item.name, chunkCount: 1, ranges: [:], url: "")
+                let came = phone.home.appendingPathComponent("came", isDirectory: true)
+                try FileManager.default.createDirectory(at: came, withIntermediateDirectories: true)
+                try chunkEncrypt(content: try await vault.openVersion(item).content, index: 0, plaintext: words).write(to: came.appendingPathComponent("chunk-0"))
+
+                let before = phone.files()
+                await #expect(throws: Offline.KeepEnded.self) { try await vault.assembleKeep(plan, from: came) { false } }
+                #expect(Offline.entries().map(Offline.bytes) == (keptBefore ? [Data("version one".utf8)] : []))
+                #expect(phone.files() == before)
+                try await vault.assembleKeep(plan, from: came) { true }
+                #expect(Offline.entries().map(Offline.bytes) == [words])
+            }
         }
     }
 }
