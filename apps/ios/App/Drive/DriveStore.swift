@@ -241,24 +241,24 @@ final class DriveStore {
     @ObservationIgnored let imageWork = EditorParking<Vault, ImageEditorWork>()
 
     /*
-     * Whether the editor's held work may stay, and be saved (EditAccess), asked of the work's own file, never of a
+     * Whether the editor's held work may stay, and be saved (EditAccess), asked of the file being written, never of a
      * viewer's page. A family folder's file: its family removed is a loss; otherwise the folder's write verdict now,
-     * the one that offers Edit (not writable here right now: the text stays, saves stop). A file in another's
+     * the one that offers Edit (one this device may only read is like a viewer's share). A file in another's
      * workspace: the share that let this person edit it, as the last listing that answered has it; once that ended,
      * what is unsaved stays and saves stop. Only a loss empties the text; a refresh that couldn't tell keeps it.
      */
     func editAccess(_ work: EditorWork) -> EditAccess {
         // A draft still offered is unsaved text too.
-        editAccess(file: work.file, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
     }
 
     /* The same for the image editor's held work. */
     func imageAccess(_ work: ImageEditorWork) -> EditAccess {
-        editAccess(file: work.file, grant: work.grant, unsaved: work.state?.unsaved ?? false)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false)
     }
 
     private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
-        if isFamily(file) { return .family(removed: familyRemoved(file), writable: familyWritable(file)) }
+        if isFamily(file) { return .family(removed: familyRemoved(file), write: familyWrite(workspace: file.node.workspaceId)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil
@@ -321,7 +321,7 @@ final class DriveStore {
     func parkedEditorDropped(_ work: EditorWork) {
         // Its family removed: its draft goes too, as nothing may offer that text in the file again. Let go for any other
         // reason (a share that ended, another session), the draft stays: it may be the only copy of the text.
-        if editAccess(work) == .lost { dropFamilyDraft(of: work.state?.target ?? work.file) }
+        if editAccess(work) == .lost { dropFamilyDraft(of: work.target) }
         work.box.forget()
         holdForEditor(nil)
         editorClosed()
@@ -3194,7 +3194,7 @@ final class DriveStore {
     private static let copyNotSaved = "Couldn’t save a copy. Try again."
 
     /*
-     * Save a copy to my files: something shared with this account, read through the share's key and
+     * Save a copy to My files: something shared with this account, read through the share's key and
      * uploaded again into the top folder under this account's own keys, under a name free there.
      */
     func saveCopy(_ item: Opened) async {

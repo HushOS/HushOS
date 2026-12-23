@@ -13,10 +13,12 @@ import { saveCopy, saveVersion } from '@/lib/editor/text-save';
 import type { TextInk } from './edit-marks';
 import { editedName, type EditOp } from './edit-ops';
 import {
+    attemptOf,
     behind,
     copyAfterStale,
     knownOpened,
     knownSaved,
+    newFileName,
     nextStep,
     purgeEarlierVersions,
     shownBy,
@@ -846,5 +848,18 @@ describe('after someone else saved first', () => {
             mark: 'none',
             asCopy: true,
         });
+    });
+
+    test('a HEIC’s first save, refused as its folder is gone, keeps its new file’s name into My files', () => {
+        const photo = { name: 'IMG_0001.heic', heic: true };
+        const again = (how: { mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }) =>
+            newFileName(photo, photo.name, copyAfterStale(attemptOf({ mode: 'file', ...how })));
+        expect(again({ mark: 'none', asCopy: false })).toBe('IMG_0001.jpg');
+        expect(again({ mark: 'redacted' })).toBe('IMG_0001 (redacted).jpg');
+        expect(again({ mark: 'no-location' })).toBe('IMG_0001 (no location).jpg');
+        // Once the editor writes a file of its own, a copy takes that one's name, renamed or not.
+        expect(
+            newFileName(photo, 'Boats.jpg', copyAfterStale(attemptOf({ mode: 'version' }))),
+        ).toBe('Boats.jpg');
     });
 });

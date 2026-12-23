@@ -307,7 +307,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }
             }
-            if (can.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { model.saveCopy(listOf(item)); dismiss() }
+            if (can.saveCopy) SheetRow("Save a copy to My files", Icons.Outlined.LibraryAdd) { model.saveCopy(listOf(item)); dismiss() }
             SheetDivider()
             // Text and code, and the file tools whose results land beside the source: for whoever may add there. Never a
             // file shared on its own: its folder can't be listed, and a save needs it.

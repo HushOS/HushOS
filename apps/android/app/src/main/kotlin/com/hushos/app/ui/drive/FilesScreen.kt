@@ -397,7 +397,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                         onClick = { close(); compressingMany = whole(); clearSelection() })
                     if (can.change) DropdownMenuItem(text = { Text("Colour") }, leadingIcon = { Icon(Icons.Outlined.Palette, null) }, enabled = chosen.isNotEmpty() && picks.change && chosen.all { it.isFolder },
                         onClick = { close(); colouringMany = chosen; clearSelection() })
-                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to my files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
+                    if (can.saveCopy) DropdownMenuItem(text = { Text("Save a copy to My files") }, leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) }, enabled = chosen.isNotEmpty() && picks.saveCopy,
                         onClick = { close(); model.saveCopy(whole()); clearSelection() })
                 }
             } else {

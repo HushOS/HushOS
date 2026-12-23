@@ -2346,6 +2346,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return foldersOnScreen?.top?.takeIf { it.through != null && !it.ended && it.through !in roots(shares) && holding(shares, it.place) == null }
     }
 
+    /* The files the editors on screen write. */
+    private fun editing(): List<ShareCopies.Place> = listOfNotNull(textEdit?.takeIf { it.item.id == state.value.editing }?.target, imageEdit?.takeIf { it.item.id == state.value.editingImage }?.target).map(::sharePlace)
+
     /* The viewer closes for the file on screen; the others only leave it. */
     private fun closeOpened(ended: Set<ShareCopies.Place>) {
         if (ended.isEmpty()) return
@@ -2364,7 +2367,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             s.copy(viewing = viewing.copy(pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, showing, viewing.start)))
         }
         val told = archive?.run { workspace?.let { ShareCopies.Place(it, id) } to name } ?: reading?.run { workspace?.let { ws -> node?.let { ShareCopies.Place(ws, it) } } to name } ?: page?.let { sharePlace(it) to it.name }
-        if (told != null) sayShareEnded(told.second, told.first)
+        // An editor open over it stays, and says so itself (whyUnchangeable).
+        if (told != null && told.first !in editing()) sayShareEnded(told.second, told.first)
     }
 
     /*
