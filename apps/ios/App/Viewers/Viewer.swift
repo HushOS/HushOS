@@ -238,22 +238,26 @@ struct FileViewer: View {
         .onDisappear { store.sharedOnScreen = nil }
         // Its share ended: the person's text in an open editor stays, as when the file was moved.
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
-            if sharedNow?.seen != store.mountsSeen {
-                let seen = store.mountsSeen
-                // Every file here: one swiped to later may be out of its share by then.
-                let files = items.filter { !store.isFamily($0) && !store.isOwn($0) }
+            let (seen, item) = (store.mountsSeen, current)
+            let listed = sharedNow?.seen == seen
+            if !listed || seenShared[item.ref] == nil {
+                // Every file here: one swiped to later may be out of its share by then. The one shown may have left `items`,
+                // or joined them since the shares were listed.
+                let files = ((listed ? [] : items.filter { $0.ref != item.ref }) + [item]).filter { !store.isFamily($0) && !store.isOwn($0) }
                 guard !files.isEmpty else { return }
                 let held = await store.sharesHolding(files)
                 guard !Task.isCancelled else { return }
                 let kept = Set(Offline.entries().map(\.keptID))
-                for file in files { if let share = held[file.ref] { seenShared[file.ref] = (share, kept.contains(store.keptID(file))) } }
-                sharedNow = (seen, Set(held.keys))
+                var known = seenShared
+                for file in files { if let share = held[file.ref] { known[file.ref] = (share, kept.contains(store.keptID(file))) } }
+                seenShared = known
+                sharedNow = (seen, Set(held.keys).union(listed ? sharedNow?.files ?? [] : []))
             }
-            let item = current
             guard let shared = seenShared[item.ref], sharedNow?.files.contains(item.ref) == false,
-                  await store.shareEnded(shared.share, holding: item.ref), !Task.isCancelled else { return }
-            // What was kept is told of as it is removed (DriveStore.dropUnshared), and an editor that stays says so itself.
-            if !shared.kept, !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
+                  let end = await store.shareEnded(shared.share, holding: item.ref), !Task.isCancelled else { return }
+            // What was kept is told of as it is removed (DriveStore.dropUnshared), which its owner's Trash doesn't do; and an
+            // editor that stays says so itself.
+            if !(shared.kept && end == .gone), !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
             shareEnded = true
             if editing == nil, imageEditing == nil { dismiss() }
         }

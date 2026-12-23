@@ -493,10 +493,19 @@ class DriveViewModelTest {
 
     /*
      * Signed out, the model keeps nothing that reaches the session's vault, which holds the account's keys and its opened
-     * tree. Fails if anything the model holds (the drive's load among them) still reaches it once the session ended.
+     * tree. Fails if anything the model holds (the drive's load among them, or what it noted of the shares it listed with a
+     * file of one open) still reaches it once the session ended.
      */
     @Test
     fun aSignedOutModelHoldsNoVault() {
+        val shared = server.file(server.graceRoot, "Theirs.pdf", "theirs".toByteArray(), mime = "application/pdf")
+        server.shareWithMe(shared)
+        server.pinGrace()
+        val listed = model.refreshShares()
+        eventually("the shares are listed") { listed.isCompleted }
+        assertTrue(model.showViewer(model.currentVault!!.item(server.graceWorkspace, shared)!!, emptyList()))
+        val again = model.refreshShares()
+        eventually("listed again") { again.isCompleted }
         val ended = java.lang.ref.WeakReference(model.currentVault!!)
         model.signOut()
         eventually("signed out") { model.state.value.gate == Gate.SIGNED_OUT && signOutEnded() }
