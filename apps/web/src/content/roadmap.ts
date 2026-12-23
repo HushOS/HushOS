@@ -65,7 +65,7 @@ export const sections: RoadmapSection[] = [
                 month: 'December 2026',
                 area: 'Drive',
                 title: 'Links people can add files with',
-                body: 'Make a link to a folder that lets anyone send files into it, without an account and without seeing what’s there. Files are locked on their device for yours alone. On the web.',
+                body: 'Make a link to a folder that lets anyone send files into it, without an account and without seeing what’s there. Files are locked on their device for yours alone. On the web, iPhone and Android.',
                 links: [
                     {
                         kind: 'docs',
