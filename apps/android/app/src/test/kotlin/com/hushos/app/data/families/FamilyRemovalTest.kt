@@ -360,26 +360,36 @@ class FamilyRemovalTest {
      * HushOS's (a Wi-Fi's). Nothing is sent, and the check after the server is back takes the keys. Fails if any of these is
      * read as "there were none", or is still remembered as that once the server answers.
      */
-    @Test
-    fun earlierKeysNobodyAnsweredForAreNotNone() {
+    private fun earlierKeysAsked(answer: () -> Pair<Int, JSONObject>) {
         phone()
         family.mayaReplacedHerKeys()
+        val phone = family.phone()
         val served = server.extraRoutes
-        val answers = listOf<() -> Pair<Int, JSONObject>>({ throw java.io.IOException("lost") }, { 503 to JSONObject() }, { 200 to JSONObject() })
-        val phones = answers.map { answer ->
-            val phone = family.phone()
-            server.extraRoutes = { method, segments, query, body ->
-                if (method == "GET" && segments == listOf("auth", "identity", "history")) answer() else served?.invoke(method, segments, query, body)
-            }
-            runCatching { phone.sync.runDue(summary) }
-            assertTrue(bodies("rosters").isEmpty())
-            phone
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) answer() else served?.invoke(method, segments, query, body)
         }
+        assertFalse("checked without them", phone.sync.sync(summary) is FamilyState.Accepted)
+        runCatching { phone.sync.runDue(summary) }
+        assertTrue(bodies("rosters").isEmpty())
         server.extraRoutes = served
-        // Each phone opens the family again; the first to check takes the keys.
-        assertTrue(phones.all { view(it).areas.single().opened })
-        assertTrue(phones.last().sync.runDue(summary).tookKeys)
+        assertTrue(view(phone).let { it.areas.single().opened && !it.ownEntryWrong })
+        assertTrue(phone.sync.runDue(summary).tookKeys)
         assertEquals(server.me.keys.signingPublicKey, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.signingPublicKey)
+        assertFalse(view(phone).ownEntryWrong)
+    }
+    @Test fun earlierKeysWaitForTheConnection() = earlierKeysAsked { throw java.io.IOException("lost") }
+    @Test fun earlierKeysWaitForTheServer() = earlierKeysAsked { 503 to JSONObject() }
+    @Test fun earlierKeysAreNeverNoneForAnotherPage() = earlierKeysAsked { 200 to JSONObject() }
+
+    /*
+     * An earlier key of Maya's comes back damaged: the family waits for it, and opens as before once it does. Fails if the
+     * phone checks the member list without it, and says from then on that the list has her account wrong.
+     */
+    @Test
+    fun anEarlierKeyThatDoesntOpenIsWaitedFor() = earlierKeysAsked {
+        // Sealed under another account key: well formed, and not hers to open.
+        200 to JSONObject().put("identities", org.json.JSONArray().put(com.hushos.app.data.account.Auth.json(
+            com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
     }
 
     /*
