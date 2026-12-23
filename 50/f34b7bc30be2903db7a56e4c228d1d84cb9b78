@@ -1,0 +1,31 @@
+.github/try.py
+  s_4677cab5ae2f49::t_b2fd8ab8b56c4e 4-6
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_2d9bcb29e62b19 3021-3022,3043,3069-3070,3072,3075-3081,3090-3093,3099-3102,3104-3105,3117,3125
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/LinkedPlaceTest.kt
+  s_4677cab5ae2f49::t_654f9374265c5f 274-311
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_5d3db2bbec5972 159-160,181
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_4c0855cd802cd5 579-580,1270,1281
+apps/ios/App/Drive/Following.swift
+  s_4677cab5ae2f49::t_ac7fbb3541b310 105-106,108,113-124,139-140
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_9d00fb3b77dc9b 23-24,57-58,75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50f34b7bc30be2903db7a56e4c228d1d84cb9b78",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
