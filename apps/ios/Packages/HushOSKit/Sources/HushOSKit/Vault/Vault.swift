@@ -405,8 +405,22 @@ public actor Vault {
     public nonisolated let areaLedger = AreaLedger()
     /* Every family folder route 25 named this session, lowercased: refused by the personal key path whatever the ledger holds. */
     var familyWorkspaces: Set<String> = []
-    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: in memory, for the session. */
+    /* Each family folder's index for search and Recent (Vault+FamilyIndex), by lowercased workspace: for the session; its rows are in the mirror. */
     var areaIndexes: [String: AreaIndex] = [:]
+    /* Family folders let go of whose sealed rows the mirror couldn't delete yet (`rowsGone`). */
+    var rowsOwed: Set<String> = []
+    /* Family folders refused whose count and mark the mirror couldn't move yet (`refusalsKept`): their sealed rows stay. */
+    var refusalsOwed: Set<String> = []
+    /* A pull of a family folder's feed under way, by workspace, with who waits for its turn. */
+    var areaTurns: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /* The family folders' mirror where this phone has none on its disk. */
+    var areaMemory: Mirror?
+    /* Opens the mirror's file, whether or not it opened as this vault was made; nil where the phone has no place for one. */
+    var mirrorOnDisk: (@Sendable () -> Mirror?)?
+    /* Each family's last check that ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
+    var familyChecks: [String: AcceptedCheck] = [:]
+    var checksBegun: [String: [String: Int]] = [:]
+    var familyCheckCount: UInt64 = 0
     /* Things kept from a family folder that its feed didn't name, asked about by themselves and still there (FamilyKeeps.swift). */
     var keptAsked: Set<NodeRef> = []
     /* Tests: runs after a listing page arrives, before it is opened (a forget landing there). */
@@ -443,7 +457,10 @@ public actor Vault {
         indexRead = index?.version()
         parents = index?.read() ?? [:]
         // Of a session no longer stored it writes nothing: its wipe may have been before the mirror was opened.
-        mirror = container.flatMap { Mirror(url: $0.appendingPathComponent("mirror.sqlite"), stands: { SharedKeychain.session == session }) }
+        if let file = container?.appendingPathComponent("mirror.sqlite") {
+            let open: @Sendable () -> Mirror? = { Mirror(url: file, stands: { SharedKeychain.session == session }) }
+            (mirrorOnDisk, mirror) = (open, open())
+        }
     }
 
     #if DEBUG

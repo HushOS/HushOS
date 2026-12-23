@@ -2322,6 +2322,14 @@ extension OnFakeDrive {
 }
 
 extension Vault {
+    /* The mirror's file didn't open as this vault was made; `again` says whether it does now. */
+    func mirrorDidNotOpen(_ again: @escaping @Sendable () -> Mirror?) { (mirror, mirrorOnDisk) = (nil, again) }
+
+    /* As the end of a key change made here leaves the rows of its folder. */
+    func dropAllRows(in workspaceId: String) {
+        for id in opened.values(in: workspaceId).keys { opened[NodeRef(workspaceId: workspaceId, nodeId: id)] = nil }
+    }
+
     func useMirror(_ mirror: Mirror, page: Int) {
         self.mirror = mirror
         feedPage = page

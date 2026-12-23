@@ -33,6 +33,7 @@ import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
 import com.hushos.app.data.drive.areaPath
+import com.hushos.app.data.drive.unplaced
 import com.hushos.app.data.drive.familyFileStale
 import com.hushos.app.data.drive.familyFolderStale
 import com.hushos.app.data.drive.keepKey
@@ -3114,6 +3115,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             val item = row(id) ?: return@quietly null
             val ws = item.node.workspaceId
+            if (vault.unplaced(ws, id)) return@quietly null
             // In the Trash or taken away, itself or with a folder above it, whether or not that folder opens here.
             if (vault.liveItem(id, ws) == null) return@quietly if (vault.holds(id, ws)) Sought.Trashed else null
             val above = ArrayList<Opened>()
