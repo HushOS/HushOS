@@ -40,4 +40,10 @@ struct UploadNamesTests {
         #expect(UploadNames.freeName("report.pdf", among: ["Report.PDF", "report (2).pdf"]) == "report (3).pdf")
         #expect(UploadNames.freeName("README", among: ["README"]) == "README (2)")
     }
+
+    /* A name of 255 letters is cut for its number, or no try of it would be a name the core takes. */
+    @Test func aNextFreeNameStaysWithinTheLimit() {
+        let name = String(repeating: "😀", count: 251) + ".txt"
+        #expect(UploadNames.freeName(name, among: [name]) == String(repeating: "😀", count: 247) + " (2).txt")
+    }
 }

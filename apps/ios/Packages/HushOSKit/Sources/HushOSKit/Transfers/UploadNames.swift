@@ -1,4 +1,5 @@
 import Foundation
+import HushOSCore
 
 /*
  * Where each picked file's name lands in its destination folder, worked out per pick in
@@ -33,16 +34,6 @@ public enum UploadNames {
         }
     }
 
-    /* "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free (whatever its case). */
-    public static func freeName(_ name: String, among taken: [String]) -> String {
-        let lower = Set(taken.map { $0.lowercased() })
-        guard lower.contains(name.lowercased()) else { return name }
-        let ext = (name as NSString).pathExtension
-        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
-        for n in 2 ... 999 {
-            let candidate = ext.isEmpty ? "\(stem) (\(n))" : "\(stem) (\(n)).\(ext)"
-            if !lower.contains(candidate.lowercased()) { return candidate }
-        }
-        return "\(stem) \(UUID().uuidString.prefix(6))\(ext.isEmpty ? "" : ".\(ext)")"
-    }
+    /* "report.pdf" becomes "report (2).pdf", then "(3)", until the name is free (whatever its case): one rule for every app. */
+    public static func freeName(_ name: String, among taken: [String]) -> String { nextName(name: name, taken: taken) }
 }

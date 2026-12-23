@@ -4146,6 +4146,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // What is already here stays as it is; only the rest comes over.
         val items = all.filter { it.node.parentId != folder }
         val targetWorkspace = io { it.item(folder)?.node?.workspaceId } ?: items.first().node.workspaceId
+        // Named together, by what is there before the first lands: a photo and its video keep one name.
+        var names: List<String>? = null
+        fun nameOf(index: Int, vault: Vault) = (names ?: vault.copyNames(items.map { it.name }, folder).also { names = it })[index]
         for ((index, item) in items.withIndex()) {
             val sameDrive = item.node.workspaceId == targetWorkspace
             if (cut && sameDrive) { move(item, folder).join(); continue }
@@ -4153,7 +4156,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (cut && io({}) { it.mayMove(item.id, folder, item.node.workspaceId) } == false) { notify(com.hushos.app.data.vault.SHARE_MOVE_REFUSED); continue }
             val ticket = begin("copy", item.name)
             var reason: String? = null
-            if (sameDrive) finish(ticket, failed = !write(folder, { reason = it }) { it.copy(item.id, folder) }, message = reason)
+            if (sameDrive) finish(ticket, failed = !write(folder, { reason = it }) { it.copy(item.id, folder, nameOf(index, it)) }, message = reason)
             else if (cut) {
                 // Between one's own files and a family folder: one server step per file (`moveOf`), never a copy then a trash.
                 val ok = write(folder, { reason = it }) { vault -> vault.moveAcross(item.id, folder, item.node.workspaceId) { fraction -> progress(ticket, fraction) } }
@@ -4162,7 +4165,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 item.node.parentId?.let { refresh(it) }
             } else {
                 // Across drives (into a shared folder) the object is fetched and uploaded again.
-                val ok = write(folder, { reason = it }) { vault -> vault.copyAcross(item.id, folder) { fraction -> progress(ticket, fraction) } }
+                val ok = write(folder, { reason = it }) { vault -> vault.copyAcross(item.id, folder, nameOf(index, vault)) { fraction -> progress(ticket, fraction) } }
                 finish(ticket, failed = !ok, message = reason)
             }
         }

@@ -3448,6 +3448,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, id).also { foldersChanged(listOf(item.node.parentId, parent.id)) }
     }
 
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    fun copyNames(names: List<String>, folderId: String): List<String> {
+        val folder = resolve(folderId)
+        return com.hushos.core.copyNames(names, listedNow(folder.id, folder.node.workspaceId).rows.map { it.name })
+    }
+
     /*
      * A copy under `parentId`: the server keeps the object; the envelopes are resealed here under a fresh node key.
      * Folders go node by node. Each record is checked first, as a reading would: the copy is signed with the ordinary

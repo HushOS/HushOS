@@ -11,6 +11,7 @@ pub(crate) mod device_copies;
 // `drive::drive` on purpose: the group is named after the module it grew from.
 #[allow(clippy::module_inception)]
 pub(crate) mod drive;
+pub(crate) mod free_name;
 pub(crate) mod history;
 pub(crate) mod kept;
 pub(crate) mod link_note;

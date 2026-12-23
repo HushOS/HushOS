@@ -370,8 +370,7 @@ extension Vault {
                 source = now
             }
             // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-            let taken = try await listChildren(of: parent.id, in: parent.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
-            let name = UploadNames.freeName(source.name, among: taken)
+            let name = UploadNames.freeName(source.name, among: try await namesNow(in: parent))
             return (try await moveAcross(source, into: parent.id, name: name, moved: MovedFolders(), progress: progress), true)
         }
     }
@@ -529,6 +528,16 @@ extension Vault {
             nodeId: nodeId, workspaceId: item.node.workspaceId, parentId: parent.id, wrapped: try await rewrap(item, under: parent, named: named)
         )
         return try adopt(node.keeping(item.node.currentVersion), nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+    }
+
+    /* What copies of these are called in a folder, in that order: "name (copy)" where a name is taken there (`copy_names`). */
+    public func copyNames(_ names: [String], in folderId: String) async throws -> [String] {
+        HushOSCore.copyNames(names: names, taken: try await namesNow(in: try await resolve(folderId)))
+    }
+
+    /* The names in a folder, as the server lists it now. */
+    private func namesNow(in folder: Opened) async throws -> [String] {
+        try await listChildren(of: folder.id, in: folder.node.workspaceId).children.compactMap { opened[$0.ref]?.name }
     }
 
     /*
