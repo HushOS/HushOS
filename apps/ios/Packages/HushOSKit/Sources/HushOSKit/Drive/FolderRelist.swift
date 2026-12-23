@@ -73,7 +73,8 @@ extension Vault {
 
 /*
  * The folders a screen waits on with nothing to show, which the next pull that answers lists again (`FolderRelist`): those a
- * withdrawal of the catalogue took off the screens, and a first listing the session's going out stopped before it answered.
+ * withdrawal of the catalogue took off the screens, and a first listing that the session's going out, or the server's
+ * refusal of the drive, stopped before it answered.
  * Each stays owed until a listing of it is shown, or it is found gone or in the trash.
  */
 public struct OwedListings: Sendable, Equatable {
@@ -87,7 +88,7 @@ public struct OwedListings: Sendable, Equatable {
     public mutating func withdrawn(_ id: String) { ids.insert(id) }
 
     /*
-     * A listing the session's going out (suspended or ended) stopped before it answered. Owed when nothing of the folder is
+     * A listing the session's going out (suspended or ended), or a refused drive, stopped before it answered. Owed when nothing of the folder is
      * on screen: a first listing (the Move picker just went into it) leaves no rows and no problem, and the picker's task
      * runs again only when the folder shown changes. One on screen keeps its rows, and a withdrawal owes it if they go.
      */

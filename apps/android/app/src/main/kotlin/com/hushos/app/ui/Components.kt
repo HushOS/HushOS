@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -247,6 +248,12 @@ fun PasteBar(text: String, reason: String?, onPaste: () -> Unit, onClear: () -> 
         if (reason == null) TextButton(onClick = onPaste) { Text("Paste") }
         IconButton(onClick = onClear) { Icon(Icons.Outlined.Close, "Clear clipboard") }
     }
+}
+
+/* In a list's place while the server refuses this account's drive (DriveState.unloaded), as in Home's when Recent couldn't be read. */
+@Composable
+fun UnloadedState(modifier: Modifier = Modifier, again: () -> Unit) = EmptyState("Couldn’t load your files", modifier = modifier) {
+    Button(onClick = again) { Text("Try again") }
 }
 
 /* An empty, failed or offline state: a short title, one line, and what to do. */
