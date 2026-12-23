@@ -1485,6 +1485,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Closed off the main thread (closing waits for the family copies' lock, which a save may hold for a moment), but
         // still before Auth.signOut wipes the account's copies; nothing here uses it after this.
         val ending = vault
+        leftGeneration = ending?.ledgerGeneration
         letGoCopies(null)
         vault = null
         families.reset()
@@ -5658,8 +5659,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The session ended by itself under `pick`, and its account is still this phone's: a sign-out says nothing. */
     private fun sayStopped(pick: Pick) {
-        if (pick.from?.ledgerGeneration == com.hushos.app.data.transfers.Reservations.generation) notifyUntilRead(com.hushos.app.data.TransferQueue.STOPPED)
+        val generation = pick.from?.ledgerGeneration ?: return
+        if (generation != leftGeneration && generation == com.hushos.app.data.transfers.Reservations.generation) notifyUntilRead(com.hushos.app.data.TransferQueue.STOPPED)
     }
+
+    /* The generation of the account signed out of here: the phone's own moves on only once the wipe has begun. */
+    private var leftGeneration: Long? = null
 
     /* Whether the session `pick` was made under is still this model's and the phone's (a file picker may have ended or replaced it). */
     private fun current(pick: Pick): Boolean {
@@ -5741,6 +5746,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val chosen = items.mapNotNull { it.replacing }
         val changed = if (chosen.isEmpty() || !ownDrive(folder)) emptySet()
             else io { v -> v.notReplaceableIn(folder, chosen) } ?: chosen.mapTo(HashSet()) { it.id }
+        // That may have ended the session: nothing is known of them then, and their places say so.
+        if (!current(pick)) { if (places.any { it !in open }) pick.stopped = true; return }
         pick.unreplaced.addAll(items.filter { it.replacing?.id in changed }.map { it.name })
         for ((item, place) in items.zip(places)) {
             if (item.replacing?.id in changed) {

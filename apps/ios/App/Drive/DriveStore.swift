@@ -3437,10 +3437,17 @@ final class DriveStore {
         holdBackground()
         defer { releaseBackground() }
         for (at, item) in items.enumerated() {
-            guard session.keeps(items[at...].map(\.file.url)) else { return }
+            // The files still to go, listed only when they don't: this runs for every one of them.
+            func rest() -> [URL] { items[at...].map(\.file.url) }
+            guard session.stands else { _ = session.keeps(rest()); return }
             let mime = item.file.type?.preferredMIMEType
-            let place = if closed, let picked { picked } else { await uploadPlace(folder) }
-            switch place {
+            var place = closed ? picked : nil
+            if place == nil {
+                let now = await uploadPlace(folder)
+                // Closed meanwhile: what it would say now is only what's left of the session.
+                place = closed ? picked ?? now : now
+            }
+            switch place ?? .shared {
             // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
             // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
             case .family(let family):
@@ -3458,11 +3465,11 @@ final class DriveStore {
                 Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
                 pendingUpload(id, item, in: folder)
             case .shared:
-                guard session.keeps(items[at...].map(\.file.url)) else { return }
+                guard session.stands else { _ = session.keeps(rest()); return }
                 // A shared folder lives in someone else's drive: uploaded here and now, as before. Its session over, it can't be.
-                if closed { return sayStopped(dropping: items[at...].map(\.file.url), in: session) }
+                if closed { return sayStopped(dropping: rest(), in: session) }
                 if !(await uploadNow(PendingUpload(url: item.file.url, name: item.name, mime: mime, folder: folder, replacing: item.replacing))) {
-                    if closed { sayStopped(dropping: items[at...].map(\.file.url), in: session) }
+                    if closed { sayStopped(dropping: rest(), in: session) }
                     return
                 }
             }
@@ -3475,7 +3482,8 @@ final class DriveStore {
     }
 
     func uploadPlace(_ folder: String) async -> UploadPlace {
-        if let groupId = familyGroup(ofFolder: folder), let workspace = (try? await vault.workspaceId(of: folder)), familyFolderWritable(folder) {
+        // All that a session's end empties (`resetFamilies`) is read before anything waits.
+        if let groupId = familyGroup(ofFolder: folder), familyFolderWritable(folder), let workspace = try? await vault.workspaceId(of: folder) {
             return .family(.init(groupId: groupId, workspaceId: workspace))
         }
         return await ownDrive(folder) ? .own : .shared
@@ -3484,7 +3492,16 @@ final class DriveStore {
     /* Picked files whose session ended by itself before the queue could have them: said, as nothing else will. After a sign-out, nothing is. */
     func sayStopped(dropping copies: [URL], in session: QueueSession) {
         for copy in copies { try? FileManager.default.removeItem(at: copy) }
-        if session.stands { notify("An upload stopped when you were signed out. Add it again.", untilRead: true) }
+        if session.stands { notify(Self.stopped, untilRead: true) }
+    }
+
+    static let stopped = "An upload stopped when you were signed out. Add it again."
+
+    /* Failed uploads into somebody's share, whose rows go with this store (the 401 that ends the session among what fails one): whether there were any. */
+    func dropUnsent() -> Bool {
+        for upload in pendingUploads.values { try? FileManager.default.removeItem(at: upload.url) }
+        defer { pendingUploads = [:] }
+        return !pendingUploads.isEmpty
     }
 
     /* A new file queued here: its folder draws it from the queue at once (a replacement's own row stands). */

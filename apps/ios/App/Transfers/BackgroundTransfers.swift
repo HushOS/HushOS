@@ -605,7 +605,9 @@ final class BackgroundTransfers {
         guard runnable(record), record.family != nil || record.ownerPicked == true else { return error }
         if record.family != nil {
             guard let upload = record.familyUpload, let families = FamilySync.shared(for: vault) else { return error }
-            return await FamilyUploads(vault: vault, families: families).stopped(error, upload)
+            let stopped = await FamilyUploads(vault: vault, families: families).stopped(error, upload)
+            // A family folder can't settle whose an older app's was: Files is not offered for it.
+            return stopped is FolderGone && record.ownerPicked != true ? error : stopped
         }
         return await vault.intoFolder(error, folder)
     }
@@ -995,13 +997,19 @@ final class BackgroundTransfers {
     /*
      * Uploads an older app queued, whose `owner` may not be who picked the file (`Vault.ownsOlderUpload`): one that certainly
      * isn't this account's belongs to nobody here, and goes with its file. Without a certain answer the next pass asks again.
+     * This version no longer served: the queue waits for the update, as for any transfer.
      */
     private func settleOwners(_ vault: Vault) async {
         let unsure = records.filter { $0.kind == .upload && $0.family == nil && $0.ownerPicked == nil && runnable($0) }
         guard !unsure.isEmpty else { return }
         for record in unsure {
-            guard let folder = record.folderId, let owns = await vault.ownsOlderUpload(named: record.name, into: folder),
-                  let now = self.record(record.id), runnable(now) else { continue }
+            var owns: Bool?
+            if let folder = record.folderId {
+                do { owns = try await vault.ownsOlderUpload(named: record.name, into: folder) } catch {
+                    if pause.failure(error, of: record.owner, signedIn: AccountOwner.signedIn) == .waits { TransferLive.shared.refresh(); break }
+                }
+            }
+            guard let owns, let now = self.record(record.id), runnable(now) else { continue }
             if owns { update(record.id) { $0.ownerPicked = true }; continue }
             records.removeAll { $0.id == record.id }
             inFlight[record.id] = nil

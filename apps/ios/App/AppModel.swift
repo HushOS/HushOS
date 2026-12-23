@@ -515,7 +515,9 @@ final class AppModel {
             return
         }
         if state != .signedOut {
+            let unsent = driveStore?.dropUnsent() == true
             sessionClosed()
+            if unsent { NoticeCenter.shared.show(DriveStore.stopped, untilRead: true) }
             if let email = user?.email, !email.isEmpty { lastEmail = email }
             lastOwner = owner ?? lastOwner
             user = nil

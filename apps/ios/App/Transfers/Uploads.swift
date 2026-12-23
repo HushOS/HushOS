@@ -144,10 +144,11 @@ private struct UploadFlow: ViewModifier {
                             if Self.outOfSpace(error) { full = true }
                         }
                     }
+                    let picked = await place?.value
                     store.dismiss(ticket)
                     // Signed out while a photo was on its way: what came goes, and nobody is told.
                     guard session.keeps(staged.map(\.url)) else { return }
-                    queue(staged, picked: await place?.value, in: session)
+                    queue(staged, picked: picked, in: session)
                     sayMissing(items.count - staged.count, of: " from Photos", full: full)
                 }
             }
@@ -166,9 +167,10 @@ private struct UploadFlow: ViewModifier {
         let place = placeNow()
         Task {
             let file = await Task.detached(priority: .userInitiated) { ScannedPDF.write(pages) }.value
+            let picked = await place?.value
             store.dismiss(ticket)
             guard session.keeps([file?.url].compactMap { $0 }) else { return }
-            if let file { queue([file], picked: await place?.value, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
+            if let file { queue([file], picked: picked, in: session) } else { store.notify("Couldn’t make a PDF of the scan. Try scanning again.") }
         }
     }
 
