@@ -608,7 +608,7 @@ export function CornerCheck({
     name: string;
     checked: boolean;
     revealed: boolean;
-    onToggle: () => void;
+    onToggle: (event: MouseEvent) => void;
     className: string;
     iconClassName: string;
 }) {
@@ -634,7 +634,7 @@ export function CornerCheck({
                 onClick={(event) => {
                     event.stopPropagation();
                     if (event.detail > 1) return;
-                    onToggle();
+                    onToggle(event);
                 }}
                 onDoubleClick={(event) => event.stopPropagation()}
                 className="absolute -inset-2 cursor-pointer appearance-none rounded-full outline-none"

@@ -10,9 +10,11 @@ import { DriveApiError, type DriveApi } from './api';
 
 /* What a refused write says. Asked again once the feed has caught up, it goes. */
 export const ROW_UNSETTLED = 'This folder changed on another device. Try again.';
-/* The same when no such change was heard of: the feed is out of reach, or the folder still opening. */
+/* The same when no such change was heard of and the feed is out of reach. */
 export const NOT_CAUGHT_UP =
     'This folder isn’t up to date yet. Check your connection and try again.';
+/* The same while the folder still opens, and nothing has failed: no word of a connection that is fine. */
+export const STILL_CATCHING_UP = 'Still catching up. Try again in a moment.';
 
 /*
  * How long queued work waits out a key change before it fails and says so: one that has not finished

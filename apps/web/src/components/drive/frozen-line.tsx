@@ -18,6 +18,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { clientFor, driveError, driveKeys } from '@/lib/drive/drive';
+import { tryAgain as tryItAgain } from '@/lib/drive/kept-items';
 import { useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
 import { cue } from '@/lib/platform/sounds';
 
@@ -69,11 +70,18 @@ export function FrozenNote({ node }: { node: DriveNode }) {
     async function tryAgain() {
         setBusy('trying');
         try {
-            const outcome = await client.tryAgain(node);
+            const outcome = await tryItAgain(node);
             if (outcome === 'opened') {
                 cue('success');
                 toast.add({ type: 'success', title: 'It opens again' });
-            } else
+            } else if (outcome === 'outdated')
+                // It opens, and only its new keys are missing.
+                toast.add({
+                    type: 'error',
+                    title: 'Some keys haven’t changed yet',
+                    description: 'Reload the page to update HushOS.',
+                });
+            else
                 toast.add({
                     type: 'error',
                     title:

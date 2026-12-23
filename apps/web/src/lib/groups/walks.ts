@@ -145,9 +145,11 @@ const systemClock: WalkClock = {
  * - `offline`: the device is offline, so nothing is counted and no timer runs; it is walked
  *   again when the device is back online (`online`);
  * - `gone`: the account locked or signed out (or someone else unlocked), so the run is
- *   forgotten, nothing counted: the next unlocked sync walks it at once.
+ *   forgotten, nothing counted: the next unlocked sync walks it at once;
+ * - `outdated`: only a newer version of the app can finish it, so nothing is lined up (`familyWalks`
+ *   walks it again once something in the folder changed).
  */
-export type WalkFailure = 'counted' | 'progressed' | 'offline' | 'gone' | 'waiting';
+export type WalkFailure = 'counted' | 'progressed' | 'offline' | 'gone' | 'waiting' | 'outdated';
 /*
  * How long a walk whose shared items wait for a family folder's list to be put right
  * (RotationWaitsError in @hushos/drive/client) is left: nothing failed, so nothing is counted.
@@ -228,6 +230,7 @@ export function walkRetries(clock: WalkClock = systemClock, random: () => number
             });
             return null;
         }
+        const retry = failure === 'outdated' ? undefined : options.retry;
         const attempts = before + 1;
         const delay = Math.min(
             RETRY_CAP_MS,
@@ -237,10 +240,9 @@ export function walkRetries(clock: WalkClock = systemClock, random: () => number
             attempts,
             until: clock.now() + delay,
             timer: undefined,
-            retry: options.retry ?? null,
+            retry: retry ?? null,
             offline: false,
         };
-        const retry = options.retry;
         if (retry)
             entry.timer = clock.schedule(() => {
                 entry.timer = undefined;
@@ -352,6 +354,10 @@ export type WalkTarget = {
 export function waitsForList(error: unknown) {
     return error instanceof Error && error.name === 'RotationWaitsError';
 }
+/* One that only a newer version of the app can finish (RotationOutdatedError). */
+export function waitsForUpdate(error: unknown) {
+    return error instanceof Error && error.name === 'RotationOutdatedError';
+}
 
 /*
  * Who hears that a walk of one of a family's folders ended (walked to its end here, or ended
@@ -409,8 +415,8 @@ export function familyWalks(deps: {
     /* Whose keys this tab holds now (null: locked or signed out). */
     unlockedUser: () => string | null;
     online: () => boolean;
-    /* A failed walk's next try: in `ms`, once back online, or not from here (null). */
-    scheduled?: (workspaceId: string, next: number | 'online' | null) => void;
+    /* A failed walk's next try: in `ms`, once back online, by a newer version of the app, or not from here (null). */
+    scheduled?: (workspaceId: string, next: number | 'online' | 'update' | null) => void;
     endings?: ReturnType<typeof walkEndings>;
     clock?: WalkClock;
     random?: () => number;
@@ -456,7 +462,14 @@ export function familyWalks(deps: {
         return progressed ? 'progressed' : 'counted';
     }
     const nextOf = (failure: WalkFailure, wait: number | null) =>
-        wait ?? (failure === 'offline' ? ('online' as const) : null);
+        failure === 'outdated' ? 'update' : (wait ?? (failure === 'offline' ? 'online' : null));
+    // Runs only a newer version of the app can finish, each at the folder's change number it was walked at.
+    const outdated = new Map<string, number>();
+    /* Whether the folder's run is one of those, with nothing changed there since: this version would end the same. */
+    function leftForUpdate({ workspaceId, view: { rotation, changeSeq } }: AreaState) {
+        const at = rotation && outdated.get(`${workspaceId}:${rotation.id}`);
+        return typeof at === 'number' && at === changeSeq;
+    }
 
     // Whether this account manages each family, as its last sync said: a retry's sync walks by it.
     const managing = new Map<string, boolean>();
@@ -476,6 +489,8 @@ export function familyWalks(deps: {
                 continue;
             const workspaceId = state.workspaceId;
             const key = `${workspaceId}:${rotation.id}`;
+            if (leftForUpdate(state)) continue;
+            const { changeSeq } = state.view;
             const target = {
                 workspaceId,
                 rotationId: rotation.id,
@@ -505,10 +520,14 @@ export function familyWalks(deps: {
                 },
                 {
                     retry,
-                    judge: (error) =>
-                        waitsForList(error)
-                            ? 'waiting'
-                            : failureOf(userId, (attempt?.done ?? 0) > 0),
+                    judge: (error) => {
+                        if (waitsForList(error)) return 'waiting';
+                        if (!waitsForUpdate(error))
+                            return failureOf(userId, (attempt?.done ?? 0) > 0);
+                        // Nothing would tell of a change where the server gave no number.
+                        if (Number.isInteger(changeSeq)) outdated.set(key, changeSeq);
+                        return 'outdated';
+                    },
                     failed: (failure, wait) => deps.scheduled?.(workspaceId, nextOf(failure, wait)),
                 },
             );
@@ -540,11 +559,13 @@ export function familyWalks(deps: {
         walk,
         /* Every run a sync of the family found that this device walks, when due. */
         pending,
+        leftForUpdate,
         /* A sync of the family for an upload waiting on a key change, then the walks it finds. */
         refresh,
         /* Signed out or locked: no retry fires, nothing settling later counts. */
         clear() {
             retries.clear();
+            outdated.clear();
             refreshes.clear();
             managing.clear();
             // A walk still running for the account that left is doomed: the first sync after an

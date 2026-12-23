@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +63,9 @@ import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.sharing.names
 import com.hushos.tokens.AlpineSpace
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /* What the + menu does in a folder: each starts its picker, the camera, the scanner or the New folder dialog. */
 class Adder(val pickFiles: () -> Unit, val pickFolder: () -> Unit, val pickPhotos: () -> Unit, val takePhoto: () -> Unit, val scan: () -> Unit, val newFolder: () -> Unit)
@@ -75,6 +79,7 @@ class Adder(val pickFiles: () -> Unit, val pickFolder: () -> Unit, val pickPhoto
 fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderName: String): Adder {
     val alpine = Alpine.colors
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var newFolder by rememberSaveable { mutableStateOf<String?>(null) }
     val taken = (folderId?.let { state.folders[it] } ?: emptyList()).map { it.name.lowercase() }.toSet()
     // Same-name uploads, picked files and picked folders alike: asked one file at a time, each by
@@ -117,30 +122,38 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { startUpload(it) }
     var photoFile by rememberSaveable { mutableStateOf<String?>(null) }
+    // The folder Take photo was pressed in, kept until the photo is there: Files may have moved to another one meanwhile.
+    var photoInto by rememberSaveable { mutableStateOf<String?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val file = photoFile?.let { File(it) }
         photoFile = null
         val from = model.currentVault
-        if (saved && file != null && file.length() > 0) model.intoFolder(folderId, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it) } else file?.delete()
+        if (saved && file != null && file.length() > 0) model.intoFolder(photoInto, dropped = { model.leaveTaken(file, from) }) { model.uploadTaken(file, it) } else file?.delete()
     }
     // HushOS holds the camera permission (for scanning a recovery kit), and Android refuses the
     // camera app to an app that holds it but hasn't been granted it: so Take photo asks first.
-    lateinit var takePhotoAfterAsking: () -> Unit
+    lateinit var openCamera: () -> Unit
     val cameraAllowed = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) takePhotoAfterAsking() else model.notify("Allow camera access to take a photo.")
+        if (granted) openCamera() else model.notify("Allow camera access to take a photo.")
     }
     fun takePhoto() {
+        photoInto = folderId
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             cameraAllowed.launch(android.Manifest.permission.CAMERA)
             return
         }
-        val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
-        val file = com.hushos.app.data.TransferQueue.capture(context, "Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
-        photoFile = file.path
-        runCatching { camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)) }
-            .onFailure { photoFile = null; file.delete(); model.notify("This phone has no camera app.") }
+        openCamera()
     }
-    takePhotoAfterAsking = ::takePhoto
+    openCamera = {
+        scope.launch {
+            if (!withContext(Dispatchers.IO) { com.hushos.app.data.TransferQueue.roomToCapture(context) }) return@launch model.notify(com.hushos.app.data.TransferQueue.NO_CAPTURE_ROOM)
+            val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
+            val file = com.hushos.app.data.TransferQueue.capture(context, "Photo $stamp.jpg").also { it.parentFile?.mkdirs() }
+            photoFile = file.path
+            runCatching { camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file)) }
+                .onFailure { photoFile = null; file.delete(); model.notify("This phone has no camera app.") }
+        }
+    }
     // Scan document: Google's scanner (Play services draws it and needs no camera permission of
     // ours) finds the page edges, straightens and cleans each page and hands back one PDF.
     val activity = LocalActivity.current

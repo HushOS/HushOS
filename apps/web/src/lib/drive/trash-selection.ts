@@ -26,13 +26,25 @@ export type TrashingView = {
     /* Rows gone from, or back in, what is drawn, ahead of the listing that will say so itself. */
     setGone?: Dispatch<SetStateAction<ReadonlySet<string>>>;
     setBack?: Dispatch<SetStateAction<ReadonlyMap<string, DriveNode>>>;
+    /* These, and what goes with them (a Live Photo's video): it isn't counted beside what was picked. */
+    along?: (nodes: DriveNode[]) => DriveNode[];
 };
+
+/* An item picked and the ids that go with it, its own among them. It has gone once all of them have. */
+type Picked = { name: string; ids: string[] };
+const doneOf = (picked: Picked[], ids: ReadonlySet<string>) =>
+    picked.filter((item) => item.ids.every((id) => ids.has(id))).length;
 
 export async function trashSelection(
     queryClient: QueryClient,
-    nodes: DriveNode[],
+    chosen: DriveNode[],
     view: TrashingView,
 ) {
+    const nodes = view.along?.(chosen) ?? chosen;
+    const picked = chosen.map((node) => ({
+        name: node.name,
+        ids: view.along ? view.along([node]).map(({ id }) => id) : [node.id],
+    }));
     const stands = sessionNow();
     const account = authClient.store.getState().unlockedUserId;
     const { moved, gone, error } = await trashNodes(nodes, stands, (ids) => {
@@ -44,7 +56,7 @@ export async function trashSelection(
         timeout: 8_000,
         actionProps: {
             children: 'Undo',
-            onClick: () => void undoTrash(queryClient, moved, view, id, stands, account),
+            onClick: () => void undoTrash(queryClient, moved, picked, view, id, stands, account),
         },
     };
     // Everything picked is in the trash, itself or inside a folder that went.
@@ -55,9 +67,9 @@ export async function trashSelection(
             ? {
                   type: 'success',
                   title:
-                      nodes.length === 1
-                          ? `“${nodes[0]!.name}” moved to Trash`
-                          : `${nodes.length} items moved to Trash`,
+                      picked.length === 1
+                          ? `“${picked[0]!.name}” moved to Trash`
+                          : `${picked.length} items moved to Trash`,
                   ...undo,
               }
             : {
@@ -65,7 +77,7 @@ export async function trashSelection(
                   title:
                       moved.length === 0
                           ? 'Couldn’t move to Trash'
-                          : `${gone.length} of ${nodes.length} moved to Trash`,
+                          : `${doneOf(picked, new Set(gone))} of ${picked.length} moved to Trash`,
                   description: driveError(error),
                   ...(moved.length > 0 && undo),
               },
@@ -85,12 +97,18 @@ export async function trashSelection(
 async function undoTrash(
     queryClient: QueryClient,
     nodes: DriveNode[],
+    chosen: Picked[],
     view: TrashingView,
     toastId: string,
     stands: () => boolean,
     account: string | null,
 ) {
-    const one = nodes.length === 1;
+    // What of each moved is what comes back.
+    const moved = new Set(nodes.map((node) => node.id));
+    const picked = chosen
+        .map((item) => ({ ...item, ids: item.ids.filter((id) => moved.has(id)) }))
+        .filter((item) => item.ids.length > 0);
+    const one = picked.length === 1;
     if (!stands()) {
         // Whoever moved them is here again: told where they are, never left with a press that did nothing.
         if (!account || authClient.store.getState().unlockedUserId !== account)
@@ -105,7 +123,7 @@ async function undoTrash(
     }
     toast.update(toastId, {
         type: 'loading',
-        title: one ? `Putting “${nodes[0]!.name}” back` : `Putting ${nodes.length} items back`,
+        title: one ? `Putting “${picked[0]!.name}” back` : `Putting ${picked.length} items back`,
         description: undefined,
         actionProps: undefined,
         timeout: 0,
@@ -123,7 +141,7 @@ async function undoTrash(
         cue('success');
         toast.update(toastId, {
             type: 'success',
-            title: one ? `“${nodes[0]!.name}” is back` : `${returned.length} items are back`,
+            title: one ? `“${picked[0]!.name}” is back` : `${picked.length} items are back`,
             timeout: 3_500,
         });
     } else {
@@ -133,7 +151,7 @@ async function undoTrash(
             title:
                 returned.length === 0
                     ? 'Couldn’t bring it back'
-                    : `${returned.length} of ${nodes.length} are back`,
+                    : `${doneOf(picked, new Set(returned.map((node) => node.id)))} of ${picked.length} are back`,
             description: `${driveError(error)} The rest are still in Trash.`,
             timeout: 8_000,
         });

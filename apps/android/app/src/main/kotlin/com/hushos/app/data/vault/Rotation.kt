@@ -74,6 +74,9 @@ class StopUnanswered(cause: Exception) : Exception(cause.message, cause)
 
 class RotationStuck : Exception("The rotation could not finish. Try again.")
 
+/* Everything else has its new keys: what is left the server takes only from a newer version of the app. */
+class RotationOutdated : Exception(com.hushos.app.data.families.WALK_OUTDATED)
+
 /*
  * How many nodes a rotation re-sealed, and the people it left out with why, to be said rather than dropped quietly. `aside`: the
  * item itself was set aside: nothing opens it, and it has no new keys.
@@ -196,10 +199,38 @@ internal class WorkCursor {
 }
 
 /*
- * The keys of `names` wait for a later version of the app: the server takes no key change from this one. Null for an item this
- * phone can't open. `finished`: how many others went through.
+ * The keys of `names` wait for a later version of the app: the server takes no key change from this one, or not every item's.
+ * Null for an item this phone can't open, and for one of which some keys did change. `finished`: how many others went through.
  */
 internal class KeysNeedUpdate(val names: List<String?>, val finished: Int, refusal: Exception) : Exception(refusal.message, refusal)
+
+/* An item still in a change's work, as `updateFinishes` asks of it. */
+internal class LeftItem(val id: String, val parentId: String?, val changeSeq: Int)
+
+/*
+ * Whether only a newer version of the app can finish a change that stopped: every item still in its work (`left`, parents first) is
+ * one the server last answered `unsupported`, at the change number it has now, or is inside such an item. The web and the iPhone
+ * ask the same (update-finishes-cases.json).
+ */
+internal fun updateFinishes(left: List<LeftItem>, unsupported: Map<String, Int>): Boolean {
+    val waits = HashSet<String>()
+    for (item in left) if (unsupported[item.id] == item.changeSeq || item.parentId in waits) waits.add(item.id) else return false
+    return left.isNotEmpty()
+}
+
+/* The same of a walk that has nothing more to do, its work read once more. Nothing is left of one another device finished meanwhile. */
+internal fun Vault.updateFinishes(look: WalkLook): Boolean {
+    if (look.unsupported.isEmpty() || look.walk.fromTheTop() != null) return false
+    val left = ArrayList<LeftItem>()
+    var after: String? = null
+    do {
+        val page = api.rotationWork(look.workspaceId, look.rootId, after)
+        if (page.done) return false
+        page.nodes.mapTo(left) { LeftItem(it.node.id, it.node.parentId, it.node.changeSeq ?: 0) }
+        after = page.nextCursor?.takeIf { it != after }
+    } while (after != null)
+    return updateFinishes(left, look.unsupported)
+}
 
 /*
  * Subtree rotation, as the web does it after a share is revoked: every node
@@ -443,7 +474,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
 
     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
     fun passed() {
-        if (!setOwnItemAside(look)) throw if (newer) NewerFormat() else RotationStuck()
+        if (!setOwnItemAside(look)) throw if (updateFinishes(look)) RotationOutdated() else if (newer) NewerFormat() else RotationStuck()
         cursor = WorkCursor()
     }
 
@@ -644,6 +675,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     for (part in rotationParts(ws, batch, rotationPartBytes)) {
                         val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
                         val outcomes = api.rotateNodes(ws, rootId, part)
+                        look.answered(outcomes, ready)
                         // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
                         if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
@@ -719,7 +751,8 @@ private fun Vault.endedElsewhere(ws: String, rootId: String, target: ULong): Boo
 /*
  * When an owed key change is tried again after a try that didn't finish it: with the next sync, then after the iPhone's pauses
  * (OwedRetry, RotationsOwed.swift), the last of them for as long as it stays owed. What an answer from the server won't mend
- * gets one more try after the longest pause, and what doesn't open here none: both wait for the app's next start then.
+ * gets one more try after the longest pause, and what doesn't open here, or takes a newer version of the app, none: they wait for
+ * the app's next start then.
  */
 internal class OwedRetry {
     private var failures = 0
@@ -730,7 +763,7 @@ internal class OwedRetry {
 
     fun failed(error: Throwable, now: Long) {
         next = when {
-            error is ItemUnreadable || error is RotationStuck || error is NewerFormat -> Long.MAX_VALUE
+            error is ItemUnreadable || error is RotationStuck || error is RotationOutdated || error is NewerFormat -> Long.MAX_VALUE
             passes(error) -> now + PAUSES_MS[minOf(failures++, PAUSES_MS.lastIndex)]
             answered -> Long.MAX_VALUE
             else -> { answered = true; now + PAUSES_MS.last() }

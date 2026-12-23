@@ -23,6 +23,7 @@ import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.EmptyTrashResult
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.FilesRoots
+import com.hushos.app.data.drive.FolderGone
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
@@ -1758,7 +1759,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // item's key change is under way (409 `rotating`), which may be owed here too: it goes first, this one next time.
                 if (error is ApiError && (error.code == "trashed" || error.code == "rotating")) continue
                 // By the refusal, whether or not the item's name opens here: only an update helps, and nothing else says so.
-                if (Problems.refusedAsOld(error)) { refused.add(name); refusal = refusal ?: error; continue }
+                if (error is RotationOutdated) name = null // Some of its keys did change: said without its name.
+                if (Problems.refusedAsOld(error) || error is RotationOutdated) { refused.add(name); refusal = refusal ?: error; continue }
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
                 if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
                 stuck = stuck ?: error
@@ -2108,6 +2110,27 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!gone()) return false
         askingDrive(workspaceId) { answer { api.changes(workspaceId, 0, 1) } }
         return gone()
+    }
+
+    /*
+     * What stopped a new file on its way into `folder`: `error`, or that the folder is gone or in the Trash, by the server's own
+     * answers now, never by a row held here. A family's is asked about beside `root`, its drive's top folder as its check just
+     * found it: a drive refused as a whole answers 404 for everything in it. No certain answer: `error`, which may be tried again.
+     * Told meanwhile that this version is no longer served (426): that, and nothing more is asked.
+     */
+    fun intoFolder(error: Exception, workspaceId: String, folder: String, root: String? = null): Exception {
+        val asked = error is NotFound || error is ApiError && (error.status == 500 || error.code == "trashed" || error.code == "parent-trashed")
+        var tooOld: ApiError? = null
+        val gone = asked && said {
+            try {
+                if (root == null) saidGone(workspaceId, folder, folder = true)
+                else answersGone(workspaceId, folder, folder = true) && !answersGone(workspaceId, root, folder = true) && answersGone(workspaceId, folder, folder = true)
+            } catch (refused: ApiError) {
+                if (refused.status == 426) tooOld = refused
+                throw refused
+            }
+        }
+        return tooOld ?: if (gone) FolderGone() else error
     }
 
     /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */

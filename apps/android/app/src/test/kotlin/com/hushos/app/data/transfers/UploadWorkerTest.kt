@@ -381,6 +381,56 @@ class UploadWorkerTest {
         assertEquals(emptyList<Reservations.Record>(), records())
     }
 
+    /* A family's file whose folder is gone: its row, its copy, and the job that failed as WorkManager still lists it. */
+    private fun folderGone(id: UUID = UUID.randomUUID()): Pair<FailedTransfer, WorkInfo> {
+        val request = TransferQueue.uploadRequest(id, staged(id), "text/plain", family.rootId, null, familyOf, session = TransferQueue.accountTag(Shared.session(app)!!))
+        val output = androidx.work.Data.Builder().putAll(request.workSpec.input).putString("message", TransferQueue.FOLDER_GONE).build()
+        val entry = WorkInfo(id, WorkInfo.State.FAILED, request.tags, output)
+        return FailedTransfer.fromWork(entry, "Notes.txt").also(FailedTransfers.of(app)::record) to entry
+    }
+
+    private fun retriedIntoFiles(row: FailedTransfer) =
+        assertTrue(TransferQueue.retry(app, row.copy(folder = server.root, family = null, familyWorkspace = null)))
+
+    /* The upload waiting for Files, by its job: its file is there to be sent, and nothing says it failed. */
+    private fun assertWaitsForFiles() {
+        val job = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.INTO + server.root).get().single()
+        assertEquals(WorkInfo.State.ENQUEUED, job.state)
+        val copy = File(job.tags.single { it.startsWith("file:") }.removePrefix("file:"))
+        assertTrue("the only copy went with the family", copy.isFile)
+        assertEquals("packing list", copy.readText())
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+    }
+
+    /*
+     * A family's file is retried into Files while WorkManager still lists the job that failed, and then the person leaves the
+     * family. Fails if the failure is listed again: as the family's, it would take the only copy with it.
+     */
+    @Test
+    fun aFileRetriedIntoFilesIsNotItsFamilysAnyMore() {
+        val (row, entry) = folderGone()
+        retriedIntoFiles(row)
+        TransferQueue.recordUnrecordedFailures(app, listOf(entry), emptySet(), Reservations.generation) { "Notes.txt" }
+        TransferQueue.endFamily(app, family.groupId, Shared.session(app)!!) { _, _ -> Reservations.Abort.RELEASED }
+        assertWaitsForFiles()
+    }
+
+    /* The same with the family left as Retry is pressed: its failed files are being ended already. */
+    @Test
+    fun aFamilyLeftAsItsFileIsRetriedIntoFilesLeavesTheFile() {
+        val id = UUID.randomUUID()
+        leftReserved(id)
+        val (row, _) = folderGone(id)
+        var pressed = false
+        TransferQueue.endFamily(app, family.groupId, Shared.session(app)!!) { _, _ ->
+            if (!pressed) { pressed = true; retriedIntoFiles(row) }
+            Reservations.Abort.RELEASED
+        }
+        assertTrue(pressed)
+        assertWaitsForFiles()
+        assertFalse("said to have arrived", File(app.filesDir, TransferNotices.OUTCOMES).exists())
+    }
+
     /* What the panel reads when it is told the rows changed: the list as it is at that moment. */
     private fun readWhenTold(): () -> List<FailedTransfer>? {
         var seen: List<FailedTransfer>? = null

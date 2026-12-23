@@ -1,13 +1,18 @@
 import {
     deviceZone,
     photoAt,
+    photoIdAt,
+    photoPairings,
     PHOTO_ENTRY_BYTES,
     PHOTO_OWN,
     PHOTO_SHOWN,
     timelineOf,
+    type PhotoHalf,
+    type PhotoPairing,
 } from '@hushos/crypto/photo-index';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { PhotoIndex } from '@hushos/drive/photos';
+import { splitName } from '@/lib/drive/free-name';
 
 /*
  * What Photos draws (docs/photos-design.md 4): the photo index of the person's own drive and of each family
@@ -178,10 +183,15 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             clock: local ? moment : moment + deviceZone(moment) * 60_000,
         };
     };
+    const ids: string[] = [];
+    let pairings: ReadonlyMap<string, PhotoPairing>[] | undefined;
     return {
         months,
         count: slot.length,
         at,
+        /* Its id alone: spelled out once, as a selection reads thousands of them. */
+        idAt: (photo: number) =>
+            (ids[photo] ??= photoIdAt(tables[source[photo]!]!.table, slot[photo]!)),
         /* Where a photo stands in the order, or -1. */
         indexOf(id: string) {
             // By its first bytes: spelling out 50,000 ids to compare them would hold the page.
@@ -200,9 +210,9 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         },
         /* Its row, once it is open here and still where the photos are; null before, and once it is gone. */
         row(photo: number): DriveNode | null {
-            const { client } = those[source[photo]!]!;
+            const { client, index } = those[source[photo]!]!;
             const { id, versionId } = at(photo);
-            const node = client.catalogued(id);
+            const node = client.catalogued(id) ?? index.early(id);
             return node && node.currentVersion?.id === versionId && isLive(client, node)
                 ? node
                 : null;
@@ -211,9 +221,25 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         settled(photo: number): DriveNode | null {
             const { client } = those[source[photo]!]!;
             const node = this.row(photo);
-            return node && client.rowSettled(node.id) ? node : null;
+            // Never on one drawn ahead of the tree: it may be gone from there.
+            return node && client.catalogued(node.id) && client.rowSettled(node.id) ? node : null;
+        },
+        /*
+         * Photos with what stands hidden behind each: a Live Photo's video, a JPEG's RAW (`halfOf`). What
+         * moves, copies, downloads or deletes a photo takes it along.
+         */
+        whole: (nodes: readonly DriveNode[]): DriveNode[] => {
+            pairings ??= tables.map(({ table }) => photoPairings(table));
+            return nodes.flatMap((node) => {
+                const at = those.findIndex((space) => space.workspaceId === node.workspaceId);
+                const pairing = pairings![at]?.get(node.id);
+                const half = pairing && halfOf(node, pairing, those[at]!);
+                return half ? [node, half] : [node];
+            });
         },
         clients: those.map(({ client }) => client),
+        /* Only the newest of some are drawn yet, on a device that held nothing, and the rest is on its way. */
+        early: those.some(({ index, read }) => index.isEarly && read === 'pending'),
         /* Whether a space's photos are among these: no more, once it closed. */
         holds: (workspaceId: string) => those.some((space) => space.workspaceId === workspaceId),
         /*
@@ -232,3 +258,34 @@ const isLive = (client: DriveClient, node: DriveNode) =>
     node.trashedAt === null &&
     node.openError === null &&
     client.ancestorsOf(node.id).every(({ trashedAt }) => trashedAt === null);
+
+/*
+ * What goes along with `node`: only what is certainly its own half, as a video left behind is a small thing
+ * and another photo's in the Trash isn't. A copy of a pair has the number of the first. So of several in a
+ * folder two belong together by their name before its ending, where no other of them has it; and so do
+ * two alone while the index is still being read, when the rest of them may be missing from it.
+ */
+function halfOf(node: DriveNode, { shown, hidden }: PhotoPairing, { client, index }: Space) {
+    const rows = (halves: readonly PhotoHalf[]) =>
+        halves.map((half) => ({ half, row: client.catalogued(half.id) }));
+    const all = [...rows(shown), ...rows(hidden)];
+    // One this device doesn't know may be in the folder too, under any name.
+    if (all.some(({ row }) => !row)) return null;
+    const here = (halves: readonly PhotoHalf[]) =>
+        rows(halves).filter(({ row }) => row!.parentId === node.parentId);
+    const named = ({ row }: { row: DriveNode | null }) => stemOf(row!.name) === stemOf(node.name);
+    let [pictures, behind] = [here(shown), here(hidden)];
+    const read = index.state.settled && !index.state.reading;
+    if (!read || pictures.length > 1 || behind.length > 1)
+        [pictures, behind] = [pictures.filter(named), behind.filter(named)];
+    const [picture, other] = [pictures[0], behind[0]];
+    if (pictures.length !== 1 || behind.length !== 1) return null;
+    // Replaced elsewhere, either may be of no pair any more.
+    const asRead = ({ half }: { half: PhotoHalf }, row: DriveNode) =>
+        row.currentVersion?.id === half.versionId && row.metadataVersion === half.detailsVersion;
+    const row = other!.row!;
+    const stands = asRead(picture!, node) && asRead(other!, row);
+    return stands && isLive(client, row) && client.rowSettled(row.id) ? row : null;
+}
+/* Names are one where only their case tells them apart: then neither says whose it is. */
+const stemOf = (name: string) => splitName(name)[0].toLowerCase();

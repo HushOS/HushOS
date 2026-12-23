@@ -67,8 +67,11 @@ export type KeptOptions = {
     /*
      * Gives an item new keys. `busy` when another key change runs, and `unopened` when this one can't
      * finish: either ends the pass, since it holds every other up. `refused`: this item can't have any.
+     * `already`: it has them, from another tab or device.
      */
-    changeKeys: (node: NodeView) => Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'>;
+    changeKeys: (
+        node: NodeView,
+    ) => Promise<'rekeyed' | 'already' | 'busy' | 'unopened' | 'outdated' | 'refused'>;
 };
 
 type Repair = Extract<KeptVerdict, { do: 'repair' }>;
@@ -386,7 +389,7 @@ export function createKeptPass(does: {
                 break;
             }
             const outcome = await changeKeys(node);
-            if (outcome === 'rekeyed') {
+            if (outcome === 'rekeyed' || outcome === 'already') {
                 done.rekeyed++;
                 if (by !== undefined) restored(node, by, inside);
                 continue;

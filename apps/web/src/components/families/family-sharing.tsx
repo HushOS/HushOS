@@ -256,10 +256,9 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
     async function end(grant: Grant) {
         setBusy(true);
         try {
-            const ended = await clientFor(grant.workspaceId).endFamilyGrant(
-                grant.workspaceId,
-                grant,
-            );
+            const client = clientFor(grant.workspaceId);
+            await client.awaitFeed(grant.workspaceId);
+            const ended = await client.endFamilyGrant(grant.workspaceId, grant);
             cue('close');
             // Ended on the server; the folder's list still holds it until a later write takes it off.
             if (!ended.listed)

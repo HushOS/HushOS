@@ -288,6 +288,37 @@ export function photosShown(table: PhotoTable, standing: readonly (PhotoStanding
     });
 }
 
+/* A file as the index read it: what it says holds for this version and these details, and for no other. */
+export type PhotoHalf = Pick<PhotoEntry, 'id' | 'versionId' | 'detailsVersion'>;
+/* All files of one pair's number: the pictures, and the videos or RAWs that stand hidden behind them. */
+export type PhotoPairing = { shown: readonly PhotoHalf[]; hidden: readonly PhotoHalf[] };
+
+/*
+ * The pair each picture is in, by its id: a Live Photo's, or a JPEG's with its RAW. A copy of both has the
+ * number of the first, and a number says nothing across folders: which of them belong together is for
+ * whoever has the rows to say.
+ */
+export function photoPairings(table: PhotoTable): ReadonlyMap<string, PhotoPairing> {
+    const { bytes } = table;
+    const pairings = new Map<string, { shown: PhotoHalf[]; hidden: PhotoHalf[] }>();
+    for (let slot = 0; slot < table.count; slot++) {
+        const pair = PAIRS[bytes[slot * PHOTO_ENTRY_BYTES + 50]!];
+        const picture = pair === 'live-still' || pair === 'raw-jpeg';
+        const behind = pair === 'live-video' || pair === 'raw';
+        if (!picture && !(behind && !(photoMarksAt(table, slot) & PHOTO_SHOWN))) continue;
+        const kind = pair === 'live-still' || pair === 'live-video' ? 'live' : 'raw';
+        const key = `${kind} ${hexAt(bytes, slot * PHOTO_ENTRY_BYTES + 64, 16)}`;
+        const pairing = pairings.get(key) ?? { shown: [], hidden: [] };
+        pairings.set(key, pairing);
+        const { id, versionId, detailsVersion } = photoAt(table, slot);
+        pairing[picture ? 'shown' : 'hidden'].push({ id, versionId, detailsVersion });
+    }
+    const byPicture = new Map<string, PhotoPairing>();
+    for (const pairing of pairings.values())
+        if (pairing.hidden.length) for (const { id } of pairing.shown) byPicture.set(id, pairing);
+    return byPicture;
+}
+
 /* How far, in minutes east, this device's clock is from UTC at a moment. */
 export type Zone = (at: number) => number;
 export const deviceZone: Zone = (at) => -new Date(at).getTimezoneOffset();

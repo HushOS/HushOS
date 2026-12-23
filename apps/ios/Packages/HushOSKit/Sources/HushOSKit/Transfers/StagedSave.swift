@@ -36,6 +36,8 @@ public enum StagedSave {
 
     /* What the sheet says for a file that didn't save: always something, a cancellation included (nothing was saved). */
     public static func words(_ error: Error) -> String {
-        ErrorWords.say(error, otherwise: failed) ?? failed
+        // The sheet has no row to retry: Change, beside the folder, is what helps.
+        if error is FolderGone { return "That folder is gone. Choose another." }
+        return ErrorWords.say(error, otherwise: failed) ?? failed
     }
 }
