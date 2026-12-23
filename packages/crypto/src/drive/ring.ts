@@ -21,6 +21,7 @@ import {
     type HistoryList,
     type ListSigner,
 } from './history';
+import type { PastRepair } from './replaced-history';
 
 /*
  * A file's past keys in the key change that gives it a new one (docs/version-history-design.md 4): the entries
@@ -69,14 +70,14 @@ export type Ring = {
     named: { versionId: string; key: { id: string; epoch: number } | null }[];
 };
 
-const sha256 = async (bytes: Uint8Array) =>
+export const digestOf = async (bytes: Uint8Array) =>
     new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice()));
 const inOrder = (a: Uint8Array, b: Uint8Array) => {
     for (let at = 0; at < LISTED_BYTES; at++) if (a[at] !== b[at]) return a[at]! - b[at]!;
     return 0;
 };
 /* The digests of a list, those it had and the ones found since: each once, in the order everybody makes it in. */
-function listOf(had: Uint8Array, found: readonly Uint8Array[]) {
+export function listOf(had: Uint8Array, found: readonly Uint8Array[]) {
     if (had.length % LISTED_BYTES !== 0) throw new CryptoError('Invalid list.');
     const all = [...found];
     for (let at = 0; at < had.length; at += LISTED_BYTES)
@@ -99,6 +100,8 @@ export async function rekeyRing(input: {
     keyEpoch: number;
     fresh: Uint8Array;
     targetEpoch: number;
+    /* What a manager's device puts right of the file's past in this change (replaced-history.ts). */
+    back?: PastRepair | null;
     signer: { userId: string; keyVersion: number; signingKey: Uint8Array };
     /* Whose signature is taken for a past key that comes without its entry: of those who are here now (session.ts). */
     closer: (userId: string) => ListSigner | Promise<ListSigner>;
@@ -106,6 +109,7 @@ export async function rekeyRing(input: {
     goesBack?: boolean;
 }): Promise<Ring> {
     const { workspaceId, nodeId, keys, keyEpoch, fresh, targetEpoch, signer } = input;
+    const back = input.back ?? null;
     const at = { workspaceId, nodeId };
     const history = input.history ?? { entries: [], open: [], unnamed: [] };
     // A key is ended once. Said twice, the second word would stand in for what its entry holds.
@@ -140,6 +144,11 @@ export async function rekeyRing(input: {
                 break;
             }
         }
+        for (const [keyId, own] of back?.keys ?? []) if (!held.has(keyId)) held.set(keyId, own);
+        for (const [keyId, entry] of back?.entries ?? []) {
+            past.get(keyId)?.key.fill(0);
+            past.set(keyId, { ...entry, key: entry.key.slice() });
+        }
 
         // Closed by a device that didn't have the key: with it here, from a look, sealed with the list there is, if
         // somebody made it who is here now. Who has left knew the key too, and the entry may have named another list.
@@ -165,31 +174,34 @@ export async function rekeyRing(input: {
 
         const named: Ring['named'] = [];
         const found = new Map<string, Uint8Array[]>();
-        for (const version of history.unnamed) {
-            const id = await nameOf(version);
-            const key = id === null ? null : { id, epoch: held.get(id)!.epoch };
+        const name = async (version: UnnamedVersion, key: { id: string; epoch: number } | null) => {
             named.push({ versionId: version.id, key });
-            if (!id) continue;
+            if (!key) return;
             const line = await lineOf(version);
-            found.set(id, [...(found.get(id) ?? []), ...(line ? [line] : [])]);
-        }
+            found.set(key.id, [...(found.get(key.id) ?? []), ...(line ? [line] : [])]);
+        };
+        for (const version of history.unnamed)
+            if (!back?.names.has(version.id)) await name(version, await nameOf(version));
+        for (const { version, key } of back?.names.values() ?? []) await name(version, key);
 
         // Each key that ends here and has no list: the server's digest of what is under it, or the list itself
         // with the versions just found.
         const ending = new Set([...history.open.map(({ keyId }) => keyId), ...found.keys()]);
         const closes: Ring['closes'] = [];
         for (const { keyId } of history.entries) ending.delete(keyId);
-        for (const keyId of ending) {
+        for (const keyId of [...ending, ...(back?.sign.keys() ?? [])]) {
+            const again = back?.sign.get(keyId);
             const open = history.open.find((each) => each.keyId === keyId);
             const extra = found.get(keyId) ?? [];
             let count: number;
             let digest: Uint8Array;
-            if (open && !extra.length)
+            if (again) ({ count, digest } = again);
+            else if (open && !extra.length)
                 [count, digest] = [open.count, decode(open.digest, LISTED_BYTES)];
             else {
                 if (open && open.listed === null) throw new CryptoError('Invalid list.');
-                const listed = listOf(open ? decodeList(open.listed!) : new Uint8Array(0), extra);
-                [count, digest] = [listed.length / LISTED_BYTES, await sha256(listed)];
+                const listed = listOf(open ? listedBytes(open.listed!) : new Uint8Array(0), extra);
+                [count, digest] = [listed.length / LISTED_BYTES, await digestOf(listed)];
             }
             const list: HistoryList = {
                 version: LIST_VERSION,
@@ -204,7 +216,7 @@ export async function rekeyRing(input: {
                 signer.signingKey,
             );
             closes.push({ keyId, signature: encode(signature) });
-            const own = held.get(keyId);
+            const own = again ? past.get(keyId) : held.get(keyId);
             if (own)
                 past.set(keyId, {
                     key: own.key.slice(),
@@ -234,37 +246,45 @@ export async function rekeyRing(input: {
 
     /* The name of the key that opens a version's record, of those the file has had. */
     async function nameOf(version: UnnamedVersion) {
-        const suite = version.contentSuite;
-        const envelope = decode(version.contentKeyEnvelope);
-        const length = suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
-        if (envelope.length !== length) return null;
-        const aad = contentKeyContext({
-            ...at,
-            versionId: version.id,
-            objectId: version.objectId,
-            suite,
-        });
-        for (const [id, { key }] of held) {
-            const opened = await openEnvelopeBytes(envelope, key, aad).catch(ignoreCryptoError);
-            if (!opened) continue;
-            opened.fill(0);
-            return id;
-        }
+        for (const [id, { key, epoch }] of held)
+            if (await opensUnder(at, version, key)) return { id, epoch };
         return null;
     }
-    async function lineOf(version: UnnamedVersion) {
-        // Signed by nobody who can be named: on no list, and never read as better than unsigned.
-        if (!version.signer) return null;
-        return listedVersion(LIST_VERSION, {
-            versionId: version.id,
-            objectId: version.objectId,
-            contentSuite: version.contentSuite,
-            contentKeyEnvelope: decode(version.contentKeyEnvelope),
-            writer: { kind: 'account', userId: version.signer },
-            signature: version.signature ? decode(version.signature) : null,
-            rekeySignature: version.rekey ? decode(version.rekey.signature) : null,
-        });
-    }
+}
+
+/* Whether a version's record opens under this key of its file. */
+export async function opensUnder(
+    at: { workspaceId: string; nodeId: string },
+    version: DriveVersionEnvelope,
+    key: Uint8Array,
+) {
+    const suite = version.contentSuite;
+    const envelope = decode(version.contentKeyEnvelope);
+    const length = suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES;
+    if (envelope.length !== length) return false;
+    const aad = contentKeyContext({
+        ...at,
+        versionId: version.id,
+        objectId: version.objectId,
+        suite,
+    });
+    const opened = await openEnvelopeBytes(envelope, key, aad).catch(ignoreCryptoError);
+    opened?.fill(0);
+    return opened !== null;
+}
+/* A version's line on a list, as the server has the version. */
+export async function lineOf(version: UnnamedVersion) {
+    // Signed by nobody who can be named: on no list, and never read as better than unsigned.
+    if (!version.signer) return null;
+    return listedVersion(LIST_VERSION, {
+        versionId: version.id,
+        objectId: version.objectId,
+        contentSuite: version.contentSuite,
+        contentKeyEnvelope: decode(version.contentKeyEnvelope),
+        writer: { kind: 'account', userId: version.signer },
+        signature: version.signature ? decode(version.signature) : null,
+        rekeySignature: version.rekey ? decode(version.rekey.signature) : null,
+    });
 }
 
 const ignoreCryptoError = (error: unknown) => {
@@ -272,4 +292,4 @@ const ignoreCryptoError = (error: unknown) => {
     throw error;
 };
 /* A list as served: `decode` refuses no bytes at all, which a list may be. */
-const decodeList = (listed: string) => (listed ? decode(listed) : new Uint8Array(0));
+export const listedBytes = (listed: string) => (listed ? decode(listed) : new Uint8Array(0));

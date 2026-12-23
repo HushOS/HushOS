@@ -1,0 +1,222 @@
+import { sameBytes } from '../primitives/canonical';
+import { CryptoError } from '../primitives/errors';
+import { decode, encode } from '../primitives/keys';
+import {
+    historyKeyId,
+    isListed,
+    KEY_ID_BYTES,
+    LISTED_BYTES,
+    openHistoryEntry,
+    type HistoryEntry,
+} from './history';
+import { digestOf, lineOf, listOf, listedBytes, opensUnder, type UnnamedVersion } from './ring';
+
+/*
+ * What a manager's device makes of a file's past keys after a key change's batch from someone who doesn't manage
+ * the family (docs/drive-design.md, "What a member's batch replaced"; replaced.ts for the file's name and its
+ * versions' records). Pure: what the server has of them and the keys that opened here in, and out what the file's
+ * next key change puts right (ring.ts, `back`).
+ *
+ * 1. A past key confirmed before: where a batch replaced its entry, the kept one says what the entry holds. One
+ *    nobody replaced is as it was. One that opens with nothing now is made again of the file's own kept key.
+ * 2. A past key closed since then: its list has to be signed by whoever may, and have every version under the key on
+ *    it. Otherwise it is signed again. An older list never is: it reads "HushOS couldn't confirm this version".
+ * 3. A version whose key was named since then has to open under it. If it doesn't, the key that opens it is
+ *    named, or none; and with none the file waits.
+ * 4. What nothing here opens, with no key on the way to it missing, stands in nobody's way. With one missing the
+ *    file waits, and nothing is written from half a view.
+ */
+
+export type ServedPast = {
+    entries: {
+        keyId: string;
+        keyEnvelope: string | null;
+        /* The epoch of the key it is sealed under. */
+        keyEpoch: number;
+        /* The past key's own, as a version under it names it. */
+        ofEpoch: number | null;
+        /* Closed since the file was last confirmed. */
+        waits: boolean;
+        listed: string;
+        /* Of one that waits: the lines of the versions under it that aren't in `versions`. */
+        rest: string | null;
+    }[];
+    /* Of each entry replaced since then, the first. */
+    kept: { keyId: string; keyEnvelope: string; keyEpoch: number }[];
+    /* The earlier versions whose key was named since then, or isn't known. */
+    versions: (UnnamedVersion & { keyId: string | null })[];
+};
+export type PastInput = {
+    workspaceId: string;
+    nodeId: string;
+    past: ServedPast;
+    /* The file's present key, and any a move left waiting beside it. */
+    present: readonly Uint8Array[];
+    /* The keys it had at an epoch, of those kept with what was replaced, that opened here. */
+    had: readonly { key: Uint8Array; epoch: number }[];
+    /* A key on the way to one of those isn't here: another device, or this one later, may open more. */
+    missing: boolean;
+    /* The digest of an entry's list, if whoever may sign one did; null for one that doesn't hold. */
+    checked: (entry: ServedPast['entries'][number]) => Promise<Uint8Array | 'unchecked' | null>;
+};
+/* What the file's next key change puts right (rekeyRing). The keys in it are its own copies: let go of them (letGo). */
+export type PastRepair = {
+    /* Kept keys of the file, by their names. */
+    keys: Map<string, { key: Uint8Array; epoch: number }>;
+    /* What an entry has to hold, in place of what the one there does. */
+    entries: Map<string, HistoryEntry>;
+    /* The lists to sign again. */
+    sign: Map<string, { count: number; digest: Uint8Array }>;
+    names: Map<string, { version: UnnamedVersion; key: { id: string; epoch: number } | null }>;
+};
+export type PastVerdict = {
+    repair: PastRepair | null;
+    /* `key`: one is missing here. `list`: who signed one can't be told now. `unnamed`: a version nothing opens. */
+    wait: 'key' | 'list' | 'unnamed' | null;
+};
+
+const equal = (a: Uint8Array | null, b: Uint8Array | null) =>
+    a === null || b === null ? a === b : sameBytes(a, b);
+const ignoreCryptoError = (error: unknown) => {
+    if (error instanceof CryptoError) return null;
+    throw error;
+};
+export function letGo(repair: PastRepair | null) {
+    for (const { key } of [...(repair?.keys.values() ?? []), ...(repair?.entries.values() ?? [])])
+        key.fill(0);
+}
+
+export async function judgePast(input: PastInput): Promise<PastVerdict> {
+    const { workspaceId, nodeId, past, present, had, missing } = input;
+    const at = { workspaceId, nodeId };
+    const opened: HistoryEntry[] = [];
+    let wait: PastVerdict['wait'] = null;
+    const open = async (
+        from: { keyId: string; keyEnvelope: string | null; keyEpoch: number } | undefined,
+        keys: readonly Uint8Array[],
+    ) => {
+        if (!from?.keyEnvelope) return null;
+        const keyId = decode(from.keyId, KEY_ID_BYTES);
+        for (const key of keys) {
+            const entry = await openHistoryEntry(
+                { ...at, keyId, keyEpoch: from.keyEpoch },
+                key,
+                decode(from.keyEnvelope),
+            ).catch(ignoreCryptoError);
+            if (!entry) continue;
+            opened.push(entry);
+            return entry;
+        }
+        return null;
+    };
+
+    try {
+        /* The kept keys of the file, and every past one that opened, by name. Without an epoch none can be named. */
+        const kept = new Map<string, { key: Uint8Array; epoch: number }>();
+        for (const each of had) kept.set(encode(await historyKeyId(each.key)), each);
+        const known = new Map<string, { key: Uint8Array; epoch: number | null }>(kept);
+        const repair: PastRepair = {
+            keys: new Map(),
+            entries: new Map(),
+            sign: new Map(),
+            names: new Map(),
+        };
+
+        const read = new Map<string, { own: HistoryEntry | null; first: HistoryEntry | null }>();
+        for (const entry of past.entries) {
+            const { keyId } = entry;
+            const own = await open(entry, present);
+            const before = past.kept.find((each) => each.keyId === keyId);
+            const first = await open(
+                before,
+                had.map(({ key }) => key),
+            );
+            // The first may be the one that is right, or its key the only one there is.
+            if (missing && !first && (before || (!own && !kept.has(keyId)))) wait ??= 'key';
+            read.set(keyId, { own, first });
+            const key = own?.key ?? first?.key;
+            if (key && !kept.has(keyId)) known.set(keyId, { key, epoch: entry.ofEpoch });
+        }
+
+        /* What each version is under, once all of this has gone back. */
+        const under = new Map<string, UnnamedVersion[]>();
+        for (const version of past.versions) {
+            const said = version.keyId === null ? undefined : known.get(version.keyId);
+            let id = said && (await opensUnder(at, version, said.key)) ? version.keyId : null;
+            if (id === null)
+                for (const [name, { key, epoch }] of known) {
+                    if (epoch === null || !(await opensUnder(at, version, key))) continue;
+                    id = name;
+                    break;
+                }
+            if (id === null && missing) {
+                wait ??= 'key';
+                continue;
+            }
+            if (id === null) wait ??= 'unnamed';
+            else under.set(id, [...(under.get(id) ?? []), version]);
+            if (id !== version.keyId)
+                repair.names.set(version.id, {
+                    version,
+                    key: id === null ? null : { id, epoch: known.get(id)!.epoch! },
+                });
+        }
+
+        for (const entry of past.entries) {
+            const { keyId } = entry;
+            const { own, first } = read.get(keyId)!;
+            const key = known.get(keyId)?.key;
+            if (!key) continue;
+            if (!entry.waits) {
+                if (!first && own) continue;
+                const list = first ? first.list : await input.checked(entry);
+                if (list === 'unchecked') {
+                    wait ??= 'list';
+                    continue;
+                }
+                const upgrade = first?.upgrade ?? null;
+                if (own && equal(own.list, list) && equal(own.upgrade, upgrade)) continue;
+                repair.entries.set(keyId, { key: key.slice(), list, upgrade });
+                continue;
+            }
+            const list = await input.checked(entry);
+            if (list === 'unchecked') {
+                wait ??= 'list';
+                continue;
+            }
+            const found: Uint8Array[] = [];
+            for (const version of under.get(keyId) ?? []) {
+                const line = await lineOf(version);
+                if (line) found.push(line);
+            }
+            const right = listOf(listedBytes(entry.rest ?? ''), found);
+            const listed = listedBytes(entry.listed);
+            let whole = list !== null;
+            for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
+                whole = isListed(listed, right.subarray(line, line + LISTED_BYTES));
+            if (!whole)
+                repair.sign.set(keyId, {
+                    count: right.length / LISTED_BYTES,
+                    digest: await digestOf(right),
+                });
+            if (whole && own && equal(own.list, list) && own.upgrade === null) continue;
+            repair.entries.set(keyId, {
+                key: key.slice(),
+                list: whole ? list : null,
+                upgrade: null,
+            });
+        }
+
+        // Nothing is written from half a view, and what a version nothing opens waits for hinders nothing else.
+        if (wait === 'key' || wait === 'list') {
+            letGo(repair);
+            return { repair: null, wait };
+        }
+        if (!repair.entries.size && !repair.sign.size && !repair.names.size)
+            return { repair: null, wait };
+        for (const [id, { key, epoch }] of kept) repair.keys.set(id, { key: key.slice(), epoch });
+        return { repair, wait };
+    } finally {
+        for (const { key } of opened) key.fill(0);
+    }
+}
