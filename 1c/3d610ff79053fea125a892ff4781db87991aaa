@@ -1,0 +1,71 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_d791e1bfb3e7c6 86,559,562-563
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_30ca2a68995502 12,155
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_066d57c178328c 703-706
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/LastAsked.kt
+  s_4677cab5ae2f49::t_626f4b06dfd404 1-17
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  s_4677cab5ae2f49::t_4cdeddf9fc40cb 16-17,47-48,274
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/ThumbnailAddresses.kt
+  s_4677cab5ae2f49::t_74f3b96f008d19 1-37
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/ThumbnailStore.kt
+  s_4677cab5ae2f49::t_125e0d74ad05e3 1-156
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_7506dfb42ddfdc 18-19,417-418,3032-3044,3046
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_c360f693376a8e 460
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_0eb972d7e7398e 64,583-590,618,1645,4046,4059-4061,4066-4067
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_0cbb9b8073a8dd 1472-1475
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  s_4677cab5ae2f49::t_cb8c3ff813b9e0 18,265-279,304,311,321,350
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/ThumbnailStoreTest.kt
+  s_4677cab5ae2f49::t_76af98291d8ca3 1-149
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyLeaveTest.kt
+  s_4677cab5ae2f49::t_c1662b44c12d11 57,86,123,135,139
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_47d49924512ce4 143,409-411,416,418
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_8ba4dd420602c3 139-141,770,802,841,2081-2083,2100-2113
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/AccountDatabase.swift
+  s_4677cab5ae2f49::t_2975bd90de328c 1-160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/LastAsked.swift
+  s_4677cab5ae2f49::t_98ba2f1ba3cfb3 1-28
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Mirror.swift
+  s_4677cab5ae2f49::t_f4655dcf09f4a9 12,14,17,19-21,23-25,27,49-50,305,308-309
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ThumbnailAddresses.swift
+  s_4677cab5ae2f49::t_fb43358ca0c038 1-48
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ThumbnailStore.swift
+  s_4677cab5ae2f49::t_2135d96e13276c 1-146
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_4677cab5ae2f49::t_11fa3cd63163c8 934-938,940-944,946-947,951-953
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_0e7a9ffebb6aee 325-326
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_526bb81be5e750 88,432,1602
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/MirrorWipeTests.swift
+  s_4677cab5ae2f49::t_f5b2bc4b50234e 18,28
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ThumbnailOfTests.swift
+  s_4677cab5ae2f49::t_00d5e869702f93 143,158-160,166-167,170-174,176-183
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ThumbnailStoreTests.swift
+  s_4677cab5ae2f49::t_48edccea75b7c8 1-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1c3d610ff79053fea125a892ff4781db87991aaa",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
