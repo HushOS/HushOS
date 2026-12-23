@@ -26,6 +26,7 @@ import {
     type Rpc,
     type SharingLedger,
 } from './client';
+import { createMemoryMirror } from './mirror';
 import { MAX_FOLDER_BATCH } from './protocol';
 import * as server from './server';
 import { WriteRefused } from './write-gate';
@@ -975,9 +976,9 @@ describe('a key change by the owner’s device, which looks at what fails', () =
     });
 
     /* The owner's client whose walk of `shared` broke off, half of it re-keyed. */
-    async function brokenOff() {
+    async function brokenOff(options: Partial<DriveClientOptions> = {}) {
         const plans = await folder(shared, 'Plans');
-        const at = await browser();
+        const at = await browser(mine, { client: options });
         let reached = false;
         at.hooks.beforeBatch = async () => {
             if (reached) throw new TypeError('Failed to fetch');
@@ -988,10 +989,14 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         return { ...at, plans };
     }
 
-    /* Else a page left open re-keys the whole folder once more, after each change another tab ended. */
+    /*
+     * Else a page left open re-keys the whole folder once more, after each change another tab ended,
+     * or walks the one that tab has begun since of something else.
+     */
     test('taken up again once another tab has finished it, nothing is started over', async () => {
-        const { client, requests } = await brokenOff();
+        const { client, requests, plans } = await brokenOff();
         await (await browser(await unlocked())).client.resumeRotation();
+        await server.startRotation(owner.userId, owner.workspaceId, plans.id);
         const target = await lastTarget();
         requests.length = 0;
         // An item of another drive isn't called finished on the word of this one.
@@ -1003,7 +1008,7 @@ describe('a key change by the owner’s device, which looks at what fails', () =
 
     /* Else the page takes a drive refused for a while for one with nothing left to do. */
     test('taken up again after the drive was refused and served, it finishes', async () => {
-        const { client, api, plans } = await brokenOff();
+        const { client, api, plans } = await brokenOff({ mirror: createMemoryMirror() });
         let served = false;
         const ask = api.workspace.bind(api);
         const refuse = async () => {
@@ -1011,7 +1016,9 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         };
         api.workspace = async () => (served ? ask() : refuse());
         api.changes = refuse;
-        await client.buildCatalogue(owner.workspaceId).catch(() => {});
+        await client.buildCatalogue(owner.workspaceId);
+        // What it held of the drive is withdrawn with the refusal.
+        expect(client.workspace).toBeFalsy();
         await expect(client.resumeRotationOf(owner.workspaceId, shared.id)).rejects.toThrow(
             'Not found.',
         );
