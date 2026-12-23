@@ -221,6 +221,7 @@ const refusedLists = [
 const present = seed('the present key');
 const listDigest = sha256(utf8(good.statement));
 const upgradeDigest = seed('an upgrade list’s statement');
+const reserved = seed('what a later release says there');
 const NONE = new Uint8Array(32);
 const context = { workspaceId, nodeId, keyId: b64(keyId), keyEpoch: 9 };
 function sealed(name: string, inside: Uint8Array, at: unknown[] = []) {
@@ -243,29 +244,30 @@ function sealed(name: string, inside: Uint8Array, at: unknown[] = []) {
 const entry = (
     name: string,
     inside: Uint8Array,
-    opens: { list: string | null; upgrade: string | null } | null,
+    opens: Partial<Record<'list' | 'upgrade' | 'reserved', string>> | null,
     at?: unknown[],
 ) => ({
     name,
     context,
     presentKey: b64(present),
     envelope: sealed(name, inside, at),
-    opens: opens && { key: b64(past), ...opens },
+    opens: opens && { key: b64(past), list: null, upgrade: null, reserved: null, ...opens },
 });
-const whole = joined(past, listDigest, NONE);
+const whole = joined(past, listDigest, NONE, NONE);
 const entries = [
-    entry('a key and its list', whole, { list: b64(listDigest), upgrade: null }),
-    entry('a key whose list is still to come', joined(past, NONE, NONE), {
-        list: null,
-        upgrade: null,
-    }),
-    entry('with an upgrade list', joined(past, listDigest, upgradeDigest), {
+    entry('a key and its list', whole, { list: b64(listDigest) }),
+    entry('a key whose list is still to come', joined(past, NONE, NONE, NONE), {}),
+    entry('with an upgrade list', joined(past, listDigest, upgradeDigest, NONE), {
         list: b64(listDigest),
         upgrade: b64(upgradeDigest),
     }),
+    entry('with something in the reserved bytes', joined(past, listDigest, NONE, reserved), {
+        list: b64(listDigest),
+        reserved: b64(reserved),
+    }),
     entry(
         'another key inside than it is named for',
-        joined(seed('another key'), listDigest, NONE),
+        joined(seed('another key'), listDigest, NONE, NONE),
         null,
     ),
     entry('of another file', whole, null, [undefined, uuid('another file')]),
@@ -277,6 +279,7 @@ const entries = [
     ]),
     entry('of an earlier key change', whole, null, [undefined, undefined, undefined, 8]),
     entry('a key alone, without the lists', past, null),
+    entry('without the reserved bytes', joined(past, listDigest, NONE), null),
 ];
 
 await writeFile(

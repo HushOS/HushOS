@@ -184,9 +184,9 @@ file_versions.key_epoch      that key's epoch. A re-keyed family record's origin
 
 drive_history_keys           one row per file and past key that an earlier version still needs
   node_id, key_id       PK
-  key_envelope               136 bytes: 24 || 112, sealed under the file's PRESENT key,
-                             past key || sha256(its list's statement) || sha256(the file's upgrade list's statement),
-                             zeros for a list there is none of,
+  key_envelope               168 bytes: 24 || 144, sealed under the file's PRESENT key,
+                             past key || sha256(its list's statement) || sha256(the file's upgrade list's statement)
+                             || 32 reserved bytes, zeros for a list there is none of,
                              aad ["hushos/drive/history-key", 1, workspaceId, nodeId, key_id, present epoch]
   prev_key_envelope          as before a key change that is running, as the file's own key has it
   listed                     one 32-byte digest per earlier version under this key when it was closed
@@ -220,10 +220,12 @@ A version from an older app, or from before this, has no `key_id`. The key chang
 - **A key change copies both digests as it finds them,** zeros included, whatever lists the server shows. It refuses a file whose past key is served twice, or whose present key is served as a past one. It works out new ones only for an entry it makes itself: the key it ends, or a past key that wasn't in the ring yet.
 - **The key that opened a version decides which list it must be on,** never the `key_id` the server sent. A version under a past key must be on the list its entry names. Zeros, no entry or another list: "HushOS couldn't confirm this version".
 - **Who may sign a key's list:** the owner, or in a family anybody who is or was a member, since any member may run a key change. **An `upgrade` list** (section 9): only the owner, or somebody who is or was a manager.
-- **The entry has its full size from the first day,** also if history ships before the identity upgrade. The third part is then zeros, and no format changes later.
+- **The entry has its full size from the first day,** also if history ships before the identity upgrade. The third part is then zeros, and no format changes later. So are the 32 reserved bytes, which every app copies as it finds them when it seals an entry again.
 - **A device that has the present key never looks at `prev_key_envelope`.**
 
 **What that doesn't stop.** Until the key change reaches the file, whoever left knows its present key and could swap the entry and its list together. That is as long as the server likes, since it hands out the work and can hold one file back. Anyone else with the present key (a viewer, somebody with a link) could seal an entry again for them, with the server's help, and so could a member who runs the key change. What they gain is a wrong date on their own work, since each version still carries its writer's signature. There is one exception: once Ed25519 is broken, a forged `upgrade` list by a former manager could put a version under another name. It needs one of the two ways above as well. A past key that comes back without its entry (section 4, "In #679") rests on the list the server shows and on the member who signed it, who has to be one still. A list says what the server showed that member when they signed it, also where they weren't ending the file's present key.
+
+**Later, not built:** an entry could name in its reserved bytes the keys the file had closed when it was made, sealed with them. An entry that is left out would then be noticed for as long as another is there. An app that doesn't know this carries the bytes along, so what they say stays true of the moment they were written, and zeros say nothing.
 
 What it costs a key change: one signature per file, and one seal per past key. From the table I estimate 0.5 ms on the web, beside 1.1 ms for a file with one version. **10,000 files take about 16 s of processor time whether they have 2 versions or 200**, and a page of work is about 350 KB.
 

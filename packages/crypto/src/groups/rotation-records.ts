@@ -942,8 +942,7 @@ export async function rekeyNode(input: {
         });
     }
     // A key from before the running change goes with what the file had then: whatever a batch made since was undone.
-    const undone = node.fromBefore || input.goesBack ? node.history?.before : undefined;
-    const hadEpoch = undone?.keyEpoch ?? node.keyEpoch;
+    const undone = node.fromBefore ? node.history?.before : undefined;
     const ring =
         node.history === undefined
             ? null
@@ -952,11 +951,11 @@ export async function rekeyNode(input: {
                   nodeId,
                   history: node.history && { ...node.history, ...undone },
                   keys: [
-                      { key: old, epoch: hadEpoch },
+                      { key: old, epoch: node.keyEpoch },
                       ...(input.others ?? []).map((key) => ({ key, epoch: node.keyEpoch })),
                       ...(input.earlier ?? []),
                   ],
-                  keyEpoch: hadEpoch,
+                  keyEpoch: node.keyEpoch,
                   fresh,
                   targetEpoch,
                   signer: by(),

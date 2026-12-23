@@ -207,13 +207,15 @@ impl HistoryEntryContext {
     }
 }
 
-/// What an entry holds: the past key, and the digests of the statements of its
-/// two lists, none where there is no such list.
+/// What an entry holds: the past key, the digests of the statements of its two
+/// lists, and what is reserved for a later release, which is copied as it is.
+/// None where there are zeros.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
     pub key: SecretBytes,
     pub list: Option<Vec<u8>>,
     pub upgrade: Option<Vec<u8>>,
+    pub reserved: Option<Vec<u8>>,
 }
 
 /// A past key and its lists under the file's present key. Refused for a key that isn't the one named.
@@ -226,9 +228,9 @@ pub fn history_entry_seal(
     if !same_bytes(&key_id_of(&entry.key)?, &ctx.key_id) {
         return Err(input("Invalid key id."));
     }
-    let mut inside = Zeroizing::new(Vec::with_capacity(KEY_BYTES + 2 * LISTED_BYTES));
+    let mut inside = Zeroizing::new(Vec::with_capacity(KEY_BYTES + 3 * LISTED_BYTES));
     inside.extend_from_slice(&entry.key);
-    for part in [&entry.list, &entry.upgrade] {
+    for part in [&entry.list, &entry.upgrade, &entry.reserved] {
         let part = part.as_deref();
         if let Some(part) = part {
             expect_len("list", part, LISTED_BYTES)?;
@@ -258,6 +260,12 @@ pub fn history_entry_open(
         return Err(CoreError::Sealed(DAMAGED.into()));
     }
     let part = |digest: &[u8]| (digest != NONE).then(|| digest.to_vec());
-    let (list, upgrade) = lists.split_at(LISTED_BYTES);
-    Ok(HistoryEntry { key: SecretBytes::new(key.to_vec()), list: part(list), upgrade: part(upgrade) })
+    let (list, rest) = lists.split_at(LISTED_BYTES);
+    let (upgrade, reserved) = rest.split_at(LISTED_BYTES);
+    Ok(HistoryEntry {
+        key: SecretBytes::new(key.to_vec()),
+        list: part(list),
+        upgrade: part(upgrade),
+        reserved: part(reserved),
+    })
 }

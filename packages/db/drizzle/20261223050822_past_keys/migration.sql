@@ -23,7 +23,7 @@ CREATE TABLE "drive_history_keys" (
 	"signature" bytea NOT NULL,
 	"waits" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "drive_history_keys_pkey" PRIMARY KEY("node_id","key_id"),
-	CONSTRAINT "drive_history_keys_valid" CHECK (octet_length("key_id") = 16 and octet_length("listed") % 32 = 0 and octet_length("signature") = 64 and "signer_key_version" >= 1 and "key_epoch" >= 1 and ("key_envelope" is null or octet_length("key_envelope") = 136) and ("prev_key_epoch" is null or "prev_key_epoch" >= 1) and ("prev_key_envelope" is null or (octet_length("prev_key_envelope") = 136 and "prev_key_epoch" is not null))),
+	CONSTRAINT "drive_history_keys_valid" CHECK (octet_length("key_id") = 16 and octet_length("listed") % 32 = 0 and octet_length("signature") = 64 and "signer_key_version" >= 1 and "key_epoch" >= 1 and ("key_envelope" is null or octet_length("key_envelope") = 168) and ("prev_key_epoch" is null or "prev_key_epoch" >= 1) and ("prev_key_envelope" is null or (octet_length("prev_key_envelope") = 168 and "prev_key_epoch" is not null))),
 	CONSTRAINT "drive_history_keys_prev_list_valid" CHECK (num_nulls("prev_listed", "prev_signer", "prev_signer_key_version", "prev_signature") in (0, 4) and ("prev_signature" is null or octet_length("prev_signature") = 64))
 );
 --> statement-breakpoint
@@ -34,7 +34,7 @@ CREATE TABLE "drive_replaced_history" (
 	"key_epoch" integer NOT NULL,
 	"key_envelope" bytea NOT NULL,
 	CONSTRAINT "drive_replaced_history_pkey" PRIMARY KEY("node_id","key_id"),
-	CONSTRAINT "drive_replaced_history_valid" CHECK (octet_length("key_id") = 16 and octet_length("key_envelope") = 136 and "key_epoch" >= 1)
+	CONSTRAINT "drive_replaced_history_valid" CHECK (octet_length("key_id") = 16 and octet_length("key_envelope") = 168 and "key_epoch" >= 1)
 );
 --> statement-breakpoint
 CREATE INDEX "drive_history_keys_workspace_idx" ON "drive_history_keys" ("workspace_id");--> statement-breakpoint

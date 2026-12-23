@@ -149,7 +149,7 @@ export const SIZES = {
     /* A node's or a link's key under another key, and an origin's opening key. */
     keyEnvelope: sealed(KEY),
     /* A past key of a file under its present one, with the digests of two signed lists (drive/history.ts). */
-    historyEntry: sealed(KEY + 2 * DIGEST),
+    historyEntry: sealed(KEY + 3 * DIGEST),
     /* A version's envelope by content suite: the content key, and from suite 2 on the file's size (8) and its thumbnail's (4). */
     versionEnvelope: { 1: sealed(KEY), 2: sealed(KEY + 8 + 4), 3: sealed(KEY + 8 + 4) },
     /* Suite 4's adds the sealed thumbnail's hash and the chunk's size (4). Apart from the row above, whose lengths the database takes. */

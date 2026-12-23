@@ -50,6 +50,8 @@ async function closedBy(key: Uint8Array, by: string, line = lineOf(1)) {
         digest: made.statementDigest,
     };
 }
+/* What a later release may have put in an entry. */
+const [UPGRADE, RESERVED] = [generateKey(), generateKey()];
 /* A file with one past key, its entry under the present one. */
 async function file() {
     const [past, own, fresh] = [generateKey(), generateKey(), generateKey()];
@@ -61,7 +63,8 @@ async function file() {
             await sealHistoryEntry({ ...at, keyId: decode(keyId), keyEpoch }, under, {
                 key: past,
                 list: digest,
-                upgrade: null,
+                upgrade: UPGRADE,
+                reserved: RESERVED,
             }),
         ),
         keyEpoch,
@@ -119,6 +122,12 @@ test.each([OWNER, OTHER])(
         );
     },
 );
+
+test('what a later release put in an entry goes along with it', async () => {
+    const of = await file();
+    const held = await (await rekeyed(of, { entries: [of.entry] })).holds(of.keyId);
+    expect(held).toEqual({ key: of.past, list: of.digest, upgrade: UPGRADE, reserved: RESERVED });
+});
 
 test('nor may it be served as one that no list closes', async () => {
     const of = await file();

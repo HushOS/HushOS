@@ -13,8 +13,8 @@ import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
  * one: an entry for each past key an earlier version still needs.
  *
  *   key id      the first 16 bytes of sha256("hushos/drive/key-id/v1" || 0x00 || key)
- *   entry       24 || seal(past key || sha256(its list's statement) || sha256(the file's upgrade list's statement)),
- *               zeros where there is no such list,
+ *   entry       24 || seal(past key || sha256(its list's statement) || sha256(the file's upgrade list's statement)
+ *               || 32 reserved bytes), zeros where there is no such list,
  *               for ["hushos/drive/history-key", 1, workspaceId, nodeId, keyId, keyEpoch]
  *   list        32 bytes for each signed version under the key when it was closed, one after another. A version
  *               without a signature isn't on it and isn't counted, and never reads better than unsigned:
@@ -24,7 +24,8 @@ import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
  *                ["key", keyId], count, sha256(list)]
  *
  * 1 is the statement's version, the only one there is. Under it a list closes a key and nothing else, and the entry's
- * third part stays zeros.
+ * third part stays zeros. The reserved bytes are zeros as well, and mean nothing here: whoever seals an entry again
+ * copies them as they are, so that a later release can say something there.
  *
  * The list closes a key once, in the key change that ends it, and is of the versions under the key then: one that
  * turns up there later is on no list the entry names. The hushos-core crate is held to the same cases
@@ -225,11 +226,15 @@ export type HistoryEntryContext = {
     keyId: Uint8Array;
     keyEpoch: number;
 };
-/* What an entry holds: the past key, and the digests of the statements of its two lists, null where there is none. */
+/*
+ * What an entry holds: the past key, the digests of the statements of its two lists, and what is reserved. Null
+ * where there are zeros.
+ */
 export type HistoryEntry = {
     key: Uint8Array;
     list: Uint8Array | null;
     upgrade: Uint8Array | null;
+    reserved: Uint8Array | null;
 };
 
 function entryContext(ctx: HistoryEntryContext) {
@@ -252,9 +257,9 @@ export async function sealHistoryEntry(
     const aad = entryContext(ctx);
     if (!sameBytes(await historyKeyId(entry.key), ctx.keyId))
         throw new CryptoError('Invalid key id.');
-    const inside = new Uint8Array(KEY_BYTES + 2 * LISTED_BYTES);
+    const inside = new Uint8Array(KEY_BYTES + 3 * LISTED_BYTES);
     inside.set(entry.key);
-    for (const [index, part] of [entry.list, entry.upgrade].entries()) {
+    for (const [index, part] of [entry.list, entry.upgrade, entry.reserved].entries()) {
         if (part === null) continue;
         // Zeros say that there is no list: no digest may be read as that.
         if (sameBytes(sized(part, LISTED_BYTES, 'list'), NONE))
@@ -299,7 +304,7 @@ export async function openHistoryEntry(
             const digested = inside.slice(at, at + LISTED_BYTES);
             return sameBytes(digested, NONE) ? null : digested;
         };
-        return { key, list: part(0), upgrade: part(1) };
+        return { key, list: part(0), upgrade: part(1), reserved: part(2) };
     } finally {
         inside.fill(0);
     }

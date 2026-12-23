@@ -194,17 +194,24 @@ export async function change(
     from: Item,
     by = drives.owner,
     how: PastKeys = 'every',
+    /* For an item that was set aside, which no other change comes to. */
+    frozen = false,
 ) {
     const started = await rotations.startRotation({
         workspaceId: drives.workspaceId,
         nodeId: from.id,
         startedBy: by,
+        frozen,
     });
     if (started.status !== 'ok') throw new Error(started.status);
     const { targetEpoch } = started.rotation;
     const run = { workspaceId: drives.workspaceId, rootId: from.id, targetEpoch };
     const work = async (id: string) =>
-        (await rotations.rotationItems({ ...run, itemIds: [id], pastKeys: how }))[0]!;
+        frozen
+            ? (await rotations.listRotationWork({ ...run, pastKeys: how })).nodes.find(
+                  (node) => node.id === id,
+              )!
+            : (await rotations.rotationItems({ ...run, itemIds: [id], pastKeys: how }))[0]!;
     return {
         ...run,
         work,

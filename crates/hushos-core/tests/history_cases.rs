@@ -147,9 +147,10 @@ fn an_entry_opens_where_it_belongs_and_nowhere_else() {
             key: SecretBytes::new(bytes(&case["opens"]["key"])),
             list: some_bytes(&case["opens"]["list"]),
             upgrade: some_bytes(&case["opens"]["upgrade"]),
+            reserved: some_bytes(&case["opens"]["reserved"]),
         };
         assert_eq!(opened.expect(&name), expected, "{name}");
-        // Sealed again for the next key change, both digests go along as they are.
+        // Sealed again for the next key change, all of it goes along as it is.
         let next = HistoryEntryContext { key_epoch: ctx.key_epoch + 1, ..ctx.clone() };
         let fresh = SecretBytes::new(vec![7; 32]);
         let again = history_entry_seal(next.clone(), fresh.clone(), expected.clone()).expect(&name);
@@ -164,12 +165,14 @@ fn no_entry_is_made_of_a_key_under_anothers_name_or_of_zeros_for_a_list() {
     let cases = cases();
     let case = &each(&cases, "entries")[0];
     let (present, key) = (bytes(&case["presentKey"]), bytes(&case["opens"]["key"]));
-    let seal = |key: &[u8], list: Option<Vec<u8>>, upgrade: Option<Vec<u8>>| {
-        let entry = HistoryEntry { key: SecretBytes::new(key.to_vec()), list, upgrade };
+    let seal = |key: &[u8], [list, upgrade, reserved]: [Option<Vec<u8>>; 3]| {
+        let entry = HistoryEntry { key: SecretBytes::new(key.to_vec()), list, upgrade, reserved };
         history_entry_seal(context(&case["context"]), SecretBytes::new(present.clone()), entry)
     };
-    assert!(seal(&key, None, None).is_ok());
-    assert!(seal(&present, None, None).is_err());
-    assert!(seal(&key, Some(vec![0; 32]), None).is_err());
-    assert!(seal(&key, None, Some(vec![0; 32])).is_err());
+    assert!(seal(&key, [None, None, None]).is_ok());
+    assert!(seal(&present, [None, None, None]).is_err());
+    let zeros = Some(vec![0; 32]);
+    assert!(seal(&key, [zeros.clone(), None, None]).is_err());
+    assert!(seal(&key, [None, zeros.clone(), None]).is_err());
+    assert!(seal(&key, [None, None, zeros]).is_err());
 }

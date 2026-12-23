@@ -62,7 +62,7 @@ const cases = JSON.parse(
         context: { workspaceId: string; nodeId: string; keyId: string; keyEpoch: number };
         presentKey: string;
         envelope: string;
-        opens: { key: string; list: string | null; upgrade: string | null } | null;
+        opens: Record<'key' | 'list' | 'upgrade' | 'reserved', string | null> | null;
     }[];
 };
 
@@ -137,13 +137,14 @@ test.each(cases.entries)('an entry: $name', async ({ context, presentKey, envelo
         await expect(opened).rejects.toThrow();
         return;
     }
-    const written = ({ key, list, upgrade }: Awaited<typeof opened>) => ({
+    const written = ({ key, list, upgrade, reserved }: Awaited<typeof opened>) => ({
         key: encode(key),
         list: list && encode(list),
         upgrade: upgrade && encode(upgrade),
+        reserved: reserved && encode(reserved),
     });
     expect(written(await opened)).toEqual(opens);
-    // Sealed again for the next key change, both digests go along as they are.
+    // Sealed again for the next key change, all of it goes along as it is.
     const next = { ...ctx, keyEpoch: ctx.keyEpoch + 1 };
     const fresh = crypto.getRandomValues(new Uint8Array(32));
     const again = await sealHistoryEntry(next, fresh, await opened);
@@ -155,11 +156,12 @@ test.each(cases.entries)('an entry: $name', async ({ context, presentKey, envelo
 test('no entry is made of a key under another’s name, or of zeros for a list', async () => {
     const { context, presentKey, opens } = cases.entries[0]!;
     const ctx = { ...context, keyId: decode(context.keyId) };
-    const key = decode(opens!.key);
+    const key = decode(opens!.key!);
     const seal = (entry: Parameters<typeof sealHistoryEntry>[2]) =>
         sealHistoryEntry(ctx, decode(presentKey), entry);
-    const none = { list: null, upgrade: null };
+    const none = { list: null, upgrade: null, reserved: null };
     await expect(seal({ key: decode(presentKey), ...none })).rejects.toThrow();
     await expect(seal({ key, ...none, list: new Uint8Array(32) })).rejects.toThrow();
     await expect(seal({ key, ...none, upgrade: new Uint8Array(32) })).rejects.toThrow();
+    await expect(seal({ key, ...none, reserved: new Uint8Array(32) })).rejects.toThrow();
 });

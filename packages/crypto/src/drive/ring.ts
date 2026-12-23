@@ -160,7 +160,7 @@ export async function rekeyRing(input: {
             // Who signed it can't be told now: it stays as it is, for a device that can.
             if (list === 'unchecked') continue;
             // With a list that doesn't hold, the versions under it open and none is confirmed.
-            past.set(keyId, { key: own.key.slice(), list, upgrade: null });
+            past.set(keyId, { key: own.key.slice(), list, upgrade: null, reserved: null });
         }
 
         const named: Ring['named'] = [];
@@ -206,7 +206,12 @@ export async function rekeyRing(input: {
             closes.push({ keyId, signature: encode(signature) });
             const own = held.get(keyId);
             if (own)
-                past.set(keyId, { key: own.key.slice(), list: statementDigest, upgrade: null });
+                past.set(keyId, {
+                    key: own.key.slice(),
+                    list: statementDigest,
+                    upgrade: null,
+                    reserved: null,
+                });
         }
 
         const entries: Ring['entries'] = [];

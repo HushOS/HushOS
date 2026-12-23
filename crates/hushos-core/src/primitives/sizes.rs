@@ -108,7 +108,7 @@ pub(crate) const ADD_FILES_DROP_KEY: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES
 /// A node's or a link's key under another key, and an origin's opening key.
 pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
 /// A past key of a file under its present one, with the digests of two signed lists (drive/history.rs).
-pub(crate) const HISTORY_ENTRY: usize = sealed(KEY_BYTES + 2 * DIGEST_BYTES);
+pub(crate) const HISTORY_ENTRY: usize = sealed(KEY_BYTES + 3 * DIGEST_BYTES);
 /// What a version's envelope seals from content suite 2 on: the content key, the file's size and its thumbnail's.
 pub(crate) const VERSION_RECORD: usize = KEY_BYTES + 8 + 4;
 pub(crate) const VERSION_ENVELOPE: usize = sealed(VERSION_RECORD);

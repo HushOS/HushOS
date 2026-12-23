@@ -12,7 +12,7 @@ import {
     type Walk,
 } from './drive';
 import { confirmHistory, pastWaits, type PastKeys } from './history';
-import { dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
+import { asideWithPast, dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
 
 /*
  * What the owner's device (in a family folder, a manager's) does with kept envelopes (kept.ts):
@@ -844,7 +844,8 @@ export type SettleOutcome =
  * - `stale` when the item has another change number than the one it was compared at;
  * - `yours` when this person's own batch replaced any of it, before they managed the family, while
  *   somebody else manages it too: nobody vouches for their own;
- * - `unnamed` while an earlier version has no key named since such a batch: what was kept may open it;
+ * - `unnamed` while an earlier version has no key named since such a batch, or a file that was set aside
+ *   has none for a key one names (asideWithPast): what was kept may open it;
  * - `past-keys` while anything of a file's past waits and the device didn't say that it compared that as
  *   well (`pastKeys`): an app from before past keys compares the name and the versions' records alone.
  *
@@ -878,7 +879,7 @@ export async function confirmReplaced(input: {
                    ${yours(sql`n.id`, workspaceId, userId)} as yours,
                    exists (select 1 from file_versions v
                            where v.node_id = n.id and v.key_id_waits and v.key_id is null
-                             and v.status = 'ready') as unnamed,
+                             and v.status = 'ready') or ${asideWithPast(sql`n.id`)} as unnamed,
                    ${pastWaits(sql`n.id`)} as past
             from unnest(${idList(items.map((item) => item.id))},
                         string_to_array(${items.map((item) => item.changeSeq).join(',')}, ',')::bigint[])

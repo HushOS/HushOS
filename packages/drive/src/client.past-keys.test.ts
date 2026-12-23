@@ -26,7 +26,7 @@ import { SAVED } from '../../db/test/signed';
 import { family } from '../test/family';
 import { minted, share, type Account } from '../test/fixtures';
 import type * as StorageEnv from '@hushos/env/storage';
-import { DriveApiError, type DriveApi, type NodeView, type RotateNodeWire } from './api';
+import { type DriveApi, type NodeView, type RotateNodeWire } from './api';
 import { createDriveClient, type Rpc } from './client';
 import * as server from './server';
 
@@ -383,26 +383,40 @@ test('a manager’s app from before past keys lets go of nothing a member’s ke
     });
 });
 
-test.each([
-    ['with what its batch replaced', true],
-    ['by the look alone', false],
-])(
-    'a file that a member’s app gave a dead key comes back with its past keys, %s',
-    async (_, compares) => {
+describe('a file that a member’s app gave a dead key comes back with its past keys', () => {
+    async function given() {
         const f = await family();
         const plans = await f.folder(f.top, 'Plans');
         const { id } = await f.file(plans, 'Will');
-        await f.file(plans, 'Other');
         const drives = driveOf(f.ws, f.manager.userId);
         const at = async (nodeId: string): Promise<Item> => ({
             id: nodeId,
             key: await f.keyOf(nodeId),
             epoch: (await rowOf(nodeId)).keyEpoch,
         });
-        const first = await older(drives, await at(id), f.member.userId);
+        const save = async () => older(drives, await at(id), f.member.userId);
+        const walks = async () => {
+            const browser = await f.browser(await f.device(), { pastKeys: true });
+            await browser.client.walkRotation((await f.running())!);
+            expect(await f.running()).toBeNull();
+            return browser;
+        };
+        const opens = async (pasts: Awaited<ReturnType<typeof save>>[]) => {
+            for (const past of pasts) {
+                const read = await readsPast(drives, await at(id), past, f.publicKey);
+                expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+                expect(read.listed).toBe(true);
+            }
+        };
+        return { f, plans, id, drives, at, save, walks, opens };
+    }
+
+    test('in the change that gave it one', async () => {
+        const { f, plans, id, drives, at, save, walks, opens } = await given();
+        await f.file(plans, 'Other');
+        const first = await save();
         await server.startRotation(f.manager.userId, f.ws, plans.id);
-        const before = await f.browser(await f.device(), { pastKeys: true });
-        await before.client.walkRotation((await f.running())!);
+        await walks();
         const file = await at(id);
         const second = await older(drives, file, f.member.userId);
 
@@ -410,22 +424,42 @@ test.each([
         const by = f.member.userId;
         // The folder as well, with the other file still to go: that is how a walk meets dead keys.
         const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
-        const dead = await run.send(file, above.now, { by, dead: true });
-        expect([above.status, dead.status]).toEqual(['ok', 'ok']);
-        const { client, hooks } = await f.browser(await f.device(), { pastKeys: true });
-        if (!compares)
-            hooks.beforeReplaced = async () => {
-                throw new DriveApiError('Not here.', 'not-found', 404);
-            };
-        await client.walkRotation((await f.running())!);
-        expect(await f.running()).toBeNull();
-        for (const past of [first, second]) {
-            const read = await readsPast(drives, await at(id), past, f.publicKey);
-            expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
-            expect(read.listed).toBe(true);
-        }
-    },
-);
+        const sent = await run.send(file, above.now, { by, dead: true });
+        expect([above.status, sent.status]).toEqual(['ok', 'ok']);
+        // And one that nobody has named the key of yet.
+        const third = await older(drives, file, f.member.userId, { unnamed: true });
+        await walks();
+        await opens([first, second, third]);
+        // Named with the epoch it had then, or its record couldn't be checked.
+        const rows = await versionsOf(id);
+        expect(rows.find((version) => version.id === third.id)!.keyEpoch).toBe(file.epoch);
+    });
+
+    test('in the next change, by what was kept of it', async () => {
+        const { f, plans, id, drives, at, save, walks } = await given();
+        const first = await save();
+        const file = await at(id);
+        const { keyEnvelope: wrapped } = await rowOf(id);
+        const run = await change(drives, await at(plans.id), f.manager.userId);
+        const by = f.member.userId;
+        const above = await run.send(await at(plans.id), await at(f.top.id), { by });
+        const sent = await run.send(file, above.now, { by, dead: true });
+        expect([above.status, sent.status, await run.finish()]).toEqual(['ok', 'ok', true]);
+
+        await server.startRotation(f.manager.userId, f.ws, plans.id);
+        const { requests } = await walks();
+        expect(requests.some(({ what }) => what === 'freeze')).toBe(false);
+        expect(await f.reads(await rowOf(id))).toEqual(['Will']);
+        // The entry of the key before is still under the dead one. The key is kept until that is compared.
+        const [entry] = await entriesOf(id);
+        const { keyEpoch } = await rowOf(id);
+        expect([entry!.keyEpoch < keyEpoch, entry!.waits]).toEqual([true, true]);
+        const { keys } = (await drives.replaced([id])).items[0]!.replaced;
+        expect(keys.some((key) => key.key_envelope.equals(wrapped!))).toBe(true);
+        const [row] = (await versionsOf(id)).filter((version) => version.id === first.id);
+        expect(row!.keyId).toEqual(entry!.keyId);
+    });
+});
 
 test('a member’s app leaves a file whose past key it can’t open to a manager’s, which finishes the change', async () => {
     const f = await family();

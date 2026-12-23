@@ -428,6 +428,19 @@ export async function keepReplaced(
 }
 
 /*
+ * Whether an earlier version of the file `node` is under a key it has no entry for, as a change named and closed that
+ * one before the file was set aside in it (previousEntriesBack). Until its next new keys only what was kept opens it.
+ */
+export const asideWithPast = (node: SQL) => sql`(
+    exists (select 1 from drive_kept_keys own join drive_nodes at on at.id = own.node_id
+            where own.node_id = ${node} and (own.frozen or own.repaired) and own.key_epoch = at.key_epoch)
+    and exists (select 1 from file_versions past
+                where past.node_id = ${node} and past.status = 'ready' and past.superseded_at is not null
+                  and past.key_id is not null and not exists (
+                      select 1 from drive_history_keys held
+                      where held.node_id = past.node_id and held.key_id = past.key_id)))`;
+
+/*
  * What keepReplaced kept for items: a manager's device has confirmed them, or they are deleted for good.
  * Or of one version alone, deleted for good, with the keys only it was under. A file that carries its past keys
  * keeps every key until it is confirmed: an earlier version, or an entry that was kept, may need one that no part
