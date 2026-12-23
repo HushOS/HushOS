@@ -3,7 +3,8 @@ import Foundation
 /*
  * A wipe owed: whose account leaves the phone, and the session it leaves with (by its tag). Written before anything of the
  * account goes and cleared only once everything went, so a wipe cut short, or put off for want of the lock, is finished at the
- * next launch or return to the front, and by the Files extension, even when no session is left to start it from.
+ * next launch or return to the front, and by the Files extension, even when no session is left to start it from. Kept files the
+ * disk won't let go of have a mark of their own (`KeptOwed`), which holds up no sign-in.
  */
 public struct OwedWipe: Codable, Sendable, Equatable {
     public let owner: AccountOwner

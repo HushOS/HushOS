@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.ui.drive.Leaving
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -81,7 +82,11 @@ import kotlinx.coroutines.withContext
  * A Markdown file opened in the app: its name, the decrypted copy, its type for another app, and the item and workspace
  * it came from, so a family's clear-out (FamiliesModel.clear) closes it with the rest of what the family showed.
  */
-data class Reading(val name: String, val uri: Uri, val mime: String?, val node: String? = null, val workspace: String? = null, val older: Boolean = false)
+data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = null, val older: Boolean = false) {
+    val name: String get() = file.name
+    val mime: String? get() = file.mime
+    val node: String? get() = file.id
+}
 
 /*
  * A file read from a copy already here: text, code or a table (Reader) as the viewer shows them, one that turns out not

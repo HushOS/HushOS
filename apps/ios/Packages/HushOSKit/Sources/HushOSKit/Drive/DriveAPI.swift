@@ -189,7 +189,7 @@ public final class DriveAPI: Sendable {
         // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
         guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
-              !["abort", "look"].contains(url.lastPathComponent), let workspaceId = Self.workspace(of: request) else { return }
+              !["abort", "look", "reports"].contains(url.lastPathComponent), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
     }
 
@@ -369,9 +369,9 @@ public final class DriveAPI: Sendable {
         try await perform(try request("/nodes/\(nodeId)/versions", query: query(workspaceId)), as: VersionsResponse.self, certain: certain).versions
     }
 
-    public func trashListing(workspaceId: String, after: String?) async throws -> TrashListing {
+    public func trashListing(workspaceId: String, after: String?, certain: Bool = false) async throws -> TrashListing {
         let query = after.map { [URLQueryItem(name: "after", value: $0)] } ?? []
-        return try await perform(try request("/workspaces/\(workspaceId)/trash", query: query), as: TrashListing.self)
+        return try await perform(try request("/workspaces/\(workspaceId)/trash", query: query), as: TrashListing.self, certain: certain)
     }
 
     public func storage(workspaceId: String) async throws -> StorageBreakdown {

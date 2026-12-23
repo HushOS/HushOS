@@ -1072,6 +1072,8 @@ object TwoStep {
      * whether or not this phone can use them here: a key added in a browser is still shown, named and removed.
      */
     fun status(at: Shared.Session): TwoStepStatus? {
+        // Whether this phone can ask another device is read beside it.
+        DeviceRegistrations.settled(at)
         val reply = Auth.requestAt(at, "/api/auth/two-step?methods=" + stepMethodsShown().joinToString(","))
         if (reply.status == 501) return null
         if (reply.status == 401) throw NotAuthenticated()

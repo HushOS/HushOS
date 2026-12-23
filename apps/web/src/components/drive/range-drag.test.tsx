@@ -87,6 +87,33 @@ test('a press that hardly moves is a press, and another finger neither moves a d
     expect(said).toEqual(['from 0', 'to 3', 'to 4', 'end 4']);
 });
 
+test('a drag begins at what was under the press, though the list has scrolled before the pointer moves', () => {
+    render(<List />);
+    pointer('pointerdown', screen.getByTestId('list'), 5);
+    list.scrolled = 2;
+    pointer('pointermove', window, 25);
+    expect(said).toEqual(['from 0', 'to 4']);
+    pointer('pointerup', window, 25);
+});
+
+/* WebKit's first press after a drag and drop. */
+test('a press that only the mouse’s own event tells of begins a drag, and a tap’s doesn’t', async () => {
+    render(<List />);
+    const between = screen.getByTestId('list');
+    fireEvent.mouseDown(between, { button: 0, clientY: 5 });
+    pointer('pointermove', window, 25);
+    pointer('pointerup', window, 25);
+    expect(said).toEqual(['from 0', 'to 2', 'end 2']);
+    said.length = 0;
+    pointer('pointerdown', between, 5, { pointerType: 'touch' });
+    pointer('pointerup', window, 5, { pointerType: 'touch' });
+    // After a finger held for a moment, no longer the same instant.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    fireEvent.mouseDown(between, { button: 0, clientY: 5 });
+    pointer('pointermove', window, 25);
+    expect(said).toEqual([]);
+});
+
 test('a wheel turned with the pointer standing still reaches what comes under it, and nothing once it’s over', () => {
     render(<List />);
     const wheel = (by: number) => {

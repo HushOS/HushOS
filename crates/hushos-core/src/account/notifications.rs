@@ -124,6 +124,11 @@ pub enum PushEventKind {
     Shared,
     FamilyInvitation,
     FamilyWaiting,
+    /// This account's links that let people add files, or its family's: files came, and how much of the storage they took.
+    LinkFiles,
+    LinkQuarter,
+    LinkHalf,
+    LinkFull,
     Other,
 }
 
@@ -143,6 +148,9 @@ pub struct PushEvent {
     /// `family-waiting`: who waits, so a tap opens Let them in for them (absent on events from
     /// before it was recorded: the family page then opens the oldest waiting).
     pub waiting_user_id: Option<String>,
+    /// The four about a link: the folder it is on.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub node_id: Option<String>,
 }
 
 fn field_uuid(data: &Value, key: &str, what: &str) -> CoreResult<String> {
@@ -201,6 +209,7 @@ fn event_of(event: &Value) -> CoreResult<PushEvent> {
         granter_user_id: None,
         group_id: None,
         waiting_user_id: None,
+        node_id: None,
     };
     match event.get("kind").and_then(Value::as_str) {
         Some("new-device") => read.kind = PushEventKind::NewDevice,
@@ -258,6 +267,15 @@ fn event_of(event: &Value) -> CoreResult<PushEvent> {
                 read.waiting_user_id = Some(field_uuid(data, "waitingUserId", "person")?);
             }
         }
+        Some(kind @ ("link-files" | "link-quarter" | "link-half" | "link-full")) => {
+            read.kind = match kind {
+                "link-files" => PushEventKind::LinkFiles,
+                "link-quarter" => PushEventKind::LinkQuarter,
+                "link-half" => PushEventKind::LinkHalf,
+                _ => PushEventKind::LinkFull,
+            };
+            read.node_id = Some(field_uuid(data, "nodeId", "folder")?);
+        }
         Some(_) => {}
         None => return Err(input("The notification could not be read.")),
     }
@@ -287,6 +305,8 @@ pub enum PushOpen {
     Shared,
     /// Account, Families.
     Families,
+    /// The folder the event names.
+    Folder,
     /// The app as it was.
     App,
 }
@@ -366,6 +386,7 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
     };
     let two_step =
         |title: &str, body: &str| notice(title, body.to_owned(), PushChannel::Security, PushOpen::Account);
+    let link_storage = |body: &str| notice("Storage", body.to_owned(), PushChannel::Shared, PushOpen::Folder);
     match event.kind {
         PushEventKind::NewDevice => notice(
             "New sign-in",
@@ -473,6 +494,16 @@ pub fn push_notice(event: PushEvent, checked_sender: Option<String>) -> PushNoti
             PushChannel::Families,
             PushOpen::Families,
         ),
+        // Nothing of whose link or what came: the sender, the names and the folder's are for the unlocked app.
+        PushEventKind::LinkFiles => notice(
+            "New files",
+            "New files came through a link.".to_owned(),
+            PushChannel::Shared,
+            PushOpen::Folder,
+        ),
+        PushEventKind::LinkQuarter => link_storage("A link has used a quarter of the storage."),
+        PushEventKind::LinkHalf => link_storage("A link has used half of the storage."),
+        PushEventKind::LinkFull => link_storage("A link had no room for a file."),
         PushEventKind::Other => push_notice_fallback(),
     }
 }
@@ -806,6 +837,30 @@ mod tests {
                     PushOpen::Devices,
                 )
             );
+        }
+    }
+
+    // The words are the web's, and a tap opens the folder the event names: an event without one isn't a notice.
+    #[test]
+    fn a_links_notices_say_no_name_and_open_its_folder() {
+        for (kind, title, body) in [
+            ("link-files", "New files", "New files came through a link."),
+            ("link-quarter", "Storage", "A link has used a quarter of the storage."),
+            ("link-half", "Storage", "A link has used half of the storage."),
+            ("link-full", "Storage", "A link had no room for a file."),
+        ] {
+            let data = format!(r#"{{"workspaceId":"{ID}","nodeId":"{MAYA}","title":"Maya’s photos"}}"#);
+            let read = push_event_read(event(kind, &data), ID.into()).unwrap();
+            assert_eq!(read.node_id.as_deref(), Some(MAYA), "{kind}");
+            let notice = push_notice(read, Some("Maya".into()));
+            assert_eq!(
+                (notice.title.as_str(), notice.body.as_str(), notice.channel, notice.open),
+                (title, body, PushChannel::Shared, PushOpen::Folder),
+                "{kind}"
+            );
+            for data in ["{}", r#"{"nodeId":"../etc"}"#] {
+                assert!(push_event_read(event(kind, data), ID.into()).is_err(), "{kind} {data}");
+            }
         }
     }
 

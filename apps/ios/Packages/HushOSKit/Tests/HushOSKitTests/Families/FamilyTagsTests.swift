@@ -51,9 +51,9 @@ extension OnFakeDrive {
             defer { phone.done() }
             guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
 
-            let (read, version) = try await phone.vault.tags(in: family.workspaceId)
-            #expect(version == 1)
-            #expect(read.tags(of: family.fileId).map(\.name) == ["Beach"])
+            let read = try await phone.vault.tags(in: family.workspaceId)
+            #expect(read.version == 1)
+            #expect(read.registry.tags(of: family.fileId).map(\.name) == ["Beach"])
 
             // The creator adds "Summer" while the member's save is on its way.
             let summer = UUID().uuidString.lowercased()

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.only
@@ -39,13 +41,21 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.OutlinedTextField
@@ -98,6 +108,33 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 fun Modifier.raised(shape: Shape, elevation: Dp = 3.dp): Modifier {
     val alpine = Alpine.colors
     return (if (alpine.high) this else this.shadow(elevation, shape, clip = false)).border(1.dp, alpine.edge, shape)
+}
+
+/*
+ * The second action beside the blue button, or a page's only quiet one: ink words on a little ink, as the iPhone's
+ * SecondaryCapsuleStyle. The fill lies over what is beneath, so it shows on the ground and on a card alike; in high
+ * contrast, where so little hardly shows, the field's edge marks it. `danger`: no fill, its words and edge are the danger colour.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SecondButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, danger: Boolean = false, content: @Composable RowScope.() -> Unit) {
+    val alpine = Alpine.colors
+    val words = if (danger) alpine.danger else alpine.ink
+    val edge = if (danger) alpine.danger else if (alpine.high) alpine.field else null
+    // Black swallows what shows on white, so the dark has twice the ink. A press makes 7% 12% and 14% 20%.
+    val fill = if (alpine.dark) 0.14f else 0.07f
+    val pressed = if (alpine.dark) 0.07f else 0.054f
+    val press = if (danger) RippleConfiguration() else RippleConfiguration(words, RippleAlpha(draggedAlpha = pressed, focusedAlpha = 0.1f, hoveredAlpha = pressed, pressedAlpha = pressed))
+    CompositionLocalProvider(LocalRippleConfiguration provides press) {
+        Button(
+            onClick, modifier, enabled, shape = ButtonDefaults.outlinedShape, elevation = null,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (danger) Color.Transparent else alpine.ink.copy(alpha = fill), contentColor = words,
+                disabledContainerColor = if (danger) Color.Transparent else alpine.ink.copy(alpha = fill / 2), disabledContentColor = words.copy(alpha = 0.38f),
+            ),
+            border = edge?.let { BorderStroke(1.dp, if (enabled) it else it.copy(alpha = 0.38f)) },
+        ) { ProvideTextStyle(LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold)) { content() } }
+    }
 }
 
 /* How tall the app's fields are (Home's search pill, the field in a folder) and the button that sits beside one. */
@@ -376,8 +413,12 @@ fun Sheet(onDismissRequest: () -> Unit, full: Boolean = false, secure: Boolean =
     val contentMax = sheetContentMax(limit, with(density) { sheetPx.toDp().value }, with(density) { contentPx.toDp().value })
     // `full`: a sheet with its own header and long content opens at full height, not half way.
     val holding = androidx.compose.runtime.rememberUpdatedState(stayOpen)
+    // Nor half way over a keyboard that is still up, or leaving: it makes the sheet taller than half the window, and once it
+    // is gone there is no half way to rest at, which Material throws on. Settled as the sheet opens.
+    val overKeyboard = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(density) > 0
+    val opensWhole = remember { overKeyboard }
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
-        skipPartiallyExpanded = full || belowFold != null,
+        skipPartiallyExpanded = full || opensWhole || belowFold != null,
         confirmValueChange = { value -> value != androidx.compose.material3.SheetValue.Hidden || holding.value?.invoke() != true },
     )
     androidx.compose.material3.ModalBottomSheet(

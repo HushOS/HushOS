@@ -181,6 +181,8 @@ export function Preview({
     access,
     version,
     editable,
+    viewOnly,
+    unasked = false,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
@@ -190,7 +192,7 @@ export function Preview({
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
      * moved out of it): an editor closes unless it holds something unsaved, and this is called once none
-     * is open. One that does stays until the person closes it.
+     * is open. One that does stays until the person closes it, on its copy in their own files too.
      */
     onEnded?: () => void;
     /* Whether the viewer is open, each time that changes. */
@@ -209,6 +211,10 @@ export function Preview({
      * folder this device may write): its text files then offer Edit. Absent: nothing is edited.
      */
     editable?: (node: DriveNode) => boolean;
+    /* Whether they may only look at it now: what an open editor holds is then saved to their own files. */
+    viewOnly?: (node: DriveNode) => boolean;
+    /* A visitor's page and a report's: downloads there ask nothing about files that can run. */
+    unasked?: boolean;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -267,14 +273,22 @@ export function Preview({
         liveSession.current = editing?.session ?? null;
     }, [editing?.session]);
     const session = editing?.session ?? null;
+    // The drive of the file being written, known as a copy lands: a close waiting on that save asks it.
+    const writingIn = useRef<string | null>(null);
+    useEffect(() => {
+        writingIn.current = null;
+    }, [session]);
     const sessionCalls = useMemo(
         () => ({
             onDirty: (value: boolean) => {
                 if (session === null || liveSession.current !== session) return;
                 dirtyNow.current = value;
             },
-            onTarget: (target: DriveNode) =>
-                setEditing((now) => (now && now.session === session ? { ...now, target } : now)),
+            onTarget: (target: DriveNode) => {
+                if (session !== null && liveSession.current === session)
+                    writingIn.current = target.workspaceId;
+                setEditing((now) => (now && now.session === session ? { ...now, target } : now));
+            },
             onRead: (versionId: string | null, row?: DriveNode, contentUnknown?: boolean) =>
                 setEditing((now) =>
                     now && now.session === session
@@ -345,12 +359,19 @@ export function Preview({
         onChange(null);
     };
     const over = editing === null;
+    // Saved to the person's own files meanwhile: what the editor is on now didn't end.
+    const openedIn = editing?.start.workspaceId;
+    const mine = editing !== null && editing.target.workspaceId !== openedIn;
+    // Whether what the editor writes now can't be changed where it is: never asked of the file it was opened from.
+    const editingEnded =
+        editing !== null && !mine && (onEnded !== undefined || viewOnly?.(editing.target) === true);
     useEffect(() => {
-        if (!onEnded) return;
+        if (!onEnded || mine) return;
         if (over) return onEnded();
         const session = liveSession.current;
         const leave = () => {
             if (liveSession.current !== session || dirtyNow.current) return;
+            if (writingIn.current !== null && writingIn.current !== openedIn) return;
             guard.current.discarded = true;
             liveSession.current = null;
             setEditing(null);
@@ -359,7 +380,7 @@ export function Preview({
         const finishing = guard.current.finishing?.();
         if (finishing) void finishing.then((landed) => landed && leave());
         else leave();
-    }, [onEnded, over]);
+    }, [onEnded, over, mine, openedIn]);
     const canEditText =
         current !== null &&
         editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&
@@ -653,6 +674,7 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
+                                        ended={editingEnded}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
@@ -667,6 +689,7 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
+                                        ended={editingEnded}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
@@ -691,6 +714,7 @@ export function Preview({
                                                     key={current.currentVersion?.id ?? current.id}
                                                     node={current}
                                                     onDownload={onDownload}
+                                                    unasked={unasked}
                                                 />
                                             </SniffedText.Provider>
                                         </SourceSwitch.Provider>
@@ -844,9 +868,11 @@ export function PreviewBody({
     node,
     onDownload,
     open,
+    unasked = false,
 }: {
     node: DriveNode;
     onDownload: (node: DriveNode) => void;
+    unasked?: boolean;
     /* Where the bytes come from instead of the node's version: an entry of an archive. */
     open?: (signal: AbortSignal) => Promise<FileReader>;
 }) {
@@ -913,7 +939,9 @@ export function PreviewBody({
     if (kind === 'archive' && !held)
         return (
             <Late from={archiveView}>
-                {({ ArchiveView }) => <ArchiveView node={node} onDownload={download} />}
+                {({ ArchiveView }) => (
+                    <ArchiveView node={node} onDownload={download} unasked={unasked} />
+                )}
             </Late>
         );
     if (held && cardKind)

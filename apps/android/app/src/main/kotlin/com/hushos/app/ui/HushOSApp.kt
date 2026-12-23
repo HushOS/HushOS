@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Button
@@ -64,6 +63,8 @@ import com.hushos.app.ui.drive.InfoSheet
 import com.hushos.app.ui.drive.ItemActions
 import com.hushos.app.ui.drive.ItemSheet
 import com.hushos.app.ui.drive.Notice
+import com.hushos.app.ui.drive.mayChangeNow
+import com.hushos.app.ui.drive.whyUnchangeable
 import com.hushos.app.ui.drive.TransferItem
 import com.hushos.app.ui.drive.formatSpace
 import com.hushos.app.ui.families.InvitationSheet
@@ -188,9 +189,13 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
             LaunchedEffect(lifecycle) {
                 lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                    // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
-                    model.onForeground()
-                    while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
+                    // What came through links is taken in only while the app is on screen.
+                    model.addLinks.takingIn.inFront = true
+                    try {
+                        // Back in front: kept folders (shared ones too) are looked at now, not at the next tick.
+                        model.onForeground()
+                        while (true) { kotlinx.coroutines.delay(10_000); model.liveSync() }
+                    } finally { model.addLinks.takingIn.inFront = false }
                 }
             }
             Main(model, state)
@@ -217,7 +222,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         // on the screen beneath, which the viewer would otherwise cover.
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
             model.closeReading()
-            openElsewhere(context, reading.uri, reading.mime, model, reading.name)
+            openElsewhere(context, reading.uri, reading.file, model)
         })
     }
     state.olderAsk?.let { copy ->
@@ -226,13 +231,21 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
             text = { Text(OLDER_COPY) },
-            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.mime, model, copy.name) }) { Text("Open") } },
+            confirmButton = { TextButton(onClick = { model.closeOlderAsk(); openElsewhere(context, copy.uri, copy.file, model) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
     }
     // The editors after the viewers: a rebuilt activity shows its dialogs in this order, and an editor is opened over a viewer.
-    state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit -> TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) }) } }
+    state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit ->
+        val may = mayChangeNow(model, state, edit.target)
+        val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
+        LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
+        TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) })
+    } }
     state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
+        val may = mayChangeNow(model, state, edit.target)
+        val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
+        LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
         com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
     } }
     // What happened and what to do, in plain words. The exception's own text went to the log (DriveViewModel.io).
@@ -498,6 +511,7 @@ private fun Main(model: DriveViewModel, state: DriveState) {
         }
     }
     if (transfersOpen) TransferSheet(model, state.queued + state.transfers, state.unreachable, makeRoom = { transfersOpen = false; makingRoom = true }) { transfersOpen = false }
+    com.hushos.app.ui.sharing.RunQuestion(model)
     if (makingRoom) StorageFullSheet(model, state, (state.queued + state.transfers).filter { it.noRoom }) { makingRoom = false }
     // Its window must lie above People's when asked from there: after a re-creation (a rotation) it is made a frame
     // late, so it comes after the People sheet's again instead of beneath it.
@@ -657,7 +671,7 @@ fun BackgroundAsk(access: com.hushos.app.data.transfers.BackgroundAccess, notNow
 private fun BackgroundRow(text: String?, action: String, onClick: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         text?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted) }
-        OutlinedButton(onClick = onClick) { Text(action) }
+        SecondButton(onClick = onClick) { Text(action) }
     }
 }
 
@@ -813,7 +827,7 @@ fun TransferSheet(model: DriveViewModel, transfers: List<TransferItem>, offline:
             if (onlyRoom || retryable.size >= 2 || finished || running.size > 1) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onlyRoom) Button(onClick = makeRoom) { Text("Make room") }
                 // One failed row already has its own Retry; the foot offers Retry failed from two (as iOS).
-                else if (retryable.size >= 2) OutlinedButton(onClick = { retryable.forEach { it.retry?.invoke() } }) { Text("Retry failed") }
+                else if (retryable.size >= 2) SecondButton(onClick = { retryable.forEach { it.retry?.invoke() } }) { Text("Retry failed") }
                 if (finished) TextButton(onClick = model::clearFinished) { Text("Clear finished") }
                 Spacer(Modifier.weight(1f))
                 if (running.size > 1) TextButton(onClick = { cancelling = running }) { Text("Cancel all", color = alpine.danger) }
@@ -842,6 +856,8 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var busy by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
+    // What emptying the Trash would take of what came through links to it.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { model.addLinks.lossOfTrash(null) }
     val trash = state.storage?.trashBytes ?: 0L
     val versions = state.storage?.supersededBytes ?: 0L
     // What the server checks uploads against (StorageAllowance.free), never quota less used.
@@ -856,10 +872,11 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
             val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
             Text("$lapsed$what, and $free is free. Trash and earlier versions count too.", style = MaterialTheme.typography.bodyMedium,
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) {
+            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) {
                 busy = "trash"
                 scope.launch { model.makeRoom(versions = false); busy = null; retry() }
             }
+            if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
             if (versions > 0) RoomOption(Icons.Outlined.History, "Remove earlier versions", if (busy == "versions") "Removing…" else "Frees ${formatSpace(versions)}", enabled = busy == null) {
                 busy = "versions"
                 scope.launch { model.makeRoom(versions = true); busy = null; retry() }
