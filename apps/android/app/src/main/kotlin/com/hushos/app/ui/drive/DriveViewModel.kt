@@ -2031,14 +2031,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun roots(shares: List<Vault.ShareMount>) = shares.mapTo(HashSet()) { ShareCopies.Place(it.share.workspaceId, it.share.node.id) }
     private fun within(roots: Set<ShareCopies.Place>, item: ShareCopies.Place, vault: Vault?) =
         com.hushos.app.data.drive.KeepRules.within(roots, item) { vault?.item(it.workspaceId, it.nodeId)?.node?.parentId }
-    private fun placeOf(page: Opened) = ShareCopies.Place(page.node.workspaceId, page.id)
+    private fun sharePlace(page: Opened) = ShareCopies.Place(page.node.workspaceId, page.id)
 
     /* What is open, an archive, a reader and the viewer's files: every one of them, or only the one the viewer shows. */
     private fun openPlaces(showing: Boolean): List<ShareCopies.Place> = state.value.run {
         val pages = viewing?.run { val shown = onScreen(this); pages.filter { !showing || com.hushos.app.ui.viewers.ViewerPages.key(it) == shown } }
         listOfNotNull(
             archive?.run { workspace?.let { ShareCopies.Place(it, id) } }, reading?.run { workspace?.let { ws -> node?.let { ShareCopies.Place(ws, it) } } },
-        ) + pages.orEmpty().map(::placeOf)
+        ) + pages.orEmpty().map(::sharePlace)
     }
 
     /*
@@ -2087,7 +2087,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val archive = open.archive?.takeIf { shown -> shown.workspace?.let { ShareCopies.Place(it, shown.id) in ended } == true }
         val reading = open.reading?.takeIf { shown -> shown.workspace?.let { ws -> shown.node?.let { ShareCopies.Place(ws, it) in ended } } == true }
         val showing = open.viewing?.let(::onScreen)
-        val left = open.viewing?.pages.orEmpty().filter { placeOf(it) in ended }.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
+        val left = open.viewing?.pages.orEmpty().filter { sharePlace(it) in ended }.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
         val page = open.viewing?.pages?.firstOrNull { com.hushos.app.ui.viewers.ViewerPages.key(it) == showing && showing in left }
         if (archive != null) closeArchive()
         if (reading != null) closeReading()
