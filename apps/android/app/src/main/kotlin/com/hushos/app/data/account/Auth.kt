@@ -1106,9 +1106,9 @@ object Auth {
         else -> true
     }
 
-    /* The identity envelope the server keeps for this account. */
+    /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     fun identity(context: Context, `as`: Shared.Session? = null): com.hushos.core.IdentityEnvelope =
-        identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).getJSONObject("identity"))
+        identityEnvelope(call(context, "/api/auth/identity", `as` = `as`).optJSONObject("identity") ?: throw AuthUnreachable())
 
     /* The account's earlier identities, oldest first, still sealed under the root: shares sealed to earlier keys open only with them. */
     fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> {

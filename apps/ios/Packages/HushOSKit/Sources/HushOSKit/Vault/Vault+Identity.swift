@@ -64,6 +64,18 @@ public enum Signing: Sendable, Equatable {
  * them open only with them, and what they signed is still this account's), signing what
  * this account writes, the keys a reader trusts, and replacing the identity.
  */
+/*
+ * An earlier identity of this account came back and didn't open. `lasting`: it had come back the same before and didn't
+ * open then either, so asking again changes nothing, and support has to hear of it. A single bad answer says nothing.
+ */
+struct AccountPartUnopened: WordedError, Equatable {
+    let lasting: Bool
+    var errorDescription: String? { lasting ? "Part of your account couldn’t be opened. If this stays, contact support." : "Something went wrong. Try again." }
+
+    /* What a write that needs to know whom to trust says instead of its own words; nil for any other failure. */
+    static func words(_ error: Error) -> String? { (error as? Self).flatMap { $0.lasting ? $0.errorDescription : nil } }
+}
+
 extension Vault {
     /*
      * Every identity this account holds: the current one first, then the earlier ones, newest
@@ -77,10 +89,14 @@ extension Vault {
             if let earlierIdentities { return [current] + earlierIdentities }
             let accountKey = try unlockAccount()
             var earlier: [IdentityKeys] = []
+            var shut: [IdentityEnvelope] = []
             for envelope in try await Auth.identityHistory(as: session) {
                 // Opening proves each is this account's own (sealed under its root, its keys matching), not one the server added.
-                earlier.append(try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope))
+                do { earlier.append(try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)) } catch { shut.append(envelope) }
             }
+            let lasting = shut.contains { unopenedIdentities.contains($0) }
+            unopenedIdentities = shut
+            guard shut.isEmpty else { throw AccountPartUnopened(lasting: lasting) }
             // A settings mark an earlier version kept under any of these keys becomes the account's, so a
             // device that saw version 7 before a succession still refuses 6 (identityKeys covers the current key).
             try await RollbackMarkStore.shared(session: session.token).adopt(userId: session.userId, encryptionPublicKeys: earlier.map(\.encryptionPublicKey), keys: marksKeys())

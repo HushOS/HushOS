@@ -130,13 +130,15 @@ public struct OwedRetry: Sendable {
 
     public func due(_ now: Date = Date()) -> Bool { next.map { now >= $0 } ?? true }
 
+    private static func waitsForTrust(_ error: Error) -> Bool { [.untrusted, .unopened].contains(error as? RotationError) }
+
     /* Whether an answer, or whom to trust loading, may be all that is missing. */
     static func passes(_ error: Error) -> Bool {
-        Resumable.retryable(error) || FamilySync.unanswered(error) || (error as? RotationError) == .untrusted
+        Resumable.retryable(error) || FamilySync.unanswered(error) || waitsForTrust(error)
     }
 
     public mutating func failed(_ error: Error, _ now: Date = Date()) {
-        waitsForTrust = (error as? RotationError) == .untrusted
+        waitsForTrust = Self.waitsForTrust(error)
         if Self.passes(error) {
             next = now.addingTimeInterval(Self.pauses[min(failures, Self.pauses.count - 1)])
         } else {

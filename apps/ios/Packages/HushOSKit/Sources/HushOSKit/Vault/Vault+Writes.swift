@@ -2088,14 +2088,14 @@ extension Vault {
     /* Whom to trust for a copy's verdicts; a copy stops rather than sign records it couldn't check. */
     func copySigners() async throws -> TrustedSigners {
         do { return try await signers() } catch {
-            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            throw DriveAPIError.server(503, AccountPartUnopened.words(error) ?? "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
         }
     }
 
     /* The same for a write that signs an existing record again (a rename, a replacement's name): it stops rather than vouch blind. */
     func changeSigners() async throws -> TrustedSigners {
         do { return try await signers() } catch {
-            throw DriveAPIError.server(503, "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            throw DriveAPIError.server(503, AccountPartUnopened.words(error) ?? "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
         }
     }
 

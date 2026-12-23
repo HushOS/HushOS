@@ -5,6 +5,7 @@ import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
 import com.hushos.core.randomBytes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -40,7 +41,9 @@ class OpenedIdentitiesTest {
 
         fun open(): IdentityKeys = current.also { held(holdOpen.also { holdOpen = false }) }
         @Volatile var broken = emptyList<IdentityKeys>()
-        fun history(): List<Result<IdentityKeys>> = earlier.map { if (it in broken) Result.failure(IllegalStateException("doesn’t open")) else Result.success(it) }
+        /* What the server stores of a broken one: the same bytes in every answer until this changes. */
+        @Volatile var damage = "damaged"
+        fun history(): List<EarlierIdentity> = earlier.map { if (it in broken) EarlierIdentity(it.signingPublicKey + damage, Result.failure(IllegalStateException("doesn’t open"))) else EarlierIdentity(it.signingPublicKey, Result.success(it)) }
             .also { held(holdHistory.also { holdHistory = false }) }
     }
 
@@ -125,8 +128,28 @@ class OpenedIdentitiesTest {
         val server = Server(next, listOf(old, earliest)).apply { broken = listOf(old) }
         val identities = OpenedIdentities(server::open, server::history)
         assertEquals(keys(listOf(next, earliest)), keys(identities.all()))
-        assertThrows(IllegalStateException::class.java) { identities.all(strict = true) }
+        assertThrows(AccountPartUnopened::class.java) { identities.all(strict = true) }
         server.broken = emptyList()
         assertEquals(keys(listOf(next, old, earliest)), keys(identities.all(strict = true)))
+    }
+
+    /*
+     * The person is sent to support only once the same damage came twice. Fails if one bad answer is enough, if damage that
+     * differs from answer to answer (a bad connection's) is taken for damage that stays, or if it is still said after the key opened.
+     */
+    @Test
+    fun onlyDamageThatCameTwiceTheSameIsLasting() {
+        val server = Server(next, listOf(old, earliest)).apply { broken = listOf(old) }
+        val identities = OpenedIdentities(server::open, server::history)
+        fun lasting() = assertThrows(AccountPartUnopened::class.java) { identities.all(strict = true) }.lasting
+        assertFalse(lasting())
+        server.damage = "damaged another way"
+        assertFalse(lasting())
+        assertTrue(lasting())
+        server.broken = emptyList()
+        assertEquals(keys(listOf(next, old, earliest)), keys(identities.all(strict = true)))
+        identities.forget()
+        server.broken = listOf(old)
+        assertFalse(lasting())
     }
 }

@@ -97,6 +97,27 @@ class ContactTrustTest {
         assertEquals("Old letters", server.record(id).name)
     }
 
+    /*
+     * The same damaged key in every answer: a refused rename sends the person to support, and "try again later", which would
+     * never come true, isn't said. Fails if the reason is lost on the way to the screen.
+     */
+    @Test
+    fun aRenameSaysWhenPartOfTheAccountStaysShut() {
+        val id = server.folder(server.root, "Letters")
+        server.replaceMyKeys()
+        val damaged = JSONObject().put("identities", org.json.JSONArray().put(Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to damaged else served?.invoke(method, segments, query, body)
+        }
+        val phone = Vault(context, DriveApi(Shared.session(context)!!))
+        phone.listChildren(server.root)
+        assertThrows(TrustUnavailable::class.java) { phone.rename(id, "Old letters") }
+        val refused = assertThrows(TrustUnavailable::class.java) { phone.rename(id, "Old letters") }
+        assertEquals("Part of your account couldn’t be opened. If this stays, contact support.", refused.message)
+        assertEquals("Letters", server.record(id).name)
+    }
+
     private fun grace() = Auth.lookupContact(context, email, vault.api.session)
     private fun guardEntry() = vault.guard.entry(server.grace.id)
     private fun stored() = server.settings().pinOf(server.grace.id)

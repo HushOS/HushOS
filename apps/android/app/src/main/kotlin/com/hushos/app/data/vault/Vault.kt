@@ -9,6 +9,7 @@ import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.IdentityMoved
 import com.hushos.app.data.account.MarksKey
+import com.hushos.app.data.account.EarlierIdentity
 import com.hushos.app.data.account.OpenedIdentities
 import com.hushos.app.data.account.SettingsMark
 import com.hushos.app.data.account.openOwnIdentity
@@ -550,7 +551,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
+        history = {
+            val accountKey = unlockAccount()
+            Auth.identityHistory(context, api.session).map { EarlierIdentity(it, runCatching { identityOpen(api.session.userId, accountKey, it) }) }.reversed()
+        },
     )
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()

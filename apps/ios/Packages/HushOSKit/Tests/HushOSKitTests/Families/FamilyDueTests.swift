@@ -191,6 +191,40 @@ extension OnFakeDrive {
         }
 
         /*
+         * One of the account's earlier keys comes back damaged. The same damage in a second answer sends the person to
+         * support, on the family's page and for a rename; damage that differs from answer to answer, or a single bad one,
+         * doesn't. Fails if the page shows the core's sentence, or if support is named before it is sure.
+         */
+        @Test func aPartOfTheAccountThatStaysShutIsSaid() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys()
+            let phone = try await m.family.phone(m.server, renewed: own)
+            defer { phone.done() }
+            // Sealed under another account key: well formed, and not this account's to open.
+            func damage() async throws {
+                let envelope = try await onLargeStack { try identityCreate(userId: own.userId, accountKey: randomBytes(length: 32), keyVersion: 1) }
+                m.server.lock.withLock { m.server.historyAnswer = (200, ["identities": [Auth.json(envelope)]]) }
+            }
+            func said() async -> String? {
+                guard case .failed(let words) = await phone.sync.sync(m.summary) else { return nil }
+                return words
+            }
+            func rename() async -> String? {
+                do { _ = try await phone.vault.changeSigners(); return nil } catch { return error.localizedDescription }
+            }
+            let support = "Part of your account couldn’t be opened. If this stays, contact support."
+            try await damage()
+            #expect(await said() == "Something went wrong. Try again.")
+            try await damage()
+            #expect(await rename() == "HushOS couldn’t check who wrote this, so nothing was changed. Try again later.")
+            #expect(await said() == support)
+            #expect(await rename() == support)
+            m.server.lock.withLock { m.server.historyAnswer = nil }
+            #expect(await rename() == nil)
+        }
+
+        /*
          * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
          * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
          */
