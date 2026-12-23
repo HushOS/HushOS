@@ -9,6 +9,7 @@ import { toast } from '@/components/ui/toast';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import { driveClient, driveError, driveKeys, folderQueryOptions } from '@/lib/drive/drive';
+import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { newlyUnopened, unopenedWords } from '@/lib/drive/unopened-items';
 
 /*
@@ -52,9 +53,40 @@ export async function changeKeysInTurn<T>(work: () => Promise<T>): Promise<T> {
 /*
  * When a rotation stops (most often because the people this person trusts
  * could not be loaded, and nothing is ever re-signed without them), it is
- * tried again after these pauses, then left for the next time Drive opens.
+ * tried again after these pauses, the last of them over and over while Drive is open in this
+ * session: until it is through, someone who was stopped may still hold a key that opens something.
  */
 const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
+
+/* The change waiting to be tried again for each item: a newer one of the same item takes its place. */
+const waiting = new Map<string, KeyChange>();
+
+/* Settles once this tab is shown and online; at once when it is. */
+function shownAndOnline() {
+    return new Promise<void>((resolve) => {
+        const look = () => {
+            if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+            document.removeEventListener('visibilitychange', look);
+            window.removeEventListener('online', look);
+            resolve();
+        };
+        document.addEventListener('visibilitychange', look);
+        window.addEventListener('online', look);
+        look();
+    });
+}
+
+/*
+ * Another try, one tab at a time. One the server holds is taken up where it stands, and is over if
+ * another tab or device has finished it meanwhile.
+ */
+function again(change: KeyChange) {
+    return folderWalkLock(change.workspaceId, async () => {
+        // Locked, or someone else's by now, while another tab was walking.
+        if (!change.stands()) throw new Error('Unlock your account first.');
+        return change.held() ? driveClient.resumeRotationOf(change.nodeId) : change.work();
+    });
+}
 
 /*
  * Runs quietly: stopping a share or a link already said what happened, and the
@@ -71,6 +103,7 @@ const RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
 type KeyChange = {
     /* The item whose keys change. */
     nodeId: string;
+    workspaceId: string;
     /* Whose it is, and the sign-in it belongs to (deviceSession). */
     account: string | null;
     generation: number;
@@ -83,15 +116,19 @@ type KeyChange = {
     stands: () => boolean;
 };
 const unsent = new Set<KeyChange>();
-deviceSession.onSignedOut(() => unsent.clear());
+deviceSession.onSignedOut(() => {
+    unsent.clear();
+    waiting.clear();
+});
 const here = () => authClient.store.getState().unlockedUserId;
 async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0): Promise<void> {
     const signedOut = () => deviceSession.generation() !== change.generation;
     if (signedOut()) return;
     const stands = (change.stands = sessionNow());
     unsent.delete(change);
+    waiting.delete(change.nodeId);
     try {
-        await change.work();
+        await (attempt ? again(change) : change.work());
         countFinishedRotation();
     } catch (error) {
         if (signedOut()) return;
@@ -118,24 +155,26 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         }
         const item = driveClient.catalogued(change.nodeId);
         const name = item && !item.openError ? item.name : null;
-        const last = attempt >= RETRY_DELAYS_MS.length;
-        if (attempt === 0 || last) {
+        // Said as it first stops, and once more when the pauses grow no longer.
+        const longest = RETRY_DELAYS_MS.length - 1;
+        if (attempt === 0 || attempt === longest + 1) {
             toast.add({
                 type: 'error',
                 title: change.stopping
                     ? `Stopping access${name ? ` to “${name}”` : ''} didn’t finish`
                     : `Securing ${name ? `“${name}”` : 'a folder'} didn’t finish`,
-                description: `${driveError(error)} ${
-                    last
-                        ? 'HushOS tries again the next time you open your files.'
-                        : 'HushOS tries again shortly.'
-                }`,
+                description: `${driveError(error)} HushOS tries again shortly.`,
             });
         }
-        if (!last)
-            setTimeout(() => {
-                if (stands()) void enqueue(() => quietly(queryClient, change, attempt + 1));
-            }, RETRY_DELAYS_MS[attempt]);
+        waiting.set(change.nodeId, change);
+        const due = () => stands() && waiting.get(change.nodeId) === change;
+        const next = () => {
+            if (due()) void enqueue(() => quietly(queryClient, change, attempt + 1));
+        };
+        setTimeout(
+            () => (attempt > longest ? void shownAndOnline().then(next) : next()),
+            RETRY_DELAYS_MS[Math.min(attempt, longest)],
+        );
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
         await queryClient.invalidateQueries({ queryKey: driveKeys.all });
@@ -149,12 +188,13 @@ export function countFinishedRotation() {
 }
 
 const keyChange = (
-    nodeId: string,
+    { id: nodeId, workspaceId }: Pick<DriveNode, 'id' | 'workspaceId'>,
     work: KeyChange['work'],
     held: KeyChange['held'],
     stopping: boolean,
 ): KeyChange => ({
     nodeId,
+    workspaceId,
     account: here(),
     generation: deviceSession.generation(),
     work,
@@ -170,7 +210,7 @@ export function rotateAfterRevoke(queryClient: QueryClient, node: DriveNode) {
     const { id, workspaceId, kind, parentId } = node;
     const work = () =>
         driveClient.rotate({ id, workspaceId, kind, parentId }, undefined, () => (started = true));
-    const change = keyChange(id, work, () => started, true);
+    const change = keyChange(node, work, () => started, true);
     return enqueue(() => quietly(queryClient, change));
 }
 
@@ -216,7 +256,7 @@ export function resumePendingRotation(queryClient: QueryClient) {
     const resumed = pending && !running ? pending.nodeId : null;
     if (resumed) {
         const change = keyChange(
-            resumed,
+            { id: resumed, workspaceId: driveClient.workspace.workspaceId },
             () => driveClient.resumeRotation(),
             () => true,
             false,

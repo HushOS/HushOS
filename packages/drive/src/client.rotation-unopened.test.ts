@@ -974,6 +974,50 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect((await keyNow(inPlans.id)).length).toBe(32);
     });
 
+    /* The owner's client whose walk of `shared` broke off, half of it re-keyed. */
+    async function brokenOff() {
+        const plans = await folder(shared, 'Plans');
+        const at = await browser();
+        let reached = false;
+        at.hooks.beforeBatch = async () => {
+            if (reached) throw new TypeError('Failed to fetch');
+            reached = true;
+        };
+        expect(await changeKeys(at.client)).toMatchObject({ message: 'Failed to fetch' });
+        at.hooks.beforeBatch = async () => {};
+        return { ...at, plans };
+    }
+
+    /* Else a page left open re-keys the whole folder once more, after each change another tab ended. */
+    test('taken up again once another tab has finished it, nothing is started over', async () => {
+        const { client, requests } = await brokenOff();
+        await (await browser(await unlocked())).client.resumeRotation();
+        const target = await lastTarget();
+        requests.length = 0;
+        expect(await client.resumeRotationOf(shared.id)).toBeNull();
+        expect(requests).toEqual([]);
+        expect(await lastTarget()).toBe(target);
+    });
+
+    /* Else the page takes a drive refused for a while for one with nothing left to do. */
+    test('taken up again after the drive was refused and served, it finishes', async () => {
+        const { client, api, plans } = await brokenOff();
+        let served = false;
+        const ask = api.workspace.bind(api);
+        const refuse = async () => {
+            throw new DriveApiError('Not found.', 'not-found', 404);
+        };
+        api.workspace = async () => (served ? ask() : refuse());
+        api.changes = refuse;
+        await client.buildCatalogue(owner.workspaceId).catch(() => {});
+        await expect(client.resumeRotationOf(shared.id)).rejects.toThrow('Not found.');
+        expect(await running()).not.toBeNull();
+        served = true;
+        await client.resumeRotationOf(shared.id);
+        expect(await running()).toBeNull();
+        expect(await rekeyed(shared, plans)).toEqual(['Project', 'Plans']);
+    });
+
     test('a walk that can’t look ends as before, and the owner’s next one finishes it', async () => {
         await plant(shared, 3);
         const { client } = await browser();

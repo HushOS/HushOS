@@ -1,6 +1,6 @@
 import { RotationRefusedError, RotationUnopenedError, type DriveNode } from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
  * The item a share sheet seals under is read back from its folder's listing
@@ -28,10 +28,15 @@ const clients = vi.hoisted(() => ({
         listFolder: async (_id: string): Promise<unknown> => {
             throw new Error('This folder no longer exists.');
         },
-        workspace: {},
+        workspace: { workspaceId: 'mine' },
         catalogued: (_id: string): { name: string; openError: string | null } | null => null,
         pendingRotation: (): { nodeId: string } | null => null,
         resumeRotation: async (): Promise<unknown> => null,
+        /* As the client's: what the server names now, or nothing when it runs no more. */
+        resumeRotationOf: async (id: string): Promise<unknown> =>
+            clients.personal.pendingRotation()?.nodeId === id
+                ? clients.personal.resumeRotation()
+                : null,
         rotate: async (
             _node: unknown,
             _onProgress?: undefined,
@@ -442,6 +447,154 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
         await vi.waitFor(() => expect(server.rekeyed).toBe(1));
         await rotationSettled();
         expect(server.pending).toBe(false);
+    });
+});
+
+/*
+ * Someone was stopped, and holds the old keys until everything beneath has new ones. A drive refused
+ * for an hour, say, outlasts every pause: a page left open must still finish it, without being reopened.
+ */
+describe('a key change that goes on failing on a page left open', () => {
+    const MINUTE = 60_000;
+    const page = { shown: true, online: true };
+    beforeEach(() => {
+        vi.useFakeTimers();
+        account.session += 2;
+        page.shown = page.online = true;
+        vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() =>
+            page.shown ? 'visible' : 'hidden',
+        );
+        vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => page.online);
+        said.length = described.length = 0;
+    });
+    afterEach(async () => {
+        // Whatever still waits belongs to a session that is over.
+        account.session += 2;
+        account.unlocked = 'me';
+        page.shown = page.online = true;
+        await vi.advanceTimersByTimeAsync(20 * MINUTE);
+        clients.personal.pendingRotation = () => null;
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+    function lock() {
+        account.session++;
+        account.unlocked = null;
+    }
+    /* A server that holds the change once it was started, and refuses the drive until it is `served`. */
+    function refusing() {
+        const server = { served: false, started: 0, asked: 0, running: false, rekeyed: 0 };
+        const answer = async () => {
+            server.asked++;
+            if (!server.served) throw new Error('Not found.');
+            server.running = false;
+            server.rekeyed++;
+            return { rotated: 1 };
+        };
+        clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+            server.started++;
+            server.running = true;
+            onStarted!();
+            return answer();
+        };
+        clients.personal.pendingRotation = () => (server.running ? { nodeId: stale.id } : null);
+        clients.personal.resumeRotation = answer;
+        return server;
+    }
+    const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    /* The first try and the three pauses, all refused. */
+    async function pausesUsedUp(client: QueryClient) {
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(13 * MINUTE);
+    }
+
+    test('is finished once the server takes it again, and said twice at most', async () => {
+        const server = refusing();
+        await pausesUsedUp(queryClient());
+        await vi.advanceTimersByTimeAsync(60 * MINUTE);
+        expect(said).toHaveLength(2);
+        expect(described.every((words) => words.endsWith('HushOS tries again shortly.'))).toBe(
+            true,
+        );
+        server.served = true;
+        await vi.advanceTimersByTimeAsync(10 * MINUTE);
+        expect(server).toMatchObject({ rekeyed: 1, started: 1 });
+        // Through: nothing is asked any more.
+        const asked = server.asked;
+        await vi.advanceTimersByTimeAsync(60 * MINUTE);
+        expect(server.asked).toBe(asked);
+    });
+
+    test.each([
+        ['hidden', 'shown', () => document.dispatchEvent(new Event('visibilitychange'))],
+        ['offline', 'online', () => window.dispatchEvent(new Event('online'))],
+    ] as const)(
+        'asks nothing while the page is %s, and goes on as it isn’t',
+        async (_is, on, tell) => {
+            const server = refusing();
+            await pausesUsedUp(queryClient());
+            const asked = server.asked;
+            page[on] = false;
+            server.served = true;
+            await vi.advanceTimersByTimeAsync(60 * MINUTE);
+            expect(server.asked).toBe(asked);
+            page[on] = true;
+            tell();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(server.rekeyed).toBe(1);
+        },
+    );
+
+    test('asks nothing once the account is locked', async () => {
+        const server = refusing();
+        await pausesUsedUp(queryClient());
+        const asked = server.asked;
+        server.served = true;
+        lock();
+        await vi.advanceTimersByTimeAsync(60 * MINUTE);
+        expect(server.asked).toBe(asked);
+    });
+
+    test('is tried by one wait alone, however often Drive is opened meanwhile', async () => {
+        const server = refusing();
+        const client = queryClient();
+        await pausesUsedUp(client);
+        for (let opened = 0; opened < 5; opened++) {
+            resumePendingRotation(client);
+            await vi.advanceTimersByTimeAsync(13 * MINUTE);
+        }
+        const asked = server.asked;
+        await vi.advanceTimersByTimeAsync(60 * MINUTE);
+        expect(server.asked - asked).toBeLessThanOrEqual(6);
+    });
+
+    test.each([
+        ['is over once that one is through', 'finished'],
+        ['asks nothing once the account was locked meanwhile', 'locked'],
+    ])('waits for another tab walking the drive’s keys, and %s', async (_what, meanwhile) => {
+        const server = refusing();
+        await pausesUsedUp(queryClient());
+        // The browser's lock on this drive: the other tab has it.
+        let through!: () => void;
+        const otherTab = new Promise<void>((resolve) => (through = resolve));
+        vi.stubGlobal('navigator', {
+            onLine: true,
+            locks: {
+                request: async (name: string, work: () => Promise<unknown>) => {
+                    if (name.endsWith(stale.workspaceId)) await otherTab;
+                    return work();
+                },
+            },
+        });
+        const asked = server.asked;
+        server.served = true;
+        await vi.advanceTimersByTimeAsync(30 * MINUTE);
+        expect(server.asked).toBe(asked);
+        if (meanwhile === 'finished') server.running = false;
+        else lock();
+        through();
+        await vi.advanceTimersByTimeAsync(60 * MINUTE);
+        expect(server).toMatchObject({ asked, started: 1 });
     });
 });
 

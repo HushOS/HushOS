@@ -6738,6 +6738,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return result;
     }
     /*
+     * This item's key change, taken up again as the server names it now. Null when it runs no more:
+     * another tab or device finished it, and starting over would re-key everything once more.
+     */
+    async function resumeRotationOf(nodeId: string) {
+        // A drive the server refused meanwhile is confirmed first.
+        await ready();
+        const served = await api.workspace();
+        if (workspace?.workspaceId !== served.workspaceId) throw new Error('Open Drive first.');
+        workspace = { ...workspace, rotation: served.rotation };
+        return served.rotation?.nodeId === nodeId ? resumeRotation() : null;
+    }
+    /*
      * Walks a rotation running in this workspace to its end, from what the
      * server names (a family folder's, from route 25 or a 409 rotating): the
      * same walk as `rotate`, from wherever it got to.
@@ -7470,6 +7482,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         resealReport,
         rotate,
         resumeRotation,
+        resumeRotationOf,
         walkRotation,
         pendingRotation,
         changesSince,
