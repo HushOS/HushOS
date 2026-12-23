@@ -104,6 +104,13 @@ class TagRegistry(val tags: MutableList<Tag>, val items: MutableMap<String, Muta
         items.remove(id)
     }
 
+    /* The same for somebody told it is on `count` items: refused while it is on more by now, as another device saved it. */
+    fun remove(id: String, count: Int) {
+        val now = nodesWith(id).size
+        if (now > count) throw AuthFailure("“${tags.firstOrNull { it.id == id }?.name}” is on ${if (now == 1) "1 item" else "$now items"} now. Nothing was removed.")
+        remove(id)
+    }
+
     fun assign(nodeId: String, tagIds: Collection<String>) {
         if (tagIds.size > 16) throw AuthFailure("An item can carry at most 16 tags.")
         // A tag the node keeps keeps its place in the list, as on the web; only what changed moves.
@@ -151,6 +158,9 @@ internal fun familyTagRefusal(title: String, error: Exception): Exception {
     return if (raw in KEYS_MOVED) TagKeysMoved(title, words) else Refused(title, words)
 }
 
+/* A tag list as read, and the version the next write is based on. `fromServer`: the server gave it just now, else it is this phone's copy, for want of an answer. */
+data class TagList(val registry: TagRegistry, val version: Int, val fromServer: Boolean)
+
 /*
  * The registry `ws` holds (this account's own workspace by default, or a family folder's), with the version the next
  * write is based on. This account's own is sealed under its workspace key and kept sealed in the mirror, so it reads
@@ -158,33 +168,44 @@ internal fun familyTagRefusal(title: String, error: Exception): Exception {
  * holds (and opens only at the folder's current key version), and is not kept on this phone: leaving the family leaves
  * nothing of it behind.
  */
-fun Vault.tags(ws: String = workspaceId): Pair<TagRegistry, Int> {
+fun Vault.tags(ws: String = workspaceId): TagList {
     if (isFamilyWorkspace(ws)) return familyTags(ws)
     if (!ws.equals(workspaceId, ignoreCase = true)) throw Refused("Tags aren’t available here", "Only your own files and family folders have tags.")
     // Kept sealed in the mirror, so the registry reads without network too.
     val key = "tags:$ws"
+    var fromServer = true
     val document = try {
         ofDrive { api.document(ws, TAGS_KIND) }.also { fetched ->
             keepDocument(key, org.json.JSONObject().put("envelope", fetched?.first ?: org.json.JSONObject.NULL).put("version", fetched?.second ?: 0).toString())
         }
     } catch (error: Unreachable) {
         val cached = mirror.document(key)?.let { org.json.JSONObject(it) } ?: throw error
+        fromServer = false
         if (cached.isNull("envelope")) null else cached.getString("envelope") to cached.getInt("version")
-    } ?: return TagRegistry.empty() to 0
+    } ?: return TagList(TagRegistry.empty(), 0, fromServer)
     val json = documentOpen(DocumentContext(ws, TAGS_KIND, document.second.toULong()), workspaceKey(), base64urlDecode(document.first))
-    return TagRegistry.parse(json) to document.second
+    return TagList(TagRegistry.parse(json), document.second, fromServer)
 }
 
-private fun Vault.familyTags(ws: String): Pair<TagRegistry, Int> {
+/* This account's own list as the sealed copy kept here has it, with nothing asked; null without one, or when it doesn't open. */
+fun Vault.tagsFromDevice(): TagRegistry? {
+    val ws = (loadSavedWorkspace() ?: return null).workspaceId
+    val kept = mirror.document("tags:$ws")?.let { org.json.JSONObject(it) }?.takeIf { !it.isNull("envelope") } ?: return null
+    return runCatching {
+        TagRegistry.parse(documentOpen(DocumentContext(ws, TAGS_KIND, kept.getInt("version").toULong()), workspaceKey(), base64urlDecode(kept.getString("envelope"))))
+    }.getOrNull()
+}
+
+private fun Vault.familyTags(ws: String): TagList {
     // Never opened under any key but the family's: a folder whose family isn't open in this vault waits for it.
     if (!areaLedger.isArea(ws)) throw Refused("Tags couldn’t be opened", com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
-    val document = api.document(ws, TAGS_KIND) ?: return TagRegistry.empty() to 0
+    val document = api.document(ws, TAGS_KIND) ?: return TagList(TagRegistry.empty(), 0, fromServer = true)
     val json = try {
         areaLedger.openDocument(ws, TAGS_KIND, document.second.toULong(), base64urlDecode(document.first))
     } catch (error: com.hushos.core.CoreException) {
         throw familyTagRefusal("Tags couldn’t be opened", error)
     }
-    return TagRegistry.parse(json) to document.second
+    return TagList(TagRegistry.parse(json), document.second, fromServer = true)
 }
 
 /*

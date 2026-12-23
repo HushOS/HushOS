@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import android.database.sqlite.SQLiteDatabase
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
@@ -231,5 +232,285 @@ class AreaIndexTest {
         server.touch(family.fileId)
         assertTrue(vault.indexAreas(areas))
         assertEquals(listOf("Cookbook.txt"), search(vault, "cookbook").map { it.name })
+    }
+
+    private val areas get() = mapOf(family.workspaceId to family.groupId)
+
+    /* Runs `then` with the cursor of every question for the family folder's changes, before it is answered. */
+    private fun whenTheFolderIsAsked(then: (since: Int) -> Unit) {
+        val routes = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments == listOf("drive", "workspaces", family.workspaceId, "changes")) then(query.getValue("since").toInt())
+            routes?.invoke(method, segments, query, body)
+        }
+    }
+
+    /* The app started again: a vault of its own over what this phone keeps, the family accepted, its folders not read yet. */
+    private fun launchedAgain(): Vault = family.phone().also { assertTrue(it.sync.sync(family.summary) is FamilyState.Accepted) }.vault
+
+    /*
+     * The app starts again after Sam added a file: the family folder is asked only for what changed since, and the file read
+     * in the launch before is found as the new one is. Fails if a launch reads the whole folder again, or keeps no rows.
+     */
+    @Test
+    fun aLaterLaunchAsksOnlyForWhatChanged() {
+        indexed()
+        val lease = server.file(family.rootId, "Lease.pdf", "lease".toByteArray())
+        val asked = java.util.Collections.synchronizedList(ArrayList<Int>())
+        whenTheFolderIsAsked { asked.add(it) }
+        val again = launchedAgain()
+        assertTrue(again.indexAreas(areas))
+        assertEquals("one question, from where the last launch ended", 1, asked.size)
+        assertTrue("the whole folder was asked for again", asked.single() > 0)
+        assertEquals(listOf(lease), search(again, "lease").map { it.id })
+        assertEquals(listOf(family.fileId), search(again, "recipes").map { it.id })
+    }
+
+    /*
+     * The app starts again and the family folder's feed doesn't answer: nothing of what this phone kept is opened or found.
+     * Meanwhile Sam trashed the file, and once the feed answers it isn't found either. Fails if a row of an earlier launch is
+     * shown before the server said what became of it.
+     */
+    @Test
+    fun whatWasKeptIsNotFoundBeforeTheFeedAnswered() {
+        indexed()
+        server.trash(family.fileId)
+        val again = launchedAgain()
+        server.changePagesLeft = 0
+        assertFalse(again.indexAreas(areas))
+        assertEquals(emptySet<String>(), again.indexedAreas())
+        assertNull("opened from the kept copy", again.item(family.workspaceId, family.fileId))
+        server.changePagesLeft = null
+        assertTrue(again.indexAreas(areas))
+        assertEquals(setOf(family.workspaceId.lowercase()), again.indexedAreas())
+        assertEquals(emptyList<String>(), search(again, "recipes").map { it.id })
+    }
+
+    /*
+     * The mark that lets the next launch draw a folder before it asks: set by the check that read the folder to its end, taken
+     * away by a page read while the family's latest check wasn't accepted, and set again by the next accepted one. Fails if
+     * what came under no accepted check may be drawn.
+     */
+    @Test
+    fun onlyAnAcceptedCheckMarksWhatItRead() {
+        val vault = indexed()
+        assertTrue(vault.familyMirror.confirmed(family.workspaceId))
+        vault.familyState.checkEnded(family.groupId, ok = false)
+        server.touch(family.fileId)
+        vault.indexAreas(areas)
+        assertFalse("marked though no check was accepted", vault.familyMirror.confirmed(family.workspaceId))
+        vault.familyState.checkEnded(family.groupId, ok = true)
+        vault.indexAreas(areas)
+        assertTrue(vault.familyMirror.confirmed(family.workspaceId))
+    }
+
+    /* Sam changes the folder's keys: until this phone has the new one, the folder's own row doesn't open and nothing is marked. */
+    @Test
+    fun aFolderWhoseTopDoesNotOpenIsNotMarked() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        family.replaceKeys()
+        phone.vault.indexAreas(areas)
+        assertFalse(phone.vault.familyMirror.confirmed(family.workspaceId))
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        assertTrue(phone.vault.familyMirror.confirmed(family.workspaceId))
+    }
+
+    /*
+     * A family only refused (its list is split or older than this phone knows) keeps its sealed rows for the day it is accepted
+     * again; one this account is no longer in, or a folder the family no longer has, leaves none. Fails if a refusal costs the
+     * whole folder again, or a removal leaves its rows on the phone.
+     */
+    @Test
+    fun aRefusalKeepsTheRowsAndARemovalLeavesNone() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        assertTrue(phone.vault.familyMirror.confirmed(family.workspaceId))
+        phone.sync.refuse(family.groupId)
+        assertEquals(emptyList<String>(), phone.vault.areaAll().map { it.id })
+        assertEquals(listOf(family.workspaceId.lowercase()), phone.vault.familyMirror.workspaces())
+        assertFalse("may still be drawn at launch", phone.vault.familyMirror.confirmed(family.workspaceId))
+        phone.vault.forgetWorkspaces(listOf(family.workspaceId))
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+    }
+
+    /* The folder is let go of while its feed is being answered. Fails if that answer is written to the phone after it. */
+    @Test
+    fun anAnswerThatComesAfterTheFolderWasLetGoIsNotKept() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        whenTheFolderIsAsked { phone.vault.forgetWorkspaces(listOf(family.workspaceId)) }
+        phone.vault.indexAreas(areas)
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+        assertEquals(emptySet<String>(), phone.vault.indexedAreas())
+    }
+
+    /*
+     * The same by another vault of this app (a job that finds this account no longer in the family), which this one learns only
+     * from the copy. Fails if the page on its way brings the folder's rows back after they were deleted.
+     */
+    @Test
+    fun aFolderAnotherVaultLetGoOfIsNotWrittenBack() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        whenTheFolderIsAsked { phone.vault.familyMirror.letGo(listOf(family.workspaceId)) }
+        phone.vault.indexAreas(areas)
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+        assertEquals(emptySet<String>(), phone.vault.indexedAreas())
+    }
+
+    private fun sql(vault: Vault, statement: String) = vault.mirror.write { it.execSQL(statement) }
+
+    /*
+     * This account was taken out of the family, and the disk refuses to delete the folder's rows just then: what names the folder
+     * stays, so the next check deletes them. Fails if the record goes first and the rows stay on the phone for good.
+     */
+    @Test
+    fun rowsTheDiskKeptAreDeletedByTheNextCheck() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        sql(phone.vault, "CREATE TRIGGER stuck BEFORE DELETE ON feed_rows BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        assertTrue(runCatching { phone.sync.wipe(family.groupId) }.isFailure)
+        assertEquals("nothing of it is answered meanwhile", emptyList<String>(), phone.vault.areaAll().map { it.id })
+        assertEquals(listOf(family.workspaceId), phone.records.read(family.member.id, family.groupId)?.areas)
+        sql(phone.vault, "DROP TRIGGER stuck")
+        phone.sync.wipe(family.groupId)
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+        assertNull(phone.records.read(family.member.id, family.groupId))
+    }
+
+    /* The same for the small pictures, which are in a database of their own. */
+    @Test
+    fun picturesTheDiskKeptAreDeletedByTheNextCheck() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.thumbnails.keep("theirs", family.workspaceId, byteArrayOf(1))
+        val file = RuntimeEnvironment.getApplication().getDatabasePath(ThumbnailStore.NAME)
+        fun pictures(statement: String) = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(statement) }
+        pictures("CREATE TRIGGER stuck BEFORE DELETE ON sealed BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        assertTrue(runCatching { phone.sync.wipe(family.groupId) }.isFailure)
+        assertEquals(listOf(family.workspaceId), phone.records.read(family.member.id, family.groupId)?.areas)
+        pictures("DROP TRIGGER stuck")
+        phone.sync.wipe(family.groupId)
+        assertNull(phone.vault.thumbnails.sealed("theirs"))
+        assertNull(phone.records.read(family.member.id, family.groupId))
+    }
+
+    /* The family accepted, its folders not read yet: a listing is all this phone has of them. */
+    private fun listedOnly(): Vault {
+        freshMirror()
+        return family.phone().also { assertTrue(it.sync.sync(family.summary) is FamilyState.Accepted) }.vault
+    }
+
+    /*
+     * A listing had the file; Sam renamed it since, in a folder the feed doesn't bring, so the index never opens it. Fails if where
+     * the file is is told by the listing's row.
+     */
+    @Test
+    fun aRowOnlyAListingOpenedIsNotJudgedByHowItWas() {
+        val trips = server.folder(family.rootId, "Trips")
+        val itinerary = server.file(trips, "Itinerary.txt", "rome".toByteArray())
+        server.missedByFeed.add(trips)
+        val vault = listedOnly()
+        vault.listChildren(family.rootId, family.workspaceId)
+        assertTrue(vault.listChildren(trips, family.workspaceId).any { it.id == itinerary })
+        val listed = listOf(trips, itinerary).map { vault.item(family.workspaceId, it)!!.node }
+        server.renameAs(itinerary, "Rome.txt")
+        assertTrue(vault.indexAreas(areas))
+        assertEquals("the listing's row isn't held: not the case tested", "Itinerary.txt", vault.item(family.workspaceId, itinerary)?.name)
+        assertTrue(vault.unplaced(family.workspaceId, itinerary))
+        assertEquals(FamilyStanding.Unknown, vault.familyStanding(vault.areaIndexes.values.single(), itinerary))
+
+        // The same listing answered late, once the folder had been read.
+        val late = listedOnly()
+        assertTrue(late.indexAreas(areas))
+        for (row in listed) late.open(row)
+        assertEquals("Itinerary.txt", late.item(family.workspaceId, itinerary)?.name)
+        assertTrue(late.unplaced(family.workspaceId, itinerary))
+    }
+
+    /*
+     * A listing had a file that the folder's whole feed, read for the first time after, doesn't name: only the server's word for that
+     * file says what became of it. Fails if the listing's row goes on answering for it.
+     */
+    @Test
+    fun aRowTheFirstReadingLeavesOutIsAskedAbout() {
+        val vault = listedOnly()
+        assertTrue(vault.listChildren(family.rootId, family.workspaceId).any { it.id == family.fileId })
+        server.drop(family.fileId)
+        server.touch(family.rootId)
+        assertTrue(vault.indexAreas(areas))
+        assertNull(vault.item(family.workspaceId, family.fileId))
+        assertEquals(FamilyStanding.Omitted, vault.familyStanding(vault.areaIndexes.values.single(), family.fileId))
+    }
+
+    /*
+     * The feed starts over while the file changes past where the refill ends: it isn't gone. Then it is deleted, and its deletion
+     * dropped before this phone asked again, so the next refill, past it, doesn't name it either. Fails if the file is taken for
+     * gone at first, or is found for good after.
+     */
+    @Test
+    fun aRowChangedPastARefillsEndIsJudgedOnceTheFeedIsThere() {
+        val vault = indexed()
+        server.touch(family.rootId)
+        server.renameAs(family.fileId, "Cookbook.txt")
+        vault.listChildren(family.rootId, family.workspaceId)
+        server.missedByFeed.add(family.fileId)
+        server.tombstonesDroppedThrough = Int.MAX_VALUE
+        vault.indexAreas(areas)
+        assertEquals(listOf("Cookbook.txt"), search(vault, "cookbook").map { it.name })
+        server.drop(family.fileId)
+        server.touch(family.rootId)
+        assertTrue(vault.indexAreas(areas))
+        assertEquals(emptyList<String>(), search(vault, "cookbook").map { it.name })
+        assertNull(vault.item(family.workspaceId, family.fileId))
+        server.missedByFeed.remove(family.fileId)
+    }
+
+    /*
+     * The family is refused and the disk won't note it just then: the copy keeps its mark, and a page another vault asked for before
+     * may still land. The next check notes it whatever it ends in, and the sealed rows stay. Fails if a refusal that wasn't
+     * written is forgotten, or if trying again deletes the rows.
+     */
+    @Test
+    fun aRefusalTheDiskDidNotTakeIsNotedByTheNextCheck() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        val mirror = phone.vault.familyMirror
+        val asked = mirror.letGoes(family.workspaceId)
+        sql(phone.vault, "CREATE TRIGGER stuck BEFORE INSERT ON let_goes BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        phone.sync.refuse(family.groupId)
+        assertTrue("the disk took it: not the case tested", mirror.confirmed(family.workspaceId) && mirror.letGoes(family.workspaceId) == asked)
+        sql(phone.vault, "DROP TRIGGER stuck")
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        assertFalse(mirror.confirmed(family.workspaceId))
+        assertTrue(mirror.letGoes(family.workspaceId) > asked)
+        assertEquals(listOf(family.workspaceId.lowercase()), mirror.workspaces())
+    }
+
+    /*
+     * A key change made on this phone drops every row it holds, to be read again; nothing changed in the family folder, so its feed
+     * brings nothing. Fails if the folder's files are never found again in this run.
+     */
+    @Test
+    fun rowsAKeyChangeDroppedAreOpenedAgain() {
+        val vault = indexed()
+        vault.nodes.forgetRows()
+        assertEquals(emptyList<String>(), search(vault, "recipes").map { it.id })
+        assertTrue(vault.indexAreas(areas))
+        assertEquals(listOf(family.fileId), search(vault, "recipes").map { it.id })
+        assertFalse("told again for nothing", vault.indexAreas(areas))
     }
 }

@@ -15,14 +15,23 @@ import SQLite3
  * taken before it was asked for (`Vault.copyGate`), under the lock a sign-out, another account's sign-in and a family's
  * let-go move under, and the feed's batches the same way (`CopySession.whileOpen`). Those locks are the process's own. Between
  * processes the store says it (`AccountDatabase`).
+ *
+ * A family's folders are workspaces of their own beside this account's drive, named in lowercase. Each has a count that a
+ * let-go moves in the transaction that empties it (`letGo`): what was asked for before is refused after, in any process.
  */
 final class Mirror: AccountDatabase {
     /* The small pictures, in a file of their own beside this one; nil while it couldn't be opened. */
     let thumbnails: ThumbnailStore?
 
-    override init?(url: URL, stands: @escaping () -> Bool = { true }) {
-        thumbnails = ThumbnailStore.beside(url, stands: stands)
-        super.init(url: url, stands: stands)
+    private let inMemory: Bool
+
+    convenience init?(url: URL, stands: @escaping () -> Bool = { true }) { self.init(path: url.path, stands: stands) }
+
+    /* `path`: a file, or SQLite's own ":memory:", which keeps no small pictures. */
+    override init?(path: String, stands: @escaping () -> Bool = { true }) {
+        inMemory = path == ":memory:"
+        thumbnails = inMemory ? nil : ThumbnailStore.beside(URL(fileURLWithPath: path), stands: stands)
+        super.init(path: path, stands: stands)
         // The mirror before the shared crate kept rows without their shape and folders deleted for good apart: gone, and the
         // tree fetched again once (docs/client-design.md section 3). Its documents stay.
         exec("DROP TABLE IF EXISTS nodes")
@@ -46,11 +55,15 @@ final class Mirror: AccountDatabase {
             CREATE TABLE IF NOT EXISTS feed_states (workspace_id TEXT PRIMARY KEY, generation INTEGER NOT NULL,
                 cursor INTEGER NOT NULL, whole INTEGER NOT NULL, filling_from INTEGER)
             """)
+        addConfirmed()
         // The small pictures were here until they got a file of their own (`ThumbnailStore`): fetched again as they are drawn.
         exec("DROP TABLE IF EXISTS thumbnails")
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
     }
+
+    /* `confirm`'s mark. Tried again where it is written: another process's long write refuses the ALTER. Where the column is, this fails at once. */
+    private func addConfirmed() { exec("ALTER TABLE feed_states ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0") }
 
     func document(_ key: String) -> Data? {
         query("SELECT json FROM documents WHERE key = ?", bind: [key]) { blob($0, 0) }.first
@@ -90,11 +103,38 @@ final class Mirror: AccountDatabase {
      * (`forgetDrive`); nil when it couldn't be read. Kept as a document: a table of its own could be missing, where another
      * process's long write refused making it.
      */
-    var driveRefusals: Int? {
-        guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [Self.refusalsKey], row: { blob($0, 0) }) else { return nil }
+    var driveRefusals: Int? { count(Self.refusalsKey) }
+    private static let refusalsKey = "drive-refusals"
+
+    /*
+     * How often the folder `workspaceId` was let go of here, by any process; nil when it couldn't be read. Read before
+     * anything of it is asked for: handed to the write, it refuses what a let-go since overtook.
+     */
+    func letGoes(of workspaceId: String) -> Int? { count(Self.letGoesKey(workspaceId)) }
+
+    /* The same for every folder that has a count, by folder; nil when they couldn't be read. */
+    func letGoes() -> [String: Int]? {
+        let prefix = Self.letGoesKey("")
+        let read = checkedQuery("SELECT key, json FROM documents WHERE key >= ? AND key < ?", bind: [prefix, "let-goes;"]) { statement -> (String, Int)? in
+            Int(String(decoding: blob(statement, 1), as: UTF8.self)).map { (String(text(statement, 0).dropFirst(prefix.count)), $0) }
+        }
+        return read.map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    private static func letGoesKey(_ workspaceId: String) -> String { "let-goes:\(workspaceId.lowercased())" }
+
+    /* Whether rows here are a family folder's, never this account's own drive or another's: so too when it couldn't be read. */
+    func isFamily(_ workspaceId: String) -> Bool {
+        checkedQuery("SELECT 1 FROM documents WHERE key = ?", bind: [Self.letGoesKey(workspaceId)], row: { sqlite3_column_int64($0, 0) })?.isEmpty != true
+    }
+
+    private func count(_ key: String) -> Int? {
+        guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [key], row: { blob($0, 0) }) else { return nil }
         return kept.first.map { Int(String(decoding: $0, as: UTF8.self)) } ?? 0
     }
-    private static let refusalsKey = "drive-refusals"
+    private func setCount(_ key: String, _ count: Int) -> Bool {
+        run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, Data(String(count).utf8)])
+    }
 
     /*
      * Where a workspace's mirror stands; a mirror nobody has written yet is at the default. Nil when the disk didn't answer,
@@ -118,21 +158,27 @@ final class Mirror: AccountDatabase {
         UInt64(exactly: sqlite3_column_int64(statement, column))
     }
 
-    enum Committed { case committed, moved, failed }
+    enum Committed { case committed, moved, failed, letGo }
 
     /*
      * One batch in one transaction, only if the mirror stands where it expects: another process (the Files extension, a
      * second session) may have written first, and its rows are never written over. `failed`: the disk refused it, and
      * nothing of it is kept. `asked`: `driveRefusals` from before the batch was asked for; the drive refused since, whichever
-     * process heard it, the mirror has moved, though one that was empty looks as it did.
+     * process heard it, the mirror has moved, though one that was empty looks as it did. `letGoes`: a family folder's
+     * (`letGoes(of:)`) from before the session began; one let go of since keeps nothing. The batch takes the confirmed mark
+     * with it: what a page brought is confirmed only by the check that reads the feed to its end.
      */
-    func commit(_ workspaceId: String, _ batch: MirrorBatch, asked: Int? = nil) -> Committed {
+    func commit(_ workspaceId: String, _ batch: MirrorBatch, asked: Int? = nil, letGoes: Int? = nil) -> Committed {
         // The write lock from the start: a transaction that reads first can't become a writer once another process has written.
         guard exec("BEGIN IMMEDIATE") else { return .failed }
         // And nothing once another process wiped the store: no feed of the session that ended fills it again.
         guard unwiped() == true, let held = state(workspaceId) else {
             exec("ROLLBACK")
             return .failed
+        }
+        guard letGoes == nil || letGoes == self.letGoes(of: workspaceId) else {
+            exec("ROLLBACK")
+            return .letGo
         }
         guard held == batch.expect, asked == nil || asked == driveRefusals else {
             exec("ROLLBACK")
@@ -162,12 +208,32 @@ final class Mirror: AccountDatabase {
         for id in batch.deletes where kept {
             kept = run("DELETE FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id])
         }
+        // Its count, if it has none yet, says it is a family's folder (`isFamily`).
+        if letGoes != nil { kept = kept && run("INSERT OR IGNORE INTO documents (key, json) VALUES (?, ?)", bind: [Self.letGoesKey(workspaceId), Data("0".utf8)]) }
+        // `confirmed` isn't named, so the new row has none.
         kept = kept && run("""
             INSERT OR REPLACE INTO feed_states (workspace_id, generation, cursor, whole, filling_from) VALUES (?, ?, ?, ?, ?)
             """, bind: [workspaceId, Int(next.generation), Int(next.cursor), next.whole ? 1 : 0, next.fillingFrom.map { Int($0) } as Any])
         if kept, exec("COMMIT") { return .committed }
         exec("ROLLBACK")
         return .failed
+    }
+
+    /*
+     * The rows as they stand at `at`, the end of the feed, are what an accepted and settled check of the family read: the
+     * next launch may draw them before it asks (docs/family-fast-open-design.md 3.2). Not when they moved on or the folder was
+     * let go of meanwhile. Whether they are marked now.
+     */
+    func confirm(_ workspaceId: String, at: MirrorState, letGoes: Int) -> Bool {
+        transaction {
+            guard at.whole, unwiped() == true, self.letGoes(of: workspaceId) == letGoes, state(workspaceId) == at else { return false }
+            addConfirmed()
+            return run("UPDATE feed_states SET confirmed = 1 WHERE workspace_id = ?", bind: [workspaceId])
+        }
+    }
+
+    func confirmed(_ workspaceId: String) -> Bool {
+        checkedQuery("SELECT confirmed FROM feed_states WHERE workspace_id = ?", bind: [workspaceId]) { sqlite3_column_int64($0, 0) }?.first == 1
     }
 
     /*
@@ -290,7 +356,7 @@ final class Mirror: AccountDatabase {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
             guard let refusals = driveRefusals,
-                  run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [Self.refusalsKey, Data(String(refusals + 1).utf8)]) else { return false }
+                  setCount(Self.refusalsKey, refusals + 1) else { return false }
             guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [key], row: { blob($0, 0) }) else { return false }
             let named = kept.first.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["workspaceId"] as? String
             if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
@@ -312,5 +378,26 @@ final class Mirror: AccountDatabase {
     /* Every workspace with rows or a state here. */
     func workspaces() -> [String] {
         query("SELECT workspace_id FROM feed_states UNION SELECT DISTINCT workspace_id FROM feed_rows") { text($0, 0) }
+    }
+
+    /*
+     * A family's folders let go of: their small pictures go, and nothing asked for before is kept after, in any process. Their
+     * rows go too, unless the family is only refused (`rows` false): what this phone holds of it stays, no longer confirmed,
+     * until a check accepts it again. Whether none of it is left. Nothing is touched where another process wiped the store:
+     * what it holds since is the next account's.
+     */
+    @discardableResult
+    func letGo(of workspaces: Set<String>, rows: Bool = true) -> Bool {
+        let pictures = inMemory || thumbnails?.letGo(of: workspaces) == true
+        return transaction {
+            guard let unwiped = unwiped() else { return false }
+            guard unwiped else { return true }
+            addConfirmed()
+            return Set(workspaces.map { $0.lowercased() }).allSatisfy { id in
+                guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1) else { return false }
+                guard rows else { return run("UPDATE feed_states SET confirmed = 0 WHERE workspace_id = ?", bind: [id]) }
+                return run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [id]) && run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [id])
+            }
+        } && pictures
     }
 }

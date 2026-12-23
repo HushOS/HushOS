@@ -184,6 +184,8 @@ class FakeDrive : AutoCloseable {
     /* What the Trash and versions listings say of rows as `mayDelete`, by id; nothing of the others, as a server from before it. */
     @Volatile var mayDelete: Map<String, Boolean> = emptyMap()
     fun trash(id: String) = synchronized(lock) { node(id).trashedAt = "2026-10-30T00:00:00Z"; bump(node(id)) }
+    /* `id` put back from the Trash by another device. */
+    fun putBack(id: String) = synchronized(lock) { node(id).trashedAt = null; bump(node(id)) }
     /* `id` purged by another device: gone from the server, its feed included. */
     fun purgeAs(id: String) = synchronized(lock) { nodes.remove(id); Unit }
     /*
@@ -1035,11 +1037,15 @@ class FakeDrive : AutoCloseable {
                         .map { (id, at) -> at.first to JSONObject().put("kind", "tombstone").put("changeSeq", at.first).put("nodeId", id).put("parentId", JSONObject.NULL) })
                     .filter { it.first > since }.sortedBy { it.first }
                 val page = changed.take(limit)
+                val more = changed.size > page.size
+                // Where the workspace stands: its last page ends there, one with more to come before it.
+                val stands = maxOf(since, changed.lastOrNull()?.first ?: 0, if (shelf != null || replaced != null) head else 0)
                 ok(JSONObject().put("changes", JSONArray(page.map { it.second }))
-                    .put("nextCursor", page.maxOfOrNull { it.first } ?: since).put("hasMore", changed.size > page.size)
+                    .put("nextCursor", if (more) page.last().first else stands).put("hasMore", more)
+                    .put("head", stands).put("droppedThrough", minOf(tombstonesDroppedThrough, stands))
                     // As the server answers a cursor older than the newest tombstone it dropped; zero is starting over already.
                     .put("resync", since in 1 until tombstonesDroppedThrough)
-                    .apply { shelf?.let { put("kept", !it.isEmpty).put("head", head) }; replaced?.let { put("replaced", !it.isEmpty).put("head", head) } })
+                    .apply { shelf?.let { put("kept", !it.isEmpty) }; replaced?.let { put("replaced", !it.isEmpty) } })
             }
             // A server that keeps nothing has no such route (packages/drive answers 501 for a Drive route it doesn't define).
             get && at("drive", "workspaces", "*", "replaced") -> replaced?.let { ok(it.page(nodes::get, ::above)) }

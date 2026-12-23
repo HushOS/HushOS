@@ -109,6 +109,56 @@ import Testing
         #expect(back.failed.map(\.row.id) == ["b", "c"] && back.failed.allSatisfy { $0.reason == "No network." })
     }
 
+    /*
+     * This phone's copy of the Trash, shown until the server's list is read: looked at, and never planned from, restored or
+     * deleted, as another device may have put any of it back. Fails if a kept row is among what Empty Trash asks for, or stays
+     * once the copy is withdrawn, or comes back over the server's list.
+     */
+    @Test func whatThisPhoneKeptIsOnlyLookedAt() {
+        var trash = TrashRead()
+        trash.showKept(TrashList(rows: [loose, trips]))
+        #expect(trash.rows.map(\.id) == ["loose", "Trips"] && !trash.loaded)
+        let plan = EmptyTrashPlan(trash.list, refused: { _ in nil })
+        #expect(plan.going.isEmpty && plan.changeable.isEmpty && !TrashWords.empties(plan, in: .mine))
+        #expect(trash.taking([loose], working: []).isEmpty)
+        trash.dropKept()
+        #expect(trash.rows.isEmpty)
+
+        trash.showKept(TrashList(rows: [loose]))
+        trash.show(TrashList(rows: [trips, beach]))
+        trash.showKept(TrashList(rows: [loose]))
+        #expect(trash.loaded && trash.rows.map(\.id) == ["Trips", "beach"])
+        #expect(trash.taking([trips, beach], working: ["beach"]).map(\.id) == ["Trips"])
+        #expect(EmptyTrashPlan(trash.list, refused: { _ in nil }).going.map(\.id) == ["Trips", "beach"])
+    }
+
+    /*
+     * The server emptied the Trash before its list was ever read here (the storage-full sheet). Fails if it still counts as
+     * unread, or if this phone's copy, on its way meanwhile, shows what went.
+     */
+    @Test func anEmptiedTrashIsReadAndEmpty() {
+        var trash = TrashRead()
+        trash.showKept(TrashList(rows: [loose, trips]))
+        trash.emptied()
+        trash.showKept(TrashList(rows: [loose]))
+        #expect(trash.loaded && trash.rows.isEmpty)
+    }
+
+    /*
+     * The server's own emptying is over only when it says that nothing is left. Fails if a batch that moved nothing, or one
+     * that was never answered (the session changed), is taken for an empty Trash.
+     */
+    @Test @MainActor func theTrashIsEmptyOnlyWhenTheServerSaysSo() async {
+        func drained(_ answers: [EmptyTrashResult?]) async -> (Bool, Int) {
+            var asked = 0
+            let empty = await TrashRuns.drain { defer { asked += 1 }; return answers[asked] }
+            return (empty, asked)
+        }
+        #expect(await drained([EmptyTrashResult(purged: 100, remaining: 20), EmptyTrashResult(purged: 20, remaining: 0)]) == (true, 2))
+        #expect(await drained([EmptyTrashResult(purged: 0, remaining: 20)]) == (false, 1))
+        #expect(await drained([EmptyTrashResult(purged: 100, remaining: 20), nil]) == (false, 2))
+    }
+
     /* Rows in folders this phone can't change are never among what goes, and are said to stay. */
     @Test func deleteAllLeavesWhatThisPhoneCantChange() {
         let list = TrashList(rows: [loose, row("kept"), trips])

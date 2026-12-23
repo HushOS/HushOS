@@ -15,7 +15,9 @@ import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.saveTags
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.drive.tags
 import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -106,6 +108,172 @@ class DriveViewModelTest {
         repeat(20) { main(); Thread.sleep(20) }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
+    }
+
+    /*
+     * The app starts on its Trash (a link) while the server doesn't answer: what the phone kept of it is listed, to look at.
+     * Fails if the Trash is asked for before the drive has read the phone's copy, and shows nothing until the server answers.
+     */
+    @Test
+    fun aStartOnTheTrashListsWhatThePhoneKept() {
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded && it.list.rows.size == 1 } == true }
+        model.viewModelScope.cancel()
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (asks.substringBefore('?').substringAfterLast('/') in setOf("changes", "trash")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            model = DriveViewModel(RuntimeEnvironment.getApplication())
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.refreshTrash()
+            eventually("the kept rows") { model.state.value.trashes[TrashPlace.Mine]?.rows?.map { it.item.name } == listOf("Trip.txt") }
+            assertEquals("not what the server says", false, model.state.value.trashes[TrashPlace.Mine]?.loaded)
+        } finally {
+            let.countDown()
+        }
+        eventually("the server's") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+    }
+
+    /*
+     * This phone kept Trip.txt in the Trash, another device put it back since, and the server hasn't answered for the Trash
+     * yet when it is asked to be emptied (as the storage-full sheet does, which looks at no list). What goes is the server's to
+     * say: nothing this phone kept is asked to be deleted, restored or deleted by hand, and "Trash emptied" is said only once
+     * nothing is left. Fails if a kept row is taken for one in the Trash.
+     */
+    @Test
+    fun emptyingBeforeTheTrashWasReadIsTheServersToDo() {
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded && it.rows.size == 1 } == true }
+        model.viewModelScope.cancel()
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (asks.substringBefore('?').substringAfterLast('/') in setOf("changes", "trash")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        var left = 1
+        server.extraRoutes = { method, parts, _, _ ->
+            if (method == "POST" && parts.takeLast(2) == listOf("trash", "empty")) 200 to org.json.JSONObject().put("purged", 0).put("remaining", left) else null
+        }
+        val before = server.requests.size
+        fun sent() = server.requests.drop(before).filter { it.startsWith("DELETE") || it.endsWith("/restore") || it.endsWith("/trash/empty") }
+            .map { it.substringBefore(' ') + " " + it.substringAfterLast('/') }
+        try {
+            model = DriveViewModel(RuntimeEnvironment.getApplication())
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.refreshTrash()
+            eventually("the kept row") { model.state.value.trashes[TrashPlace.Mine]?.rows?.size == 1 }
+            val kept = model.state.value.trashes.getValue(TrashPlace.Mine).rows
+            model.purgeTrash(TrashPlace.Mine, kept)
+            model.restoreTrash(TrashPlace.Mine, kept)
+            server.putBack(photo)
+            val emptying = model.emptyTrash()
+            eventually("asked for") { sent().isNotEmpty() }
+            let.countDown()
+            eventually("over") { emptying.isCompleted }
+            assertEquals(listOf("POST empty"), sent())
+            assertEquals("Some items are still in the Trash. Try again.", model.state.value.notice?.text)
+            left = 0
+            model.emptyTrash().let { again -> eventually("over again") { again.isCompleted } }
+            assertEquals("Trash emptied", model.state.value.notice?.text)
+            assertEquals(listOf("POST empty", "POST empty"), sent())
+        } finally {
+            let.countDown()
+            server.extraRoutes = null
+        }
+    }
+
+    /*
+     * The storage-full sheet empties the Trash while the Trash's first list is still on its way, and nothing answers after
+     * that. The Trash is read, and empty. Fails if it goes on as unread, or if that first list, from before, puts back what went.
+     */
+    @Test
+    fun anEmptiedTrashStaysEmptyWhateverWasAskedBefore() {
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+        model.viewModelScope.cancel()
+        val (asked, let) = List(2) { java.util.concurrent.CountDownLatch(1) }
+        val lists = java.util.concurrent.atomic.AtomicInteger()
+        val listed = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks ->
+            when (asks.substringBefore('?').substringAfterLast('/')) {
+                "changes" -> throw java.io.IOException("cut off")
+                "trash" -> if (lists.incrementAndGet() == 1) { asked.countDown(); let.await(30, java.util.concurrent.TimeUnit.SECONDS); listed.countDown() } else throw java.io.IOException("cut off")
+            }
+        }
+        server.extraRoutes = { method, parts, _, _ ->
+            if (method == "POST" && parts.takeLast(2) == listOf("trash", "empty")) 200 to org.json.JSONObject().put("purged", 1).put("remaining", 0) else null
+        }
+        try {
+            model = DriveViewModel(RuntimeEnvironment.getApplication())
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.refreshTrash()
+            eventually("asked for, the kept row shown") { asked.count == 0L && model.state.value.trashes[TrashPlace.Mine]?.rows?.size == 1 }
+            val emptying = model.emptyTrash()
+            eventually("over") { emptying.isCompleted }
+            fun shown() = model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded to it.rows.map { row -> row.item.name } }
+            assertEquals(true to emptyList<String>(), shown())
+            let.countDown()
+            assertTrue(listed.await(30, java.util.concurrent.TimeUnit.SECONDS))
+            settle()
+            assertEquals("the list from before", true to emptyList<String>(), shown())
+        } finally {
+            let.countDown()
+            server.beforeAnswer = null
+            server.extraRoutes = null
+        }
+    }
+
+    /*
+     * The tag list this phone kept, before the server's answer: a tag in it is looked at, never renamed or removed. Then a tag
+     * is removed only from as many items as the question said: another device put it on one more meanwhile, so nothing is
+     * removed, and the number is right for the next question. Fails if either is saved.
+     */
+    @Test
+    fun aTagIsRemovedOnlyFromWhatTheQuestionCounted() {
+        val vault = model.currentVault!!
+        val stored = org.json.JSONObject()
+        fun saved(change: (com.hushos.app.data.drive.TagRegistry) -> Unit): com.hushos.app.data.drive.TagRegistry =
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.saveTags(change = change) }
+        var let: java.util.concurrent.CountDownLatch? = null
+        var puts = 0
+        server.beforeAnswer = { method, asks -> if (method == "GET" && asks.endsWith("/documents/tags")) let?.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        server.extraRoutes = { method, parts, _, body ->
+            if (parts.takeLast(2) != listOf("documents", "tags")) null else {
+                if (method == "PUT") {
+                    puts++
+                    stored.put("kind", "tags").put("version", body.getInt("version") + 1).put("envelope", body.getString("envelope")).put("updatedAt", "")
+                }
+                200 to org.json.JSONObject().put("document", if (stored.has("kind")) org.json.JSONObject(stored.toString()) else org.json.JSONObject.NULL)
+            }
+        }
+        try {
+            lateinit var beach: com.hushos.app.data.drive.Tag
+            saved { beach = it.add("Beach"); it.assign(photo, listOf(beach.id)) }
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.tags() }
+            let = java.util.concurrent.CountDownLatch(1)
+            model.refreshTags()
+            eventually("the kept list") { model.state.value.tags.tags.size == 1 }
+            assertEquals(false, model.tagsRead(null))
+            model.changeTag(null) { it.rename(beach.id, "Sea") }
+            model.removeTag(null, beach.id, 1)
+            settle()
+            let!!.countDown()
+            let = null
+            eventually("the server's list") { model.tagsRead(null) }
+            settle()
+            assertEquals("changed from the phone's copy", 1 to listOf("Beach"), puts to model.state.value.tags.tags.map { it.name })
+
+            saved { it.assign(trips, listOf(beach.id)) }
+            model.removeTag(null, beach.id, 1)
+            eventually("said") { model.state.value.error?.body == "“Beach” is on 2 items now. Nothing was removed." }
+            eventually("counted again") { model.state.value.tags.nodesWith(beach.id).size == 2 }
+            assertEquals(2, puts)
+            model.clearError()
+            model.removeTag(null, beach.id, 2)
+            eventually("removed") { model.state.value.tags.tags.isEmpty() }
+        } finally {
+            let?.countDown()
+            server.extraRoutes = null
+        }
     }
 
     /*
@@ -333,6 +501,27 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * The stored session's account can't be written down as the one whose files are here: its drive stays shut, whatever the server
+     * says, and opens on coming back to the app once it can. Fails if a claim that failed lets the drive open.
+     */
+    @Test
+    fun aDriveThatCouldntBeClaimedStaysShut() {
+        val app = RuntimeEnvironment.getApplication()
+        model.viewModelScope.cancel()
+        java.io.File(app.filesDir, "account-owner").delete()
+        assertTrue(app.filesDir.setWritable(false))
+        try {
+            model = DriveViewModel(app)
+            eventually("sign-in shows") { model.state.value.gate == Gate.SIGNED_OUT }
+            settle()
+            assertEquals(Gate.SIGNED_OUT to true, model.state.value.let { it.gate to it.folders.isEmpty() })
+        } finally { assertTrue(app.filesDir.setWritable(true)) }
+        model.resumed()
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        assertEquals(Shared.session(app)!!.userId, com.hushos.app.data.account.AccountStore.of(app).owner())
+    }
+
     private fun rotated() = com.hushos.app.data.account.Auth.RotatedKeys("new words", org.json.JSONObject().put("wrappingSalt", "salt").put("recoveryVersion", 2), 2, true, null, "a password here")
     private fun signInsAsked() = synchronized(server.requests) { server.requests.filter { "auth/login" in it } }
     private fun settle() = repeat(30) { main(); Thread.sleep(20) }
@@ -513,6 +702,35 @@ class DriveViewModelTest {
     }
 
     /*
+     * The device list waits for this phone's registration, and another session is stored meanwhile. Fails if the list is
+     * asked for before that is over, or if an account's devices are shown or counted once another session took its place.
+     */
+    @Test
+    fun aDeviceListIsOneSessionsFromTheWaitToTheAnswer() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments != listOf("auth", "devices")) null else { asked.add("devices"); 200 to org.json.JSONObject().put("devices", org.json.JSONArray()) }
+        }
+        val let = java.util.concurrent.CountDownLatch(1)
+        val registering = com.hushos.app.data.account.DeviceRegistrations.begin(first) { let.await() }
+        var shown = 0
+        val counted = model.viewModelScope.async { model.otherDevices() }
+        val listed = model.loadDevices { devices, _ -> if (devices != null) shown++ }
+        settle()
+        assertEquals(emptyList<String>(), asked.toList())
+        val next = first.copy(token = "next")
+        server.renewed.add(next.token)
+        Shared.writeSession(app, next)
+        let.countDown()
+        registering.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        eventually("both over") { counted.isCompleted && listed.isCompleted }
+        assertEquals(null to 0, counted.getCompleted() to shown)
+        server.extraRoutes = null
+    }
+
+    /*
      * The backup codes are shown once. Fails if the page takes the share sheet opening for the codes being saved: its last
      * button says Done then, to someone who closed the sheet and has them nowhere.
      */
@@ -588,7 +806,10 @@ class DriveViewModelTest {
         DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(server.userId, "", "", 0uL))
         val now = model.state.value
         assertEquals(server.userId, now.user?.id)
-        assertEquals(emptyList<String>(), filled.filter { (field, value) -> field.get(now) == value }.map { it.key.name })
+        fun carried(state: DriveState) = filled.filter { (field, value) -> field.get(state) == value }.map { it.key.name }
+        assertEquals(emptyList<String>(), carried(theirs.before(SessionUser(server.userId, "", "", 0uL))))
+        // Their own list of kept files is read by now, and that it was says the same as the other's did.
+        assertEquals(emptyList<String>(), carried(now) - "offlineRead")
         model.loadRoot()
         eventually("their own drive opens") { model.state.value.rootId == server.root }
     }
@@ -1376,6 +1597,178 @@ class DriveViewModelTest {
         addRoot.invoke(served, "cache", app.cacheDir)
         @Suppress("UNCHECKED_CAST")
         (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
+    }
+
+    /*
+     * A file is tapped twice before the first tap has brought it down: it comes down once, and both open all of it. Fails if
+     * the second begins the same copy again under the first.
+     */
+    @Test
+    fun aFileTappedTwiceComesDownOnce() {
+        servesFiles()
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        val tapped = model.state.value.folders.getValue(trips).single()
+        val fetched = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { method, path -> if (method == "GET" && "store/objects" in path) { fetched.incrementAndGet(); Thread.sleep(500) } }
+        try {
+            val both = List(2) { model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) } }
+            eventually("both are open") { both.all { it.isCompleted } }
+            assertEquals(2, both.mapNotNull { it.getCompleted() }.size)
+            assertEquals(1, fetched.get())
+        } finally { server.beforeAnswer = null }
+        assertEquals("photo", java.io.File(model.currentVault!!.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}/${tapped.name}").readText())
+    }
+
+    /*
+     * A file, kept or not, is opened twice, and its folder is let go of while the second open waits for the first: what was
+     * cleared is not written again. Fails if the one that waited is held only to what stood when its turn came.
+     */
+    @Test
+    fun anOpenThatWaitedWritesNothingOfAFolderLetGoOfMeanwhile() = opensAfterItsFolderWent(kept = false)
+
+    @Test
+    fun norDoesOneOfAKeptFile() = opensAfterItsFolderWent(kept = true)
+
+    private fun opensAfterItsFolderWent(kept: Boolean) {
+        servesFiles()
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 1 }
+        val tapped = model.state.value.folders.getValue(trips).single()
+        val vault = model.currentVault!!
+        if (kept) kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.keepDownloaded(vault.resolve(tapped.id)) }
+        val file = java.io.File(vault.openedCopyFolder(tapped)!!, "${tapped.id}/${tapped.node.currentVersion!!.id}/${tapped.name}")
+        val turn = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val first = model.viewModelScope.launch { com.hushos.app.data.drive.OneCopy.at(file) { turn.await() } }
+        val second = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
+        eventually("the second waits") { tapped.id in model.state.value.opening }
+        // As a family's folder opens its rows; only such a folder is ever let go of.
+        vault.nodes.row(tapped.node.workspaceId, tapped.id)!!.let { vault.nodes.put(it, vault.nodes.key(it)!!, viaLedger = true) }
+        vault.familyEpochs.compute(tapped.node.workspaceId.lowercase()) { _, old -> ((old?.first ?: 0L) + 1) to com.hushos.app.data.families.FamilyWords.OPEN_AGAIN }
+        turn.complete(Unit)
+        eventually("both are over") { first.isCompleted && second.isCompleted }
+        assertEquals(null, second.getCompleted())
+        assertEquals(emptyList<String>(), file.parentFile!!.list().orEmpty().toList())
+    }
+
+    /*
+     * A kept file that can't be opened here is removed: said once it is gone, and not while the disk keeps it. Fails if a file
+     * that is still on the phone is said to be off it.
+     */
+    @Test
+    fun aRemovalIsSaidOnceItIsDone() {
+        val app = RuntimeEnvironment.getApplication()
+        val vault = model.currentVault!!
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.keepDownloaded(vault.resolve(photo)) }
+        val kept = java.io.File(app.filesDir, "kept")
+        java.io.File(kept, "list").delete()
+        kept.walk().single { it.name == "card" }.writeText("[]")
+        com.hushos.app.data.drive.KeptLists.clear()
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.startKept() } }
+        val files = com.hushos.app.data.drive.Offline.unopened(app).unnamed.single()
+        read()
+        val version = kept.walk().single { it.name == "card" }.parentFile!!
+        fun remove(): List<String> { val asked = model.forgetUnopened(files); eventually("it was tried") { asked.isCompleted }; return read() }
+        assertTrue(version.setWritable(false))
+        try { assertEquals(listOf("Something went wrong. Try again."), remove()) } finally { version.setWritable(true) }
+        assertEquals(listOf("Removed from this phone."), remove())
+        assertTrue(kept.walk().none { it.name == "card" })
+    }
+
+    /*
+     * HushOS starts and the server doesn't answer for the drive's list: a file an earlier HushOS kept readable is sealed all the
+     * same. Fails if it stays readable until a list can be built.
+     */
+    @Test
+    fun whatIsReadableIsSealedWithoutACatalogue() {
+        val app = RuntimeEnvironment.getApplication()
+        eventually("the kept files were looked at") { com.hushos.app.data.drive.KeptLists.sealed(app) != null }
+        // The start before this one is over, its own sealing with it.
+        settle()
+        model.viewModelScope.cancel()
+        settle()
+        val before = model.currentVault!!
+        val file = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { com.hushos.app.data.drive.keepReadable(app, before.resolve(photo), "photo".toByteArray()) }
+        server.changePagesLeft = 0
+        model = DriveViewModel(app)
+        eventually("the session is open again") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
+        eventually("it is sealed") { !file.exists() }
+        assertTrue(model.currentVault!!.catalogueState != com.hushos.app.data.drive.CatalogueState.READY)
+        assertEquals(listOf(true), com.hushos.app.data.drive.Offline.entries(app).map { it.sealed })
+    }
+
+    /* The server refuses the drive while its list is built. Fails if that is said in an alert, over a page that says it too. */
+    @Test
+    fun aDriveRefusedAsItsListIsBuiltIsSaidInTheListsPlace() {
+        model.currentVault!!.catalogueState = com.hushos.app.data.drive.CatalogueState.IDLE
+        refuseDrive()
+        val build = begin("buildCatalogue")
+        eventually("the build is over") { build.isCompleted }
+        settle()
+        assertEquals(true to null, model.state.value.let { it.unloaded to it.error })
+    }
+
+    /*
+     * A file that came through a link was listed as a text file, and has been renamed on another device since to one that can
+     * run. What goes to the share sheet is what came down, and the question names it. Fails if the row that was tapped is what
+     * is asked about, which lets it go without a word.
+     */
+    @Test
+    fun aFileRenamedMeanwhileIsAskedAboutAsWhatItIsNow() {
+        servesFiles()
+        val sent = mapOf("sent-link" to "a link")
+        val report = server.file(trips, "Report.txt", "report".toByteArray(), sent)
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val tapped = model.state.value.folders.getValue(trips).single { it.id == report }
+        server.renameAs(report, "Report.js", sent)
+        // Heard of, and not drawn yet.
+        val heard = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) { model.currentVault!!.list(trips, fresh = true) }
+        eventually("the new name is heard of") { heard.isCompleted }
+        val asked = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
+        eventually("the copy is made") { asked.isCompleted }
+        val copy = asked.getCompleted()!!
+        val app = RuntimeEnvironment.getApplication()
+        com.hushos.app.ui.sendFiles(app, listOf(copy.uri to copy.file), model)
+        main()
+        assertEquals("Send a copy of “Report.js”?", model.addLinks.running?.title)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("it went") { shadowOf(app).nextStartedActivity != null }
+    }
+
+    /*
+     * A folder that doesn't open here holds a folder one of this account's links is on. Fails if its deletion for good is asked
+     * about without the files that wait there, or if files sent elsewhere are counted with it.
+     */
+    @Test
+    fun deletingAFolderThatDoesntOpenCountsWhatWaitsBelowIt() {
+        val inbox = server.folder(trips, "Inbox")
+        val other = server.folder(server.root, "Other")
+        val ws = server.node(trips).workspaceId
+        fun id() = java.util.UUID.randomUUID().toString()
+        val links = listOf(listOf(server.root, trips, inbox), listOf(server.root, other)).associateBy { id() }
+        server.extraRoutes = { _, segments, _, _ ->
+            fun objects(all: List<org.json.JSONObject>) = org.json.JSONArray(all)
+            when (segments) {
+                listOf("drive", "capabilities") -> 200 to org.json.JSONObject().put("addLinks", true)
+                listOf("drive", "add-links", "waiting") -> 200 to org.json.JSONObject().put("after", org.json.JSONObject.NULL)
+                    .put("links", objects(links.map { (link, path) ->
+                        org.json.JSONObject().put("id", link).put("workspaceId", ws).put("nodeId", path.last()).put("generation", 1).put("record", "")
+                            .put("path", org.json.JSONArray(path)).put("trashed", org.json.JSONArray())
+                    }))
+                    .put("files", objects(links.keys.flatMap { link -> List(2) {
+                        org.json.JSONObject().put("id", id()).put("linkId", link).put("objectId", id()).put("keyEnvelope", "").put("body", "").put("contentSuite", 2)
+                            .put("chunkCount", 1).put("contentNonce", "").put("ciphertextSize", "17").put("url", "https://store.test/x")
+                    } }))
+                else -> null
+            }
+        }
+        val folder = model.state.value.folders.getValue(server.root).single { it.id == trips }.node
+        val asked = model.viewModelScope.async { model.addLinks.lossWith(folder) }
+        eventually("counted") { asked.isCompleted }
+        assertEquals(com.hushos.app.ui.sharing.WaitingLoss.Known(2), asked.getCompleted())
     }
 
     /*

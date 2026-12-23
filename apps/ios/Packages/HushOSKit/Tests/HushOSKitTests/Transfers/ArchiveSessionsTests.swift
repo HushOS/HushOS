@@ -255,6 +255,31 @@ import Testing
         }
     }
 
+    /* The same of one kept sealed: read from its object, and nothing readable of it or of its files is written. A proof closes it. */
+    @Test func aZipKeptSealedOpensFromItsObjectAloneAndClosesWithItsWorkspace() async throws {
+        let phone = try KeptStoreTests.Phone()
+        try await Offline.$home.withValue(phone.home) {
+            try await ArchiveSessions.$account.withValue(UUID().uuidString) {
+                try phone.keep(try phone.place(), try Data(contentsOf: Self.fixtures.appendingPathComponent("aes.zip")), name: "aes.zip")
+                KeptLists.opened(try phone.key(), userId: phone.userId)
+                let entry = try #require(Offline.allEntries().first), before = phone.files()
+                let archive = try await OpenArchive.openKept(entry)
+                #expect(archive.kept)
+                let secret = try #require(archive.entries.first { $0.path == "secret.txt" })
+                #expect(try await archive.unlock("correct horse battery", entry: secret))
+                #expect(String(decoding: try await archive.preview(secret, limit: 1024), as: UTF8.self).contains("AES-256, AE-2."))
+                #expect(phone.files() == before && !FileManager.default.fileExists(atPath: Offline.file(for: entry).path))
+                // An older version is let go of while it is open: it reads on.
+                try phone.clear()
+                _ = try await archive.preview(secret, limit: 1024)
+                ArchiveSessions.proveFamilies([phone.drive])
+                ArchiveSessions.closeQueue.sync(flags: .barrier) {}
+                #expect(!archive.unlocked && !archive.serves)
+                await #expect(throws: ArchiveFailure.self) { _ = try await OpenArchive.openKept(entry) }
+            }
+        }
+    }
+
     @Test func anEntrysOwnPasswordIsTriedOnThatEntryFirst() async throws {
         let archive = try await Self.open("zipcrypto-empty.zip")
         let secret = try #require(archive.entries.first { $0.path == "secret.txt" })

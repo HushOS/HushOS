@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { nameKey } from '@hushos/drive/protocol';
 import { useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { PendingLabel } from '@/components/shared/motion';
@@ -52,9 +53,7 @@ function RenameForm({
     const name = value.trim();
     const taken =
         name !== node.name &&
-        siblings.some(
-            (other) => other.id !== node.id && other.name.toLowerCase() === name.toLowerCase(),
-        );
+        siblings.some((other) => other.id !== node.id && nameKey(other.name) === nameKey(name));
     // Said as the name is typed, so the button never fails for a reason it could have shown.
     const problem = !name
         ? 'Enter a name.'

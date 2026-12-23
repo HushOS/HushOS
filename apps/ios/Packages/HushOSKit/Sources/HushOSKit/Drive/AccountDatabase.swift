@@ -16,13 +16,14 @@ class AccountDatabase {
     /* Whether the session this store is for is still the one stored. */
     private let stands: () -> Bool
 
-    init?(url: URL, stands: @escaping () -> Bool = { true }) {
+    /* `path`: a file, or SQLite's own ":memory:". */
+    init?(path: String, stands: @escaping () -> Bool = { true }) {
         self.stands = stands
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if path != ":memory:" { try? FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true) }
         // The database and the side files SQLite makes, under the same class as the rest of the group (see `Unbacked.protection`):
         // the Files extension and background refresh read it while the phone is locked, after the first unlock.
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
-        guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else { return nil }
         exec("PRAGMA journal_mode = WAL")
         // The Files extension writes here too: a write waits its turn rather than failing at once.
         sqlite3_busy_timeout(db, 1000)

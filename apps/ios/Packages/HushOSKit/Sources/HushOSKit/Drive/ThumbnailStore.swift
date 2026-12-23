@@ -35,7 +35,7 @@ final class ThumbnailStore: AccountDatabase {
     init?(url: URL, limit: Int = ThumbnailStore.limit, stands: @escaping () -> Bool = { true }) {
         self.limit = limit
         self.url = url
-        super.init(url: url, stands: stands)
+        super.init(path: url.path, stands: stands)
         // Not flushed to the disk at every write: what a power cut takes is fetched again.
         exec("PRAGMA synchronous = NORMAL")
         made = make()
@@ -116,17 +116,22 @@ final class ThumbnailStore: AccountDatabase {
 
     /*
      * Every picture kept of these workspaces, whichever run of the app kept it: a family's folders let go of. When the file
-     * can't be written just now it stays owed, and nothing is kept here before it is done.
+     * can't be written just now it stays owed, and nothing is kept here before it is done. Whether it is done. Nothing is
+     * touched where another process wiped the file: what it holds since is the next account's.
      */
-    func letGo(of workspaces: Set<String>) {
+    @discardableResult
+    func letGo(of workspaces: Set<String>) -> Bool {
         owed.formUnion(workspaces.map { $0.lowercased() })
         settle()
+        return owed.isEmpty
     }
 
     private func settle() {
         guard !owed.isEmpty else { return }
         if !made { made = make() }
         let done = transaction {
+            guard let unwiped = unwiped() else { return false }
+            guard unwiped else { return true }
             guard let letGoes else { return false }
             return owed.allSatisfy { drop("SELECT id FROM kept WHERE workspace_id = ?", bind: [$0]) } && exec("PRAGMA application_id = \(letGoes + 1)")
         }

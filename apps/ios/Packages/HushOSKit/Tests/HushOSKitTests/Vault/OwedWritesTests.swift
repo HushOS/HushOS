@@ -425,6 +425,8 @@ extension OnFakeDrive {
         await vault.keep(owed: RotationsOwed(session: vault.copySession, folder: home, memory: .init()))
         var changes = OwedKeyChanges()
         #expect(await vault.buildCatalogue())
+        // The build draws from the copy kept here and asks the server beside it: nothing is owed to a drive before that answer.
+        _ = try await vault.loadWorkspace()
         _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
 
         drive.feed.refusal = 404

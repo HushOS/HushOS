@@ -133,11 +133,11 @@ class ThumbnailStore private constructor(private val store: Store, private val a
 
     /*
      * Every picture kept of these workspaces, whichever run of the app kept it (a family's folders let go of). When the disk
-     * refuses it, it stays owed, and nothing is kept here before it is done.
+     * refuses it, it stays owed, and nothing is kept here before it is done. Whether it is done.
      */
-    fun letGo(workspaceIds: Collection<String>) {
+    fun letGo(workspaceIds: Collection<String>): Boolean {
         store.owed.addAll(workspaceIds.map { it.lowercase() })
-        if (store.owed.isNotEmpty()) runCatching { write { } }
+        return store.owed.isEmpty() || runCatching { write { } }.isSuccess
     }
 
     /* The account leaves the phone. A file that can't be emptied goes whole: nothing else has it open. */

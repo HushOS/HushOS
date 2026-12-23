@@ -1470,7 +1470,7 @@ public actor SaveRun {
     let pause: (@Sendable (Int) async throws -> Void)?
     let now: @Sendable () -> Date
     var madeFolders = Set<String>()
-    var claimed: [String: Set<String>] = [:]
+    var claimed: [String: FreeNames] = [:]
     var thumbnails: Int
     var keptVersions = 0
     var stopped: SaveRunStopped?
@@ -1563,20 +1563,12 @@ public actor SaveRun {
     }
 
     private func claim(_ name: String, in folder: Opened) async throws -> String {
-        var taken: Set<String>
-        if let held = claimed[folder.id] {
-            taken = held
-        } else if madeFolders.contains(folder.id) {
-            taken = []
-        } else {
-            taken = Set(try await writer.names(in: folder))
+        if claimed[folder.id] == nil {
+            let there = madeFolders.contains(folder.id) ? [] : try await writer.names(in: folder)
             // Another result may have claimed names here while this one listed the folder.
-            taken.formUnion(claimed[folder.id] ?? [])
+            if let held = claimed[folder.id] { held.hold(names: there) } else { claimed[folder.id] = FreeNames(taken: there) }
         }
-        let given = UploadNames.freeName(name, among: Array(taken))
-        taken.insert(given)
-        claimed[folder.id] = taken
-        return given
+        return claimed[folder.id]!.next(name: name)
     }
 
     /* A new folder for results under the next free name in `parent` (the run's first target by default). */
@@ -1689,7 +1681,7 @@ public actor SaveRun {
         // Signed out meanwhile: nothing is asked of the server or written for that account.
         if let stopped { throw stopped }
         madeFolders.insert(made.id)
-        claimed[made.id] = []
+        claimed[made.id] = FreeNames(taken: [])
         return made
     }
 

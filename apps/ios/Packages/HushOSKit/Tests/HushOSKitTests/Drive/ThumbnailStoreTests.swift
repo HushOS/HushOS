@@ -94,13 +94,14 @@ import Testing
 
     /*
      * A family goes while another process writes for longer than this one waits. Fails if its pictures then stay for good, or
-     * if another drive's go with them.
+     * if another drive's go with them, or if the let-go says they are gone.
      */
     @Test func aFamilyLetGoOfWhileTheFileWasBusyGoesAtTheNextWrite() throws {
-        let store = try open()
+        let account = try #require(Mirror(url: mirror))
+        let store = try #require(account.thumbnails)
         try keep("theirs", of: "family", in: store)
         try keep("mine", of: "own", in: store)
-        try whileAnotherWrites { store.letGo(of: ["family"]) }
+        try whileAnotherWrites { #expect(!account.letGo(of: ["family"])) }
         #expect(store.sealed("theirs") != nil)
         // Asked for before the family's went, so it isn't kept itself; the next one is.
         try keep("before", of: "own", in: store)
