@@ -11,7 +11,10 @@ import { restoredSeen } from '@/lib/drive/restored';
 /*
  * Listings stay fresh without a reload: the tab polls the workspace's change
  * feed and the feed of every share it holds, and marks the folders a change
- * touches as stale so the query layer refetches what is on screen. Polling
+ * touches as stale so the query layer refetches what is on screen. Every listing
+ * was read, or drawn and then read, after the drive was opened, so the poll begins
+ * at the change the drive was opened at, never at the first one there ever was: the
+ * catalogue brings in by itself what this device's copy is behind. Polling
  * pauses while the tab is hidden, backs off on failure, and a share that
  * answers 410 unmounts by refreshing the Shared list.
  */
@@ -47,12 +50,15 @@ function apply(queryClient: QueryClient, changes: (NodeChange | ShareChange)[]) 
     return folders.size > 0 || trash;
 }
 
-type Cursor = { since: number; failures: number };
+type Cursor = { workspaceId: string; since: number; failures: number };
 /* A share's feed position: opaque, sealed by the server. */
 type ShareCursor = { cursor: string; failures: number };
 
-/* Mounted once inside the Drive shell. */
-export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
+/*
+ * Mounted once inside the Drive shell. `workspaceId`: null until the drive is open; `openedAt`: the last
+ * change the server had made then.
+ */
+export function useChangeFeed(workspaceId: string | null, openedAt: number) {
     const queryClient = useQueryClient();
     // Only once Drive is open: mounting shares needs the account's identity in the worker.
     const shares = useQuery({ ...sharedQueryOptions, enabled: workspaceId !== null });
@@ -60,12 +66,17 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
     useEffect(() => {
         if (workspaceId && shares.data) forgetUnshared(queryClient, workspaceId, shares.data);
     }, [workspaceId, shares.data, queryClient]);
-    const own = useRef<Cursor>({ since: initialSeq, failures: 0 });
+    const own = useRef<Cursor | null>(null);
     const perShare = useRef(new Map<string, ShareCursor>());
     const mounted = shares.data;
 
     useEffect(() => {
         if (!workspaceId) return;
+        // The same drive opened again (refused meanwhile, say) goes on from where its feed was read to:
+        // what was listed before may still be on screen. Another one's feed is its own.
+        if (own.current?.workspaceId !== workspaceId)
+            own.current = { workspaceId, since: openedAt, failures: 0 };
+        const cursor = own.current;
         let stopped = false;
         let timer: number | undefined;
         async function tick() {
@@ -80,10 +91,9 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
             if (!stopped) timer = window.setTimeout(() => void tick(), FEED_INTERVAL_MS);
         }
         async function pollOwn() {
-            const cursor = own.current;
             let changed = false;
             try {
-                let page = await driveClient.changesSince(workspaceId!, cursor.since);
+                let page = await driveClient.changesSince(cursor.workspaceId, cursor.since);
                 // A sign-out began while it was on its way: the page being left stays as drawn.
                 if (isLeaving()) return;
                 apply(queryClient, page.changes);
@@ -91,7 +101,7 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
                 changed = page.changes.length > 0;
                 // A backlog after a long sleep: drain it in a few more pages, then rest.
                 for (let more = 0; page.hasMore && more < 5; more++) {
-                    page = await driveClient.changesSince(workspaceId!, cursor.since);
+                    page = await driveClient.changesSince(cursor.workspaceId, cursor.since);
                     if (isLeaving()) return;
                     apply(queryClient, page.changes);
                     cursor.since = page.nextCursor;
@@ -158,5 +168,5 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
             window.clearTimeout(timer);
             document.removeEventListener('visibilitychange', onVisible);
         };
-    }, [workspaceId, queryClient, mounted]);
+    }, [workspaceId, openedAt, queryClient, mounted]);
 }
