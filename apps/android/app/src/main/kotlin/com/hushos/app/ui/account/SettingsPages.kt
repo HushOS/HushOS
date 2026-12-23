@@ -30,7 +30,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -63,6 +62,7 @@ import com.hushos.app.data.transfers.Background
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.NameField
 import com.hushos.app.ui.Appearance
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -141,7 +141,7 @@ internal fun SettingsNote(text: String, danger: Boolean = false) {
 internal fun NotRead(words: String, trying: Boolean, colour: Color = Alpine.colors.ink, onTry: () -> Unit) =
     Column(Modifier.fillMaxWidth().padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Text(words, style = MaterialTheme.typography.bodyLarge, color = colour, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        OutlinedButton(enabled = !trying, onClick = onTry) { Text("Try again") }
+        SecondButton(enabled = !trying, onClick = onTry) { Text("Try again") }
     }
 
 /* Who you are, to HushOS: the name, the email, the account ID support may ask for, and deleting the account, last. */

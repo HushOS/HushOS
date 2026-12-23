@@ -99,14 +99,26 @@ import Foundation
 @MainActor public final class ParkedEdit<Box: AnyObject, State> {
     public let file: Opened
     public let box: Box
-    /* The share that let this person edit `file` when Edit was chosen (its id); nil for their own file or a family's. */
-    public let grant: String?
+    /*
+     * The file the editor writes now: `file`, until a copy it saved takes its place. Whether the work may stay goes by this one
+     * alone, never by the file it was opened from.
+     */
+    public private(set) var target: Opened
+    /* The share that lets this person edit `target` (its id), taken as the editor took the file up; nil for their own file or a family's. */
+    public private(set) var grant: String?
     public private(set) var state: State?
     public private(set) var reloadFrom: Opened?
 
     public init(file: Opened, box: Box, grant: String? = nil) {
         self.file = file
         self.box = box
+        self.target = file
+        self.grant = grant
+    }
+
+    /* A copy the editor saved is what it writes from here. Said as the copy lands, before anything can ask about access again. */
+    public func moved(to copy: Opened, grant: String?) {
+        target = copy
         self.grant = grant
     }
 
@@ -147,7 +159,7 @@ import Foundation
 public enum EditAccess: Sendable, Equatable {
     case allowed
     case uncertain
-    /* The share is gone from a listing that answered, or is a viewer's, and there is something unsaved. */
+    /* The share is gone from a listing that answered, or is a viewer's, and there is something unsaved; or a family folder may only be read. */
     case ended
     case viewOnly
     case lost
@@ -178,10 +190,15 @@ public enum EditAccess: Sendable, Equatable {
 
     /*
      * A family folder's file: its family removed (the server said so, or the member list forked or refused it) is a
-     * loss; otherwise the folder's write verdict now, the same one that offers Edit.
+     * loss; otherwise the folder's write verdict now, the same one that offers Edit (nil without an accepted check). One
+     * waiting for its new keys can't tell yet.
      */
-    public static func family(removed: Bool, writable: Bool) -> EditAccess {
+    public static func family(removed: Bool, write: AreaWrite?) -> EditAccess {
         if removed { return .lost }
-        return writable ? .allowed : .uncertain
+        switch write {
+        case .writable?: return .allowed
+        case .readOnly?: return .viewOnly
+        case .keysChanged?, nil: return .uncertain
+        }
     }
 }

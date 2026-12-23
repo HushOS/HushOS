@@ -88,6 +88,9 @@ extension DriveStore {
         listenedFamilies?.detach()
         listenedFamilies = nil
         sessionGate.reset()
+        // What was coming in through links, and what was said of it.
+        takingIn.forget()
+        runAgreed = RunAgreed()
         // A manager's lists, dialogs and notices are the ended session's.
         waitingToJoin = [:]
         familyInvitations = [:]
@@ -166,6 +169,12 @@ extension DriveStore {
     /* The area as the family's accepted check left it, when writable: never the view kept for reading after a check got no answer. */
     func familyWritableArea(workspace: String) -> FamilyArea? {
         familyAreaGroups[workspace.lowercased()].flatMap { familyStates[$0]?.writableArea(workspace) }
+    }
+
+    /* The folder's write verdict from the family's accepted check; nil without one, or where the folder didn't open. */
+    func familyWrite(workspace: String) -> AreaWrite? {
+        guard let group = familyAreaGroups[workspace.lowercased()], case .accepted(let view)? = familyStates[group] else { return nil }
+        return view.areas.first { $0.workspaceId.lowercased() == workspace.lowercased() && $0.openable }?.write
     }
 
     func familyWritable(_ item: Opened) -> Bool { familyWritable(workspace: item.node.workspaceId) }
@@ -613,6 +622,7 @@ extension DriveStore {
         // Its folders' tag lists go with the rest of what this phone opened of them.
         for area in areas { tagLists.drop(area) }
         trashes[.family(groupId)] = nil
+        takingIn.keepOnly { !areas.contains($0) }
         // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
         dropFamilyIndexed(areas)
     }
@@ -1643,7 +1653,7 @@ struct FamilyPage: View {
         }
         if store.manages(groupId) {
             Button("Delete family folder", systemImage: "trash", role: .destructive) {
-                store.deletingFolder = DeleteFolderAsk(groupId: groupId, workspaceId: area.workspaceId, name: area.name ?? "Family folder", family: name)
+                store.askDeleteFolder(DeleteFolderAsk(groupId: groupId, workspaceId: area.workspaceId, name: area.name ?? "Family folder", family: name))
             }
         }
     }
@@ -1894,6 +1904,9 @@ private struct FamilyTechnicalSheet: View {
  */
 struct LeaveFamilySheet: View {
     @Environment(DriveStore.self) private var store
+    /* What was sent through their own links into its folders and isn't added yet: nobody else can open it. Nil until known. */
+    @State private var loss: WaitingLoss?
+    @State private var tries = 0
     let name: String
     /* Route 3's members, when read: only a list naming one active member says leaving ends the family. */
     let members: [GroupDetail.Member]?
@@ -1904,6 +1917,7 @@ struct LeaveFamilySheet: View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             Text("Leave \(name)?").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
             Text(FamilyLeave.body(family: name, members: members, kept: dialog.map { Offline.keeps(family: $0.groupId) } ?? false)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
+            WaitingLossLine(loss: loss, through: "your links") { tries += 1 }
             if let plans = dialog?.plans, !plans.isEmpty {
                 Text(FamilyLapsedPlan.endsWhenYouLeave(family: name, plans: plans)).font(Theme.Text.callout).foregroundStyle(Alpine.ink)
             }
@@ -1914,7 +1928,7 @@ struct LeaveFamilySheet: View {
             VStack(spacing: Alpine.Space.s2) {
                 Button { store.confirmLeave(name: name) } label: { Text(busy ? "Leaving" : "Leave family").frame(maxWidth: .infinity) }
                     .buttonStyle(DangerCapsuleStyle())
-                    .disabled(busy)
+                    .disabled(busy || loss == nil || loss == .failed)
                 Button { store.dismissLeave() } label: { Text("Cancel").frame(maxWidth: .infinity) }
                     .buttonStyle(SecondaryCapsuleStyle())
                     .disabled(busy)
@@ -1923,6 +1937,10 @@ struct LeaveFamilySheet: View {
         .padding(Alpine.Space.s4)
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(busy)
+        .task(id: tries) {
+            loss = nil
+            if let groupId = store.leaving?.groupId { loss = await store.waitingLoss(family: groupId) }
+        }
     }
 }
 

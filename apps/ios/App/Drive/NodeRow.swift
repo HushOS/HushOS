@@ -138,6 +138,10 @@ struct NodeRow: View {
         if access, let restored = store.restoredLine(for: item) {
             lead = Self.join([Text(restored).foregroundStyle(muted), lead].compactMap { $0 })
         }
+        // Who sent it through a link, as they typed it.
+        if let sent = item.sentBy {
+            lead = Self.join([lead, Text(sent.words).foregroundStyle(muted)].compactMap { $0 })
+        }
         var when: Text?
         if note == nil, !item.isFolder, store.keepFailure(item) != nil {
             // A file of a kept folder that couldn't be kept (it is tried again later; the menu has Retry).

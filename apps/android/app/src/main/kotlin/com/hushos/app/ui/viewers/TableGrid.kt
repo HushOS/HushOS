@@ -48,7 +48,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import com.hushos.app.data.editor.TableEditing
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.SecondButton
 import com.hushos.core.TableChange
 import com.hushos.core.TableDocument
 import com.hushos.core.TextFormat
@@ -195,7 +195,7 @@ fun TableGrid(doc: TableDocument, revision: Int, editable: Boolean, format: Text
         Column(Modifier.fillMaxSize().padding(top = AlpineSpace.S12), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
             Text(TableWords.EMPTY, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
-            if (editable) OutlinedButton(onClick = { insert(Axis.ROW, 0) }) { Text(TableWords.INSERT_ROW) }
+            if (editable) SecondButton(onClick = { insert(Axis.ROW, 0) }) { Text(TableWords.INSERT_ROW) }
         }
     } else CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         // Columns run A, B, C from the left whatever way the phone's language reads, as a spreadsheet's file is written.

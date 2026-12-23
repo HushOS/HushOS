@@ -21,6 +21,8 @@ struct FileViewer: View {
     @State private var familyWho: FamilyWhoCanOpen.Answer?
     @State private var familyTries = 0
     @State private var url: URL?
+    /* The copy whose picture is on screen (drawnHere's key): until then what stood in for it stays. */
+    @State private var pictured: String?
     /* The copy drawn as a table (drawnHere's key). */
     @State private var gridOf: String?
     @State private var failed = false
@@ -150,7 +152,16 @@ struct FileViewer: View {
         VStack(spacing: 0) {
             FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
             ZStack {
-                content.offset(x: dragX)
+                ZStack {
+                    content
+                    if waiting { standIn.allowsHitTesting(false) }
+                }
+                // The swipe moves the page and fades nothing in it: a picture ready while it moved cross-faded with its
+                // thumbnail, both half gone over the ground, and the page turned pale. Grouped, or what is in it would
+                // take the move itself, without its animation, and jump.
+                .transaction(value: dragX) { $0.animation = nil }
+                .geometryGroup()
+                .offset(x: dragX)
                 // Not over an archive's list or a table: rows and cells run to the edges, and a tap there must open them.
                 if version == nil, items.count > 1, !toEdges { edges }
             }
@@ -191,7 +202,7 @@ struct FileViewer: View {
         // Keyed on the session's vault too: a new session (the same account signed in again from Files) cancels a copy
         // under way, and the copy starts again under the new one rather than waiting on a cancelled one.
         .task(id: "\(current.pageKey)-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") {
-            url = nil
+            (url, pictured) = (nil, nil)
             if isArchive { return }
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
@@ -243,11 +254,10 @@ struct FileViewer: View {
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)-\(store.offlineVersion)") {
             await lookWhetherShared()
         }
-        // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
+        // A family's removal takes everything with it, an open editor and its text included, whatever moved before. Not an
+        // editor that went on to a copy in the person's own files: it stays over this viewer, which goes when it closes.
         .onChange(of: familyGone) { _, gone in
-            guard gone else { return }
-            store.editorWork.release(key: current.ref)?.box.forget()
-            store.imageWork.release(key: current.ref)?.box.forget()
+            guard gone, !editorStays else { return }
             editing = nil
             imageEditing = nil
             dismiss()
@@ -267,7 +277,40 @@ struct FileViewer: View {
         }
     }
 
-    /* What the file shows as: a zip's list, Markdown, QuickLook, why it couldn't open, or its progress coming down. */
+    /* Its copy is still coming down, or its picture isn't drawn yet. */
+    private var waiting: Bool {
+        if isArchive || (failed && url == nil) { return false }
+        guard let url else { return true }
+        return !asDocument(url) && drawnHere.map { $0.kind == .image && pictured != $0.key } ?? false
+    }
+
+    /*
+     * Whether the copy opens as a Markdown document, whatever else its name says. Past the limit, QuickLook shows it as raw
+     * text. The limit is the opened file's own size: an earlier version's isn't the current one's.
+     */
+    private func asDocument(_ url: URL) -> Bool {
+        guard MarkdownDocument.handles(name: current.name, mime: current.metadata.mime) else { return false }
+        return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { $0 <= MarkdownDocument.limit } ?? false
+    }
+
+    /* What stands in while it waits: a picture's thumbnail where the picture will be, its progress after a moment; else the file's mark. */
+    @ViewBuilder private var standIn: some View {
+        if ViewerDrawing.kind(name: current.name, mime: current.metadata.mime) == .image, version == nil,
+           let data = store.thumbnailData(for: current), let small = UIImage(data: data) {
+            Image(uiImage: small).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel(current.name)
+                .overlay(alignment: .bottom) { if url == nil { LateProgress(value: store.opening[current.ref] ?? 0).id(current.pageKey).padding(Alpine.Space.s8) } }
+        } else {
+            VStack(spacing: Alpine.Space.s3) {
+                FileMark(item: current, box: 72)
+                Text(current.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
+                ProgressView(value: store.opening[current.ref] ?? 0).tint(Alpine.primary).frame(maxWidth: 200)
+            }
+            .padding(Alpine.Space.s8)
+        }
+    }
+
+    /* What the file shows as: a zip's list, Markdown, QuickLook, or why it couldn't open. */
     @ViewBuilder private var content: some View {
         if isArchive {
             // A zip opens as the list of what is inside it, read by range; it is never fetched whole to a file.
@@ -276,15 +319,12 @@ struct FileViewer: View {
                 // listing or download rows over (a newer row of the same file keeps its id, and its view).
                 .id(current.ref)
         } else if let url {
-            // Markdown as a document (MarkdownView); QuickLook shows it as raw text. Past the limit, QuickLook.
-            // The limit is the opened file's own size: an earlier version's isn't the current one's.
-            if MarkdownDocument.handles(name: current.name, mime: current.metadata.mime),
-               let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes <= MarkdownDocument.limit {
+            if asDocument(url) {
                 MarkdownView(url: url)
             } else if let (key, kind) = drawnHere, kind == .image {
                 // Drawn here, not by QuickLook (in another process, where a swipe never reaches the app): PagedContent.swift.
                 // A failure is held for the file and version this copy is of, never whatever is on screen when it lands.
-                ZoomableImageView(url: url, name: current.name, failed: { unreadable = key })
+                ZoomableImageView(url: url, name: current.name, drawn: { if pictured != key { pictured = key } }, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .text {
@@ -297,13 +337,6 @@ struct FileViewer: View {
                            message: store.offline ? "You’re offline. Files kept on this phone still open." : failure) {
                 Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
             }
-        } else {
-            VStack(spacing: Alpine.Space.s3) {
-                FileMark(item: current, box: 72)
-                Text(current.name).font(Theme.Text.headline).foregroundStyle(Alpine.ink).multilineTextAlignment(.center)
-                ProgressView(value: store.opening[current.ref] ?? 0).tint(Alpine.primary).frame(maxWidth: 200)
-            }
-            .padding(Alpine.Space.s8)
         }
     }
 
@@ -362,10 +395,18 @@ struct FileViewer: View {
     }
 
     private func closeEnded(_ item: Opened, through share: NodeRef?) {
-        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself.
-        if !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
+        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself,
+        // not again over the copy it went on to save.
+        if !shareEnded, !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
         shareEnded = true
         if editing == nil, imageEditing == nil { dismiss() }
+    }
+
+    /* Whether an editor opened here still has a file this person may keep open (its current one); work whose file is lost goes. */
+    private var editorStays: Bool {
+        let text = store.editorWork.held(key: current.ref, owner: store.vault, access: { _, work in store.editAccess(work) }, dropped: { $0.box.forget() })
+        let image = store.imageWork.held(key: current.ref, owner: store.vault, access: { _, work in store.imageAccess(work) }, dropped: { $0.box.forget() })
+        return text != nil || image != nil
     }
 
     /* Whether an editor open over `item`, kept for what is unsaved in it, says that its share ended (EditorWords.ended). */
@@ -491,7 +532,8 @@ struct FileViewer: View {
     private func step(_ by: Int) {
         let next = ((index + by) % items.count + items.count) % items.count
         failed = false
-        current = items[next]
+        // The last file's copy goes in the same turn: what stands in for this one is its first frame.
+        (current, url, pictured) = (items[next], nil, nil)
     }
 
     /* An earlier version: which it is, and Restore. */
@@ -703,7 +745,7 @@ private struct KeptCopyViewer: View {
                     OfflineCapsule(text: "You’re offline. This is an older version.").padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
                 }
                 if ArchiveEntries.handles(name: entry.name, mime: entry.mime) {
-                    ArchiveScreen(kept: file, name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
+                    ArchiveScreen(kept: file, entry: entry)
                 } else {
                     QuickLookView(url: file)
                 }
@@ -742,11 +784,19 @@ private struct KeptCopyViewer: View {
 
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
     private func send() {
+        guard mayLeave() else { return }
+        Task {
+            let leaving = Leaving(entry, row: await store.vault.row(of: entry.keptID))
+            store.handOver(leaving, .send) { if mayLeave() { sending = file } }
+        }
+    }
+
+    private func mayLeave() -> Bool {
         guard store.current(session), ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
             store.notify(FamilyWords.openAgain)
-            return
+            return false
         }
-        sending = file
+        return true
     }
 }
 

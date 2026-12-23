@@ -59,6 +59,12 @@ final class TwoStepSettings {
         Task { await answer(question, store) }
     }
 
+    /* The session these were read in was replaced: nothing of that account's stays, and what stands in this one is read. */
+    func replaced(_ store: DriveStore) {
+        (events, open) = ([], nil)
+        if status != nil { finish("", store) }
+    }
+
     /* In a task of its own: a page that goes, or a pull that ends, never takes the question along that every page waits for. */
     private func answer(_ question: Int, _ store: DriveStore) async {
         await Task {
@@ -143,7 +149,7 @@ struct TwoStepView: View {
         .listSectionSpacing(Alpine.Space.s4)
         .navigationTitle("Two-step sign-in")
         .screenChrome(title: "Two-step sign-in", badge: settings.current?.on == true ? "On" : nil)
-        .task { await settings.load(store) }
+        .task(id: store.sessionKey) { await settings.load(store) }
         .refreshable { await settings.load(store) }
     }
 

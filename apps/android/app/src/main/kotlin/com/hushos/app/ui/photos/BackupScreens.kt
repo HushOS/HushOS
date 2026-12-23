@@ -33,7 +33,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -62,6 +61,7 @@ import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.Frame
 import com.hushos.app.ui.Meter
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.account.AccountPage
 import com.hushos.app.ui.account.SettingsGroup
@@ -189,7 +189,7 @@ internal fun BackupOlderSheet(count: Int, onAll: () -> Unit, onNew: () -> Unit, 
             Text(BackupWords.older(count), style = MaterialTheme.typography.titleLarge, color = alpine.ink, modifier = Modifier.semantics { heading() })
             Text("Some may be photos you deleted there.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted, modifier = Modifier.padding(top = AlpineSpace.S1, bottom = AlpineSpace.S4))
             Button(onClick = onAll, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Back up all") }
-            OutlinedButton(onClick = onNew, modifier = Modifier.padding(top = AlpineSpace.S2).fillMaxWidth().heightIn(min = 48.dp)) { Text("Only new ones") }
+            SecondButton(onClick = onNew, modifier = Modifier.padding(top = AlpineSpace.S2).fillMaxWidth().heightIn(min = 48.dp)) { Text("Only new ones") }
         }
     }
 }
@@ -254,7 +254,7 @@ private fun Actions(vararg actions: BackupAction, first: Boolean = true, above: 
         actions.forEachIndexed { index, action ->
             val wide = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             if (index == 0 && first && !action.quiet) Button(onClick = action.act, modifier = wide) { Text(action.label) }
-            else OutlinedButton(onClick = action.act, modifier = wide) { Text(action.label) }
+            else SecondButton(onClick = action.act, modifier = wide) { Text(action.label) }
         }
     }
 }

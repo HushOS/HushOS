@@ -42,7 +42,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -91,6 +90,7 @@ import com.hushos.app.ui.drive.PageMark
 import com.hushos.app.ui.drive.SendCopy
 import com.hushos.app.ui.drive.formatBytes
 import com.hushos.app.ui.drive.whenText
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.readableWidth
 import com.hushos.core.ArchiveEntry
 import com.hushos.core.ArchiveException
@@ -136,6 +136,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
     val current = browse.archive
     val tree = browse.tree
     var sending by remember(item.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     // Downloads stream into the file the person picks (SAF): no copy of the entry is made anywhere
     // else. The entry waited for lives in the model, so a rotation while the dialog is up loses nothing.
@@ -151,9 +152,12 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
     fun pick(entry: ArchiveEntry) {
         // Closed meanwhile (a family let go of it): no Save dialog, so no empty file for a download that can't run.
         if (browse.archive == null) return
-        browse.waitingFor = entry
-        // Under the name made safe by the core: no bidi override can make "…exe" read as "…txt".
-        picker.launch(entry.saveName)
+        scope.launch {
+            if (!model.addLinks.mayLeave(listOf(browse.subject.leaving(entry)), com.hushos.app.ui.sharing.RunAsk.Way.DOWNLOAD) || browse.archive == null) return@launch
+            browse.waitingFor = entry
+            // Under the name made safe by the core: no bidi override can make "…exe" read as "…txt".
+            picker.launch(entry.saveName)
+        }
     }
     fun download(entry: ArchiveEntry) {
         // Its password first, then this download goes on (browse.unlockedFor).
@@ -183,7 +187,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
                         }
                     }
                     browse.held -> Notice(ArchiveWords.archiveLarge(browse.subject.size ?: 0L), ArchiveWords.ARCHIVE_LARGE_RISK) {
-                        OutlinedButton(onClick = browse::listAnyway) { Text(ArchiveWords.CONTINUE) }
+                        SecondButton(onClick = browse::listAnyway) { Text(ArchiveWords.CONTINUE) }
                     }
                     current == null || tree == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         CircularProgressIndicator(color = alpine.primary, modifier = Modifier.padding(top = 48.dp))
@@ -244,7 +248,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
             val kept = item.kept
             when {
                 row != null -> SendCopy(model, state, listOf(row)) { sending = false }
-                kept != null -> LaunchedEffect(kept) { model.sendKept(item.name, kept, item.workspace, item.id); sending = false }
+                kept != null -> LaunchedEffect(kept) { model.sendKept(item.leaving, kept, item.workspace); sending = false }
                 else -> LaunchedEffect(Unit) { sending = false }
             }
         }
@@ -421,7 +425,7 @@ private fun EntryPane(
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
             Text(listOfNotNull(formatBytes(size), whenText(ArchiveTree.modifiedMillis(entry))).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.weight(1f))
-            if (entry.support == "ok" && !locked) OutlinedButton(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) }
+            if (entry.support == "ok" && !locked) SecondButton(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) }
         }
         HorizontalDivider(color = alpine.rule)
         Box(Modifier.weight(1f)) {
@@ -441,7 +445,7 @@ private fun EntryPane(
                 size.toULong() > limits.ceiling -> Notice(ArchiveWords.tooLarge(size)) { Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) } }
                 limits.threshold?.let { size.toULong() > it } == true && !continued -> Notice(ArchiveWords.large(size), ArchiveWords.COSTLY) {
                     Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                        OutlinedButton(onClick = { continued = true }) { Text(ArchiveWords.CONTINUE) }
+                        SecondButton(onClick = { continued = true }) { Text(ArchiveWords.CONTINUE) }
                         Button(onClick = onDownload) { Text(ArchiveWords.DOWNLOAD) }
                     }
                 }

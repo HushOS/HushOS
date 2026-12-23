@@ -295,10 +295,11 @@ extension Vault {
     /*
      * Everything opened in these family folders, forgotten (the web's deleteMirrors): keys,
      * opened rows, and their ids in the node-to-parent index on disk. Returns the node ids, for
-     * the screens to drop what they drew and decrypted.
+     * the screens to drop what they drew and decrypted. `rows`: the sealed rows in the mirror go
+     * too; false for a family only refused, whose rows wait there for a check to accept it.
      */
     @discardableResult
-    func forgetWorkspaces(_ ids: [String], lettingGo: Bool = true) -> Set<String> {
+    func forgetWorkspaces(_ ids: [String], lettingGo: Bool = true, rows: Bool = true) -> Set<String> {
         var gone: Set<String> = []
         // Every folder the family names (the device record's too, not only those this session opened), never this
         // account's own drive, whatever a member list names. On this actor nothing runs between the clearing and an
@@ -323,13 +324,61 @@ extension Vault {
         TemporaryCopies.forgetShareWorkspaces(workspaces, session: copySession)
         // The sealed thumbnails kept of them, in one step with their forget generation: one still on its way is refused
         // where it would be kept (`sealedThumbnail`). Not at a proof, where the folder stays and its pictures are its own.
-        if lettingGo { copySession.whileOpen { TemporaryCopies.letGo(workspaces); mirror?.dropThumbnails(of: workspaces) } }
+        if lettingGo {
+            let went = copySession.whileOpen { TemporaryCopies.letGo(workspaces); return letGoRows(workspaces, rows: rows) }
+            switch (went, rows) {
+            case (true?, true): rowsOwed.subtract(workspaces)
+            case (false?, true): rowsOwed.formUnion(workspaces)
+            case (false?, false): refusalsOwed.formUnion(workspaces)
+            default: break
+            }
+        }
         evictedRows.formUnion(gone.union(kept))
         forgetParents(gone)
         // A zip open from any of it (a family's file, a share's, a copy kept here, found by its node when its record
         // predates its workspace's) closes now: a let-go here, the proof's own call otherwise (noteFamilyWorkspaces).
         if lettingGo { ArchiveSessions.closeFamily(Array(workspaces), nodes: gone.union(kept), session: copySession) }
         return gone.union(kept)
+    }
+
+    /*
+     * Whether every mirror let go of them. One on the disk that didn't open as this vault was made isn't an empty one: what an
+     * earlier launch kept is still in it, so it is opened for this, and nothing is gone while it can't be.
+     */
+    private func letGoRows(_ workspaces: Set<String>, rows: Bool) -> Bool {
+        var gone = [mirror, areaMemory].compactMap(\.self).reduce(true) { $1.letGo(of: workspaces, rows: rows) && $0 }
+        if mirror == nil, let mirrorOnDisk { gone = mirrorOnDisk()?.letGo(of: workspaces, rows: rows) == true && gone }
+        guard gone else { return false }
+        refusalsOwed.subtract(workspaces)
+        // Our own let-go is no other process's: what a check began with moves by it too.
+        for workspace in workspaces {
+            for group in checksBegun.keys { checksBegun[group]?[workspace, default: 0] += 1 }
+            for group in familyChecks.keys { familyChecks[group]?.letGoes[workspace, default: 0] += 1 }
+        }
+        return true
+    }
+
+    /*
+     * Whether the mirror knows of every refusal of these family folders, trying again the ones it wouldn't take: until it does, the
+     * copy keeps its mark, and what another process asked for before the refusal may still be kept. No sealed row goes by it.
+     */
+    func refusalsKept(_ ids: some Collection<String>) -> Bool {
+        let owed = refusalsOwed.intersection(ids)
+        guard !owed.isEmpty else { return true }
+        return copySession.whileOpen { letGoRows(owed, rows: false) } == true
+    }
+
+    /*
+     * Whether no sealed row of these family folders is left in the mirror by a let-go that failed there, which is tried once
+     * more. Asked before the record that names them goes: without it nothing would find those rows again.
+     */
+    func rowsGone(_ ids: some Collection<String>) -> Bool {
+        let owed = rowsOwed.intersection(ids.map { $0.lowercased() })
+        guard !owed.isEmpty else { return true }
+        // An ended session deletes nothing: what is there now may be the next one's.
+        guard copySession.whileOpen({ letGoRows(owed, rows: true) }) != false else { return false }
+        rowsOwed.subtract(owed)
+        return true
     }
 
     /* Whether a workspace is a family folder (as far as this session knows). */
@@ -402,10 +451,10 @@ extension Vault {
         #if DEBUG
         if let beforeGate { await beforeGate(workspaceId) }
         #endif
-        // What the screens know of a write held to it, asked of them here and not only as the write began.
-        if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         let id = workspaceId.lowercased()
         try await guardsStored(id)
+        // What the screens know of a write held to it, asked of them past the wait for a guard, during which they may have changed.
+        if let permit = SendPermit.current, !(await permit()) { throw FamilyWriteError.notOpen }
         // Nothing awaited from here to the send's start: a proof or a guard landing now is seen.
         if heldUnderOwedGuard(id) { throw GuardError.unsaved }
         // A copy writes only where it was checked to stay within its place, as both sides were classed then (CopyBinding).
@@ -599,7 +648,8 @@ final class WriteEntry: @unchecked Sendable {
 
 /*
  * Leave the screens give a write that can't be undone, carried on its task to the final gate: a delete or a restore from
- * the Trash goes only while its run still may (a session that ended, a family check that got no answer since).
+ * the Trash goes only while its run still may (a session that ended, a family check that got no answer since), and a file that
+ * came through a link only while it is still meant for the folder it was sealed for.
  */
 enum SendPermit {
     @TaskLocal static var current: (@Sendable () async -> Bool)?

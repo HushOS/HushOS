@@ -1,5 +1,6 @@
 package com.hushos.app.ui.viewers
 
+import com.hushos.app.ui.drive.Leaving
 import android.graphics.ImageDecoder
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -31,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.transfers.ArchiveWords
 import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.app.data.vault.Opened
@@ -92,6 +93,7 @@ import com.hushos.app.ui.sharing.FamilyWho
 import com.hushos.app.ui.sharing.WHO_INCOMPLETE
 import com.hushos.app.ui.sharing.familyWho
 import com.hushos.app.ui.sharing.whoCanOpen
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.openElsewhere
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
@@ -130,8 +132,9 @@ data class Viewing(
  * A kept copy a page shows: the name and type it was kept under (what Open in another app and Send a copy hand on; a type nobody
  * recorded goes by the name), and its file, looked for on disk only when its own page needs it.
  */
-class KeptCopy(val name: String, recorded: String?, find: () -> java.io.File) {
-    val mime: String? by lazy { com.hushos.app.ui.drive.mimeFor(name, recorded) }
+class KeptCopy(val name: String, goes: () -> Leaving, find: () -> java.io.File) {
+    /* What it goes to another app as. */
+    val leaving: Leaving by lazy(goes)
     val file: java.io.File by lazy(find)
 }
 
@@ -311,6 +314,47 @@ private fun animation(bytes: ByteArray): PageShown? = runCatching {
     (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.let { PageShown.Animated(it) }
 }.getOrNull()
 
+/*
+ * The person's own pictures opened last, decoded, so that one opened again is there at once: in memory only, for one vault,
+ * gone with it (a sign-out, a lock), with the drive, and when the app leaves the screen. Up to the largest picture the viewer
+ * draws, in all. Only of their own drive: what somebody shares, a family's and a link's may have ended or been replaced
+ * without this phone knowing, which only a read finds out.
+ */
+class LastPictures<P>(private val limit: Long = ViewerPages.LONGEST_SIDE.toLong() * ViewerPages.LONGEST_SIDE * 4) {
+    /* A read of a picture that may be kept, from before it began. */
+    class Reading internal constructor(internal val key: String, internal val round: Int)
+    private class Held<P>(val picture: P, val bytes: Long)
+    private val held = LinkedHashMap<String, Held<P>>()
+    /* How often everything went: what a read began before that brings is never put in after. */
+    private var round = 0
+
+    private fun key(item: Opened, own: String?): String? {
+        if (own == null || !item.node.workspaceId.equals(own, ignoreCase = true)) return null
+        return item.node.currentVersion?.id?.let { "${ViewerPages.key(item)}@$it" }
+    }
+
+    /* None for a row from before the last save here either: the read says so. */
+    fun of(item: Opened, own: String?): P? {
+        val key = key(item, own) ?: return null
+        if (com.hushos.app.data.vault.SavedHere.behind(item.node)) return null
+        return held.remove(key)?.also { held[key] = it }?.picture
+    }
+
+    fun reading(item: Opened, own: String?): Reading? = key(item, own)?.let { Reading(it, round) }
+
+    fun keep(reading: Reading, picture: P, bytes: Long) {
+        if (reading.round != round) return
+        held.remove(reading.key)
+        if (bytes > limit) return
+        held[reading.key] = Held(picture, bytes)
+        val oldest = held.values.iterator()
+        var all = held.values.sumOf { it.bytes }
+        while (all > limit) { all -= oldest.next().bytes; oldest.remove() }
+    }
+
+    fun clear() { round++; held.clear() }
+}
+
 private sealed interface PageShown {
     data object Loading : PageShown
     data class Picture(val image: ImageBitmap) : PageShown
@@ -370,16 +414,16 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     }
     suspend fun handOver(item: Opened) {
         if (!handsOn(item)) return
-        val (uri, name, mime) = if (fromKept(item)) {
+        val (uri, file) = if (fromKept(item)) {
             val copy = keptCopy(item) ?: return
-            Triple(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", copy.file), copy.name, copy.mime)
+            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", copy.file) to copy.leaving
         } else {
-            val (uri, opened) = model.downloadOpened(item) ?: return
-            Triple(uri, opened.name, mimeOf(opened))
+            val copy = model.downloadOpened(item) ?: return
+            copy.uri to copy.file
         }
         // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
         close()
-        openElsewhere(context, uri, mime, model, name)
+        openElsewhere(context, uri, file, model)
     }
     fun openInAnotherApp(item: Opened) = scope.launch { handOver(item) }
     // The file tapped goes to another app by itself when it turns out not to be text this phone reads, as it did before it
@@ -388,7 +432,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     var handed by retain(viewing.token) { mutableStateOf(false) }
     fun send(item: Opened) {
         if (!handsOn(item)) return
-        if (fromKept(item)) keptCopy(item)?.let { model.sendKeptCopy(it, item.node.workspaceId.takeIf(String::isNotEmpty), item.id) }
+        if (fromKept(item)) keptCopy(item)?.let { model.sendKeptCopy(it, item.node.workspaceId.takeIf(String::isNotEmpty)) }
         else sending = item
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -439,7 +483,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                     ) { index ->
                         val page = pages[index]
                         val key = ViewerPages.key(page)
-                        ViewerPage(model, page, viewing, onZoomed = { zoomed[key] = it }, openWith = { openInAnotherApp(page) },
+                        ViewerPage(model, page, viewing, state.thumbnails[com.hushos.app.ui.drive.thumbnailKey(page)], onZoomed = { zoomed[key] = it }, openWith = { openInAnotherApp(page) },
                             unreadable = { if (key == tapped && !handed) { handed = true; handOver(page) } })
                     }
                     // Who can open it, as iOS's foot says; its size and date are in Info.
@@ -498,22 +542,24 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
     val unjudged = model.families.familyOf(row) != null && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
-    if (!model.marked(row, state) && saved == null) return
+    // Who sent it through a link, as they typed it, says that already.
+    val line = row.sentBy?.words ?: saved
+    if (!model.marked(row, state) && line == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         com.hushos.app.ui.sharing.UnverifiedMark(model, state, row)
-        saved?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
+        line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
     }
 }
 
 @Composable
-private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, onZoomed: (Boolean) -> Unit, openWith: () -> Unit,
+private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, thumbnail: ByteArray?, onZoomed: (Boolean) -> Unit, openWith: () -> Unit,
                        /* The bytes aren't what the name says: called once read, before the page says so. */
                        unreadable: suspend () -> Unit) {
     val alpine = Alpine.colors
     val kind = ViewerPages.kindOf(item)
     val version = item.node.currentVersion?.id
     var attempt by remember(item.id) { mutableIntStateOf(0) }
-    var shown by remember(item.id, version, attempt) { mutableStateOf<PageShown>(PageShown.Loading) }
+    var shown by remember(item.id, version, attempt) { mutableStateOf<PageShown>(if (kind == ViewerPages.Kind.IMAGE) model.lastPicture(item, viewing)?.let { PageShown.Picture(it) } ?: PageShown.Loading else PageShown.Loading) }
     // A PDF's renderer is this page's from the moment it is shown until the page goes; an animation stops with it.
     DisposableEffect(item.id, version, attempt) {
         onDispose {
@@ -522,6 +568,8 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         }
     }
     LaunchedEffect(item.id, version, attempt) {
+        if (shown is PageShown.Picture) return@LaunchedEffect
+        val reading = if (kind == ViewerPages.Kind.IMAGE) model.readingPicture(item, viewing) else null
         shown = try {
             val bytes = model.viewerBytes(item, viewing)
             var made: PageShown? = null
@@ -534,6 +582,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
                     } ?: PageShown.Undecodable
                 }
                 if (made == PageShown.Undecodable && kind == ViewerPages.Kind.TEXT) unreadable()
+                (made as? PageShown.Picture)?.let { picture -> reading?.let { model.keepPicture(it, picture.image) } }
                 made!!.also { made = null }
             } finally {
                 (made as? PageShown.Pdf)?.document?.close()
@@ -548,7 +597,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         }
     }
     when (val now = shown) {
-        PageShown.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = alpine.primary) }
+        PageShown.Loading -> PageComing(item, thumbnail.takeIf { kind == ViewerPages.Kind.IMAGE })
         is PageShown.Picture -> ZoomableImage(now.image, item.name, onZoomed)
         // An animated GIF or WebP plays, fitted; it doesn't zoom (the pager keeps the finger).
         is PageShown.Animated -> androidx.compose.ui.viewinterop.AndroidView(
@@ -560,7 +609,18 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, on
         is PageShown.Read -> ReaderShown(now.shown)
         is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
         PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
-        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { OutlinedButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
+        is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { SecondButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
+    }
+}
+
+/* A page on its way: a picture's thumbnail where the picture will be, with a spinner once it takes a moment; else the spinner. */
+@Composable
+private fun PageComing(item: Opened, thumbnail: ByteArray?) {
+    val small = remember(thumbnail) { thumbnail?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
+    val late by androidx.compose.runtime.produceState(small == null) { kotlinx.coroutines.delay(700); value = true }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        small?.let { Image(it, contentDescription = item.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        if (late || small == null) CircularProgressIndicator(color = Alpine.colors.primary)
     }
 }
 

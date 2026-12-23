@@ -56,6 +56,9 @@ struct BrowseView: View {
                     FollowingView(following: link) {
                         link.again()
                         Task { await follow(link) }
+                    } shared: {
+                        path = NavigationPath()
+                        store.route = .shared(byMe: false)
                     }
                     .onFinishedAppearing {
                         waiting = true
@@ -111,7 +114,7 @@ struct BrowseView: View {
             }
         }
         // It couldn't be told where a link leads: looked for again as the live sync goes on.
-        .onChange(of: store.looksAgain) { _, _ in if let link = following, link.failed, !link.looking { Task { await follow(link) } } }
+        .onChange(of: store.looksAgain) { _, _ in if let link = following, link.failed, !link.maybeShared, !link.looking { Task { await follow(link) } } }
         .onChange(of: store.leftFamily) { _, left in if let left, left.groupId == linkedFamily { path = NavigationPath() } }
     }
 
@@ -152,19 +155,21 @@ struct BrowseView: View {
             link.page()
             path = NavigationPath([FollowingRoute()])
         }
-        /* Nil: this time is over, or not known, which the link's page says. */
-        func sought(_ id: String) async -> Sought? {
-            let found = await store.seek(id, since: link.since, looking: looking)
+        /* Nil: this time is over, or it can't be told or found, which the link's page says. */
+        func sought(_ id: String, in folder: Opened? = nil, opens: Bool = true) async -> Sought? {
+            let found = await store.seek(id, in: folder, since: link.since, looking: looking)
             guard stands else { return nil }
-            guard case .unknown(let why) = found else { return found }
-            looking()
-            link.ended(why)
+            switch found {
+            case .unknown(let why): looking(); link.ended(why)
+            case .maybeShared where opens: looking(); link.ended(nil, maybeShared: true)
+            default: return found
+            }
             return nil
         }
         _ = await store.loadRoot()
         guard stands else { return }
-        // The folders to open, and the file: nil without one, and when it is gone from a folder that isn't.
-        var (trail, file, missing): ([Opened], Opened?, Bool) = ([], nil, false)
+        // The folders to open, and the file: nil without one, and when it isn't in a folder that is (`missing`: what is said then).
+        var (trail, file, missing): ([Opened], Opened?, String?) = ([], nil, nil)
         switch link.link {
         case .files(let folder, let preview):
             if let folder, folder != store.rootId {
@@ -173,8 +178,12 @@ struct BrowseView: View {
                 trail = above + [item]
             }
             if let preview {
-                guard let found = await sought(preview) else { return }
-                if case .here(let item, _) = found, !item.isFolder { file = item } else { missing = true }
+                guard let found = await sought(preview, in: trail.last, opens: false) else { return }
+                switch found {
+                case .here(let item, _) where !item.isFolder: file = item
+                case .maybeShared: missing = "This couldn’t be found."
+                default: missing = "This isn’t available any more."
+                }
             }
         case .node(let id):
             guard let found = await sought(id) else { return }
@@ -187,7 +196,7 @@ struct BrowseView: View {
         following = nil
         path = NavigationPath(trail)
         linkedFamily = trail.last.flatMap { store.familyAreaGroups[$0.node.workspaceId.lowercased()] }
-        if missing { store.notify("This isn’t available any more.") }
+        if let missing { store.notify(missing) }
         guard let file else { return }
         let parent = file.node.parentId ?? store.rootId ?? ""
         if store.folders[parent] == nil { await store.refresh(folder: parent) }
@@ -292,7 +301,8 @@ struct FolderView: View {
     @State private var selection: Set<String> = []
     @State private var movingMany = false
     /* An item nothing opens, asked about before it is deleted for good. */
-    @State private var deletingForever: UnreadableItem?
+    /* An item that doesn't open here, to be deleted for good, with what goes of what came through links into it. */
+    @State private var deletingForever = DeletionAsk<(item: UnreadableItem, loss: WaitingLoss)>()
 
     private var selectedItems: [Opened] { children.filter { selection.contains($0.id) } }
 
@@ -464,13 +474,16 @@ struct FolderView: View {
         .onAppear { if !selecting && store.clipboard != nil { NoticeCenter.shared.bars[folderId] = 72 } }
         // The list it was opened from goes only after this: its row is still among those on screen.
         .onAppear { store.sawRestored(folder: folderId) }
-        .alert("Delete this item forever?", isPresented: Binding(get: { deletingForever != nil }, set: { if !$0 { deletingForever = nil } })) {
-            Button("Cancel", role: .cancel) { deletingForever = nil }
-            Button("Delete forever", role: .destructive) {
-                if let item = deletingForever { Task { await store.deleteForever(item, in: folderId) } }
-                deletingForever = nil
+        .alert("Delete this item forever?", isPresented: $deletingForever.shown) {
+            Button("Cancel", role: .cancel) {}
+            if let (item, loss) = deletingForever.what {
+                if loss == .failed { Button("Try again") { askDeleteForever(item) } } else {
+                    Button("Delete forever", role: .destructive) { Task { await store.deleteForever(item, in: folderId) } }
+                }
             }
-        } message: { Text("It and everything in it are deleted. This can’t be undone.") }
+        } message: {
+            Text(["It and everything in it are deleted. This can’t be undone.", deletingForever.what?.loss.words("its links")].compactMap(\.self).joined(separator: " "))
+        }
         .sheet(isPresented: $movingMany) {
             MovePicker(items: selectedItems).environment(store)
                 .onDisappear { endSelecting() }
@@ -566,13 +579,14 @@ struct FolderView: View {
 
     /* Whether `header` has anything to show (it is the offline line, who can open the folder and the tag filter). */
     private var headerShown: Bool {
-        store.offline || (!searching && (banner != nil || store.receivedSentence(for: folderId) != nil)) || tagList.tags.contains { $0.id == tagFilter }
+        store.offline || ArrivalsLine.shown(store, in: folderId) || (!searching && (banner != nil || store.receivedSentence(for: folderId) != nil)) || tagList.tags.contains { $0.id == tagFilter }
     }
 
     /* The title and its actions, then search, offline, who can open it and the tag filter: the same over rows and tiles. */
     private var header: some View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             if store.offline { OfflineCapsule() }
+            if ArrivalsLine.shown(store, in: folderId) { ArrivalsLine(folderId: folderId) }
             if let banner, !searching {
                 AccessBanner(text: banner.text, link: banner.link) {
                     if let folder = store.known(banner.folder) { action = .share(folder) }
@@ -674,6 +688,15 @@ struct FolderView: View {
         }
     }
 
+    /* Asked once what waits for the folder is known. */
+    private func askDeleteForever(_ item: UnreadableItem) {
+        let token = deletingForever.begin(), session = store.sessionKey
+        Task {
+            let loss = await store.waitingLoss(with: item)
+            if session == store.sessionKey { deletingForever.counted((item, loss), token) }
+        }
+    }
+
     /* All that can be done with an item that doesn't open here, where this person may change what is in the folder. */
     @ViewBuilder private func unreadableItems(_ item: UnreadableItem) -> some View {
         if can.change && !selecting {
@@ -684,7 +707,7 @@ struct FolderView: View {
             }
             Button("Move to Trash", systemImage: "trash", role: .destructive) { Task { await store.trash(item, in: folderId) } }
             if aside, item.opensNowhere {
-                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deletingForever = item }
+                Button("Delete forever", systemImage: "trash.slash", role: .destructive) { askDeleteForever(item) }
             }
         }
     }
