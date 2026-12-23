@@ -24,7 +24,13 @@ const ANSWERS_WITHIN_MS = 30_000;
 const HELD_MS = 3_000;
 const STOPS_WITHIN_MS = 10_000;
 const ENDED_ITSELF = 'Something kept the server running';
+/* Bun's words for a port it could not have (`freePort`), and how often another one is tried then. */
+const PORT_TAKEN = /Is port \d+ in use\?/;
+const OTHER_PORTS = 3;
 
+class PortTaken extends Error {}
+
+/* Free when asked for. It has to be let go of for the server to have it, and something else can be quicker. */
 async function freePort() {
     const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
     // Read first: a stopped server says 0.
@@ -86,12 +92,17 @@ async function stop(hangsUp: boolean) {
     );
     try {
         const signal = AbortSignal.timeout(ANSWERS_WITHIN_MS);
+        // A server that ended answers nothing, and what has its port may take the request and say nothing.
+        const over = new AbortController();
+        void server.exited.then(() => over.abort());
+        const answers = AbortSignal.any([signal, over.signal]);
         for (const page of PAGES) {
             let status: number | null = null;
             while (status === null) {
-                const response = await fetch(origin + page, { redirect: 'manual', signal }).catch(
-                    () => null,
-                );
+                const response = await fetch(origin + page, {
+                    redirect: 'manual',
+                    signal: answers,
+                }).catch(() => null);
                 await response?.arrayBuffer().catch(() => {
                     throw new Error(`did not finish its answer to ${page}`);
                 });
@@ -115,6 +126,7 @@ async function stop(hangsUp: boolean) {
             () => {},
         );
         while (!database.asked()) {
+            if (server.exitCode !== null) throw new Error('ended before it asked its database');
             if (signal.aborted) throw new Error('asked the database nothing');
             await Bun.sleep(20);
         }
@@ -153,16 +165,34 @@ async function stop(hangsUp: boolean) {
             throw new Error('ended with a query still waiting, and did not say so');
         return took;
     } catch (error) {
+        const ended = server.exitCode !== null;
         server.kill('SIGKILL');
         const why = error instanceof Error ? error.message : String(error);
-        throw new Error(`The built server ${why}. What it said:\n${await said}`);
+        const words = await said;
+        const Failure = ended && PORT_TAKEN.test(words) ? PortTaken : Error;
+        throw new Failure(`The built server ${why}. What it said:\n${words}`);
     } finally {
         server.kill('SIGKILL');
         database.hangUp();
     }
 }
 
-const [answering, stuck] = await Promise.allSettled([stop(true), stop(false)]);
+/* `stop`, on another port when something took the first one before the server did. Anything else wrong is thrown. */
+async function stopOnAFreePort(hangsUp: boolean) {
+    for (let left = OTHER_PORTS; ; left--) {
+        try {
+            return await stop(hangsUp);
+        } catch (error) {
+            if (!(error instanceof PortTaken) || left === 0) throw error;
+            console.log('Something else took the port. Starting the server on another one.');
+        }
+    }
+}
+
+const [answering, stuck] = await Promise.allSettled([
+    stopOnAFreePort(true),
+    stopOnAFreePort(false),
+]);
 for (const result of [answering, stuck])
     if (result.status === 'rejected') console.error((result.reason as Error).message);
 if (answering.status === 'rejected' || stuck.status === 'rejected') process.exit(1);
