@@ -522,7 +522,9 @@ class PhotoFinderTest {
         assertEquals(PhotoFound.MayBeThere(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
         phone.take("5", "another length".repeat(1000), "7")
         goes(PhotoStep.SEND, finder().find(listOf(PhotoRef("5"))).single())
+        // Until something is done to the folder, and the feed names it.
         server.missedByFeed.clear()
+        server.touch(folder)
         assertEquals(PhotoFound.Settled(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
         freshMirror()
         server.changesPage = 1
@@ -681,16 +683,15 @@ class PhotoFinderTest {
     @Test
     fun aLossIsOverWhenAnotherPhoneSendsThePhoto() {
         phone.take("1", "a|home", "7")
-        val goes = goes(PhotoStep.SEND, look())
-        val original = send(goes)
-        finder().landed(goes, original, asRead = true)
+        val original = back(PhotoStep.SEND)
         said[original.id] = "missing" to true
         month()
         phone.take("1", "b|home", "8")
         back(PhotoStep.EDITED)
         fun later(id: String): Map<PhotoLoss, Int> { phone.take(id, "$id|home", "7"); look(PhotoRef(id)); return finder().lost() }
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), later("2"))
-        val another = send(goes)
+        phone.take("another phone's", "a|home", "7")
+        val another = send(goes(PhotoStep.SEND, look(PhotoRef("another phone's"))))
         said[another.id] = "gone" to false
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), later("3"))
         said -= another.id

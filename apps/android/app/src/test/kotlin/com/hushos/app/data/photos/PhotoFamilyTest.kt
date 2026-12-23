@@ -76,7 +76,7 @@ class PhotoFamilyTest {
     }
 
     private fun finder() = PhotoFinder(vault, Phone, PhotoTarget(family.workspaceId, family.rootId, open = true)) { clock }
-    private fun look() = finder().find(listOf(one)).single()
+    private fun look(photo: PhotoRef = one) = finder().find(listOf(photo)).single()
     private fun month(): Int { clock += 31L * 24 * 60 * 60_000; return finder().recheck() }
 
     /* Her other phone put the photo there a moment ago. Fails if this one sends it once more, for it knew the folder from before. */
@@ -105,7 +105,8 @@ class PhotoFamilyTest {
         // Nor where it can't: the list it would open it by isn't answered.
         vault = family.phone().vault
         family.groupsFail = true
-        assertEquals(PhotoFound.Waits(one), look())
+        val two = PhotoRef("2")
+        assertEquals(PhotoFound.Waits(two), look(two))
     }
 
     /*
@@ -129,17 +130,21 @@ class PhotoFamilyTest {
         assertEquals(PhotoFound.Settled(one), look())
         val folder = server.folder(family.rootId, "2026")
         server.missedByFeed += folder
-        server.moveAs(hers, folder)
+        Phone.text = "b photo"
+        server.fileAs(server.me, folder, "IMG_2.jpg", "b photo".toByteArray())
         vault.areaNow(family.workspaceId, family.groupId)
         // Its feed doesn't name the folder again: only read from its beginning it does.
         server.missedByFeed.clear()
-        assertEquals(PhotoFound.Settled(one), look())
+        val two = PhotoRef("2")
+        assertEquals(PhotoFound.Settled(two), look(two))
+        // Read afresh once, and this one isn't named even so.
         val other = server.folder(family.rootId, "2027")
         server.missedByFeed += other
-        server.moveAs(hers, other)
-        assertEquals(PhotoFound.MayBeThere(one), look())
+        Phone.text = "c photo"
+        server.fileAs(server.me, other, "IMG_3.jpg", "c photo".toByteArray())
+        val three = PhotoRef("3")
+        assertEquals(PhotoFound.MayBeThere(three), look(three))
     }
-
     /*
      * The folder was deleted in the family, or the person isn't in it any more: her photos there are lost, and that is said. Fails
      * if this phone goes by the folders it knew at its start, or takes a family that a list left out for one that is closed.
