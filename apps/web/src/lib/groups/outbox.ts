@@ -256,13 +256,14 @@ async function discard(ctx: GroupContext, entry: OutboxEntry) {
  * nothing removes anyone again behind what the person is told. Its removal call ends it however that
  * came out, but for an answer it only waits on (`waits`); a step before it (the demotion, a
  * departure marked left) only when refused. Said here when it stopped, and handed back when they're
- * out, for whoever reads the member list next. In the removal's own turn (`own`) nothing is touched:
- * it goes on, and says how it ended itself.
+ * out, for whoever reads the member list next: by that call, or by a list marking them left, where they
+ * left by themselves. In the removal's own turn (`own`) nothing is touched: it goes on, and says how
+ * it ended itself.
  */
 async function endRemoval(
     ctx: GroupContext,
     entry: OutboxEntry,
-    end: { landed: true } | { landed?: false; code: string; data: unknown },
+    end: { landed: true } | { landed?: false; code: string; data: unknown; said?: string },
     { own }: SendMode,
 ): Promise<KeptRemoval | undefined> {
     const { route } = entry;
@@ -272,11 +273,23 @@ async function endRemoval(
             kept.outboxId === entry.id || (route.kind === 'remove' && kept.userId === route.userId),
     );
     if (!removal || removal.userId === own) return;
-    if (route.kind !== 'remove' && end.landed) return;
+    if (end.landed && route.kind !== 'remove' && !marksLeft(entry, removal.userId)) return;
     if (!end.landed && waits(end.code)) return;
     await ctx.store.deleteRemoval(removal.id);
     if (end.landed) return removal;
-    ctx.removalEnded?.(stoppedWords(removal, end.code, end.data), false);
+    ctx.removalEnded?.(stoppedWords(removal, end.code, end.data, end.said), false);
+}
+
+/* Whether a kept call's own signed member list has them as no active member; false when it can't be read. */
+function marksLeft(entry: OutboxEntry, userId: string) {
+    try {
+        const { members } = parseRoster(
+            fromBase64url((entry.body as RosterCallBody).roster.statement),
+        );
+        return members.find((at) => at.userId === userId)?.status === 'left';
+    } catch {
+        return false;
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -649,7 +662,7 @@ async function refused(
         const finished = await finishCreation(ctx, entry);
         if (finished.status === 'landed' || finished.status === 'pending') return finished;
     }
-    const ended = { code: error.code, data: error.data };
+    const ended = { code: error.code, data: error.data, said: error.message };
     const final = async (): Promise<SendOutcome> => {
         await endRemoval(ctx, entry, ended, mode);
         await discard(ctx, entry);
@@ -900,7 +913,7 @@ export type RemovalStage = {
  * A change made from the member list it is signed over and the one answer of route 6 it is sealed to:
  * whose keys are new, those keys and what is sealed to them are all of the same moment. Null: nothing to do.
  */
-type StageBuild = (
+export type StageBuild = (
     view: GroupView,
     identities: Awaited<ReturnType<typeof fetchIdentities>>,
 ) => Promise<GroupStageOp | null>;

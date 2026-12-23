@@ -301,9 +301,31 @@ describe('a confirmed removal goes on until it ended', () => {
         await f.alice.replaceKeys(f.a);
         const unanswered = vi.spyOn(f.a.ctx.api, 'postRoster').mockRejectedValue(busy());
         expect(await demoteAndRemove(f)).toMatchObject({ status: 'pending' });
+        // However often it is tried, the one call signed for it is the one sent.
+        const { ctx } = f.a;
+        const [signed] = await ctx.store.outbox(ctx.userId, f.groupId);
+        for (let at = 0; at < 2; at++) await continueRemovals(ctx, f.groupId, FAMILY);
+        const kept = await ctx.store.outbox(ctx.userId, f.groupId);
+        expect(kept.map((row) => row.id)).toEqual([signed!.id]);
         unanswered.mockRestore();
-        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        await continueRemovals(ctx, f.groupId, FAMILY);
         expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
+    });
+
+    test('and ends where the server refuses them for good', async () => {
+        const f = await managed();
+        const said = ends(f.a);
+        await f.alice.replaceKeys(f.a);
+        const no = new GroupApiError('No.', 403, 'forbidden', null);
+        const refused = vi.spyOn(f.a.ctx.api, 'postRoster').mockRejectedValue(no);
+        expect(await demoteAndRemove(f)).toMatchObject({ status: 'failed' });
+        expect(await f.a.ctx.store.removals(f.a.ctx.userId, f.groupId)).toEqual([]);
+        refused.mockRejectedValue(busy());
+        expect(await demoteAndRemove(f)).toMatchObject({ status: 'pending' });
+        refused.mockRejectedValue(no);
+        await syncGroup(f.a.ctx, f.groupId);
+        expect(said).toEqual([`Bob wasn’t removed from ${FAMILY}.`]);
+        expect(await continueRemovals(f.a.ctx, f.groupId, FAMILY)).toBe(false);
     });
 
     test('only this account’s own new keys go on the list before it', async () => {
@@ -356,6 +378,21 @@ describe('a confirmed removal goes on until it ended', () => {
         await continueRemovals(f.a.ctx, f.groupId, FAMILY);
         expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
         expect(entryOf((await listed(f.a, f.groupId)).view, f.bob).status).toBe('left');
+    });
+
+    test('and is said to be once, where the list marking that got no answer', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        await f.a.open(f.groupId);
+        await keptRemoval(f);
+        await groups.leave(f.bob.userId, f.groupId);
+        const unanswered = vi.spyOn(f.a.ctx.api, 'postRoster').mockRejectedValue(busy());
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([]);
+        unanswered.mockRestore();
+        await syncGroup(f.a.ctx, f.groupId);
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
     });
 
     test('one who leaves right before their changes are paused is marked at the next look', async () => {

@@ -2,6 +2,7 @@
 import type { RosterCallBody } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
 import { describe, expect, test, vi } from 'vitest';
+import { GroupApiError } from './api';
 import type { GroupContext } from './context';
 import type { FamilyEntry } from './kept-removals';
 import { createFamily, stageChange } from './outbox';
@@ -934,6 +935,89 @@ describe('a removal kept on this device', () => {
             expect(await stateOf(ctx, groupId, BOB)).toBe('active');
         },
     );
+
+    /* Bob's signed call without an answer, and Carol's removal kept before anything was asked; his goes last. */
+    const keptTwo = async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const said = hears(ctx);
+        server.answer('remove-preview', noAnswer());
+        expect(await remove(ctx, groupId, CAROL, { first: 'Carol' })).toEqual(LATER);
+        const [carols] = await ctx.store.removals(ALICE, groupId);
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        const removals = ctx.store.removals.bind(ctx.store);
+        ctx.store.removals = async (...asked) =>
+            (await removals(...asked)).sort(
+                (a, b) => Number(b.id === carols!.id) - Number(a.id === carols!.id),
+            );
+        return { server, ctx, groupId, said };
+    };
+
+    test.each([
+        ['the sync before the first', 0],
+        ['the first one’s own', 1],
+    ])('one of two ended for good by %s is not made again', async (_, unanswered) => {
+        const { server, ctx, groupId, said } = await keptTwo();
+        for (let at = 0; at < unanswered; at++) server.answer('remove', noAnswer());
+        server.answer('remove', refusal(409, 'forbidden'));
+        expect(await continueRemovals(ctx, groupId, 'Lindqvist')).toBe(true);
+        expect(said).toEqual([
+            ['Bob wasn’t removed from Lindqvist.', false],
+            ['Carol is no longer in Lindqvist.', true],
+        ]);
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(await ctx.store.removals(ALICE, groupId)).toEqual([]);
+    });
+
+    test('nor is one whose call is refused for good as it goes on', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const said = hears(ctx);
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        server.answer('remove', refusal(409, 'last-holder'));
+        for (let at = 0; at < 2; at++) await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(signedRemovals(server)).toBe(1);
+        expect(said).toEqual([
+            ['Bob wasn’t removed from Lindqvist. Remove them again if you still want to.', false],
+        ]);
+    });
+
+    test('nor is one let go of in another tab while it goes on here', async () => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        const { hold } = server.api;
+        server.api.hold = async (...asked) => {
+            for (const { id } of await ctx.store.removals(ALICE, groupId))
+                await ctx.store.deleteRemoval(id);
+            return hold(...asked);
+        };
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        expect(await ctx.store.removals(ALICE, groupId)).toEqual([]);
+        expect(signedRemovals(server)).toBe(0);
+        expect(said).toEqual([]);
+    });
+
+    test.each(['remove-preview', 'remove'])(
+        'what the server says of a plan he pays for at %s is said, with his name',
+        async (route) => {
+            const { server, ctx, groupId, said } = await keptUnsigned();
+            const words = 'They paid for the family’s Plus plan this period. Contact support.';
+            server.answer(route, new GroupApiError(words, 409, 'payer', null));
+            await continueRemovals(ctx, groupId, 'Lindqvist');
+            expect(said).toEqual([[`Bob wasn’t removed from Lindqvist. ${words}`, false]]);
+        },
+    );
+
+    test('and by the sync that hears it', async () => {
+        const { server, ctx, groupId } = await family({ carol: true });
+        const said = hears(ctx);
+        silent(server, 'remove');
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        server.answer('remove', new GroupApiError('They pay for it.', 409, 'payer', null));
+        await syncGroup(ctx, groupId);
+        expect(said).toEqual([['Bob wasn’t removed from Lindqvist. They pay for it.', false]]);
+    });
 
     test('members-changed with no list read after it is no answer about them', async () => {
         const { server, ctx, groupId, said } = await keptUnsigned();

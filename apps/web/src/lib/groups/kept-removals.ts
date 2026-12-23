@@ -78,7 +78,16 @@ function isKept(value: unknown, id: string): value is KeptRemoval {
     );
 }
 
-export async function keepRemoval(ctx: GroupContext, groupId: string, removal: KeptRemoval) {
+export const hasRemoval = async (ctx: GroupContext, groupId: string, id: string) =>
+    (await ctx.store.removals(ctx.userId, groupId)).some((row) => row.id === id);
+
+/* False, and nothing written, where `still` and this device no longer keeps it: whatever let go of it said so. */
+export async function keepRemoval(
+    ctx: GroupContext,
+    groupId: string,
+    removal: KeptRemoval,
+    still = false,
+) {
     const began = ctx.session?.();
     const { envelope } = await ctx.rpc('groupStoreSeal', {
         userId: ctx.userId,
@@ -87,7 +96,9 @@ export async function keepRemoval(ctx: GroupContext, groupId: string, removal: K
         value: removal,
     });
     sameSession(ctx, began);
+    if (still && !(await hasRemoval(ctx, groupId, removal.id))) return false;
     await ctx.store.putRemoval({ id: removal.id, userId: ctx.userId, groupId, envelope });
+    return true;
 }
 
 /*
@@ -170,12 +181,11 @@ export const notRemoved = (
 
 /*
  * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't
- * manage the family any more, or confirmed it too long ago. Null while it may.
+ * manage the family any more, or confirmed it too long ago; as a code for stoppedWords. Null while it may.
  */
-export function lapsedWords(ctx: GroupContext, removal: KeptRemoval, view: GroupView) {
-    if (!activeEntry(view, ctx.userId)?.roles.includes('members'))
-        return notRemoved(removal, false);
-    return tooLongAgo(ctx, removal) ? notRemoved(removal, true) : null;
+export function lapsedFor(ctx: GroupContext, removal: KeptRemoval, view: GroupView) {
+    if (!activeEntry(view, ctx.userId)?.roles.includes('members')) return 'forbidden';
+    return tooLongAgo(ctx, removal) ? 'too-long' : null;
 }
 
 export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
@@ -183,16 +193,29 @@ export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
     return now - (removal.at ?? now) > GOES_ON_MS;
 }
 
-/* Why a removal nobody was waiting on stopped for good: whoever reads it no longer has its sheet open, so it always names them. */
+/* Everyone who stays gets the folders' new keys: another member the page offers Continue for is let back in first. */
+export const continueWords = ({ first }: Pick<KeptRemoval, 'first'>) =>
+    `Someone’s account changed. Press Continue first, then remove ${first}.`;
+
+/*
+ * Why a removal nobody was waiting on stopped for good: whoever reads it no longer has its sheet open,
+ * so it always names them. `said`: the server's own sentence, which for a plan they pay for is what to
+ * do about it.
+ */
 export function stoppedWords(
     { first, family }: Pick<KeptRemoval, 'first' | 'family'>,
     code: string,
     data: unknown,
+    said?: string,
 ) {
     if (code === 'lost') return noticeCopy({ kind: 'changes-lost', groupId: '', count: 1 }, family);
     if (code === 'ends-lapsed')
         return `${first} wasn’t removed: that would end a plan they pay for. Remove them again to confirm.`;
-    if (code === 'payer') return refusalCopy(code, data, { family, person: first });
+    if (code === 'continue') return continueWords({ first });
+    if (code === 'payer')
+        return said
+            ? `${notRemoved({ first, family }, false)} ${said}`
+            : refusalCopy(code, data, { family, person: first });
     return notRemoved({ first, family }, code !== 'forbidden');
 }
 
