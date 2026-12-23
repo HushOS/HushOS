@@ -1214,16 +1214,27 @@ jobs:
                   echo "The last deployment never finished." >&2
                   exit 1
             # A later commit's `latest` can land between the gate and the pull, and production
-            # then comes up on it: that release counts too.
+            # then comes up on it: that release counts too. So can an earlier one: for some seconds
+            # after `latest` has moved, the registry may still hand out what it named before, and
+            # production then restarts on the release it had. So it is asked for twice more, two
+            # minutes apart; Coolify passes over a request while it still works on the one before.
             - name: Wait for the published release
               id: published
               if: steps.gate.outputs.skip == 'false'
               env:
                   GH_TOKEN: ${{ github.token }}
                   DEPLOY_ORIGIN: ${{ vars.DEPLOY_ORIGIN }}
+                  DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+                  DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
               run: |
-                  compared=''
+                  compared='' asked=0
                   for _ in $(seq 1 90); do
+                    if [[ $asked -lt 2 && $SECONDS -ge $((120 * (asked + 1))) ]]; then
+                      asked=$((asked + 1))
+                      echo "Still ${compared:-no answer}: asking for the deployment again."
+                      curl --request POST --fail --silent --show-error --max-time 30 --output /dev/null \
+                        --header "Authorization: Bearer $DEPLOY_WEBHOOK_TOKEN" "$DEPLOY_WEBHOOK_URL" || true
+                    fi
                     live=''
                     if curl --fail --silent --show-error --max-time 10 --dump-header "$RUNNER_TEMP/ready" --output /dev/null "$DEPLOY_ORIGIN/api/ready"; then
                       live=$(tr -d '\r' < "$RUNNER_TEMP/ready" | awk 'tolower($1) == "x-hushos-release:" { print $2 }')
