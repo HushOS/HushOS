@@ -526,8 +526,8 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
 });
 
 describe('versions of a file whose key has changed', () => {
-    /* The owner's browser, opened afterwards, with the file as its folder lists it. */
-    async function listed(id: string) {
+    /* The owner's browser, opened afterwards, with the file as its folder lists it. `first`: before a restore is taken. */
+    async function listed(id: string, first: () => Promise<unknown> = async () => {}) {
         const { userId, workspaceId } = owner;
         const sent: string[] = [];
         const api = {
@@ -536,7 +536,8 @@ describe('versions of a file whose key has changed', () => {
                 server.listChildren(userId, workspaceId, folder, after),
             history: (_: string, node: string, after?: string) =>
                 server.listHistory(userId, workspaceId, node, after),
-            restoreVersions: (_: string, files: server.RestoreVersionWire[]) => {
+            restoreVersions: async (_: string, files: server.RestoreVersionWire[]) => {
+                if (!sent.length) await first();
                 sent.push(...files.map((file) => file.fromVersionId));
                 return server.restoreVersions(userId, workspaceId, files);
             },
@@ -602,13 +603,17 @@ describe('versions of a file whose key has changed', () => {
         expect([await rowOf(file.id), sent]).toEqual([was, []]);
     });
 
-    test('are restored after a key change that came between, sealed again under the new key', async () => {
+    test.each([
+        ['before it was pressed', false],
+        ['while it was on its way', true],
+    ])('are restored after a key change %s, sealed again under the new key', async (_, late) => {
         const file = await theirs.file(await now(shared.id));
         const past = await older(theirs, file, editor.userId);
-        const { client, row } = await listed(file.id);
+        const { client, row, sent } = await listed(file.id, late ? changeKeys : undefined);
         const before = await row();
-        await changeKeys();
+        if (!late) await changeKeys();
         const after = await client.restoreVersion(before, past.id);
+        expect(sent).toHaveLength(late ? 2 : 1);
         const restored = (await versionsOf(file.id)).find(
             (version) => version.id === after.currentVersion!.id,
         )!;
