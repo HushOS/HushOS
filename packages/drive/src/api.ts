@@ -1296,7 +1296,16 @@ export interface DriveApi {
         workspaceId: string,
         input: { id: string; idSeed: string } & NodeEnvelopes,
     ): Promise<{ created: boolean; root: NodeView }>;
-    children(workspaceId: string, parentId: string, after?: string): Promise<Listing>;
+    /*
+     * `link`: the link this listing is read through, or null for none, as it was when the listing
+     * began, whatever has been opened or left since; left out, whichever is open now.
+     */
+    children(
+        workspaceId: string,
+        parentId: string,
+        after?: string,
+        link?: string | null,
+    ): Promise<Listing>;
     createFolders(
         workspaceId: string,
         folders: ({ id: string; idSeed: string; parentId: string } & NodeEnvelopes)[],

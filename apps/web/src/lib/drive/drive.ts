@@ -26,7 +26,7 @@ import {
     onGuardMovedElsewhere,
 } from '@/lib/trust/contacts';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
-import { driveApi, linkApi, reportApi, writeGate } from '@/lib/drive/drive-api';
+import { driveApi, linkApi, reportApi, viaLink, writeGate } from '@/lib/drive/drive-api';
 import { keyChangeWords } from '@/lib/families/key-change-words';
 import { asSaved } from '@/lib/drive/saved-here';
 import {
@@ -104,6 +104,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     resealAll: async () => resealAll(unlockedUser()),
     resealedAll: async () => resealedAll(unlockedUser()),
     linkApi,
+    viaLink,
     reportApi,
     openSettingsKey: (userId, create) => marksKeyReady(userId, create, null),
     ledger: sharingLedger(() => authClient.store.getState().unlockedUserId),

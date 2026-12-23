@@ -279,7 +279,7 @@ fn a_record_is_by_the_writer_s_present_key_before_and_after_an_upgrade_never_by_
             GroupReading::Accepted { chain: f.up_to(version) },
             AREA,
             &who.user_id,
-            ServedWriter { pinned: None, served: Some(who.served_keys()), links: Some(links) },
+            ServedWriter { pinned: None, served: Some(who.served_keys()), links: Some(links), gone: false },
             None,
         );
         match trust {

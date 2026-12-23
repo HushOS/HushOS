@@ -110,7 +110,14 @@ function LinkPage() {
         enabled: secret !== undefined,
     });
     const [opened, setOpened] = useState<Opened | null>(null);
-    useEffect(() => () => setActiveLink(null), []);
+    const left = useRef(false);
+    useEffect(() => {
+        left.current = false;
+        return () => {
+            left.current = true;
+            setActiveLink(null);
+        };
+    }, []);
     const { hasSession } = useRouteContext({ from: '__root__' });
 
     // A row, as on the sign-up pages: until the link opens, a dotted panel sits beside it.
@@ -147,6 +154,8 @@ function LinkPage() {
                             // Never one kept from an earlier visit: the link may be off since.
                             served={meta.isFetchedAfterMount ? meta.data : undefined}
                             onOpened={(result) => {
+                                // Opened after the page was left: nothing reads through it any more.
+                                if (left.current) return;
                                 setActiveLink({ token, workspaceId: result.link.workspaceId });
                                 setOpened(result);
                             }}
@@ -450,7 +459,14 @@ function LinkContents({ opened }: { opened: Opened }) {
     const search = Route.useSearch();
     const navigate = Route.useNavigate();
     const folderId = opened.node.kind === 'folder' ? (search.folder ?? opened.node.id) : null;
-    const listing = useQuery({ ...folderQueryOptions(folderId ?? ''), enabled: folderId !== null });
+    // Kept apart from the Drive's own listings: a link's rows carry no marks, and the Drive's do.
+    const listing = useQuery({
+        queryKey: ['drive', 'link', opened.token, folderId],
+        queryFn: () => driveClient.listFolder(folderId!),
+        staleTime: 15_000,
+        retry: 1,
+        enabled: folderId !== null,
+    });
     const router = useRouter();
     const rows = listing.data ? sortNodes(listing.data.children) : [];
     const files = rows.filter((row) => row.kind === 'file');
