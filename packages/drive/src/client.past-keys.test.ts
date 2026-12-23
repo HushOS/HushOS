@@ -631,8 +631,10 @@ describe('a manager’s browser, after a member’s key change of a file with pa
             epoch: (await rowOf(id)).keyEpoch,
         });
         const drives = driveOf(f.ws, f.manager.userId);
-        const change = async () => {
+        /* Started by the manager, and walked by a device with these roles. */
+        const change = async (roles?: Parameters<typeof may>[0]) => {
             await server.startRotation(f.manager.userId, f.ws, plans.id);
+            if (roles) await may(roles);
             const { client } = await f.browser(await f.device(), { pastKeys: true });
             await client.walkRotation((await f.running())!);
             expect(await f.running()).toBeNull();
@@ -640,8 +642,7 @@ describe('a manager’s browser, after a member’s key change of a file with pa
         const first = await older(drives, await item(), f.member.userId);
         await change();
         const second = await older(drives, await item(), f.member.userId);
-        await may([]);
-        await change();
+        await change([]);
         await may(['billing', 'guardian', 'members']);
         await spoil(id);
         const { client, requests } = await f.browser(await f.device(), { pastKeys: true });
