@@ -266,7 +266,12 @@ struct MainView: View {
         .task(id: model.vault.map(ObjectIdentifier.init)) { await PhonePush.shared.askOnce() }
         .task(id: updateOwed) {
             while updateOwed, !updating, !Task.isCancelled {
-                if store != nil, nothingOpen { updating = true } else { try? await Task.sleep(for: .milliseconds(400)) }
+                if store != nil, nothingOpen {
+                    OpenSearch.close()
+                    updating = true
+                } else {
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
             }
             if !updateOwed { updating = false }
             // Said by the screen, and not once more by an alert when the tabs are back.
