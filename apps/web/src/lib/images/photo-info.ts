@@ -8,8 +8,8 @@ import {
     type PhotoDetails,
     type Value,
 } from './details';
-import { heifBoxesKnown, heifMetadata, heifSize } from './heif';
-import { IPTC_PLACES } from './location';
+import { heifBoxesKnown, heifMetadata, heifSize, type Span } from './heif';
+import { findsLocation, IPTC_PLACES } from './location';
 
 /*
  * Photo details in Info (docs/editing-design.md, "As built: photo details in Info"): when, where and
@@ -85,10 +85,25 @@ export type PhotoReader = {
 
 /*
  * A photo's details, read through `reader` by range. Rejects as a read does (offline, closed); a file
- * that isn't a photo, or whose metadata can't be read, has none, and may name a place.
+ * that isn't a photo, or whose metadata can't be read, has none, and may name a place. `most`: how much
+ * of it may be read, more than of one far away where its bytes are here.
  */
-export async function readPhotoInfo(reader: PhotoReader): Promise<PhotoInfo> {
-    return described(await look(reader));
+export async function readPhotoInfo(reader: PhotoReader, most = READ_MAX): Promise<PhotoInfo> {
+    return described(await look(reader, false, most));
+}
+
+/*
+ * Whether a picture may carry a location in any of the metadata an edit drops: the twin of the core's
+ * `image_has_location`, held to the same table (e2e/fixtures/images/edit/edit.json, `locations`). It is
+ * found where one usually is, or not all of the picture could be read and is known to name none; all of
+ * its bytes are here, so all of them may be read. A GPS directory in any EXIF block, another beside the
+ * picture's own or a thumbnail's, counts, though it says no more than how high it was. Conservative by
+ * design: a false yes asks a question, a false no leaves a place in a shared file's history.
+ */
+export async function hasLocation(bytes: Uint8Array) {
+    if (findsLocation(bytes)) return true;
+    const { clean, hasGps } = await look(readerOf(bytes), false, Infinity);
+    return !clean || hasGps;
 }
 
 /* A place's coordinates as text, latitude first: "51.507361, -0.127500". */
@@ -121,10 +136,13 @@ class Window {
     private start = 0;
     private bytes: Uint8Array = new Uint8Array(0);
     private spent = 0;
-    constructor(private readonly reader: PhotoReader) {}
+    constructor(
+        private readonly reader: PhotoReader,
+        private readonly most: number,
+    ) {}
     /* Whether more was asked for than is read of one file. */
     get over() {
-        return this.spent > READ_MAX;
+        return this.spent > this.most;
     }
     get size() {
         return this.reader.size;
@@ -204,24 +222,35 @@ function joined(...parts: readonly Uint8Array[]) {
 }
 
 /* What the walk found. */
-type Found = { header: Uint8Array; details: PhotoDetails | null; clean: boolean };
+type Found = {
+    header: Uint8Array;
+    details: PhotoDetails | null;
+    clean: boolean;
+    /* An EXIF block it met, a thumbnail's too, has something in its GPS directory. */
+    hasGps: boolean;
+};
+
+const readerOf = (bytes: Uint8Array): PhotoReader => ({
+    size: bytes.length,
+    read: (offset, length) => Promise.resolve(bytes.subarray(offset, offset + length)),
+});
 
 /*
  * Whether a whole JPEG inside a photo, its thumbnail, is known to name no place: it may have EXIF and XMP of
  * its own. Its place wouldn't be the photo's, so it is never shown.
  */
-async function thumbnailNamesNoPlace(jpeg: Uint8Array) {
-    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) return false;
-    const read = (offset: number, length: number) =>
-        Promise.resolve(jpeg.subarray(offset, offset + length));
-    const { clean, details } = await look({ size: jpeg.length, read }, true);
+async function readThumbnail(jpeg: Uint8Array) {
+    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff)
+        return { namesNoPlace: false, hasGps: false };
+    const { clean, details, hasGps } = await look(readerOf(jpeg), true);
     const has = (tag: number) => valueOf(details?.place ?? [], tag) !== undefined;
-    return clean && ![LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].some(has);
+    const named = [LATITUDE, LONGITUDE, TO_LATITUDE, TO_LONGITUDE].some(has);
+    return { namesNoPlace: clean && !named, hasGps };
 }
 
 /* `inner`: a picture inside another, a thumbnail, which isn't looked into for one of its own. */
-async function look(reader: PhotoReader, inner = false): Promise<Found> {
-    const walk = new Walk(new Window(reader), inner);
+async function look(reader: PhotoReader, inner = false, most = READ_MAX): Promise<Found> {
+    const walk = new Walk(new Window(reader, most), inner);
     const head = (await walk.window.get(0, Math.min(reader.size, 16))) ?? NOTHING;
     // Whether the walk got to the end of the file, everything in its place.
     let ended = false;
@@ -249,6 +278,7 @@ class Walk implements Found {
      * too large, in pieces that don't fit, unreadable or not known goes through `unknown`.
      */
     clean = true;
+    hasGps = false;
     constructor(
         readonly window: Window,
         private readonly inner: boolean,
@@ -266,6 +296,14 @@ class Walk implements Found {
         return found?.slice() ?? null;
     }
 
+    /* Whether a picture in this one is known to name no place. One inside another isn't looked into. */
+    private async thumbnailNamesNoPlace(jpeg: Uint8Array) {
+        if (this.inner) return false;
+        const { namesNoPlace, hasGps } = await readThumbnail(jpeg);
+        this.hasGps ||= hasGps;
+        return namesNoPlace;
+    }
+
     /* An EXIF block: the picture's `own`, or another one beside it, whose place isn't this picture's. */
     private async exif(tiff: Uint8Array, own: boolean) {
         const details = readDetails(isTiff(tiff) ? tiff : null);
@@ -274,6 +312,7 @@ class Walk implements Found {
             this.details = details;
         }
         if (!details) return this.unknown();
+        this.hasGps ||= details.hasGps;
         const has = (tag: number) => valueOf(details.place, tag) !== undefined;
         const unread = [[LATITUDE, LONGITUDE] as const, [TO_LATITUDE, TO_LONGITUDE] as const].some(
             ([north, east]) =>
@@ -281,7 +320,7 @@ class Walk implements Found {
         );
         // The JPEG beside a camera's block, in nearly every photo: walked like any other.
         const { thumbnail } = details;
-        const bare = !thumbnail || (!this.inner && (await thumbnailNamesNoPlace(thumbnail)));
+        const bare = !thumbnail || (await this.thumbnailNamesNoPlace(thumbnail));
         if (unread || details.placeUnread || !bare) this.unknown();
     }
 
@@ -316,10 +355,14 @@ class Walk implements Found {
             else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) at += 2;
             else if (marker === 0xd9) {
                 this.extendedEnds();
-                at = await this.window.pastZeros(at + 2);
+                const end = at + 2;
+                at = await this.window.pastZeros(end);
                 if (at === this.window.size) return true;
                 const next = await this.window.get(at, 3);
-                if (!next || next[0] !== 0xff || next[1] !== 0xd8 || next[2] !== 0xff) return false;
+                if (!next || next[0] !== 0xff || next[1] !== 0xd8 || next[2] !== 0xff) {
+                    const rest = await this.item(end, this.window.size - end);
+                    return !!rest && samsungNamesNoPlace(rest);
+                }
                 at += 2;
                 first = false;
             } else if (marker < 0x02 || marker === 0xd8) return false;
@@ -368,9 +411,12 @@ class Walk implements Found {
             if (body) this.extend(body.subarray(XMP_EXTENSION.length));
         } else if (marker === 0xed && named('Photoshop 3.0\0')) {
             const body = await this.item(at + 14, length - 14);
-            if (body && !(await photoshopNamesNoPlace(body, this.inner))) this.unknown();
+            const bare = (jpeg: Uint8Array) => this.thumbnailNamesNoPlace(jpeg);
+            if (body && !(await photoshopNamesNoPlace(body, bare))) this.unknown();
         } else if (!(
             (marker === 0xe2 && named('ICC_PROFILE\0', 'MPF\0', 'urn:iso:std:iso:ts:21496:-1\0')) ||
+            // Apple's gain curve: numbers.
+            (marker === 0xea && named('AROT\0\0')) ||
             (marker === 0xec && named('Ducky')) ||
             (marker === 0xed && named('Adobe_CM\0')) ||
             (marker === 0xee && named('Adobe'))
@@ -507,6 +553,10 @@ class Walk implements Found {
                 const bytes = await this.window.get(at, length);
                 if (!bytes) break;
                 meta = { from: at, bytes: bytes.slice() };
+            } else if (kind === 'sefd') {
+                const least = short === 1 ? 16 : 8;
+                const body = await this.item(at + least, length - least);
+                if (body && !samsungNamesNoPlace(body)) this.unknown();
             } else if (!['ftyp', 'mdat', 'free', 'skip'].includes(kind)) this.unknown();
             at += length;
         }
@@ -618,7 +668,58 @@ export const HEIF_PICTURES = new Set([
     'grid',
     'iovl',
     'iden',
+    'tmap',
 ]);
+
+/* What Samsung's phones write after a picture, by name, that is a time or their own mode's name. */
+export const SAMSUNG_WORDS = new Set([
+    'Image_UTC_Data',
+    'Burst_Shot_Info',
+    'Front_Cam_Selfie_Info',
+    'Panorama_Shot_Info',
+]);
+const SAMSUNG_NAME_MAX = 64;
+
+/*
+ * What a Samsung phone writes after a picture, or in a HEIF's `sefd` box: blocks, each with its kind, a
+ * name and a value, then a list of them ("SEFH", a version, how many; for each its kind, how far before
+ * the list it is and how long), the list's length and "SEFT". Zeros before the first; everything else must
+ * be one of the blocks, listed in the file's order. Null for anything else. `known`: by its name, which is
+ * no name where it is a long one.
+ */
+export function samsungBlocks(tail: Uint8Array) {
+    const end = tail.length - 8;
+    if (end < 12 || ascii(tail, end + 4, 4) !== 'SEFT') return null;
+    const list = end - le32(tail, end);
+    if (list < 0 || list + 12 > end || ascii(tail, list, 4) !== 'SEFH') return null;
+    const count = le32(tail, list + 8);
+    if (count === 0 || count * 12 !== end - list - 12) return null;
+    let at = list - le32(tail, list + 16);
+    if (at < 0 || at > list || tail.subarray(0, at).some((byte) => byte !== 0)) return null;
+    const blocks: { kind: number; name: string; value: Uint8Array; known: boolean }[] = [];
+    for (let entry = list + 12; entry < end; entry += 12) {
+        const size = le32(tail, entry + 8);
+        if (list - le32(tail, entry + 4) !== at || size < 8 || at + size > list) return null;
+        const name = le32(tail, at + 4);
+        if (le32(tail, at) !== le32(tail, entry) || name > size - 8) return null;
+        const words = name > SAMSUNG_NAME_MAX ? '' : ascii(tail, at + 8, name);
+        blocks.push({
+            kind: le32(tail, at),
+            name: words,
+            value: tail.subarray(at + 8 + name, at + size),
+            known: SAMSUNG_WORDS.has(words),
+        });
+        at += size;
+    }
+    return at === list ? blocks : null;
+}
+
+/*
+ * One may be the network's country (`MCC_Data`), an app's own words or a video: only the ones known, and
+ * those emptied, name no place.
+ */
+const samsungNamesNoPlace = (tail: Uint8Array) =>
+    !!samsungBlocks(tail)?.every(({ value, known }) => known || value.every((byte) => byte === 0));
 
 /*
  * The properties XMP may hold and still name no place, by their namespace, each matched exactly: what
@@ -766,12 +867,12 @@ export const XMP_KNOWN = new Map(
         ] as const
     ).map(([space, names]) => [space as string, new Set(names.split(/\s+/))]),
 );
-const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+export const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /* An XMP packet that can be read and has nothing in it but properties that name no place. */
-function xmpNamesNoPlace(packet: Uint8Array) {
+export function xmpNamesNoPlace(packet: Uint8Array) {
     let text: string;
     try {
         text = utf8.decode(packet);
@@ -796,6 +897,11 @@ const VALUE = /[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')[ \t\r\n]*/y;
 export class XmpReader {
     at = 0;
     read = 0;
+    /* Where each name `names` gives is, with its value or all that is in its element: from its first letter to past its last. */
+    readonly parts: { space: string; name: string; start: number; end: number }[] = [];
+
+    /* Each attribute's value, and each text between two tags (of no name), in the packet's order. */
+    readonly values: { space: string; name: string; start: number; end: number }[] = [];
 
     constructor(private readonly text: string) {}
 
@@ -810,8 +916,16 @@ export class XmpReader {
         const spaces = new Map([['xml', 'http://www.w3.org/XML/1998/namespace']]);
         // The namespace of an element without a prefix, in each element that is open; first, outside them all.
         const open = [''];
-        const out: [string, string][] = [];
-        for (this.at = text.indexOf('<'); this.at >= 0; this.at = text.indexOf('<', this.at)) {
+        // The elements that are open, each as its part.
+        const within: (typeof this.parts)[number][] = [];
+        let after = 0;
+        for (
+            this.at = text.indexOf('<');
+            this.at >= 0;
+            this.at = text.indexOf('<', (after = this.at))
+        ) {
+            if (after < this.at)
+                this.values.push({ space: '', name: '', start: after, end: this.at });
             this.at += 1;
             const next = text[this.at];
             if (next === '?' || next === '/') {
@@ -819,16 +933,22 @@ export class XmpReader {
                 const at = text.indexOf(end, this.at + 1);
                 if (at < 0) return null;
                 this.at = at + end.length;
-                if (next === '/') open.pop();
+                if (next === '/') {
+                    open.pop();
+                    const closes = within.pop();
+                    if (closes) closes.end = this.at;
+                }
                 if (open.length === 0) return null;
                 continue;
             }
+            const start = this.at - 1;
             const element = this.name();
             if (element === null) return null;
             let around = open.at(-1)!;
-            const attributes: string[] = [];
+            const named: { name: string; start: number; end: number; value: Span }[] = [];
             while (' \t\r\n'.includes(text[this.at] ?? '>')) this.at++;
             while (text[this.at] !== '/' && text[this.at] !== '>') {
+                const from = this.at;
                 const name = this.name();
                 VALUE.lastIndex = this.at;
                 const given = name === null ? null : VALUE.exec(text);
@@ -840,23 +960,36 @@ export class XmpReader {
                     const prefix = name.slice('xmlns:'.length);
                     if ((spaces.get(prefix) ?? value) !== value) return null;
                     spaces.set(prefix, value);
-                } else attributes.push(name);
+                } else {
+                    const at = given.index + given[0].search(/["']/) + 1;
+                    named.push({ name, start: from, end: this.at, value: [at, at + value.length] });
+                }
             }
             const closed = text[this.at] === '/';
             if (closed) this.at++;
             if (text[this.at] !== '>') return null;
             this.at += 1;
-            if (!closed) open.push(around);
-            if (!element.includes(':')) out.push([around, element]);
-            else attributes.push(element);
-            for (const name of attributes) {
+            const whole = { space: around, name: element, start, end: this.at };
+            if (!closed) {
+                open.push(around);
+                within.push(whole);
+            }
+            const inSpace = (name: string) => {
                 const colon = name.indexOf(':');
                 const space = colon < 0 ? undefined : spaces.get(name.slice(0, colon));
-                if (space === undefined) return null;
-                out.push([space, name.slice(colon + 1)]);
+                return space === undefined ? null : { space, name: name.slice(colon + 1) };
+            };
+            for (const { name, value, ...span } of named) {
+                const found = inSpace(name);
+                if (!found) return null;
+                this.parts.push({ ...found, ...span });
+                this.values.push({ ...found, start: value[0], end: value[1] });
             }
+            const found = element.includes(':') ? inSpace(element) : whole;
+            if (!found) return null;
+            this.parts.push(Object.assign(whole, found));
         }
-        return open.length === 1 ? out : null;
+        return open.length === 1 ? this.parts.map(({ space, name }) => [space, name]) : null;
     }
 
     /* What is next as a name, counted. */
@@ -872,10 +1005,13 @@ export class XmpReader {
 
 /*
  * Photoshop's image resources ("8BIM", an id, a padded name, a size, padded data), read to their end: IPTC
- * without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that has none
- * either. `inner`: they are a thumbnail's already.
+ * without a place, no EXIF or XMP of their own, and a thumbnail (28 bytes, then the picture) that is `bare`
+ * of one.
  */
-async function photoshopNamesNoPlace(resources: Uint8Array, inner: boolean) {
+async function photoshopNamesNoPlace(
+    resources: Uint8Array,
+    bare: (jpeg: Uint8Array) => Promise<boolean>,
+) {
     let at = 0;
     while (ascii(resources, at, 4) === '8BIM') {
         if (at + 7 > resources.length) return false;
@@ -891,11 +1027,10 @@ async function photoshopNamesNoPlace(resources: Uint8Array, inner: boolean) {
         if (id === 0x0409 || id === 0x040c) {
             // Its kind, 0 for pixels or 1 for a JPEG, and how many bytes of one there are.
             const kind = body.length < 4 ? 2 : be32(body, 0);
-            if (kind > 1 || (kind === 1 && (inner || body.length < 28))) return false;
+            if (kind > 1 || (kind === 1 && body.length < 28)) return false;
             const length = kind === 1 ? be32(body, 20) : 0;
             if (kind === 1 && body.length < 28 + length) return false;
-            if (kind === 1 && !(await thumbnailNamesNoPlace(body.subarray(28, 28 + length))))
-                return false;
+            if (kind === 1 && !(await bare(body.subarray(28, 28 + length)))) return false;
         }
         at = data + size + (size & 1);
     }

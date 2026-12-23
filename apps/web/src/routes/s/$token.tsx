@@ -2,16 +2,22 @@ import { closeNoticesWithSession } from '@/lib/account/session-notices';
 import { Preview } from '@/components/drive/viewers/preview';
 import { rememberReturn } from '@/lib/auth/return-to';
 import { ReportDialog } from '@/components/drive/dialogs/report-dialog';
+import {
+    LinkCard,
+    LinkGone,
+    LinkIncomplete,
+    LinkOpening,
+    LinkPanel,
+    LinkPassword,
+    useLinkSecret,
+} from '@/components/drive/link-page';
 import { FileMark } from '@/components/drive/file-mark';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
-import { Spinner } from '@/components/shared/motion';
 import { Brand } from '@/components/marks/brand';
 import { Cover } from '@/components/site/cover';
-import { SiteFooter } from '@/components/site/site-header';
+import { ShortFooter } from '@/components/site/site-header';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { PasswordInput } from '@/components/auth/password-input';
 import { toast } from '@/components/ui/toast';
 import { UnlockDevice } from '@/components/auth/unlock-device';
 import { authClient } from '@/lib/auth/auth-client';
@@ -30,7 +36,7 @@ import { saveCopy } from '@/lib/drive/save-copy';
 import { guardUnloadWhileUploading } from '@/lib/drive/transfers/transfers';
 import { fetchSessionUser } from '@/lib/auth/session';
 import type { OpenedLink } from '@hushos/drive/api';
-import { contentSize, type DriveNode } from '@hushos/drive/client';
+import { lastChanged, contentSize, type DriveNode } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, useRouteContext, useRouter } from '@tanstack/react-router';
 import { cardMeta, publicOrigin } from '@/lib/site/social';
@@ -46,7 +52,7 @@ import {
     RotateCcwIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /*
  * A link opened by anyone: the path token names the share, the fragment
@@ -94,15 +100,7 @@ type Opened = Awaited<ReturnType<typeof driveClient.openLink>> & {
 
 function LinkPage() {
     const { token } = Route.useParams();
-    // The fragment is read on the client only: the server never sees it and renders a spinner.
-    const secret = useSyncExternalStore(
-        (onChange) => {
-            window.addEventListener('hashchange', onChange);
-            return () => window.removeEventListener('hashchange', onChange);
-        },
-        () => window.location.hash.slice(1) || null,
-        () => undefined,
-    );
+    const secret = useLinkSecret();
     const meta = useQuery({
         queryKey: ['link', token],
         queryFn: () => linkApi.open(token),
@@ -110,7 +108,14 @@ function LinkPage() {
         enabled: secret !== undefined,
     });
     const [opened, setOpened] = useState<Opened | null>(null);
-    useEffect(() => () => setActiveLink(null), []);
+    const left = useRef(false);
+    useEffect(() => {
+        left.current = false;
+        return () => {
+            left.current = true;
+            setActiveLink(null);
+        };
+    }, []);
     const { hasSession } = useRouteContext({ from: '__root__' });
 
     // A row, as on the sign-up pages: until the link opens, a dotted panel sits beside it.
@@ -120,18 +125,11 @@ function LinkPage() {
                 <LinkHeader />
                 <main className="flex flex-1 flex-col">
                     {secret === undefined || (meta.isPending && secret) ? (
-                        <Opening />
+                        <LinkOpening />
                     ) : secret === null ? (
-                        <MissingKey />
+                        <LinkIncomplete />
                     ) : meta.isError ? (
-                        <Card>
-                            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">
-                                This link no longer works
-                            </h1>
-                            <p className="text-sm text-muted-foreground">
-                                It was turned off or has ended. Ask for a new link.
-                            </p>
-                        </Card>
+                        <LinkGone />
                     ) : opened ? (
                         <>
                             <LinkContents opened={opened} />
@@ -147,27 +145,17 @@ function LinkPage() {
                             // Never one kept from an earlier visit: the link may be off since.
                             served={meta.isFetchedAfterMount ? meta.data : undefined}
                             onOpened={(result) => {
+                                // Opened after the page was left: nothing reads through it any more.
+                                if (left.current) return;
                                 setActiveLink({ token, workspaceId: result.link.workspaceId });
                                 setOpened(result);
                             }}
                         />
                     )}
                 </main>
-                <SiteFooter />
+                <ShortFooter />
             </div>
-            {/*
-             * The sign-in pages' panel (DESIGN.md → Dither) while the link waits for its
-             * password, the one step a person stays on; a link without one opens straight
-             * away, and a panel there would only flash. Hidden in high contrast and under 5:4.
-             */}
-            {!opened && meta.data?.link.hasPassword && secret && (
-                <aside
-                    aria-hidden="true"
-                    className="dither-panel sticky top-0 hidden h-svh shrink-0 basis-[38%] lg:block"
-                >
-                    <Cover word="OPEN" tone="blue" seed="shared" cols={40} rows={64} dither fill />
-                </aside>
-            )}
+            {!opened && meta.data?.link.hasPassword && secret && <LinkPanel word="OPEN" />}
         </div>
     );
 }
@@ -267,71 +255,6 @@ function LinkHeader() {
     );
 }
 
-/*
- * The link arrived without the part after the #. That part is the key, and
- * some people send it separately on purpose: a box takes it, or the whole link,
- * and putting it in the address opens the link as if it had been whole.
- */
-function MissingKey() {
-    const id = useId();
-    const [value, setValue] = useState('');
-    const key = value.trim().replace(/^.*#/, '');
-    return (
-        <Card>
-            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">
-                This link is incomplete
-            </h1>
-            <p className="text-sm text-muted-foreground">
-                The end of the link is missing. Paste the whole link.
-            </p>
-            <form
-                method="post"
-                className="flex w-full gap-2 pt-2 text-left"
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    if (key) window.location.hash = key;
-                }}
-            >
-                <label htmlFor={id} className="sr-only">
-                    The whole link
-                </label>
-                <Input
-                    id={id}
-                    className="flex-1 text-[15px]"
-                    value={value}
-                    onChange={(event) => setValue(event.target.value)}
-                    placeholder="Paste the whole link"
-                    autoComplete="off"
-                    spellCheck={false}
-                />
-                <Button type="submit" size="lg" disabled={!key}>
-                    Open
-                </Button>
-            </form>
-        </Card>
-    );
-}
-
-/* A link's state on its own: what happened, what to do. No mark above it (DESIGN.md). */
-function Card({ children }: { children: React.ReactNode }) {
-    return (
-        <div className="flex flex-1 items-center justify-center px-4 py-16 sm:px-8">
-            <div className="flex w-full max-w-[440px] flex-col items-center gap-3 rounded-2xl border border-rule bg-card p-8 text-center shadow-sm">
-                {children}
-            </div>
-        </div>
-    );
-}
-
-function Opening() {
-    return (
-        <Card>
-            <Spinner className="size-6 text-primary" />
-            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">Opening the link</h1>
-        </Card>
-    );
-}
-
 /* Opens the key on this device; with a password, only after it is typed. */
 function Unlock({
     token,
@@ -347,8 +270,6 @@ function Unlock({
     served?: OpenedLink;
     onOpened: (opened: Opened) => void;
 }) {
-    const id = useId();
-    const [password, setPassword] = useState('');
     // A link without a password opens as soon as it is shown.
     const [pending, setPending] = useState(!hasPassword);
     const [error, setError] = useState('');
@@ -382,7 +303,7 @@ function Unlock({
     }, [hasPassword]);
     if (!hasPassword)
         return error ? (
-            <Card>
+            <LinkCard>
                 <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">
                     This link couldn’t be opened
                 </h1>
@@ -399,49 +320,17 @@ function Unlock({
                     <RotateCcwIcon />
                     Try again
                 </Button>
-            </Card>
+            </LinkCard>
         ) : (
-            <Opening />
+            <LinkOpening />
         );
     return (
-        <Card>
-            <h1 className="text-[22px] font-extrabold tracking-[-0.02em]">
-                This link has a password
-            </h1>
-            <p className="text-sm text-muted-foreground">Ask whoever shared it for the password.</p>
-            <form
-                method="post"
-                className="flex w-full flex-col gap-3 pt-2 text-left"
-                noValidate
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    void open(password);
-                }}
-            >
-                <div className="flex flex-col gap-1.5">
-                    <label htmlFor={id} className="text-[13px] font-semibold">
-                        Password
-                    </label>
-                    <PasswordInput
-                        id={id}
-                        autoComplete="off"
-                        aria-invalid={Boolean(error) || undefined}
-                        aria-describedby={error ? `${id}-error` : undefined}
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        className="w-full text-[15px]"
-                    />
-                    {error && (
-                        <p id={`${id}-error`} role="alert" className="text-[13px] text-destructive">
-                            {error}
-                        </p>
-                    )}
-                </div>
-                <Button type="submit" size="lg" disabled={pending || !password}>
-                    {pending ? 'Opening…' : 'Open'}
-                </Button>
-            </form>
-        </Card>
+        <LinkPassword
+            ask="Ask whoever shared it for the password."
+            pending={pending}
+            error={error}
+            onOpen={(password) => void open(password)}
+        />
     );
 }
 
@@ -450,7 +339,14 @@ function LinkContents({ opened }: { opened: Opened }) {
     const search = Route.useSearch();
     const navigate = Route.useNavigate();
     const folderId = opened.node.kind === 'folder' ? (search.folder ?? opened.node.id) : null;
-    const listing = useQuery({ ...folderQueryOptions(folderId ?? ''), enabled: folderId !== null });
+    // Kept apart from the Drive's own listings: a link's rows carry no marks, and the Drive's do.
+    const listing = useQuery({
+        queryKey: ['drive', 'link', opened.token, folderId],
+        queryFn: () => driveClient.listFolder(folderId!),
+        staleTime: 15_000,
+        retry: 1,
+        enabled: folderId !== null,
+    });
     const router = useRouter();
     const rows = listing.data ? sortNodes(listing.data.children) : [];
     const files = rows.filter((row) => row.kind === 'file');
@@ -635,9 +531,7 @@ function LinkContents({ opened }: { opened: Opened }) {
                                                 </span>
                                             </button>
                                             <span className="text-[13px] text-muted-foreground tabular-nums max-sm:hidden">
-                                                {formatWhen(
-                                                    node.metadata?.modified ?? node.updatedAt,
-                                                )}
+                                                {formatWhen(lastChanged(node))}
                                             </span>
                                             <span className="text-right text-[13px] text-muted-foreground tabular-nums">
                                                 {node.kind === 'folder'

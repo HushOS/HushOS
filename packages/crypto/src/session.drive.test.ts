@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createCryptoSession, PART_HEARTBEAT_MS, PART_SILENCE_MS } from './session';
-import { createWorkspaceGrant } from './drive/workspace';
+import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
+import { BACKUP_DOCUMENT } from './drive/backup-record';
 import { createIdentity } from './account/identity';
 import {
     CHUNK_SIZE,
@@ -11,10 +12,12 @@ import {
     decryptChunk,
     decryptThumbnail,
     generateKey,
+    openDocument,
     openMetadata,
     openNodeKey,
     openVersion,
     paddedLength,
+    sealDocument,
     sealMetadata,
     thumbnailRange,
     wrapNodeKey,
@@ -857,6 +860,29 @@ describe('the thumbnail trailer', () => {
             })) as { plaintext: Uint8Array };
             expect(plaintext).toEqual(webp);
             expect(fetched).toHaveBeenCalledTimes(1);
+
+            // Kept by the device as it came, still sealed, and opened from there without asking again.
+            const asked = {
+                workspaceId: WS,
+                nodeId: B,
+                version: envelope,
+                contentNonce: prepared.contentNonce,
+            };
+            const { sealed } = (await call('driveThumbnailFetch', {
+                ...asked,
+                url: 'https://store/object',
+                keep: true,
+            })) as { sealed: Uint8Array };
+            expect(sealed.join()).not.toContain(webp.subarray(0, 32).join());
+            expect(await call('driveThumbnailFetch', { ...asked, url: sealed })).toEqual({
+                plaintext: webp,
+            });
+            // Damaged on the disk, or cut short: refused, never shown in part.
+            const damaged = sealed.slice();
+            damaged[damaged.length - 20]! ^= 1;
+            for (const url of [damaged, sealed.slice(0, -1), new Uint8Array()])
+                await expect(call('driveThumbnailFetch', { ...asked, url })).rejects.toThrow();
+            expect(fetched).toHaveBeenCalledTimes(2);
         } finally {
             vi.unstubAllGlobals();
         }
@@ -2695,6 +2721,73 @@ describe('workspace documents in the session', () => {
         await expect(
             call('driveOpenDocument', { workspaceId: WS, kind: 'tags', version: 1, envelope }),
         ).rejects.toThrow();
+    });
+});
+
+describe('the backup record in the session', () => {
+    test('the page is told of folders and devices, and no key in the record comes with them', async () => {
+        const { call, grant, root } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
+        const key = await openWorkspaceKey(root, USER, grant);
+        const at = { workspaceId: WS, kind: BACKUP_DOCUMENT };
+        const photoKey = encode(new Uint8Array(32).fill(7));
+        const place = { space: WS, folder: A };
+        const document = {
+            version: 1,
+            id: B,
+            by: C,
+            replaces: [],
+            undone: 0,
+            devices: [{ id: C, name: 'Maya’s iPhone', to: [place] }],
+            folders: [],
+            families: [],
+            keys: [photoKey],
+        };
+        const envelope = encode(await sealDocument(document, key, { ...at, version: 4 }));
+        const row = { workspaceId: WS, row: { version: 4, envelope }, mark: null, me: D };
+
+        const { devices, id, undone } = document;
+        const seen = await call('driveReadBackup', row);
+        expect(seen).toMatchObject({ record: { id, undone, devices }, mark: { version: 4, id } });
+        const asked = { record: B, undone: 0 };
+        const changed = await call('driveChangeBackup', {
+            ...row,
+            changes: [{ do: 'yes', ...place, who: `link:${E}`, shares: [], asked }],
+        });
+        for (const told of [seen, changed]) expect(JSON.stringify(told)).not.toContain(photoKey);
+        // Nor by asking for it as any other document.
+        await expect(call('driveOpenDocument', { ...at, version: 4, envelope })).rejects.toThrow(
+            'worker',
+        );
+        await expect(
+            call('driveSealDocument', { ...at, version: 5, document: { ...document, keys: [] } }),
+        ).rejects.toThrow('worker');
+
+        // Eight of the page's own would push the kept key out.
+        const old = { do: 'old-key', key: encode(new Uint8Array(32)), now: photoKey };
+        await expect(
+            call('driveChangeBackup', { ...row, changes: [old as never] }),
+        ).rejects.toThrow('adds no key');
+
+        // The yes is in the record as written, and the key is still there.
+        const { write } = changed as { write: { sealed: { over: number; envelope: string } } };
+        expect(write).toMatchObject({ applied: [true], sealed: { over: 4 }, mark: { version: 5 } });
+        expect(
+            await openDocument(decode(write.sealed.envelope), key, { ...at, version: 5 }),
+        ).toEqual({ ...document, folders: [{ ...place, yes: [{ who: `link:${E}` }] }] });
+    });
+
+    test('a row that doesn’t open is no record to change', async () => {
+        const { call, grant } = await unlockedSession();
+        await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
+        const envelope = encode(new Uint8Array(80));
+        const row = { workspaceId: WS, row: { version: 4, envelope }, mark: null, me: D };
+        const changes = [{ do: 'drop-device', id: C }] as const;
+        await expect(call('driveChangeBackup', { ...row, changes })).resolves.toMatchObject({
+            record: null,
+            write: null,
+            mark: { unread: 4 },
+        });
     });
 });
 

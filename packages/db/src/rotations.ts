@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { log } from '@hushos/logging';
 import { db } from './client';
 import {
@@ -35,6 +35,21 @@ import {
     vouchedFor,
 } from './drive';
 import { rekeyedFor } from '@hushos/crypto/rekeyed-scope';
+import {
+    carriesPastKeys,
+    dropPreviousEntries,
+    hasPastKeys,
+    historyWork,
+    keepReplacedHistory,
+    planRing,
+    previousEntriesBack,
+    replacedEntries,
+    writeRing,
+    type HistoryWork,
+    type RingInput,
+    withPastKeys,
+    type PastKeys,
+} from './history';
 import {
     dropKeptNames,
     dropReplacedKeys,
@@ -248,6 +263,8 @@ export type RotationWorkNode = NodeRow & {
         /* Carried as it was by an earlier change, as this one carries it. */
         unopened: boolean;
     }[];
+    /* A file's past keys, where a change carries them (PastKeys): with `every`, also of one without a past. */
+    history?: HistoryWork;
     shares: {
         id: string;
         granteeUserId: string;
@@ -292,11 +309,15 @@ async function workNodes(
     tx: Tx,
     page: SubtreeRow[],
     linkRoles: readonly string[] = [],
+    pastKeys?: PastKeys,
 ): Promise<RotationWorkNode[]> {
     const ids = page.map((row) => row.id);
     const nodes = await selectNodes(tx, ids);
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const before = await namesBefore(tx, ids);
+    const carries = new Set(
+        pastKeys === 'every' ? ids : pastKeys === 'held' ? await withPastKeys(tx, ids) : [],
+    );
     const versions = ids.length
         ? await tx
               .select({
@@ -317,8 +338,32 @@ async function workNodes(
               })
               .from(fileVersions)
               .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-              .where(and(inArray(fileVersions.nodeId, ids), eq(fileVersions.status, 'ready')))
+              .where(
+                  and(
+                      inArray(fileVersions.nodeId, ids),
+                      eq(fileVersions.status, 'ready'),
+                      // Earlier ones stay as they are, but for those nobody has named the key of.
+                      ...(carries.size
+                          ? [
+                                or(
+                                    notInArray(fileVersions.nodeId, [...carries]),
+                                    isNull(fileVersions.supersededAt),
+                                    isNull(fileVersions.keyId),
+                                ),
+                            ]
+                          : []),
+                  ),
+              )
         : [];
+    const history = await historyWork(
+        tx,
+        [...carries],
+        new Map(
+            nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
+                prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
+            ),
+        ),
+    );
     const shares = ids.length
         ? await tx
               .select({
@@ -402,6 +447,9 @@ async function workNodes(
                         rekeySignature: v.rekeySignature,
                         unopened: v.unopened,
                     })),
+                ...(carries.has(row.id) && node.kind === 'file'
+                    ? { history: history.get(row.id) ?? { entries: [], open: [], unnamed: [] } }
+                    : {}),
                 shares: shares
                     .filter((s) => s.nodeId === row.id)
                     .map((s) => ({
@@ -466,6 +514,7 @@ type RotationWorkInput = {
     limit?: number;
     /* The kinds of link the asking device names (knownLinkRoles). */
     linkRoles?: readonly string[];
+    pastKeys?: PastKeys;
 };
 export async function listRotationWork(input: RotationWorkInput) {
     return db.transaction((tx) => rotationWorkIn(tx, input));
@@ -539,7 +588,7 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     `);
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
-    const nodes = await workNodes(tx, page, input.linkRoles);
+    const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
@@ -574,6 +623,7 @@ export async function rotationItems(input: {
     workspaceId: string;
     rootId: string;
     itemIds: readonly string[];
+    pastKeys?: PastKeys;
 }) {
     return db.transaction(async (tx) => {
         const ids = [...new Set(input.itemIds.map((id) => id.toLowerCase()))];
@@ -587,7 +637,7 @@ export async function rotationItems(input: {
                 chain.ancestors.some(({ id: above }) => above === input.rootId);
             if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
         }
-        return workNodes(tx, rows);
+        return workNodes(tx, rows, undefined, input.pastKeys);
     });
 }
 
@@ -650,6 +700,8 @@ export type RotatedNodeInput = {
             /* From the record a member's batch replaced, not the one it has. */
             fromReplaced?: boolean;
         } & RotatedRecordSignatures)[];
+        /* A file's past keys, in a change that carries them (`ring` in rotateNodeIn); never a folder's. */
+        ring?: RingInput | null;
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
         /*
@@ -890,6 +942,7 @@ export async function rotateNodes(input: {
      * re-keys or re-wraps a family folder's top folder.
      */
     byRoster?: boolean;
+    pastKeys?: PastKeys;
 }) {
     const results: { id: string; status: RotateOutcome }[] = [];
     const fromLink = await broughtByLink(
@@ -919,6 +972,12 @@ export async function rotateNodeIn(
         userId: string;
         /* The roster's own re-key of an area root: a hold on the uploader does not apply. */
         byRoster?: boolean;
+        /*
+         * The change carries a file's past keys and leaves its earlier versions as they are
+         * (docs/version-history-design.md 4). Without it every version is sealed again, which no batch
+         * may do to a file that has past keys already: it would have to open them first.
+         */
+        pastKeys?: PastKeys;
     },
     item: RotatedNodeInput,
     /* Whether a link brought it (broughtByLink): settled as the item was made. */
@@ -1026,7 +1085,17 @@ export async function rotateNodeIn(
         return 'ok';
     }
     const rotated = item.rotated!;
-    // Exactly the node's ready versions, each once, as the work listed them: one left out
+    // A file's past goes along or it has none: nothing here is half of each. One with a past key is
+    // refused to an app that doesn't know them, which would seal versions it can't open. One that does
+    // read the work as the server was set then: it reads it again.
+    const past = node.kind === 'file' && (await hasPastKeys(tx, item.id));
+    const carries =
+        node.kind === 'file' && (input.pastKeys === 'every' || (input.pastKeys === 'held' && past));
+    const ring = rotated.ring ?? null;
+    if ((ring !== null) !== carries)
+        return input.pastKeys && node.kind === 'file' ? 'stale' : 'unsupported';
+    if (past && !carries) return 'unsupported';
+    // Exactly the node's ready versions (the present one, where its past keys go along), each once, as the work listed them: one left out
     // would stay sealed under the old key, which nobody can reach once the rotation
     // finishes, and one that is not ready (discarded since the read, which does not move
     // the node's change sequence) cannot be stored. Either way the client re-reads.
@@ -1050,7 +1119,13 @@ export async function rotateNodeIn(
         })
         .from(fileVersions)
         .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-        .where(and(eq(fileVersions.nodeId, item.id), eq(fileVersions.status, 'ready')));
+        .where(
+            and(
+                eq(fileVersions.nodeId, item.id),
+                eq(fileVersions.status, 'ready'),
+                ...(ring ? [isNull(fileVersions.supersededAt)] : []),
+            ),
+        );
     const submitted = new Set(rotated.versions.map((v) => v.id));
     if (
         submitted.size !== rotated.versions.length ||
@@ -1287,6 +1362,18 @@ export async function rotateNodeIn(
             undropped: !!back?.originEnvelope && signed.origin !== null,
         });
     }
+    const plan = ring
+        ? await planRing(tx, {
+              workspaceId: input.workspaceId,
+              nodeId: item.id,
+              keyEpoch: node.keyEpoch,
+              ring,
+              signer: { userId: input.userId, key },
+              holder,
+              since: again === null ? null : node.prevKeyEpoch,
+          })
+        : null;
+    if (typeof plan === 'string') return plan;
     const records = await overclaimed(tx, claims, { userId: input.userId, key });
     // Without ids: how many, and never whose or of what.
     if (records)
@@ -1310,7 +1397,8 @@ export async function rotateNodeIn(
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     // Before anything of the item is overwritten. The top folder's key is its member list's to check.
     const nameOnly = renames && nameBack !== null;
-    if (group && !input.byRoster && (!holder || nameOnly))
+    const compared = group && !input.byRoster && !holder;
+    if (compared || (group && !input.byRoster && nameOnly))
         await keepReplaced(tx, {
             workspaceId: input.workspaceId,
             nodeId: item.id,
@@ -1318,7 +1406,10 @@ export async function rotateNodeIn(
             changeSeq,
             above,
             nameOnly,
+            ring: plan && { entries: replacedEntries(plan) },
         });
+    if (plan && compared) await keepReplacedHistory(tx, item.id, plan);
+    if (carries) await carriesPastKeys(tx);
     await tx
         .update(driveNodes)
         .set({
@@ -1368,7 +1459,8 @@ export async function rotateNodeIn(
     if (carried.length)
         await tx
             .update(fileVersions)
-            .set({ unopened: true })
+            // Under a key nobody knows: not the one it was named with.
+            .set({ unopened: true, ...(ring ? { keyId: null, keyEpoch: null } : {}) })
             .where(and(inArray(fileVersions.id, carried), eq(fileVersions.nodeId, item.id)));
     for (const version of versions)
         await tx
@@ -1376,6 +1468,8 @@ export async function rotateNodeIn(
             .set({
                 unopened: false,
                 contentKeyEnvelope: version.contentKeyEnvelope,
+                keyId: ring?.keyId ?? null,
+                keyEpoch: ring ? epoch : null,
                 signerId: input.userId,
                 signature: version.signed.signature,
                 originEnvelope: version.signed.origin?.envelope ?? null,
@@ -1392,7 +1486,19 @@ export async function rotateNodeIn(
                     : {}),
             })
             .where(and(eq(fileVersions.id, version.id), eq(fileVersions.nodeId, item.id)));
-    await dropKeptNames(tx, item.id, rotated.hold);
+    if (plan)
+        await writeRing(
+            tx,
+            {
+                workspaceId: input.workspaceId,
+                nodeId: item.id,
+                epoch,
+                signerId: input.userId,
+                waits: compared,
+            },
+            plan,
+        );
+    await dropKeptNames(tx, item.id, rotated.hold || plan?.incomplete);
     // Every drop, as evidence that outlives the record: whose signature, which, who, when, and
     // every field of the previous re-keyer's statement that this rotation overwrites or a purge
     // takes (the envelope they sealed, its epoch, the node's kind or the version's object and
@@ -1641,6 +1747,7 @@ async function freezeNodeIn(
      */
     const [before] = await tx.select().from(driveNodes).where(eq(driveNodes.id, nodeId));
     if (before!.prevKeyEnvelope) {
+        await carriesPastKeys(tx);
         /*
          * The one it had from this change stays as a step, with the path above it: a cut look freezes
          * without being sure, and it may have been good. Then what was made in the folder since is
@@ -1694,6 +1801,7 @@ async function freezeNodeIn(
                 ...NO_NAME_BEFORE,
             })
             .where(eq(driveNodes.id, nodeId));
+        await previousEntriesBack(tx, nodeId, before!.prevKeyEpoch!);
         // And a share's, sealed under the same key: every app opens the item's own row with the present
         // one. A batch keeps one its own sender sealed, so it opens under the sharer the row names.
         await tx
@@ -1815,6 +1923,7 @@ export async function finishRotation(input: {
                 .update(driveShares)
                 .set({ prevShareEnvelope: null, prevKeyEpoch: null })
                 .where(inArray(driveShares.nodeId, slice));
+            await dropPreviousEntries(tx, slice);
             await dropReplacedKeys(tx, input.workspaceId, slice);
         }
         await tx

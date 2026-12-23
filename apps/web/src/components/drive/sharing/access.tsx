@@ -15,32 +15,41 @@ import { accessIndex } from '@/lib/images/who-can-open';
  * same people everything inside it, which rows say as "Same as folder".
  */
 
-/* Each shared item of one's own: who has it and how many links open it. */
-export function useAccessIndex(enabled: boolean) {
-    const mine = useQuery({ ...mySharingQueryOptions, enabled });
-    return useMemo(
-        (): Map<string, Access> => accessIndex(mine.data ?? { shares: [], links: [] }),
-        [mine.data],
-    );
+/*
+ * Who has each item and how many links open it: undefined for one that isn't shared, and null for every
+ * one until the server answered (and if it never does), since any of them may be. AccessCell takes all
+ * three as they are.
+ */
+export type AccessIndex = {
+    get: (id: string) => Access | undefined | null;
+    /* Whether it is known to be shared. */
+    has: (id: string) => boolean;
+};
+const NOT_KNOWN: AccessIndex = { get: () => null, has: () => false };
+
+/* One's own items. */
+export function useAccessIndex(enabled: boolean): AccessIndex {
+    const { data } = useQuery({ ...mySharingQueryOptions, enabled });
+    return useMemo(() => (data ? accessIndex(data) : NOT_KNOWN), [data]);
 }
 
 /*
- * Each shared item of a family folder: who outside the family has it and how many links still
- * open it, from the folder's shares and links (every member sees them, as in each item's Info).
- * Null for none: nothing is asked. `known` only once the server answered: until then (and if it
- * never does) an item missing from the index may still be shared, so nothing is said of it.
+ * A family folder's items: who outside the family has each and how many links still open it, from
+ * the folder's shares and links (every member sees them, as in each item's Info). `workspaceId` null
+ * for none: nothing is asked.
  */
 export function familyGrantsKey(workspaceId: string | null) {
     return [...driveKeys.all, 'grants', workspaceId] as const;
 }
-export function useFamilyAccessIndex(workspaceId: string | null) {
+export function useFamilyAccessIndex(workspaceId: string | null): AccessIndex {
     const grants = useQuery({
         queryKey: familyGrantsKey(workspaceId),
         queryFn: () => clientFor(workspaceId!).workspaceGrants(workspaceId!),
         enabled: workspaceId !== null,
         staleTime: 15_000,
     });
-    const index = useMemo(() => {
+    return useMemo(() => {
+        if (!grants.data) return NOT_KNOWN;
         const index = new Map<string, Access>();
         const entry = (id: string) => {
             let found = index.get(id);
@@ -49,14 +58,13 @@ export function useFamilyAccessIndex(workspaceId: string | null) {
         };
         // As of when the server answered: one that ends after it shows until the next ask.
         const now = grants.dataUpdatedAt;
-        for (const share of grants.data?.shares ?? [])
+        for (const share of grants.data.shares)
             entry(share.nodeId).people.push({ id: share.grantee.id, name: share.grantee.name });
         // The server sends only links that still open; one that ended since is left out too.
-        for (const link of grants.data?.links ?? [])
+        for (const link of grants.data.links)
             if (!link.expiresAt || Date.parse(link.expiresAt) > now) entry(link.nodeId).links++;
         return index;
     }, [grants.data, grants.dataUpdatedAt]);
-    return { index, known: grants.data !== undefined };
 }
 
 /*

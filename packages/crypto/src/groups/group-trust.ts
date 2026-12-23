@@ -42,6 +42,7 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from './groups';
+import type { ListSigner } from '../drive/history';
 import { type PinnedKeys, type ServedKeys } from '../account/identity';
 import { linkEnds, verifyServedIdentity, type MemberLink } from '../account/identity-v3';
 import { decode, encode } from '../primitives/keys';
@@ -2390,6 +2391,13 @@ export async function groupWriterTrust(input: {
     served: ServedKeys | null;
     links: MemberLink[] | null;
     /*
+     * The server answered and has no identity for the writer: their account is gone, and no later
+     * answer brings links. It only counts them as loaded: a signature no known key holds is bad, not
+     * unchecked for good, and a pin the entry's keys disagree with is a conflict, which is all that can
+     * be known. The server says it unsigned, so it never makes a key trusted.
+     */
+    gone?: boolean;
+    /*
      * A verification cache to share across calls (a session's), keyed by the SHA-256 of member,
      * proof and link and bounded (successionPath), so each record read does not verify the same
      * links again.
@@ -2408,6 +2416,7 @@ export async function groupWriterTrust(input: {
     if (pinned && (pinned.trustedVia === '' || pinned.trustedVia === undefined))
         return { trust: 'unchecked' };
     let { served, links } = input;
+    const gone = input.gone === true && !served;
     const verified = input.verified ?? new Map<string, boolean>();
     let forked = false;
     let overflow = false;
@@ -2453,7 +2462,7 @@ export async function groupWriterTrust(input: {
         links = null;
         fromFirst = toEntry = lag = fromPin = null;
     }
-    const linksLoaded = served !== null && links !== null;
+    const linksLoaded = gone || (served !== null && links !== null);
     const lagging = lag !== null;
     const retired: Uint8Array[] = [];
     const retire = (keys: Uint8Array[]) => {
@@ -2511,14 +2520,34 @@ export async function groupWriterTrust(input: {
         };
     if (served && lagging && agrees(served, (await mlDsaDigest(served.mlDsaPublicKey))!))
         return { trust: 'roster', signer, via, followed: null, linksLoaded };
-    // Without what the pin needs checking against, nothing is known to disagree.
-    if (!served || !links) return { trust: 'unchecked' };
+    // Without what the pin needs checking against, nothing is known to disagree. For an account that is
+    // gone nothing more will come: the pin and the entry disagree, never the entry's word instead.
+    if (!served || !links) return { trust: gone ? 'key-conflict' : 'unchecked' };
     // A legitimate succession, not a conflict: the keys it replaced, from the pinned one on, only
     // ever vouch as retired.
     // (Keys only: the served version is unsigned here, so it never decides a conflict.)
     if (((await servedKeysAreEntry(served, entry)) || lagging) && fromPin)
         return { trust: 'roster', signer, via: chain.groupId, followed: served, linksLoaded };
     return { trust: 'key-conflict' };
+}
+
+/*
+ * Whose signature closes a past key of a file in a group's area (docs/version-history-design.md 4): anybody who is or
+ * was a member, since any member's device may finish a key change, judged by the list this device verified and never by
+ * what the server says of them. `keys` are all they have had along their verified chain: nobody signs a list again
+ * because its signer has new keys or has left, and the file's entry names the very list. Null for somebody who was
+ * never on the member list. `unchecked` when that, or their keys, can't be told now: nothing may be decided from it.
+ */
+export function pastKeySigner(
+    reading: GroupReading,
+    userId: string,
+    trust: GroupWriterTrust,
+): ListSigner {
+    if (reading.status !== 'accepted') return 'unchecked';
+    if (!rosterEntry(reading.chain.roster, userId)) return null;
+    if (trust.trust !== 'roster' && trust.trust !== 'former-member') return 'unchecked';
+    const { current, retired } = trust.signer;
+    return { keys: [current, ...retired], linksLoaded: trust.linksLoaded };
 }
 
 /* A record's verdict inside a group's areas, beyond the personal ones: a key conflict, or a former member's. */

@@ -196,6 +196,9 @@ object Reset {
 data class TwoStepFlow(
     val pending: Boolean = false,
     val error: String? = null,
+    /* The server's words for the last code from the pending app, and how many it refused. */
+    val refused: String? = null,
+    val refusals: Int = 0,
     /* The pending authenticator app: its key, until it is confirmed or runs out. */
     val enrolment: TotpEnrolment? = null,
     /* The pending passkey or security key: what the phone's sheet is asked, until a key answers or the server refuses one. */
@@ -217,18 +220,20 @@ data class TwoStepFlow(
     val onlyMethod: Boolean = false,
     /* Counts each time the settings must be read again (a lost reply: nothing says what the account now is). */
     val reread: Int = 0,
+    /* The same for a name, or which kind is asked first: the ways there are stand meanwhile. */
+    val edits: Int = 0,
 ) {
-    fun started() = copy(pending = true, error = null)
+    fun started() = copy(pending = true, error = null, refused = null)
 
     /*
      * A page of it was opened or left: nothing of the last one is carried over. Except a request
      * still out, whose answer has to land, and codes nobody has seen yet: the server made them
      * already, and they are shown nowhere else.
      */
-    fun cleared(): TwoStepFlow = if (pending || codes != null) this else TwoStepFlow(reread = reread)
+    fun cleared(): TwoStepFlow = if (pending || codes != null) this else TwoStepFlow(reread = reread, edits = edits)
 
     /* The codes were shown, and the person is done with them. */
-    fun seen(): TwoStepFlow = TwoStepFlow(reread = reread + 1)
+    fun seen(): TwoStepFlow = TwoStepFlow(reread = reread + 1, edits = edits)
 
     /* The pending app: its key is on screen from here. */
     fun enrolled(app: TotpEnrolment) = copy(pending = false, enrolment = app)
@@ -257,8 +262,11 @@ data class TwoStepFlow(
                 is LostReply -> copy(pending = false, error = failure.message, reread = reread + 1)
                 // The setup ran out (ten minutes): back to the start, with why.
                 is SetupTimedOut -> copy(pending = false, enrolment = null, error = Problems.say(failure, Problems.SERVER))
-                // The server's own refusal (a wrong code) changed nothing.
-                is StepRefused -> copy(pending = false, error = Problems.say(failure, Problems.SERVER))
+                // The server's own refusal changed nothing. Only a wrong code is of no more use, and is typed anew: an address asked
+                // to wait, or a server that cannot check codes now, never looked at it, so it stays, and why is the page's error.
+                is StepRefused -> Problems.say(failure, Problems.SERVER).let { said ->
+                    if (failure.refusal == StepRefusal.WRONG) copy(pending = false, refused = said, refusals = refusals + 1) else copy(pending = false, error = said)
+                }
                 // A dropped connection or a gateway's 502 may hide a confirmation that went through: read again too.
                 else -> copy(pending = false, error = Problems.say(failure, Problems.SERVER), reread = reread + 1)
             }
@@ -379,10 +387,14 @@ data class StepAnswer(val token: String, val proof: StepProof) {
 
 /* What HushOS says itself about a step; everything else on these screens is the server's own sentence. */
 object StepWords {
+    /* The step's title when no way is left to answer it. */
+    const val ONE_MORE = "One more step"
     /* The password's reply was not the server's answer: the person tries again from the password. */
     const val LOST_SIGN_IN = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
     const val LOST_STEP = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
+    /* A new code is only for an answer that was one: another device, a key and the phrase have none to speak of. */
+    fun lostAnswer(proof: StepProof) = if (proof is StepProof.Totp || proof is StepProof.Backup) LOST_STEP else LOST_SIGN_IN
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
     fun lost(whether: String) = "The answer didn’t arrive. Check whether $whether before you try again."
     val LOST_CHANGE = lost("that went through")
@@ -594,6 +606,40 @@ sealed class StepOutcome {
     }
 }
 
+/* Each way to answer the step, in the web's words (two-step-answer.tsx): the page's title while it is the way on screen. */
+val StepMethod.title: String get() = when (this) {
+    StepMethod.WEBAUTHN -> "Use your passkey"
+    StepMethod.TOTP -> "Enter your app’s code"
+    StepMethod.DEVICE -> "Approve on another device"
+    StepMethod.BACKUP -> "Enter a backup code"
+    StepMethod.PHRASE -> "Enter your recovery phrase"
+}
+
+/* Under the title. The request to another device has a panel that says what to do. */
+val StepMethod.detail: String? get() = when (this) {
+    StepMethod.WEBAUTHN -> "Your phone asks for your fingerprint, face or security key."
+    StepMethod.TOTP -> "It changes every 30 seconds."
+    StepMethod.BACKUP -> "Each one works once."
+    StepMethod.DEVICE, StepMethod.PHRASE -> null
+}
+
+/* Its name in the list behind Use another way, and what it needs. */
+val StepMethod.shortName: String get() = when (this) {
+    StepMethod.WEBAUTHN -> "Passkey"
+    StepMethod.TOTP -> "Authenticator app"
+    StepMethod.DEVICE -> "Another device"
+    StepMethod.BACKUP -> "Backup code"
+    StepMethod.PHRASE -> "Recovery phrase"
+}
+
+val StepMethod.needs: String get() = when (this) {
+    StepMethod.WEBAUTHN -> "Your fingerprint, face or a security key"
+    StepMethod.TOTP -> "A six-digit code"
+    StepMethod.DEVICE -> "Approve it where you’re signed in"
+    StepMethod.BACKUP -> "One you saved"
+    StepMethod.PHRASE -> "Your 24 words"
+}
+
 /*
  * What a person has typed for a step: one field for each method, so switching loses nothing. A
  * passkey or security key has no field: its answer is made when the step is sent (`proved`).
@@ -651,6 +697,11 @@ data class StepDraft(
     companion object {
         fun of(methods: List<StepMethod>) = StepDraft(methods.firstOrNull() ?: StepMethod.TOTP)
 
+        /* The app's code out of what was typed or pasted ("123 456"): its first six digits. */
+        fun code(text: String): String = text.filter { it in '0'..'9' }.take(CODE_DIGITS)
+
+        const val CODE_DIGITS = 6
+
         /* The core's own sentence for a phrase it refused (it writes these for people), without the type around it. */
         fun phraseRefused(error: CoreException): String =
             error.message?.substringAfter(": ")?.takeIf { it.startsWith("Enter your 24-word") || it.startsWith("That is not a valid recovery phrase") }
@@ -676,6 +727,8 @@ data class StepUp(
     val error: String = "",
     /* Set once the person has tried to send it: the field's own complaint shows from then. */
     val tried: Boolean = false,
+    /* How many codes were refused: the cells shake and take the cursor back. */
+    val refusals: Int = 0,
 ) {
     /* Whether the form shows the step's fields. */
     val asked: Boolean get() = challenge != null
@@ -756,7 +809,8 @@ data class StepUp(
             // Asked for the first time: the fields appear, and say nothing yet.
             StepRefusal.REQUIRED -> Next.RENEW to copy(error = if (challenge == null) "" else message)
             StepRefusal.EXPIRED -> Next.RENEW to copy(error = message)
-            StepRefusal.WRONG -> Next.AGAIN to copy(error = message, tried = false, draft = refused())
+            // A wrong code is of no more use, and the next one is typed from the first cell.
+            StepRefusal.WRONG -> Next.AGAIN to copy(error = message, tried = false, refusals = refusals + 1, draft = refused().let { if (shown == StepMethod.TOTP) it.copy(totp = "") else it })
             // The method on screen is the one the refused change carried.
             StepRefusal.FROZEN, StepRefusal.LIMITED, StepRefusal.UNAVAILABLE, StepRefusal.DEVICE_UNAVAILABLE, StepRefusal.DEVICE_BUSY, StepRefusal.DEVICE_LIMITED ->
                 Next.AGAIN to copy(error = message, tried = false, methods = StepOutcome.left(methods, failure.refusal, shown), draft = refused())
@@ -831,8 +885,8 @@ data class TwoStepStatus(
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     val showsDevice: Boolean get() = device != null || otherDevice != null
-    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
-    val deviceNote: String? get() = "Sign in again on another device first".takeIf { device == null && otherDevice == false }
+    /* Why Approve on another device can't be turned on: no other device could, or this one has no key to ask with. The server doesn’t say which, so nobody is sent to sign in somewhere for nothing. */
+    val deviceNote: String? get() = "No other device can approve yet".takeIf { device == null && otherDevice == false }
     /*
      * Turn on is offered only while another device could approve it, on a phone with a device key of its own to ask
      * with, and only with a device to choose: the server refuses a request to turn it on that names none.

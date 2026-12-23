@@ -20,7 +20,7 @@ struct StepView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            WindowHeading(title: "One more step", detail: step.note.isEmpty ? nil : Text(step.note))
+            WindowHeading(title: step.shown?.title ?? StepWords.oneMore, detail: step.note.isEmpty ? step.shown?.detail.map { Text($0) } : Text(step.note))
             Form {
                 if !step.notice.isEmpty { Problem(text: step.notice) }
                 if let method = step.shown {
@@ -36,7 +36,7 @@ struct StepView: View {
             HStack {
                 if !step.others.isEmpty {
                     Menu("Use another way") {
-                        ForEach(step.others, id: \.self) { other in Button(other.use) { step.choose(other); focused = true } }
+                        ForEach(step.others, id: \.self) { other in Button(other.name) { step.choose(other); focused = true } }
                     }
                     .fixedSize().disabled(busy)
                 }
@@ -87,16 +87,6 @@ private extension StepMethod {
         case .backup: "Backup code"
         case .phrase: "Recovery phrase"
         case .webauthn, .device: ""
-        }
-    }
-
-    var use: String {
-        switch self {
-        case .totp: "Use your authenticator app"
-        case .backup: "Use a backup code"
-        case .phrase: "Use your recovery phrase"
-        case .webauthn: "Use your passkey or security key"
-        case .device: "Use another device"
         }
     }
 }

@@ -1135,7 +1135,7 @@ class DeviceApprovalTest {
         assertFalse(off.canTurnOnDevice(ownKey = false))
         // No other device could approve it: what to do first is said, and nothing offered.
         val alone = status(appRow, other = "false")
-        assertEquals("Sign in again on another device first", alone.deviceNote)
+        assertEquals("No other device can approve yet", alone.deviceNote)
         assertFalse(alone.canTurnOnDevice(ownKey = true))
         // A 1 is not a yes.
         assertNull(status("", on = false, other = "1").otherDevice)

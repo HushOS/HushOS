@@ -322,21 +322,11 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             request == "transfers" -> { transfersOpen = true; model.clearRequest() }
             // These are taken (and cleared) by the screen they open: the link browser, a folder, By me, Trash.
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
-            // A folder, or the family's folders (an invitation joined).
-            request.startsWith("files:") || request.startsWith("family:") -> tab = Tab.FILES
+            // A folder or a file, waited for there while it is looked for, or the family's folders (an invitation joined).
+            request.startsWith("files:") || request.startsWith("node:") || request.startsWith("family:") -> tab = Tab.FILES
             request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> tab = Tab.SETTINGS
             // A tapped families or two-step notice: Settings, where the families and sign-in settings are.
             request == "families" || request == "account" -> { tab = Tab.SETTINGS; model.clearRequest() }
-            request.startsWith("node:") -> scope.launch {
-                // A file or a folder, whichever it is: a folder opens, a file opens in its folder.
-                model.clearRequest()
-                val item = model.find(request.removePrefix("node:"))
-                when {
-                    item == null -> model.notify("This isn’t available any more.")
-                    item.isFolder -> model.openRequest("files:${item.id}:")
-                    else -> model.openRequest("files:${item.node.parentId.orEmpty()}:${item.id}")
-                }
-            }
             else -> model.clearRequest()
         }
     }
@@ -868,11 +858,11 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
             if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) {
                 busy = "trash"
-                scope.launch { model.emptyTrash().join(); model.refreshAccount().join(); busy = null; retry() }
+                scope.launch { model.makeRoom(versions = false); busy = null; retry() }
             }
             if (versions > 0) RoomOption(Icons.Outlined.History, "Remove earlier versions", if (busy == "versions") "Removing…" else "Frees ${formatSpace(versions)}", enabled = busy == null) {
                 busy = "versions"
-                scope.launch { model.discardEarlierVersions(); model.refreshAccount().join(); busy = null; retry() }
+                scope.launch { model.makeRoom(versions = true); busy = null; retry() }
             }
             if (trash == 0L && versions == 0L && state.storage != null) Text("Move files you don’t need to the Trash, empty it, then try again.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp, vertical = AlpineSpace.S2))

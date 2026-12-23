@@ -53,6 +53,7 @@
         "dropKey": 1704
     },
     "keyEnvelope": 72,
+    "historyEntry": 168,
     "versionEnvelope": { "1": 72, "2": 84, "3": 84 },
     "versionEnvelopeV4": 120,
     "photo": { "1": 171 },

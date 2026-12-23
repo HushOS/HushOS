@@ -111,6 +111,8 @@ extension DriveStore {
         familyList = nil
         familiesServed = nil
         familiesSyncedAt = nil
+        familyListing = nil
+        familyAsked = [:]
         familyStates = [:]
         familyGrants = [:]
         familyVersions.reset()
@@ -123,6 +125,9 @@ extension DriveStore {
         // The family folders' rows in search and Recent were the ended session's index: the new vault indexes them again.
         dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
         familySyncing = []
+        familySyncTurn.over()
+        familyListAsked = nil
+        familyListTurn.over()
         dueRunning = []
         dueSaid = []
         familyBook.reset()
@@ -312,13 +317,33 @@ extension DriveStore {
     func refreshFamilies(force: Bool = false, session: Session? = nil) async {
         guard let session = session ?? beginSession(), current(session) else { return }
         if !force, let at = familiesSyncedAt, Date().timeIntervalSince(at) < 60, familyList != nil { return }
+        let listed = await listFamilies(session)
+        // Each family checked in turn; a caller that stopped waiting starts no more checks (none of whose outcome is lost).
+        // One pass: route 25 asked once for every family listed, by this task's own syncs only (FamilySync.inPass).
+        await FamilySync.inPass {
+            for summary in listed ?? [] {
+                guard current(session), !Task.isCancelled else { return }
+                await refreshFamily(summary, session: session)
+            }
+        }
+    }
+
+    /* Route 2, and what became of a family it stopped listing: the families it listed, nil without an answer. None is checked. */
+    func listFamilies(_ session: Session) async -> [GroupSummary]? {
+        let asked = ContinuousClock.now
+        familyListAsked = asked
+        defer { if familyListAsked == asked { familyListAsked = nil; familyListTurn.over() } }
         // A family this phone holds that the list no longer names is asked about, and wiped only on the server's
         // not-member, so an open family page or folder leaves at once rather than at the next launch. What the list and
         // the removal check found lands as the session's own work, whoever asked (Account, a family page, the tick) and
         // whether or not it still waits (SessionGate.publish).
-        let found = try? await inFamilyLanding(session, { try await $0.listReconciling() }, land: { result in
+        let found = try? await inFamilyLanding(session, { sync in
+            let found = try await sync.listReconciling()
+            return (found, await !sync.unlisted(found.listed).isEmpty)
+        }, land: { result in
             switch result {
-            case .success(let found):
+            case .success((let found, let unsettled)):
+                self.familyListing = (asked, unsettled)
                 for summary in found.listed { self.familyNames[summary.id] = summary.name }
                 self.familyList = found.listed
                 self.familiesServed = true
@@ -328,19 +353,13 @@ extension DriveStore {
             case .failure(let error as GroupsAPIError) where error.status == 404 || error.status == 501:
                 self.familyList = nil
                 self.familiesServed = false
+                self.familyListing = (asked, false)
             case .failure:
                 // No answer: what was shown stays.
                 break
             }
         })
-        // Each family checked in turn; a caller that stopped waiting starts no more checks (none of whose outcome is lost).
-        // One pass: route 25 asked once for every family listed, by this task's own syncs only (FamilySync.inPass).
-        await FamilySync.inPass {
-            for summary in found?.listed ?? [] {
-                guard current(session), !Task.isCancelled else { return }
-                await refreshFamily(summary, session: session)
-            }
-        }
+        return found?.0.listed
     }
 
     /*
@@ -352,7 +371,8 @@ extension DriveStore {
         guard !familySyncing.contains(summary.id), fromJoin || familyJoining[summary.id] == nil else { return }
         familySyncing.insert(summary.id)
         // A reset cleared it already; the next session may be checking the same family by now.
-        defer { if current(session) { familySyncing.remove(summary.id) } }
+        defer { if current(session) { familySyncing.remove(summary.id); familySyncTurn.over() } }
+        let asked = ContinuousClock.now
         let previous = familyStates[summary.id]
         // What the sync found lands as the session's own work, whoever asked and whether or not it still waits: a fork or
         // removal found by a sync whose page closed still clears the family's rows, pictures and queued uploads (show).
@@ -360,6 +380,7 @@ extension DriveStore {
             guard case .success(let found) = result else { return }
             // A 401 the sync met is any request's: the app asks whether the session ended.
             if let ended = found.1 { self.report(ended) }
+            self.familyAsked[summary.id] = asked
             await self.show(found.0.state, of: summary, previous: previous, revision: found.0.revision, filesGeneration: found.0.filesGeneration, session: session)
         })
     }
@@ -609,13 +630,14 @@ extension DriveStore {
      * The family folders in search and Recent (Vault+FamilyIndex): every accepted family's folders that opened are
      * indexed from their feeds, after the own catalogue, so Home's first rows never wait on families; then Recent is read
      * again over both and the family rows it shows are judged. A poll that changed nothing leaves what is shown as it is.
-     * One at a time: a call while one runs asks for another pass.
+     * One at a time: a call while one runs asks for another pass. `driveAnswered`: a link that heard this drive's answer
+     * reads them although the drive has no row that opens here; Recent then waits for the next pass.
      */
-    func indexFamilies(_ session: Session? = nil) async {
-        guard catalogueReady, let session = session ?? beginSession(), current(session) else { return }
+    func indexFamilies(_ session: Session? = nil, driveAnswered: Bool = false) async {
+        guard catalogueReady || driveAnswered, let session = session ?? beginSession(), current(session) else { return }
         if familyIndexing { familyIndexAgain = true; return }
         familyIndexing = true
-        defer { familyIndexing = false }
+        defer { familyIndexing = false; familyIndexTurn.over() }
         repeat {
             familyIndexAgain = false
             let areas = familyShown.values.flatMap(\.areas).filter(\.openable).map(\.workspaceId)
@@ -631,11 +653,14 @@ extension DriveStore {
                 // Only families still shown: one cleared while the pull was out stays off.
                 let shown = Set(familyShown.values.flatMap(\.areas).map { $0.workspaceId.lowercased() })
                 familyIndexed = Dictionary(all.filter { shown.contains($0.node.workspaceId.lowercased()) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                try? await loadRecents(session)
-                guard current(session) else { return }
-                recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
+                if catalogueReady {
+                    try? await loadRecents(session)
+                    guard current(session) else { return }
+                    recents.removeAll { isFamily($0) && !shown.contains($0.node.workspaceId.lowercased()) }
+                } else { familyIndexedAreas = nil }
                 catalogueVersion += 1
             }
+            familyIndexTurn.over()
             await judgeFamilyItems(recents, session: session)
             // What is kept from each family follows the feeds just read.
             for groupId in familyShown.keys.sorted() { await followFamilyKept(groupId, session: session) }

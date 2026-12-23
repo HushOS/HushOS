@@ -7,8 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,14 +27,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,17 +56,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -80,7 +85,7 @@ import com.hushos.app.data.account.AskPhase
 import com.hushos.app.data.account.KeyName
 import com.hushos.app.data.account.KeySetup
 import com.hushos.app.data.account.KeySheet
-import com.hushos.app.data.platform.Problems
+import com.hushos.app.data.account.OthersOffer
 import com.hushos.app.data.account.SignInStep
 import com.hushos.app.data.account.StepAnswer
 import com.hushos.app.data.account.StepDraft
@@ -88,11 +93,16 @@ import com.hushos.app.data.account.StepNote
 import com.hushos.app.data.account.StepPurpose
 import com.hushos.app.data.account.StepUp
 import com.hushos.app.data.account.StepWords
-import com.hushos.app.data.account.OthersOffer
 import com.hushos.app.data.account.TwoStep
 import com.hushos.app.data.account.TwoStepStatus
 import com.hushos.app.data.account.TypedPhrase
+import com.hushos.app.data.account.detail
+import com.hushos.app.data.account.needs
+import com.hushos.app.data.account.shortName
+import com.hushos.app.data.account.title
+import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
 import com.hushos.app.ui.SecureWindow
@@ -101,6 +111,7 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.sensitiveClip
 import com.hushos.app.ui.shareChooser
 import com.hushos.core.StepMethod
+import com.hushos.tokens.AlpineRadius
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -124,12 +135,12 @@ private val StepMethod.label: String get() = when (this) {
     StepMethod.DEVICE -> "Another device"
 }
 
-private val StepMethod.other: String get() = when (this) {
-    StepMethod.WEBAUTHN -> "Use your passkey or security key"
-    StepMethod.TOTP -> "Use your authenticator app"
-    StepMethod.BACKUP -> "Use a backup code"
-    StepMethod.PHRASE -> "Use your recovery phrase"
-    StepMethod.DEVICE -> "Use another device"
+private val StepMethod.icon: ImageVector get() = when (this) {
+    StepMethod.WEBAUTHN -> Icons.Outlined.Fingerprint
+    StepMethod.TOTP -> Icons.Outlined.Smartphone
+    StepMethod.BACKUP -> Icons.Outlined.Key
+    StepMethod.PHRASE -> Icons.Outlined.Description
+    StepMethod.DEVICE -> Icons.Outlined.Devices
 }
 
 /*
@@ -150,13 +161,13 @@ private val mono @Composable get() = MaterialTheme.typography.bodyLarge.copy(fon
  * then the code to type there. `onAsk` makes the request, and is only ever called from a press;
  * `inlineAsk` puts that press in the panel, for a form whose own button sends the change.
  * `note`: the one line above the fields when the server left something out (StepNote). `bare`: the sign-in
- * screen, whose button says Use your passkey and whose request panel says what to do: neither has a label there.
+ * screen, whose title says what to do: no way has a label there. `refusals`: how many answers were refused (CodeCells).
  */
 @Composable
 internal fun StepFields(
     methods: List<StepMethod>, draft: StepDraft, onDraft: (StepDraft) -> Unit, problem: String, enabled: Boolean,
     focus: Boolean = false, offered: Boolean = true, onGo: (() -> Unit)? = null, note: String = "",
-    ask: AskPhase = AskPhase.Idle, onAsk: () -> Unit = {}, inlineAsk: Boolean = false, bare: Boolean = false,
+    ask: AskPhase = AskPhase.Idle, onAsk: () -> Unit = {}, inlineAsk: Boolean = false, bare: Boolean = false, refusals: Int = 0,
 ) {
     val alpine = Alpine.colors
     val method = draft.shown(methods)
@@ -166,7 +177,7 @@ internal fun StepFields(
     // recordings and the recents preview, as the phrase is everywhere else it is typed or shown.
     if (method.secret) SecureWindow()
     val focusRequester = remember { FocusRequester() }
-    if (focus && method != StepMethod.WEBAUTHN && method != StepMethod.DEVICE) LaunchedEffect(method) { runCatching { focusRequester.requestFocus() } }
+    if (focus && (method == StepMethod.BACKUP || method == StepMethod.PHRASE)) LaunchedEffect(method) { runCatching { focusRequester.requestFocus() } }
     val go = KeyboardActions(onGo = { onGo?.invoke() })
     val phrase = remember(method, draft.phrase) { if (method == StepMethod.PHRASE) TypedPhrase(draft.phrase) else null }
     // The box's own cursor, in memory only as the draft is. Another text than it reported (another step's) starts at its end.
@@ -184,6 +195,9 @@ internal fun StepFields(
             if (wrong.isNotEmpty()) Text(wrong)
         }
     }
+    // Under a title that says it, a field's label is a screen reader's.
+    val label: (@Composable () -> Unit)? = if (bare) null else { { Text(method.label) } }
+    val named = if (bare) Modifier.semantics { contentDescription = method.label } else Modifier
     if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
     // What is typed here opens an account: the keyboard is asked not to learn it.
     NoKeyboardLearning {
@@ -196,55 +210,70 @@ internal fun StepFields(
                     problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            StepMethod.TOTP -> OutlinedTextField(
-                value = draft.totp, onValueChange = { typed -> onDraft(draft.copy(method = method, totp = typed.filter { it in '0'..'9' || it == ' ' }.take(7))) },
-                label = { Text(method.label) }, placeholder = { Text("000000") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
-                textStyle = mono.copy(letterSpacing = 3.sp),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go, autoCorrectEnabled = false), keyboardActions = go,
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).semantics { contentType = ContentType.SmsOtpCode },
-            )
+            StepMethod.TOTP -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                if (!bare) FieldLabel(method.label)
+                CodeCells(
+                    method.label, draft.totp, onType = { typed -> StepDraft.code(typed).let { if (enabled && it != draft.totp) onDraft(draft.copy(method = method, totp = it)) } },
+                    onGo = { onGo?.invoke() }, wrong = problem, refusals = refusals, checking = !enabled, focus = focus,
+                )
+                if (problem.isNotEmpty()) Text(problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger)
+            }
             StepMethod.BACKUP -> OutlinedTextField(
                 value = draft.backup, onValueChange = { typed -> onDraft(draft.copy(method = method, backup = typed.take(16))) },
-                label = { Text(method.label) }, placeholder = { Text("XXXXX-XXXXX") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty() || method == StepMethod.PHRASE) fieldNote else null,
+                label = label, placeholder = { Text("XXXXX-XXXXX") }, singleLine = true, enabled = enabled, isError = problem.isNotEmpty(), supportingText = if (problem.isNotEmpty()) fieldNote else null,
                 textStyle = mono.copy(letterSpacing = 1.sp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go, autoCorrectEnabled = false),
-                keyboardActions = go, modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                keyboardActions = go, modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).then(named),
             )
             StepMethod.PHRASE -> OutlinedTextField(
                 value = shownWords, onValueChange = { typed -> words = typed; if (typed.text != draft.phrase) onDraft(draft.copy(method = method, phrase = typed.text)) },
-                label = { Text(method.label) }, minLines = 4, enabled = enabled, isError = wrong.isNotEmpty(), supportingText = fieldNote, textStyle = mono,
+                label = label, minLines = 4, enabled = enabled, isError = wrong.isNotEmpty(), supportingText = fieldNote, textStyle = mono,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { inWords = it.isFocused },
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { inWords = it.isFocused }.then(named),
             )
             // No field either: the other device's QR code, then the code to type there, and only what the server said beneath.
             StepMethod.DEVICE -> Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 if (!bare) FieldLabel(method.label)
                 // In a form the other device is asked from here, on this press; the form's own button sends the change once it approved.
-                if (inlineAsk && ask is AskPhase.Idle) TextButton(onClick = onAsk, enabled = enabled) { Text(method.other) }
+                if (inlineAsk && ask is AskPhase.Idle) TextButton(onClick = onAsk, enabled = enabled) { Text("Use another device") }
                 else DeviceAskPanel(ask, inlineAgain = inlineAsk, enabled = enabled, again = onAsk)
                 if (problem.isNotEmpty()) Text(problem, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         }
     }
-    // The sign-in screen puts the other ways in its own row, beside Start again.
+    // The sign-in screen has a page for the other ways.
     if (!bare) OtherWays(methods, draft, onDraft, enabled)
 }
 
-/* The other ways, in the server's order, behind one control: a menu, as the platform offers a choice. Flush with the field's edge. */
+/* The other ways, in the server's order, each with what it needs. */
 @Composable
-internal fun OtherWays(methods: List<StepMethod>, draft: StepDraft, onDraft: (StepDraft) -> Unit, enabled: Boolean) {
+private fun WayRows(others: List<StepMethod>, enabled: Boolean, onChoose: (StepMethod) -> Unit) {
+    val alpine = Alpine.colors
+    val shape = RoundedCornerShape(AlpineRadius.Sheet)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).then(if (alpine.high) Modifier.border(1.dp, alpine.edge, shape) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (other in others) WayRow(other.icon, other.shortName, other.needs, onClick = if (enabled) { { onChoose(other) } } else null)
+    }
+}
+
+/* The same inside a form, behind one control. Flush with the field's edge. */
+@Composable
+private fun OtherWays(methods: List<StepMethod>, draft: StepDraft, onDraft: (StepDraft) -> Unit, enabled: Boolean) {
     val method = draft.shown(methods) ?: return
     val others = methods.filter { it != method }
     if (others.isEmpty()) return
-    Box {
-        var choosing by remember { mutableStateOf(false) }
-        TextButton(enabled = enabled, onClick = { choosing = true }, contentPadding = PaddingValues(0.dp)) {
-            Text("Use another way", color = Alpine.colors.ink, fontWeight = FontWeight.SemiBold)
-        }
-        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
-            for (other in others) DropdownMenuItem(text = { Text(other.other) }, onClick = { choosing = false; onDraft(draft.copy(method = other)) })
-        }
-    }
+    // Another way on screen, chosen or because this one was taken away: the list is put away.
+    var choosing by remember(method) { mutableStateOf(false) }
+    if (choosing) WayRows(others, enabled) { onDraft(draft.copy(method = it)) }
+    StepLink(if (choosing) "Back" else "Use another way", enabled) { choosing = !choosing }
+}
+
+/* A quiet action under the step, or under sign-up's code: flush with the field's edge. */
+@Composable
+internal fun StepLink(text: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(enabled = enabled, onClick = onClick, contentPadding = PaddingValues(0.dp)) { Text(text, fontWeight = FontWeight.SemiBold) }
 }
 
 /*
@@ -367,7 +396,7 @@ internal fun StepUpFields(holder: StepUpHolder, enabled: Boolean) {
     Text("This needs your second step too.", style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted)
     StepFields(
         step.methods, step.draft, holder::typed, step.problem, enabled && !holder.asking, offered = step.challenge?.methods?.isNotEmpty() == true, note = holder.note,
-        ask = holder.ask.phase, onAsk = holder::askDevice, inlineAsk = true,
+        ask = holder.ask.phase, onAsk = holder::askDevice, inlineAsk = true, refusals = step.refusals,
     )
 }
 
@@ -420,13 +449,23 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         model.askStepDevice(step.methods) { outcome, answer -> step = step.after(outcome, answer) }
     }
 
-    /* What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
+    /*
+     * What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it, unless it already
+     * approved a request the step never judged: that one goes again. Choosing anything else lets go of one nobody answered.
+     */
     fun typed(next: StepDraft) {
         val chose = next.method != step.shown
         step = step.typed(next)
         if (!chose) return
-        if (next.method == StepMethod.DEVICE) askDevice() else model.stepAsk.stop()
+        if (next.method != StepMethod.DEVICE) return model.stepAsk.leave()
+        step = step.holding(model.stepAsk.approved)
+        if (step.lost == null) askDevice()
     }
+
+    /* Use another way: the list of the others is the page. A refusal, or a way taken away, puts it away: the field it shows is the news. Kept as the step is: past a rotation, never past the sign-in it belongs to. */
+    var choosing by retain(challenge.token, step.methods, step.refusals) { mutableStateOf(false) }
+    // With one way left there is nothing to choose: never a list with no way back out of it.
+    val listing = choosing && step.others.isNotEmpty()
 
     /* `quiet`: the sheet the step opened by itself. Closed, it says nothing: the button asks again. */
     fun submit(quiet: Boolean = false) {
@@ -461,30 +500,52 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
         }
     }
 
-    BackHandler(enabled = !busy) { model.cancelStep() }
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(AlpineSpace.S6),
-        verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3),
-    ) {
-        Text("One more step", style = MaterialTheme.typography.headlineLarge)
-        Spacer(Modifier.height(AlpineSpace.S2))
-        if (step.notice.isNotEmpty()) Text(
-            step.notice, color = alpine.warning, style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(16.dp)).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3),
-        )
-        StepFields(
-            step.methods, step.draft, ::typed, step.fieldError, enabled = !busy && !asking, focus = true, offered = challenge.methods.isNotEmpty(), onGo = ::submit,
-            note = StepNote.of(challenge, model.passkeys, change = false), ask = ask, onAsk = ::askDevice, bare = true,
-        )
-        // Another device has no button while it is asked: its approval signs in. Ask again, or a lost reply's Try again, has one.
-        if (method != null && (method != StepMethod.DEVICE || step.pressable(busy, ask))) Button(onClick = ::submit, enabled = !asking && step.pressable(busy, ask), modifier = Modifier.fillMaxWidth().padding(top = AlpineSpace.S2).height(48.dp)) {
-            Text(step.button(busy, ask))
+    /* Back from a way picked in the list is that list; from the list, the way it was opened over; from the way the step opened on, the password. */
+    fun back() = when {
+        listing -> choosing = false
+        step.picked -> {
+            // The way is left, so a request nobody answered goes too; coming back to that way asks nothing by itself.
+            model.stepAsk.leave()
+            step = step.unpicked().holding(model.stepAsk.approved)
+            choosing = true
         }
-        // One row under the button, flush with its edges: the other ways at the start, Start again at the end.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            OtherWays(step.methods, step.draft, ::typed, enabled = !busy && !asking)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { model.cancelStep() }, enabled = !busy, contentPadding = PaddingValues(0.dp)) { Text("Start again", color = alpine.inkMuted) }
+        else -> model.cancelStep()
+    }
+    BackHandler(enabled = !busy, onBack = ::back)
+    val free = !busy && !asking
+    Column(Modifier.fillMaxSize().background(alpine.ground).safeDrawingPadding().imePadding()) {
+        DestinationBar("", onBack = if (busy) null else ::back)
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S8),
+            verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4),
+        ) {
+            SignupHeader(null, if (listing) "Use another way" else method?.title ?: StepWords.ONE_MORE, method?.detail?.takeIf { !listing }?.let(::AnnotatedString))
+            if (step.notice.isNotEmpty()) Text(
+                step.notice, color = alpine.warning, style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(16.dp)).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (listing) WayRows(step.others, free) { choosing = false; typed(step.draft.copy(method = it)) }
+            else {
+                StepFields(
+                    step.methods, step.draft, { next ->
+                        val code = next.totp.takeIf { it != step.draft.totp }
+                        typed(next)
+                        // Nothing but signing in hangs on the app's code: its sixth digit sends it.
+                        if (code?.length == StepDraft.CODE_DIGITS) submit()
+                    },
+                    step.fieldError, enabled = free, focus = true, offered = challenge.methods.isNotEmpty(), onGo = ::submit,
+                    note = StepNote.of(challenge, model.passkeys, change = false), ask = ask, onAsk = ::askDevice, bare = true, refusals = step.refusals,
+                )
+                // Another device has no button while it is asked: its approval signs in. Nor has the app's code, but to send one again that got no verdict.
+                if (method != null && (step.pressable(busy, ask) || method != StepMethod.DEVICE && method != StepMethod.TOTP))
+                    Button(onClick = ::submit, enabled = !asking && step.pressable(busy, ask), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(step.button(busy, ask)) }
+            }
+            // One row under it: the other ways at the start, Start again at the end. One under the other when the text is too large for that.
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (step.others.isNotEmpty() && !listing) StepLink("Use another way", free) { choosing = true }
+                StepLink("Start again", !busy) { model.cancelStep() }
+            }
         }
     }
 }
@@ -541,6 +602,7 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
     val context = LocalContext.current
     // Out of screenshots, recordings and the recents preview, as the recovery phrase is.
     SecureWindow()
+    val taken = kitTaken(context, onKept)
     Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         codes.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
@@ -562,8 +624,8 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, note).putExtra(Intent.EXTRA_SUBJECT, "HushOS backup codes")
                 .apply { clipData = sensitiveClip("HushOS backup codes", note) }
             SensitiveClipboard.watch(context, note)
-            context.startActivity(shareChooser(context, send, "Save your backup codes"))
-            onKept()
+            // Kept once an app is picked for them: a share sheet that only opened has saved nothing.
+            context.startActivity(shareChooser(context, send, "Save your backup codes", picked = taken))
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Save the codes") }
         OutlinedButton(onClick = {
             // Marked sensitive and cleared two minutes later, as the recovery phrase's copy is (SensitiveClipboard).
@@ -616,12 +678,15 @@ internal fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack:
     // How many other devices are signed in, for the words only: null until the list answers, or when it doesn't.
     var others by remember { mutableStateOf<Int?>(null) }
     var signOutOthers by rememberSaveable { mutableStateOf(true) }
-    val codeReady = code.filterNot { it.isWhitespace() }.let { it.length == 6 && it.all { digit -> digit in '0'..'9' } }
+    val codeReady = code.length == StepDraft.CODE_DIGITS
 
     // Once the step is on, a change to it needs the step from the start: its fields are there when the page opens.
     LaunchedEffect(Unit) { if (first) others = model.otherDevices() else holder.prepare() }
     // The setup ran out and went back to the start: the code typed for the old key goes with it.
     LaunchedEffect(flow.enrolment == null) { if (flow.enrolment == null) { code = ""; tried = false } }
+    // A refused code is of no more use, and the next one is typed from the first cell. Once for each: not again when the page is rebuilt.
+    var answered by retain { mutableStateOf(flow.refusals) }
+    LaunchedEffect(flow.refusals) { if (flow.refusals != answered) { answered = flow.refusals; code = ""; tried = false } }
 
     val enrolment = flow.enrolment
     // Back is held while a request is out, not let through to the page behind: its answer (the key, the codes) is shown once.
@@ -652,14 +717,16 @@ internal fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack:
                         }) { Text("Copy key") }
                     }
                     NoKeyboardLearning {
-                        OutlinedTextField(
-                            value = code, onValueChange = { typed -> code = typed.filter { it in '0'..'9' || it == ' ' }.take(7); local = null },
-                            label = { Text("Code from your authenticator app") }, placeholder = { Text("000000") }, singleLine = true, enabled = !pending,
-                            isError = tried && !codeReady, supportingText = if (tried && !codeReady) { { Text("Enter the 6-digit code the app shows.") } } else null,
-                            textStyle = mono.copy(letterSpacing = 3.sp),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
-                            modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.SmsOtpCode },
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                            val wrong = when {
+                                tried && !codeReady && flow.refusals == answered -> "Enter the 6-digit code the app shows."
+                                code.isEmpty() -> flow.refused.orEmpty()
+                                else -> ""
+                            }
+                            FieldLabel("Code from your authenticator app")
+                            CodeCells("Code from your authenticator app", code, onType = { typed -> StepDraft.code(typed).let { if (!pending && it != code) { code = it; local = null } } }, wrong = wrong, refusals = flow.refusals, checking = pending)
+                            if (wrong.isNotEmpty()) Text(wrong, style = MaterialTheme.typography.bodyMedium, color = alpine.danger)
+                        }
                     }
                     error?.let { Text(it, color = alpine.danger, style = MaterialTheme.typography.bodyMedium) }
                     Button(enabled = !pending, onClick = {

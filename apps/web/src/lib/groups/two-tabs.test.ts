@@ -141,6 +141,7 @@ async function family() {
             sleep: async () => {},
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: alice.identity, history: [] }),
+            openIdentity: async () => alice.served,
             forgetFolders: async () => {},
             forgetCopies: async () => {},
             rotations: null,

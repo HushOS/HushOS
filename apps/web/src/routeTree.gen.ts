@@ -37,6 +37,7 @@ import { Route as DotwellKnownAppleAppSiteAssociationRouteImport } from './route
 import { Route as DotwellKnownAssetlinksDotjsonRouteImport } from './routes/[.]well-known/assetlinks[.]json'
 import { Route as DotwellKnownSecurityDottxtRouteImport } from './routes/[.]well-known/security[.]txt'
 import { Route as AuthenticatedAppRouteRouteImport } from './routes/_authenticated/app/route'
+import { Route as AddTokenRouteImport } from './routes/add/$token'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
 import { Route as BlogIndexRouteImport } from './routes/blog/index'
 import { Route as BlogSlugRouteImport } from './routes/blog/$slug'
@@ -63,6 +64,7 @@ import { Route as AuthenticatedAppDriveIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedAppDriveContactsRouteImport } from './routes/_authenticated/app/_drive/contacts'
 import { Route as AuthenticatedAppDriveFamiliesRouteRouteImport } from './routes/_authenticated/app/_drive/families/route'
 import { Route as AuthenticatedAppDriveFamilyRouteRouteImport } from './routes/_authenticated/app/_drive/family/route'
+import { Route as AuthenticatedAppDrivePhotosRouteImport } from './routes/_authenticated/app/_drive/photos'
 import { Route as AuthenticatedAppDriveRecentRouteImport } from './routes/_authenticated/app/_drive/recent'
 import { Route as AuthenticatedAppDriveReferralsRouteImport } from './routes/_authenticated/app/_drive/referrals'
 import { Route as AuthenticatedAppDriveSearchRouteImport } from './routes/_authenticated/app/_drive/search'
@@ -241,6 +243,11 @@ const AuthenticatedAppRouteRoute = AuthenticatedAppRouteRouteImport.update({
   path: '/app',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const AddTokenRoute = AddTokenRouteImport.update({
+  id: '/add/$token',
+  path: '/add/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiSplatRoute = ApiSplatRouteImport.update({
   id: '/api/$',
   path: '/api/$',
@@ -375,6 +382,12 @@ const AuthenticatedAppDriveFamilyRouteRoute =
   AuthenticatedAppDriveFamilyRouteRouteImport.update({
     id: '/family',
     path: '/family',
+    getParentRoute: () => AuthenticatedAppDriveRoute,
+  } as any)
+const AuthenticatedAppDrivePhotosRoute =
+  AuthenticatedAppDrivePhotosRouteImport.update({
+    id: '/photos',
+    path: '/photos',
     getParentRoute: () => AuthenticatedAppDriveRoute,
   } as any)
 const AuthenticatedAppDriveRecentRoute =
@@ -615,6 +628,7 @@ export interface FileRoutesByFullPath {
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/.well-known/security.txt': typeof DotwellKnownSecurityDottxtRoute
+  '/add/$token': typeof AddTokenRoute
   '/api/$': typeof ApiSplatRoute
   '/blog/$slug': typeof BlogSlugRoute
   '/go/$slug': typeof GoSlugRoute
@@ -639,6 +653,7 @@ export interface FileRoutesByFullPath {
   '/app/families': typeof AuthenticatedAppDriveFamiliesRouteRouteWithChildren
   '/app/family': typeof AuthenticatedAppDriveFamilyRouteRouteWithChildren
   '/app/contacts': typeof AuthenticatedAppDriveContactsRoute
+  '/app/photos': typeof AuthenticatedAppDrivePhotosRoute
   '/app/recent': typeof AuthenticatedAppDriveRecentRoute
   '/app/referrals': typeof AuthenticatedAppDriveReferralsRoute
   '/app/search': typeof AuthenticatedAppDriveSearchRoute
@@ -701,6 +716,7 @@ export interface FileRoutesByTo {
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/.well-known/security.txt': typeof DotwellKnownSecurityDottxtRoute
+  '/add/$token': typeof AddTokenRoute
   '/api/$': typeof ApiSplatRoute
   '/blog/$slug': typeof BlogSlugRoute
   '/go/$slug': typeof GoSlugRoute
@@ -723,6 +739,7 @@ export interface FileRoutesByTo {
   '/setup/recovery-key': typeof AuthenticatedSetupRecoveryKeyRoute
   '/app/family': typeof AuthenticatedAppDriveFamilyPageIndexRoute
   '/app/contacts': typeof AuthenticatedAppDriveContactsRoute
+  '/app/photos': typeof AuthenticatedAppDrivePhotosRoute
   '/app/recent': typeof AuthenticatedAppDriveRecentRoute
   '/app/referrals': typeof AuthenticatedAppDriveReferralsRoute
   '/app/search': typeof AuthenticatedAppDriveSearchRoute
@@ -787,6 +804,7 @@ export interface FileRoutesById {
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/.well-known/security.txt': typeof DotwellKnownSecurityDottxtRoute
+  '/add/$token': typeof AddTokenRoute
   '/api/$': typeof ApiSplatRoute
   '/blog/$slug': typeof BlogSlugRoute
   '/go/$slug': typeof GoSlugRoute
@@ -812,6 +830,7 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/families': typeof AuthenticatedAppDriveFamiliesRouteRouteWithChildren
   '/_authenticated/app/_drive/family': typeof AuthenticatedAppDriveFamilyRouteRouteWithChildren
   '/_authenticated/app/_drive/contacts': typeof AuthenticatedAppDriveContactsRoute
+  '/_authenticated/app/_drive/photos': typeof AuthenticatedAppDrivePhotosRoute
   '/_authenticated/app/_drive/recent': typeof AuthenticatedAppDriveRecentRoute
   '/_authenticated/app/_drive/referrals': typeof AuthenticatedAppDriveReferralsRoute
   '/_authenticated/app/_drive/search': typeof AuthenticatedAppDriveSearchRoute
@@ -879,6 +898,7 @@ export interface FileRouteTypes {
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
     | '/.well-known/security.txt'
+    | '/add/$token'
     | '/api/$'
     | '/blog/$slug'
     | '/go/$slug'
@@ -903,6 +923,7 @@ export interface FileRouteTypes {
     | '/app/families'
     | '/app/family'
     | '/app/contacts'
+    | '/app/photos'
     | '/app/recent'
     | '/app/referrals'
     | '/app/search'
@@ -965,6 +986,7 @@ export interface FileRouteTypes {
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
     | '/.well-known/security.txt'
+    | '/add/$token'
     | '/api/$'
     | '/blog/$slug'
     | '/go/$slug'
@@ -987,6 +1009,7 @@ export interface FileRouteTypes {
     | '/setup/recovery-key'
     | '/app/family'
     | '/app/contacts'
+    | '/app/photos'
     | '/app/recent'
     | '/app/referrals'
     | '/app/search'
@@ -1050,6 +1073,7 @@ export interface FileRouteTypes {
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
     | '/.well-known/security.txt'
+    | '/add/$token'
     | '/api/$'
     | '/blog/$slug'
     | '/go/$slug'
@@ -1075,6 +1099,7 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/families'
     | '/_authenticated/app/_drive/family'
     | '/_authenticated/app/_drive/contacts'
+    | '/_authenticated/app/_drive/photos'
     | '/_authenticated/app/_drive/recent'
     | '/_authenticated/app/_drive/referrals'
     | '/_authenticated/app/_drive/search'
@@ -1141,6 +1166,7 @@ export interface RootRouteChildren {
   DotwellKnownAppleAppSiteAssociationRoute: typeof DotwellKnownAppleAppSiteAssociationRoute
   DotwellKnownAssetlinksDotjsonRoute: typeof DotwellKnownAssetlinksDotjsonRoute
   DotwellKnownSecurityDottxtRoute: typeof DotwellKnownSecurityDottxtRoute
+  AddTokenRoute: typeof AddTokenRoute
   ApiSplatRoute: typeof ApiSplatRoute
   BlogSlugRoute: typeof BlogSlugRoute
   GoSlugRoute: typeof GoSlugRoute
@@ -1351,6 +1377,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppRouteRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/add/$token': {
+      id: '/add/$token'
+      path: '/add/$token'
+      fullPath: '/add/$token'
+      preLoaderRoute: typeof AddTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/$': {
       id: '/api/$'
       path: '/api/$'
@@ -1531,6 +1564,13 @@ declare module '@tanstack/react-router' {
       path: '/family'
       fullPath: '/app/family'
       preLoaderRoute: typeof AuthenticatedAppDriveFamilyRouteRouteImport
+      parentRoute: typeof AuthenticatedAppDriveRoute
+    }
+    '/_authenticated/app/_drive/photos': {
+      id: '/_authenticated/app/_drive/photos'
+      path: '/photos'
+      fullPath: '/app/photos'
+      preLoaderRoute: typeof AuthenticatedAppDrivePhotosRouteImport
       parentRoute: typeof AuthenticatedAppDriveRoute
     }
     '/_authenticated/app/_drive/recent': {
@@ -1917,6 +1957,7 @@ interface AuthenticatedAppDriveRouteChildren {
   AuthenticatedAppDriveFamiliesRouteRoute: typeof AuthenticatedAppDriveFamiliesRouteRouteWithChildren
   AuthenticatedAppDriveFamilyRouteRoute: typeof AuthenticatedAppDriveFamilyRouteRouteWithChildren
   AuthenticatedAppDriveContactsRoute: typeof AuthenticatedAppDriveContactsRoute
+  AuthenticatedAppDrivePhotosRoute: typeof AuthenticatedAppDrivePhotosRoute
   AuthenticatedAppDriveRecentRoute: typeof AuthenticatedAppDriveRecentRoute
   AuthenticatedAppDriveReferralsRoute: typeof AuthenticatedAppDriveReferralsRoute
   AuthenticatedAppDriveSearchRoute: typeof AuthenticatedAppDriveSearchRoute
@@ -1937,6 +1978,7 @@ const AuthenticatedAppDriveRouteChildren: AuthenticatedAppDriveRouteChildren = {
   AuthenticatedAppDriveFamilyRouteRoute:
     AuthenticatedAppDriveFamilyRouteRouteWithChildren,
   AuthenticatedAppDriveContactsRoute: AuthenticatedAppDriveContactsRoute,
+  AuthenticatedAppDrivePhotosRoute: AuthenticatedAppDrivePhotosRoute,
   AuthenticatedAppDriveRecentRoute: AuthenticatedAppDriveRecentRoute,
   AuthenticatedAppDriveReferralsRoute: AuthenticatedAppDriveReferralsRoute,
   AuthenticatedAppDriveSearchRoute: AuthenticatedAppDriveSearchRoute,
@@ -2037,6 +2079,7 @@ const rootRouteChildren: RootRouteChildren = {
     DotwellKnownAppleAppSiteAssociationRoute,
   DotwellKnownAssetlinksDotjsonRoute: DotwellKnownAssetlinksDotjsonRoute,
   DotwellKnownSecurityDottxtRoute: DotwellKnownSecurityDottxtRoute,
+  AddTokenRoute: AddTokenRoute,
   ApiSplatRoute: ApiSplatRoute,
   BlogSlugRoute: BlogSlugRoute,
   GoSlugRoute: GoSlugRoute,

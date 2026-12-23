@@ -531,16 +531,10 @@ public actor FamilySync: FamilyJudge {
     }
 
     func reconcile(listed: [GroupSummary]) async -> (removed: [String], failed: [String: String]) {
-        let shown = Set(listed.map { $0.id.lowercased() })
-        settledUnlisted.subtract(shown)
-        var held = Set(records.groups(userId: userId))
-        held.formUnion(groupsOf.values.map { $0.lowercased() })
-        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
-        held.formUnion(Offline.keptFamilies())
-        held.subtract(settledUnlisted)
+        settledUnlisted.subtract(listed.map { $0.id.lowercased() })
         var wiped: [String] = []
         var failed: [String: String] = [:]
-        for groupId in held.subtracting(shown).sorted() where FamilyRecords.valid(groupId) {
+        for groupId in unlisted(listed).sorted() {
             switch await checkUnlisted(groupId) {
             case .kept: break
             case .wiped:
@@ -555,6 +549,18 @@ public actor FamilySync: FamilyJudge {
         // pass, still in its session, lets it go (backgroundPass).
         if listed.contains(where: { $0.state == "active" }) || !unsettled(listed).isEmpty || !failed.isEmpty { wantWork(true) }
         return (wiped, failed)
+    }
+
+    /*
+     * The families this phone knows that `listed` doesn't name, but for those the server said this account isn't in. Any left
+     * once they were asked about (`listReconciling`) may still hold what is looked for.
+     */
+    public func unlisted(_ listed: [GroupSummary]) -> Set<String> {
+        var held = Set(records.groups(userId: userId))
+        held.formUnion(groupsOf.values.map { $0.lowercased() })
+        // One whose record went but not what was kept from it: asked about too, so no copy outlives the family here.
+        held.formUnion(Offline.keptFamilies())
+        return held.filter(FamilyRecords.valid).subtracting(settledUnlisted).subtracting(listed.map { $0.id.lowercased() })
     }
 
     private enum Unlisted: Sendable { case kept, wiped, failed(String) }
@@ -1275,13 +1281,13 @@ public actor FamilySync: FamilyJudge {
         return root ? .keysChanged : .readOnly
     }
 
-    /* Route 6, every page: each member's identity and links, by lowercase user id. */
+    /* Route 6, every page: each member's identity and links, by lowercase user id. One it didn't answer for is left out, as if never served. */
     func fetchIdentities(_ groupId: String) async throws -> [String: MemberIdentity] {
         var out: [String: MemberIdentity] = [:]
         var after: String?
         for _ in 0 ..< 64 {
             let page = try await api.identities(groupId, after: after)
-            for member in page.identities { out[member.userId.lowercased()] = member }
+            for member in page.identities where member.answered { out[member.userId.lowercased()] = member }
             guard let next = page.next else { return out }
             after = next
         }
@@ -1397,7 +1403,9 @@ public actor FamilySync: FamilyJudge {
         var out: [String: GroupWriter] = [:]
         for (id, member) in served {
             out[id] = GroupWriter(userId: member.userId, pinned: pinned(id), served: member.identity?.served,
-                                  links: member.identity == nil ? nil : member.links.map(\.link), personal: personal(id))
+                                  links: member.identity == nil ? nil : member.links.map(\.link), personal: personal(id),
+                                  // From this answer alone, kept nowhere: said wrongly once, it is right next time.
+                                  gone: member.identity == nil)
         }
         for id in signers.keys.keys where out[id] == nil && id != me {
             out[id] = GroupWriter(userId: id, pinned: pinned(id), served: nil, links: nil, personal: personal(id))

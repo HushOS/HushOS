@@ -512,6 +512,66 @@ describe('download manager', () => {
         ]);
     });
 
+    test('one that is stopped while its files are looked for asks nothing', async () => {
+        for (const picked of [[folder('photos')], [before]]) {
+            let found = () => {};
+            const h = harness({
+                zip: true,
+                folders: { photos: [file('setup.exe', 9, 'photos')] },
+                current: (node) =>
+                    new Promise(
+                        (resolve) => (found = () => resolve(node.id === 'photo' ? after : node)),
+                    ),
+            });
+            const confirm = vi.fn(() => true);
+            const id = h.manager.download(picked, undefined, { confirm })!;
+            await settle(10);
+            await h.manager.cancel(id);
+            found();
+            await settle(1_000);
+            expect(confirm).not.toHaveBeenCalled();
+            expect(h.sinks).toEqual([]);
+            expect(h.manager.getState().downloads[0]!.status).toBe('cancelled');
+        }
+    });
+
+    test('the very files it found are asked about, and a no downloads nothing of them', async () => {
+        const folders = { photos: [folder('raw', 'photos')], raw: [file('setup.exe', 9, 'raw')] };
+        for (const picked of [[folder('photos')], [before]]) {
+            const asked: string[] = [];
+            let answer = (_yes: boolean) => {};
+            const h = harness({ zip: true, folders, current });
+            const confirm = (files: DriveNode[]) => {
+                asked.push(...files.map(({ currentVersion }) => currentVersion!.id));
+                return new Promise<boolean>((resolve) => (answer = resolve));
+            };
+            h.manager.download(picked, undefined, { confirm });
+            await settle(1_000);
+            expect(asked).toEqual([picked[0] === before ? 'v-after' : 'v-setup.exe']);
+            expect([h.urlsIssued, h.sinks]).toEqual([0, []]);
+            answer(false);
+            await settle(1_000);
+            expect([h.urlsIssued, h.sinks, h.manager.getState().downloads]).toEqual([0, [], []]);
+
+            h.manager.download(picked, undefined, { confirm });
+            await settle(1_000);
+            answer(true);
+            await settle(1_000);
+            expect(h.manager.getState().downloads[0]!.status).toBe('done');
+        }
+    });
+
+    test('a file renamed since is saved under the name that was asked about', async () => {
+        const renamed = { ...after, name: 'photo.js' };
+        const h = harness({ current: async () => renamed });
+        const asked: string[] = [];
+        const confirm = (files: DriveNode[]) => asked.push(...files.map(({ name }) => name)) > 0;
+        h.manager.download([before], undefined, { confirm });
+        await settle(1_000);
+        expect([asked, h.sinks.map(({ name }) => name)]).toEqual([['photo.js'], ['photo.js']]);
+        expect(h.manager.getState().downloads[0]!.name).toBe('photo.js');
+    });
+
     test('a version picked as it is downloads, though its file has a newer one', async () => {
         const h = harness({ current });
         h.manager.download([before], undefined, { asPicked: true });

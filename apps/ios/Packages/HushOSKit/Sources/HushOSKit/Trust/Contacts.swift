@@ -227,16 +227,16 @@ public enum ContactError: Error, LocalizedError, Equatable {
 }
 
 /*
- * Whether a served identity is version 2 or 3 and its keys statement holds (the core checks both
+ * Whether a served identity is version 2 or 3 and its keys statement holds (the core checks the version, and both
  * halves of the hybrid signature over all four keys, the account and the key version).
  */
 func keysHold(userId: String, _ served: ServedContactKeys, identityVersion: Int?, keysSignature: String?) -> Bool {
-    guard let identityVersion, identityVersion >= 2, let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey,
+    guard let version = served.keyVersion, let mlDsa = served.mlDsaPublicKey, let kem = served.kemPublicKey,
           let keysSignature else { return false }
     return servedIdentityVerify(userId: userId, identity: PublicIdentity(
         keyVersion: version, encryptionPublicKey: served.encryptionPublicKey, signingPublicKey: served.signingPublicKey,
         mlDsaPublicKey: mlDsa, kemPublicKey: kem, keysSignature: keysSignature
-    ))
+    ), identityVersion: identityVersion.map(Int64.init))
 }
 
 extension Auth {
@@ -570,10 +570,9 @@ extension Vault {
             }
             let owed = rotationsOwed.add(item.id, in: item.node.workspaceId)
             do {
-                try await api.revokeShare(share.id, workspaceId: item.node.workspaceId)
-            } catch DriveAPIError.notFound {
-                // Over already, stopped by another device (or a server from before it said so): that one may have left the keys
-                // as they were, so the change is owed all the same.
+                // Nil: over already, stopped by another device, as a server from before `ended` says it. That one may have left the
+                // keys as they were, so the change is owed all the same.
+                _ = try await unlessGone(in: item.node.workspaceId) { [api] in try await api.revokeShare(share.id, workspaceId: item.node.workspaceId) }
             } catch {
                 // Refused, so nothing ended (made again since, 409 `conflict`): back in, or the live share would end at the next key change.
                 if !Self.endMayHaveLanded(error) {

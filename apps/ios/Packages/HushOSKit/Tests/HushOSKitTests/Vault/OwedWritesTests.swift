@@ -342,6 +342,132 @@ extension OnFakeDrive {
         #expect(owed.entries(in: server.workspace).isEmpty)
     }
 
+    /* What may come back instead of what was asked for. Only "gone" is the server's word that there is no such thing. */
+    private static let noes = ["gone", "refused", "served again", "no words", "other words", "busy", "no answer", "feed 403", "feed 429", "then 429"]
+
+    private static func no(_ answer: String, _ gone: String, _ feed: FeedServer) throws -> (Int, Any) {
+        switch answer {
+        case "gone", "served again", "then 429": return (404, ["code": "not-found", "message": gone])
+        case "feed 403", "feed 429":
+            // The question about the drive gets a no of its own: it says nothing of the thing.
+            feed.refusal = answer == "feed 403" ? 403 : 429
+            return (404, ["code": "not-found", "message": gone])
+        case "refused":
+            // It refuses the drive: its feed as well, and it says of everything in the drive that there is no such thing.
+            feed.refusing = true
+            return (404, ["code": "not-found", "message": "This workspace does not exist."])
+        case "no words": return (404, [String: Any]())
+        // As an address the server doesn't know is answered.
+        case "other words": return (404, ["message": "Not found."])
+        case "busy": return (503, ["message": "Try again in a moment."])
+        default: throw URLError(.networkConnectionLost)
+        }
+    }
+
+    /*
+     * A key change is owed for folder A, and its first request comes back with a no. Only the server's own word that there is
+     * no such item, from a drive it serves, lets go of the change. Any other leaves it owed, and once the server answers it is
+     * made; a drive refused for that one request alone makes it at once. A drive that is refused goes from this device, as
+     * wherever that is heard. Fails if another 404, a refused drive, an error or no answer forgets the change: whoever was
+     * stopped would keep a key that opens the folder. Or if this device goes on showing a drive it was refused.
+     */
+    @Test(arguments: noes) func anOwedKeyChangeIsLetGoOnlyWithItsItem(answer: String) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let owed = await vault.rotationsOwed
+        _ = owed.add(server.a, in: server.workspace)
+        let root = try #require(await vault.keyChangesOwed().first)
+        let asked = HookLog<String>()
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.suffix(2) == [server.a, "rotation"], answer != "served again" || asked.all.isEmpty else { return nil }
+            asked.add(answer)
+            if answer == "then 429", asked.all.count == 2 { return (429, ["message": "Too many requests."]) }
+            return try Self.no(answer, "This item no longer exists.", feed)
+        }
+        let first = await vault.changeKeys(of: root)
+        #expect(asked.all.count == (["gone", "then 429"].contains(answer) ? 2 : 1))
+        if case .stopped(let why, _, _) = first { #expect(OwedRetry.passes(why), "\(why)") }
+        #expect(await vault.takeCatalogueWithdrawn() == (answer == "refused"))
+        #expect(first.rotated == ["gone": 0, "served again": 2][answer])
+        #expect(owed.entries(in: server.workspace).map(\.nodeId) == (["gone", "served again"].contains(answer) ? [] : [server.a]))
+        // The way back from a refusal starts with the drive read again (`keysOwedThroughARefusalChangeWithTheNextSync`).
+        guard !["gone", "refused"].contains(answer) else { return }
+
+        server.intercept = nil
+        feed.refusal = nil
+        if answer != "served again" { #expect(await vault.changeKeys(of: root).rotated == 2) }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(owed.entries(in: server.workspace).isEmpty)
+    }
+
+    /*
+     * The server refuses the drive as folder A is to have new keys: this device lets go of its copy, and A stays owed. The
+     * app's next sync after the drive is served makes the change, with no folder opened, in the same run or after a restart.
+     * Fails if A waits for someone to open it, or if what is owed goes with the copy.
+     */
+    @Test(arguments: [false, true]) @MainActor func keysOwedThroughARefusalChangeWithTheNextSync(restarted: Bool) async throws {
+        // Served with the grant that opens it: the refusal takes the drive's key from memory too.
+        let drives = CatalogueFeedTests()
+        let drive = try await drives.openable()
+        let server = drive.feed.drive
+        drives.answers(drive, refusedBy: nil)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("owed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        /* As the app's own: what is owed follows a sync that reached the server. Whether it did. */
+        func sync(_ vault: Vault, _ changes: OwedKeyChanges) async -> Bool {
+            guard case .some(.some) = try? await vault.sync() else { return false }
+            await changes.finish(vault, walk: { await vault.changeKeys(of: $0) }, say: { _ in Issue.record("said as done for") })
+            return true
+        }
+        var vault = try await drives.launched(drive)
+        await vault.keep(owed: RotationsOwed(session: vault.copySession, folder: home, memory: .init()))
+        var changes = OwedKeyChanges()
+        #expect(await vault.buildCatalogue())
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+
+        drive.feed.refusal = 404
+        server.intercept = { _, parts, _ in parts.last == "changes" ? nil : (404, ["code": "not-found", "message": "This workspace does not exist."]) }
+        for root in await vault.keyChangesOwed() { _ = await vault.changeKeys(of: root) }
+        #expect(await vault.takeCatalogueWithdrawn(), "the copy was kept: nothing is tested")
+        #expect(await !sync(vault, changes))
+        #expect(server.nodes[server.a]?.keyEpoch == 1)
+
+        if restarted {
+            // Nothing of the last run but what is on disk.
+            vault = try await drives.launched(drive)
+            await vault.keep(owed: RotationsOwed(session: vault.copySession, folder: home, memory: .init()))
+            changes = OwedKeyChanges()
+        }
+        drives.answers(drive, refusedBy: nil)
+        #expect(await sync(vault, changes))
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(await vault.rotationsOwed.entries(in: server.workspace).isEmpty)
+    }
+
+    /*
+     * Folders A and B are both owed new keys, and the answer about A stays unclear. B has its new keys all the same, and A
+     * waits. Fails if one item nobody can say anything of keeps every later one waiting.
+     */
+    @Test(arguments: ["no words", "feed 429"]) func anUnclearAnswerAboutOneItemHoldsUpNoOther(answer: String) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let owed = await vault.rotationsOwed
+        _ = owed.add(server.a, in: server.workspace)
+        _ = owed.add(server.b, in: server.workspace)
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.last == "rotation" else { return nil }
+            guard parts.suffix(2) == [server.a, "rotation"] else { feed.refusal = nil; return nil }
+            return try Self.no(answer, "This item no longer exists.", feed)
+        }
+        await OwedKeyChanges().finish(vault, walk: { feed.refusal = nil; return await vault.changeKeys(of: $0) }, say: { _ in Issue.record("said as done for") })
+        #expect(server.nodes[server.a]?.keyEpoch == 1 && server.nodes[server.b]?.keyEpoch == 2)
+        #expect(owed.entries(in: server.workspace).map(\.nodeId) == [server.a])
+    }
+
     /*
      * Two syncs end at once at a launch, and each asks for what is owed; someone stops another link of the folder while the
      * first walks. The folder's keys change once for the stops there were. Fails if an overlapping run walks the same item
@@ -945,9 +1071,57 @@ extension OnFakeDrive {
         case "lost": await #expect(throws: StopUnanswered.self) { try await vault.revokeShare(share, for: item) }
         default: try await vault.revokeShare(share, for: item)
         }
-        #expect(atSend.all == [[server.a]])
+        // Told that there is none, it asks once more (`unlessGone`).
+        #expect(atSend.all == Array(repeating: [server.a], count: answer == "gone" ? 2 : 1))
         #expect(owed.entries(in: server.workspace).map(\.nodeId) == (answer == "refused" ? [] : [server.a]))
         #expect(try account.shared() == (answer == "refused" ? [account.maya] : []))
+    }
+
+    /*
+     * Folder A's share, or its link, is stopped, and a no comes back. Only the server's own word that there is none, from a
+     * drive it serves, counts as stopped by another device; its word that it was made again since is a refusal, and the share is
+     * back as it was. After any other answer it may have been stopped: that is said, and the change of keys stays owed. Fails if
+     * someone is said to be out who can still open the folder, or if a no to the question about the drive forgets the change.
+     */
+    @Test(arguments: ["share", "link"], noes + ["then 409"]) func aStopIsOverOnlyWhenTheServerSaysSo(of what: String, answer: String) async throws {
+        defer { done() }
+        let account = try await account()
+        let server = account.feed.drive
+        let vault = account.vault
+        let link = UUID().uuidString.lowercased()
+        var document = try account.contacts.document(root: account.root)
+        document["sharing"] = ["shares": [server.a: [account.maya]], "links": [link: server.a]]
+        try account.contacts.replace(document, root: account.root)
+        let asked = HookLog<String>()
+        server.intercept = { [feed = account.feed] method, parts, _ in
+            guard method == "DELETE", ["shares", "links"].contains(parts.dropLast().last) else { return nil }
+            asked.add(answer)
+            if asked.all.count == 2 {
+                if answer == "served again" { return (200, ["revoked": true]) }
+                if answer == "then 429" { return (429, ["message": "Too many requests."]) }
+                if answer == "then 409" { return (409, ["code": "conflict", "message": "Shared again since."]) }
+            }
+            return try Self.no(answer == "then 409" ? "gone" : answer, "This \(what) no longer exists.", feed)
+        }
+        let item = try #require(await vault.item(server.a))
+        func stop() async throws {
+            if what == "share" {
+                try await vault.revokeShare(ShareView(id: "share-1", role: "viewer", keyEpoch: 1, createdAt: "2026-12-01T00:00:00Z", suite: 4,
+                                                      grantee: .init(id: account.maya, name: "Maya Lind", email: "maya@example.com")), for: item)
+            } else {
+                try await vault.revokeLink(LinkView(id: link, keyEpoch: 1, secretEnvelope: nil, hasPassword: false, expiresAt: nil, useCount: 0,
+                                                    lastUsedAt: nil, createdAt: ""), for: item)
+            }
+        }
+        switch answer {
+        case "gone", "served again": try await stop()
+        case "then 409": await #expect(throws: DriveAPIError.self) { try await stop() }
+        default: await #expect(throws: StopUnanswered.self) { try await stop() }
+        }
+        let sharing = try #require(try account.contacts.document(root: account.root)["sharing"] as? [String: Any])
+        let listed = what == "share" ? (sharing["shares"] as? [String: [String]])?[server.a] == [account.maya] : (sharing["links"] as? [String: String])?[link] == server.a
+        #expect(listed == (answer == "then 409"))
+        #expect(await vault.rotationsOwed.entries(in: server.workspace).map(\.nodeId) == (answer == "then 409" ? [] : [server.a]))
     }
 
     /*

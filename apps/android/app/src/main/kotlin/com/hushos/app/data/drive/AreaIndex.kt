@@ -34,6 +34,11 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
      * is being read, and when the latest check hadn't ended accepted as it began. Only the kept copies' rule asks it.
      */
     @Volatile var check: Long? = null
+    /*
+     * When the last pass that read it to its head after an accepted check began asking (System.nanoTime): what the folder
+     * held before then is in here. The next pass under way, or one without an answer, takes nothing of that back.
+     */
+    @Volatile var asked: Long? = null
 }
 
 private const val AREA_FEED_PAGE = 500
@@ -58,9 +63,12 @@ fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaInd
     for ((workspaceId, groupId) in areas) {
         if (!isFamilyWorkspace(workspaceId)) continue
         val held = areaIndexes[workspaceId.lowercase()]
+        val asked = System.nanoTime()
         changed = try {
-            if (held != null && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held) || changed
+            val news = if (held != null && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
             else { areaIndexes[workspaceId.lowercase()] = buildArea(workspaceId, groupId, previous = held); true }
+            areaIndexes[workspaceId.lowercase()]?.let { if (it.check != null) it.asked = asked }
+            news || changed
         } catch (error: NotAuthenticated) {
             throw error
         } catch (error: Exception) {
@@ -215,6 +223,16 @@ fun Vault.areaAll(): List<Opened> {
 
 /* The family folders (lowercase workspaces) an index answers for now: what their rows are is the index's word. */
 fun Vault.indexedAreas(): Set<String> = areaIndexes.filterValues { stands(it) }.keys.toSet()
+
+/*
+ * Whether each of these family folders was read to its feed's head after an accepted check, by a pass that asked after
+ * `since`, and none of them holds `id` as a row that didn't open: an item not found then isn't in them.
+ */
+fun Vault.areasRead(workspaces: Collection<String>, id: String, since: Long): Boolean = workspaces.all { ws ->
+    areaIndexes[ws.lowercase()]?.let { index ->
+        stands(index) && index.asked?.let { it - since >= 0 } == true && !index.pending.containsKey(id)
+    } == true
+}
 
 /* A family folder row's parent, as its index holds it. */
 internal fun Vault.areaParent(id: String): String? {

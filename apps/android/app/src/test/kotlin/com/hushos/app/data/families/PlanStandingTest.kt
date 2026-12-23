@@ -1,5 +1,6 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.BillingSummary
 import com.hushos.app.data.account.LapsedPlan
 import com.hushos.app.data.account.PlanDisplay
@@ -7,6 +8,7 @@ import com.hushos.app.data.account.StorageAllowance
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /*
@@ -25,6 +27,15 @@ class PlanStandingTest {
     private fun storage(pool: String = "null") = StorageAllowance.from(JSONObject(
         """{"workspaceId":"w-1","quotaBytes":"5368709120","usedBytes":"1073741824","reservedBytes":"0","availableBytes":"4294967296","pool":$pool}""",
     ))
+
+    /* Taken for "sells no plans", an answer nobody could read would be kept: the invite would lose its reward and never ask again. */
+    @Test
+    fun anAnswerThatDoesNotSayWhetherPlansAreSoldIsNone() {
+        for (body in listOf("{}", """{"enabled":null}""", """{"enabled":"true"}""", """{"enabled":1}""", """{"subscription":null}""")) {
+            assertThrows(body, AuthFailure::class.java) { BillingSummary.from(JSONObject(body)) }
+        }
+        assertEquals(false, BillingSummary.from(JSONObject("""{"enabled":false}""")).enabled)
+    }
 
     @Test
     fun aLivePlanIsTheCurrentPlan() {

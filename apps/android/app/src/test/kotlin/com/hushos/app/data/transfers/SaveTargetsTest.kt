@@ -118,6 +118,24 @@ class SaveTargetsTest {
     }
 
     /*
+     * The disk refuses the second of two files of one name, and Save is pressed again before the first has landed. Fails if both
+     * go up under that name.
+     */
+    @Test
+    fun aNameAnEarlierTryQueuedIsTaken() {
+        val own = Places.Folder(family.phone().vault.rootId, "Files")
+        val sheet = sheet()
+        var room = 1
+        val filling: (File, String, String?, String, TransferQueue.Family?) -> Unit = { copy, name, mime, folderId, group ->
+            if (room-- <= 0) throw TransferQueue.NotQueued(null)
+            queue(copy, name, mime, folderId, group)
+        }
+        assertTrue(runCatching { sheet.save(own, listOf(shared("a.txt"), shared("a.txt")), filling) }.exceptionOrNull() is TransferQueue.NotQueued)
+        sheet.save(own, listOf(shared("a.txt")), queue)
+        assertEquals(listOf("a.txt", "a (2).txt"), queued.map { it.name })
+    }
+
+    /*
      * The folder last saved into is remembered with its family, and only whole: a family folder's id without its family
      * (or the other way round) is no folder to offer. Fails if a family folder comes back as one of your own drive.
      */

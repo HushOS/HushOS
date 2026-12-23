@@ -106,6 +106,10 @@ fn change(value: &Value) -> BackupChange {
             add: texts(&value["add"]),
             gone: texts(&value["gone"]),
         },
+        "old-key" => {
+            let key = |name| SecretBytes::new(base64url_decode(text(value, name)).expect("a key"));
+            BackupChange::OldKey { key: key("key"), now: key("now") }
+        }
         "tidy" => {
             BackupChange::Tidy { devices: (!value["devices"].is_null()).then(|| texts(&value["devices"])) }
         }
@@ -142,6 +146,11 @@ fn every_case_has_the_answer_stated_for_it() {
         for news in list(&case["news"]) {
             let told = reading.family_news(text(news, "family"), texts(&news["members"]));
             assert_eq!(json!(told), news["news"], "{name}");
+        }
+        if !case["keys"].is_null() {
+            let keys: Vec<String> =
+                reading.photo_keys().iter().map(|key| base64url_encode(key.to_vec())).collect();
+            assert_eq!(json!(keys), case["keys"], "{name}");
         }
         if case["change"].is_null() {
             continue;
@@ -224,6 +233,10 @@ fn a_change_that_names_nobody_is_a_mistake_of_the_app_s() {
         yes(&sam(), vec!["share".into()]),
         BackupChange::TakeBack { place: BackupPlace { folder: "Summer".into(), ..summer() }, who: sam() },
         BackupChange::DropDevice { id: "phone".into() },
+        BackupChange::OldKey { key: SecretBytes::new(vec![0; 31]), now: SecretBytes::new(vec![1; 32]) },
+        BackupChange::OldKey { key: SecretBytes::new(vec![0; 32]), now: SecretBytes::new(vec![1; 31]) },
+        // The one in use.
+        BackupChange::OldKey { key: SecretBytes::new(vec![1; 32]), now: SecretBytes::new(vec![1; 32]) },
         BackupChange::Moved { from: summer(), to: BackupPlace { folder: "Summer".into(), ..summer() } },
         BackupChange::Moved { from: BackupPlace { space: String::new(), ..summer() }, to: summer() },
         BackupChange::Told { family: PHONE.into(), add: vec!["Nora".into()], gone: vec![] },

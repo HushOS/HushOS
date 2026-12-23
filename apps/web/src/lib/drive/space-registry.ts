@@ -175,6 +175,15 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
                 return entry?.client === held.client && !unaccepted(entry);
             };
         },
+        /*
+         * Whether what is open over an item of a workspace may stay: not once its family folder was let
+         * go of here, nor while its family isn't accepted. A folder that only opens now takes nothing
+         * away, as it does from what was read before (`hold`).
+         */
+        stands: (workspaceId: string) => {
+            const entry = entries.get(workspaceId);
+            return !gone.has(workspaceId) && !(entry && unaccepted(entry));
+        },
         /* The client of the workspace a node lives in; throws for a family folder forgotten here. */
         clientFor: (workspaceId: string | null | undefined): C => {
             if (!workspaceId) return personal();
@@ -199,6 +208,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
          * registered here (this account's own Drive, a share, or a family folder not opened yet).
          */
         refuseChange,
+        /* The same where only an explicit yes counts: a workspace never registered here has given none. */
+        refuseUnlessTold: (workspaceId: string): string | null => {
+            const refused = refuseChange(workspaceId);
+            return refused === undefined ? FAMILY_BEING_CHECKED : refused;
+        },
         /*
          * The same for a write from the Trash, which can't be undone: refused too while the family's
          * latest check got no answer, though what it last found still shows.

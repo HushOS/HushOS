@@ -38,10 +38,10 @@ import { FirstPaintContext, useMarkFirstRows } from '@/components/drive/first-pa
  * drawn off screen, the focused one and one being dragged, are kept with `keep`.
  */
 
-type Scroller = HTMLElement | Window;
+export type Scroller = HTMLElement | Window;
 
 /* The nearest ancestor that scrolls, or the window. */
-function scrollerOf(element: HTMLElement): Scroller {
+export function scrollerOf(element: HTMLElement): Scroller {
     for (let node = element.parentElement; node; node = node.parentElement) {
         const { overflowY } = getComputedStyle(node);
         if (overflowY === 'auto' || overflowY === 'scroll') return node;
@@ -53,12 +53,12 @@ function viewportTop(scroller: Scroller) {
     return scroller instanceof Window ? 0 : scroller.getBoundingClientRect().top;
 }
 
-function viewportHeight(scroller: Scroller) {
+export function viewportHeight(scroller: Scroller) {
     return scroller instanceof Window ? scroller.innerHeight : scroller.clientHeight;
 }
 
 /* How far the list's top is above the top of what scrolls: the virtualizer's offset. */
-function offsetOf(list: HTMLElement, scroller: Scroller) {
+export function offsetOf(list: HTMLElement, scroller: Scroller) {
     return viewportTop(scroller) - list.getBoundingClientRect().top;
 }
 

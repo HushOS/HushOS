@@ -118,8 +118,8 @@ extension OnFakeDrive {
             let before = try stored()
             let hers = try fixture.served("third", upgrade: "upgrade")
             let planted = try fixture.served("stranger", upgrade: "strangerUpgrade")
-            func lie(kem: String? = nil, mlDsa: String? = nil, of base: ServedIdentity, upgrade: ServedUpgrade?) -> ServedIdentity {
-                ServedIdentity(keyVersion: base.keyVersion, identityVersion: 3, encryptionPublicKey: base.encryptionPublicKey,
+            func lie(version: Int = 3, kem: String? = nil, mlDsa: String? = nil, of base: ServedIdentity, upgrade: ServedUpgrade?) -> ServedIdentity {
+                ServedIdentity(keyVersion: base.keyVersion, identityVersion: version, encryptionPublicKey: base.encryptionPublicKey,
                                signingPublicKey: base.signingPublicKey, mlDsaPublicKey: mlDsa ?? base.mlDsaPublicKey,
                                kemPublicKey: kem ?? base.kemPublicKey, keysSignature: base.keysSignature, upgrade: upgrade)
             }
@@ -129,10 +129,14 @@ extension OnFakeDrive {
                 ("its own keys beside her link", lie(of: planted, upgrade: hers.upgrade)),
                 ("its own ML-KEM key in her identity", lie(kem: planted.kemPublicKey, of: hers, upgrade: hers.upgrade)),
                 ("its own ML-DSA key in her identity", lie(mlDsa: planted.mlDsaPublicKey, of: hers, upgrade: hers.upgrade)),
+                ("her larger keys, called version 1", lie(version: 1, of: hers, upgrade: hers.upgrade)),
             ]
             for (name, served) in lies {
+                let asked = server.linksAsked
                 await #expect(throws: (any Error).self, "\(name)") { _ = try await vault.trustGrantee(contact(served), follow: false) }
                 #expect(try stored() == before, "\(name)")
+                // A link that came and doesn't hold is no reason to ask for the rest: that says whom this phone pinned.
+                if served.upgrade != nil { #expect(server.linksAsked == asked, "\(name)") }
             }
             // And back to the smaller keys once the larger ones are held.
             _ = try await vault.trustGrantee(contact(hers), follow: false)
@@ -213,6 +217,13 @@ extension OnFakeDrive {
             let legacy = pinnedBeforeTheRelease(try contact("second").pin(verified: true, firstSeen: nil))
             try edit { $0.setPin(legacy) }
             await #expect(throws: (any Error).self) { _ = try await vault.trustGrantee(try contact("stranger", upgrade: "strangerUpgrade"), follow: false) }
+            #expect(try stored() == legacy)
+            // Called version 1 by the server, with all four keys beside it.
+            let hers = try fixture.served("third", upgrade: "upgrade")
+            let one = ServedIdentity(keyVersion: hers.keyVersion, identityVersion: 1, encryptionPublicKey: hers.encryptionPublicKey,
+                                     signingPublicKey: hers.signingPublicKey, mlDsaPublicKey: hers.mlDsaPublicKey,
+                                     kemPublicKey: hers.kemPublicKey, keysSignature: hers.keysSignature, upgrade: hers.upgrade)
+            await #expect(throws: (any Error).self) { _ = try await vault.trustGrantee(contact(one), follow: false) }
             #expect(try stored() == legacy)
             let now = try contact("third", upgrade: "upgrade")
             _ = try await vault.trustGrantee(now, follow: false)

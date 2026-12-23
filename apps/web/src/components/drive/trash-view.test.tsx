@@ -1,10 +1,11 @@
 import type { DriveNode, TrashItem } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { createSpaceRegistry, FAMILY_NOT_ACCEPTED } from '@/lib/drive/space-registry';
 import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 
 /*
  * The family folders' Trash on screen, over the app's own registry and runs: only the server is a
@@ -16,16 +17,22 @@ vi.mock('@/components/ui/toast', () => ({
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/components/drive/restored-line', () => ({
-    RestoredLineWith: () => null,
+    LineWithTags: () => null,
     useRestoredLine: () => ({ restored: null, id: undefined }),
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({ useThumbnail: () => null }));
+const waits = vi.hoisted(() => ({
+    counts: async (): Promise<unknown[]> => [],
+}));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
 const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));
 vi.mock('@/lib/drive/drive', () => ({
-    driveKeys: { trash: ['trash'] },
+    driveKeys: { all: ['drive'], trash: ['trash'] },
+    driveClient: { waitingCounts: () => waits.counts() },
     driveError: (error: Error) => error.message,
+    folderStands: (at: string) => spaces.stands(at),
+    onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
     formatBytes: String,
     formatWhen: String,
     nodeSize: () => 1,
@@ -64,6 +71,7 @@ let restoreTo: (node: DriveNode) => void;
 beforeEach(() => {
     toasts.length = 0;
     refetch.now = async () => {};
+    waits.counts = async () => [];
     sent = [];
     after = () => {};
     restoreTo = () => {};
@@ -108,6 +116,7 @@ async function show(items: TrashItem[]) {
         begin: () => trashRun(spaces as never, { groupId: GROUP }, () => true),
     };
     client = new QueryClient();
+    client.setQueryData(capabilitiesQueryOptions.queryKey, { addLinks: true } as never);
     render(
         <QueryClientProvider client={client}>
             <TrashView place={place} />
@@ -137,7 +146,10 @@ test('Empty Trash stopped by a family check with no answer says so, not only how
     const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Beach.jpg')]);
     after = () => spaces.checked(GROUP, 'unanswered');
     await user.click(screen.getByRole('button', { name: 'Empty Trash' }));
-    await user.click(screen.getAllByRole('button', { name: 'Empty Trash' }).at(-1)!);
+    const question = await screen.findByRole('alertdialog');
+    const yes = within(question).getByRole('button', { name: 'Empty Trash' });
+    await vi.waitFor(() => expect(yes).toBeEnabled());
+    await user.click(yes);
     await vi.waitFor(() => expect(toasts).toHaveLength(1));
     expect(sent).toEqual(['house a']);
     expect(toasts[0]).toMatchObject({
@@ -221,6 +233,49 @@ test('someone else’s item arriving while it asks to empty the Trash takes the 
     items.push({ ...row('b', 'house', 'Beach.jpg'), mayDelete: false });
     await client.refetchQueries({ queryKey: ['trash'] });
     await screen.findByText('Beach.jpg');
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(sent).toEqual([]);
+});
+
+test('files that wait for a folder are told of before it is deleted, and nothing goes until it is known', async () => {
+    const summer = row('a', 'house', 'Summer');
+    summer.node.kind = 'folder';
+    const user = await show([summer, row('b', 'photos', 'Beach.jpg')]);
+    let answer = (_counts: unknown[]) => {};
+    waits.counts = () => new Promise((resolve) => (answer = resolve));
+    await user.click(screen.getByRole('checkbox', { name: /Summer/ }));
+    await user.keyboard('{Delete}');
+    const question = await screen.findByRole('alertdialog');
+    const yes = within(question).getByRole('button', { name: 'Delete forever' });
+    await user.click(yes);
+    expect([sent, yes.hasAttribute('disabled')]).toEqual([[], true]);
+    answer([
+        { workspaceId: 'house', trashed: ['a'], files: 3 },
+        { workspaceId: 'photos', trashed: ['b'], files: 5 },
+    ]);
+    expect(await within(question).findByText(/^3 files sent through/)).toBeVisible();
+    await user.click(yes);
+    await vi.waitFor(() => expect(sent).toEqual(['house a']));
+});
+
+test('a family folder that goes takes a question about what was in it along', async () => {
+    const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Beach.jpg')]);
+    await user.click(screen.getByRole('button', { name: 'Delete “Beach.jpg” forever' }));
+    await screen.findByRole('alertdialog', { name: 'Delete “Beach.jpg” forever?' });
+    act(() => spaces.forget('house'));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    act(() => spaces.forget('photos'));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(sent).toEqual([]);
+});
+
+test('a question about things of two folders goes with either', async () => {
+    const user = await show([row('a', 'house', 'Lease.pdf'), row('b', 'photos', 'Beach.jpg')]);
+    await user.click(screen.getByRole('checkbox', { name: /Beach\.jpg/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Lease\.pdf/ }));
+    await user.keyboard('{Delete}');
+    await screen.findByRole('alertdialog', { name: 'Delete 2 items forever?' });
+    act(() => spaces.forget('photos'));
     await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(sent).toEqual([]);
 });

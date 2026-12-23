@@ -81,6 +81,21 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     static let uploadExpired = "This upload expired. Start it again."
     /* A refusal with no message of its own (a proxy's error page, an empty body). */
     public static let noReply = "Something went wrong. Try again in a moment."
+    /*
+     * The server refused this account's drive, whatever its own words. A screen that waits for the drive says it in its list's
+     * place (DriveStore.unloaded); what a person did says what didn't happen (ErrorWords.say's `otherwise`).
+     */
+    public static let unloaded = "Couldn’t load your files. Try again."
+
+    public static func refusesDrive(_ error: Error) -> Bool {
+        if case DriveAPIError.notFound(unloaded) = error { return true }
+        return false
+    }
+
+    /* What `ask` asks of this account's drive itself: a not-found there is the drive's, never an item's. */
+    static func ofDrive<T: Sendable>(_ ask: @Sendable () async throws -> T) async throws -> T {
+        do { return try await ask() } catch DriveAPIError.notFound { throw DriveAPIError.notFound(unloaded) }
+    }
 }
 
 /*
@@ -213,6 +228,7 @@ public final class DriveAPI: Sendable {
      * something in front of it: a hotel's sign-in page, a proxy, a server without the route. That one says 501 `unsupported`.
      */
     private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
+        if status == 403, held(code: body?["code"] as? String, message: body?["message"] as? String) { return true }
         guard let code = body?["code"] as? String, body?["message"] is String else { return false }
         if status == 501 { return code == "unsupported" }
         return code == "not-found" || (code == "forbidden" && status != 404)
@@ -237,6 +253,8 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            // Only this server says `ended`.
+            if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
             if certain, [403, 404, 410, 501].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
@@ -246,7 +264,6 @@ public final class DriveAPI: Sendable {
                 throw HeldDeleteUnsupported()
             }
             if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
-            if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
@@ -281,10 +298,10 @@ public final class DriveAPI: Sendable {
         return data
     }
 
-    /* DELETE of a share or link: done too when it has ended already (GrantEnded). */
+    /* DELETE of a share or link: done too when it has ended already (GrantEnded). A 404 that isn't the server's own is no answer. */
     func endGrant(_ path: String, workspaceId: String) async throws {
         struct Revoked: Decodable { let revoked: Bool }
-        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self) } catch is GrantEnded {}
+        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self, certain: true) } catch is GrantEnded {}
     }
 
     private func query(_ workspaceId: String, _ more: [URLQueryItem] = []) -> [URLQueryItem] {
@@ -295,8 +312,8 @@ public final class DriveAPI: Sendable {
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
     func performDataPublic(_ request: URLRequest, certain: Bool = false) async throws -> Data { try await performData(request, certain: certain) }
-    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
-        try await perform(request, as: type, kept: kept)
+    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
+        try await perform(request, as: type, kept: kept, certain: certain)
     }
 
     /* A route outside `/api/drive` (the group routes), with the same cookie and headers. */
@@ -319,7 +336,7 @@ public final class DriveAPI: Sendable {
 
     /* No grant is the server's own `null`. An answer without the field, or that doesn't read as a workspace, is none. */
     public func workspace() async throws -> WorkspaceView {
-        let data = try await performData(try request("/workspace"), certain: true)
+        let data = try await DriveAPIError.ofDrive { try await performData(try request("/workspace"), certain: true) }
         guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any], body["grant"] != nil,
               let view = try? JSONDecoder().decode(WorkspaceView.self, from: data) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
         return view
@@ -362,10 +379,12 @@ public final class DriveAPI: Sendable {
 
     /* A page of the own drive's change feed as the server sent it, for the shared crate to read (it keeps each row byte for byte). */
     func changesBody(workspaceId: String, since: UInt64, limit: UInt32) async throws -> String {
-        let data = try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
-            URLQueryItem(name: "since", value: String(since)),
-            URLQueryItem(name: "limit", value: String(limit)),
-        ]), certain: true)
+        let data = try await DriveAPIError.ofDrive {
+            try await performData(try request("/workspaces/\(workspaceId)/changes", query: [
+                URLQueryItem(name: "since", value: String(since)),
+                URLQueryItem(name: "limit", value: String(limit)),
+            ]), certain: true)
+        }
         return String(decoding: data, as: UTF8.self)
     }
 

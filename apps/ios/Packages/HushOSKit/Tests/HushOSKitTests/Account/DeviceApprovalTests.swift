@@ -2150,7 +2150,7 @@ private let notTheCode = StepError.refused(.deviceCode, "That code didn’t matc
         #expect(try !status([app], otherDevice: true).canTurnOnDevice(ownKey: true))
         // No other device signed in: what to do first is said, and nothing to press.
         let alone = try status([], on: false, otherDevice: false)
-        #expect(alone.showsDevice && alone.deviceNote == "Sign in again on another device first")
+        #expect(alone.showsDevice && alone.deviceNote == "No other device can approve yet")
         #expect(!alone.canTurnOnDevice(ownKey: true))
         // A 1 is not the server's yes.
         #expect(try !status([app], otherDevice: 1).showsDevice)
@@ -2261,7 +2261,7 @@ extension OnFakeDrive {
 
         @Test func aSignInThatGotNoVerdictAfterTheApprovalSendsTheSameRequestAgainAndAsksTheOtherDeviceForNothing() async throws {
             let requestId = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
-            let said = [AuthError.unreachable, StepWords.lostStep, "Too many requests. Try again in a moment."]
+            let said = [AuthError.unreachable, StepWords.lostSignIn, "Too many requests. Try again in a moment."]
             for (first, words) in zip(Self.noVerdict, said) {
                 // The approvals routes say the request is approved; the step route fails once, then gives the step's own refusal.
                 let answered = Seen<Bool>()

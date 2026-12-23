@@ -1103,6 +1103,8 @@ class FakeDrive : AutoCloseable {
                 // Nothing under a trashed folder is listed (packages/db listChildren): 409 `trashed`.
                 if (above(folder).any { it.trashedAt != null } || folder.trashedAt != null)
                     return 409 to JSONObject().put("code", "trashed").put("message", "This item is in the trash. Restore it first.")
+                // A file has no listing: as one that isn't there.
+                if (folder.kind != "folder") return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                 ok(listing(folder, query["after"]))
             }
             // As packages/db listVersions: 404 for a file that isn't there.
@@ -1136,6 +1138,8 @@ class FakeDrive : AutoCloseable {
                 node.signature = body.getString("metadataSignature")
                 node.signer = userId
                 node.metadataVersion++
+                // Signed whole by whoever sent it: nothing is kept of who wrote it before a key change.
+                node.metadataRekey = null
                 bump(node)
                 // As packages/db renameNode answers: the node's own columns, no current version joined.
                 ok(JSONObject().put("node", node.json().put("currentVersion", JSONObject.NULL)))

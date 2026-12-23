@@ -7,8 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { heifExtras } from './heif';
 import { heifWith } from './heif.testkit';
 import { editExif } from './details';
-import { hasLocation } from './location';
-import { readPhotoInfo } from './photo-info';
+import { hasLocation, readPhotoInfo } from './photo-info';
 import { deadline } from '@/lib/archives/fuzz-deadline';
 import { cutJpeg, JpegRefused } from '@/lib/images-pdf/jpeg';
 
@@ -81,7 +80,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 /* The web's verdict: the same JSON as the core's `heif_exif` (`image_location`, `image_details`, `jpeg_cut`) verdict. */
 async function web(bytes: Uint8Array) {
     if (asked === 'location') {
-        const found = hasLocation(bytes);
+        const found = await hasLocation(bytes);
         return { ok: true, out: { location: invert ? !found : found } };
     }
     if (asked === 'details') {

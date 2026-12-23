@@ -30,6 +30,7 @@ import {
     useWidthInRem,
 } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
+import { ArrivalsLine } from '@/components/drive/arrivals';
 import { FromOthers, useFromOthers } from '@/components/drive/from-others';
 import { useListActions } from '@/components/drive/list-actions';
 import {
@@ -516,6 +517,7 @@ function RecentView({ page }: { page: RecentPage }) {
                     <AddMenu picker={picker} onNewFolder={() => setCreating(true)} />
                 )}
             </PageHeader>
+            {home && <ArrivalsLine folderId={null} />}
             {firstRun ? (
                 <EmptyState
                     icon={home ? HouseIcon : ClockIcon}

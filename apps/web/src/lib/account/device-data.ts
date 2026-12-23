@@ -27,6 +27,9 @@ export const ACCOUNT_DATA = {
             // (lib/auth/approvals.ts): the day, and request ids, to hold its own five-a-day limit.
             // In the clear while locked: random ids of requests that ended within minutes.
             'hushos-approval-prompts',
+            // The name a person had remembered on the page of a link that takes files
+            // (lib/drive/add-page/sender-name.ts). In the clear while locked: that page needs no account.
+            'hushos.sender-name',
         ],
         prefixes: [
             // Rollback marks, sealed (lib/trust/rollback-marks.ts).
@@ -103,6 +106,10 @@ export const ACCOUNT_DATA = {
             // account root (lib/editor/drafts.ts). Found by keyed slots: how many there are and when each
             // was written is all a locked browser shows, never which file.
             'hushos-drafts',
+            // The thumbnails Photos has shown, each sealed under its file's key as the server holds it
+            // (lib/photos/thumbnail-store.ts). While locked: how many, versions' random ids, sizes and
+            // the order they were last seen in.
+            'hushos-photo-thumbnails',
         ],
         // Each family folder's mirror (lib/groups/store.ts AREA_MIRROR_PREFIX).
         prefixes: ['hushos-drive-mirror:'],
@@ -175,6 +182,7 @@ export const STORAGE_OWNERS: Record<
     },
     'apps/web/src/lib/platform/sounds.ts': { local: ['hushos-sounds'] },
     'apps/web/src/lib/auth/return-to.ts': { local: ['hushos.return'] },
+    'apps/web/src/lib/drive/add-page/sender-name.ts': { local: ['hushos.sender-name'] },
     'apps/web/src/lib/auth/approvals.ts': { local: ['hushos-approval-prompts'] },
     'apps/web/src/lib/account/web-push.ts': { local: ['hushos.web-push:', 'hushos.web-push-ask:'] },
     'apps/web/src/lib/trust/rollback-marks.ts': {
@@ -214,6 +222,7 @@ export const STORAGE_OWNERS: Record<
         databases: ['hushos-contact-guard', 'hushos-family-guard'],
     },
     'apps/web/src/lib/editor/drafts.ts': { databases: ['hushos-drafts'] },
+    'apps/web/src/lib/photos/thumbnail-store.ts': { databases: ['hushos-photo-thumbnails'] },
     'apps/web/src/lib/account/account-database.ts': { databases: [], passThrough: ['databases'] },
     'apps/web/src/lib/groups/client.ts': { databases: [] },
     'apps/web/src/lib/families/spaces.ts': { databases: [] },

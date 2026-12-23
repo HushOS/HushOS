@@ -110,7 +110,7 @@ class UpgradedContactTest {
     @Test
     fun aServerThatLiesAboutTheUpgradeMovesNothingAndGetsNothingSealed() {
         known()
-        val before = stored()
+        val pinned = stored()
         val hers = maya("third", upgrade = "upgrade").served
         val planted = maya("stranger", upgrade = "strangerUpgrade").served
         val lies = mapOf(
@@ -119,11 +119,16 @@ class UpgradedContactTest {
             "its own keys beside her link" to planted.copy(upgrade = hers.upgrade),
             "its own ML-KEM key in her identity" to hers.copy(kemPublicKey = planted.kemPublicKey),
             "its own ML-DSA key in her identity" to hers.copy(mlDsaPublicKey = planted.mlDsaPublicKey),
+            "her larger keys, called version 1" to hers.copy(identityVersion = 1),
             "a link under another version" to hers.copy(upgrade = hers.upgrade!!.copy(newKeyVersion = 9uL)),
         )
+        fun asked() = server.requests.count { it.contains("succession") }
         for ((lie, served) in lies) {
+            val before = asked()
             assertThrows(lie, Exception::class.java) { sealedTo(Contact(maya, "Maya Lind", "maya@example.com", served)) }
-            assertEquals(lie, before, stored())
+            assertEquals(lie, pinned, stored())
+            // A link that came and doesn't hold is no reason to ask for the rest: that says whom this phone pinned.
+            if (served.upgrade != null) assertEquals(lie, before, asked())
         }
         // And back to the smaller keys once the larger ones are held.
         sealedTo(maya("third", upgrade = "upgrade"))
@@ -178,6 +183,10 @@ class UpgradedContactTest {
         val legacy = TestPins.preRelease(maya("second").pin(verified = true, firstSeen = null))
         server.editSettings { it.pin(legacy) }
         assertThrows(Exception::class.java) { sealedTo(maya("stranger", upgrade = "strangerUpgrade")) }
+        assertEquals(legacy, stored())
+        // Called version 1 by the server, with all four keys beside it.
+        val one = maya("third", upgrade = "upgrade").served.copy(identityVersion = 1)
+        assertThrows(Exception::class.java) { sealedTo(Contact(maya, "Maya Lind", "maya@example.com", one)) }
         assertEquals(legacy, stored())
         val now = maya("third", upgrade = "upgrade")
         assertEquals(now.encryptionPublicKey, sealedTo(now).first)

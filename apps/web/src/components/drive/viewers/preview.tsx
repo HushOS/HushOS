@@ -1,4 +1,4 @@
-import type { DriveNode } from '@hushos/drive/client';
+import { lastChanged, type DriveNode } from '@hushos/drive/client';
 import { OFFICE_LIMIT, officeKind } from '@/lib/viewers/office';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -29,6 +29,7 @@ import {
     type ReactNode,
 } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
+import { SentLine } from '@/components/drive/sent-line';
 import { SavedFromLinkLine, UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import {
     archiveView,
@@ -65,6 +66,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { formatBytes, formatWhen, nodeSize } from '@/lib/drive/drive';
+import { sentOf } from '@/lib/drive/sent-by';
 import { archiveFormatOf } from '@/lib/archives/format';
 import { languageFor } from '@/lib/viewers/highlight';
 import {
@@ -169,6 +171,7 @@ export type ViewerVersion = {
 export function Preview({
     files,
     current,
+    place,
     onChange,
     onEnded,
     onDownload,
@@ -180,6 +183,8 @@ export function Preview({
 }: {
     files: DriveNode[];
     current: DriveNode | null;
+    /* Which of how many `current` is, where `files` are only those near it in a longer list (Photos). */
+    place?: { at: number; of: number } | null;
     onChange: (node: DriveNode | null) => void;
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
@@ -222,6 +227,7 @@ export function Preview({
         : current;
     // The marks while editing: of the version the editor holds, never a newer one the listing shows.
     const marked = headerRow(shown, current, editing);
+    const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
     const previous = !version && !editing && index > 0 ? files[index - 1] : undefined;
     const next =
@@ -451,11 +457,9 @@ export function Preview({
                                         ? version.meta
                                         : [
                                               formatBytes(nodeSize(shown)),
-                                              formatWhen(
-                                                  shown.metadata?.modified ?? shown.updatedAt,
-                                              ),
+                                              formatWhen(lastChanged(shown)),
                                               files.length > 1 && !editing
-                                                  ? `${index + 1} of ${files.length}`
+                                                  ? `${(place?.at ?? index) + 1} of ${place?.of ?? files.length}`
                                                   : null,
                                           ]
                                               .filter(Boolean)
@@ -464,9 +468,13 @@ export function Preview({
                                 {!version && marked && (
                                     <SavedFromLinkLine node={marked} className="leading-snug" />
                                 )}
+                                {!version && sent && (
+                                    <SentLine sent={sent} className="text-[13px] leading-snug" />
+                                )}
                             </div>
+                            {/* Empty while who can open it isn’t known: then it isn’t there. */}
                             {access && !version && (
-                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:flex">
+                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:not-empty:flex">
                                     {access(shown)}
                                 </span>
                             )}

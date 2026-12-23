@@ -11,6 +11,8 @@ import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
 
 const api = () => apiClient().drive;
+/* Said with every part of a key change: this app carries a file's past keys, where the server has them on. */
+const KNOWS = { pastKeys: '1' } as const;
 
 /*
  * A visitor holding a link has no session. While the link page is open, reads
@@ -21,7 +23,7 @@ let activeLink: { token: string; workspaceId: string } | null = null;
 export function setActiveLink(link: { token: string; workspaceId: string } | null) {
     activeLink = link;
 }
-function viaLink(workspaceId: string) {
+export function viaLink(workspaceId: string) {
     return activeLink && activeLink.workspaceId === workspaceId ? activeLink.token : null;
 }
 /* Likewise for an operator reviewing a report: reads in the reported workspace come from the snapshot. */
@@ -88,8 +90,7 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId }).epochs.post({ count })),
     createRoot: (workspaceId, input) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).root.post(input)),
-    children: (workspaceId, parentId, after) => {
-        const token = viaLink(workspaceId);
+    children: (workspaceId, parentId, after, token = viaLink(workspaceId)) => {
         if (token) return linkApi.children(token, parentId, after);
         const reportId = viaReport(workspaceId);
         if (reportId) return reportApi.children(reportId, parentId);
@@ -209,6 +210,14 @@ const serverApi: DriveApi = {
         unwrapDrive(api().nodes({ id: nodeId }).versions.get({ query: { workspaceId } })),
     restoreVersion: (workspaceId, versionId) =>
         unwrapDrive(api().versions({ id: versionId }).restore.post({ workspaceId })),
+    history: (workspaceId, nodeId, after) =>
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .history.get({ query: after ? { workspaceId, after } : { workspaceId } }),
+        ),
+    restoreVersions: (workspaceId, files) =>
+        unwrapDrive(api().workspaces({ id: workspaceId }).versions.restore.post({ files })),
     removeUnsharedCopy: (workspaceId, nodeId, versionId, created) =>
         unwrapDrive(
             api()
@@ -281,6 +290,7 @@ const serverApi: DriveApi = {
         ),
     addLinks: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
     updateAddLink: (workspaceId, linkId, input) =>
         unwrapDrive(
             api()
@@ -289,8 +299,8 @@ const serverApi: DriveApi = {
         ),
     stopAddLink: (workspaceId, linkId) =>
         unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
-    undoAddLink: (workspaceId, linkId) =>
-        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId })),
+    undoAddLink: (workspaceId, linkId, waitingUntil) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
     waitingFiles: (after) =>
         unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
     takeIn: async (workspaceId, files) => {
@@ -353,12 +363,22 @@ const serverApi: DriveApi = {
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
-                .rotation.work.get({ query: after ? { workspaceId, after } : { workspaceId } }),
+                .rotation.work.get({
+                    query: { workspaceId, ...(after ? { after } : {}), ...KNOWS },
+                }),
         ),
     rotateNodes: (workspaceId, nodeId, nodes) =>
-        unwrapDrive(api().nodes({ id: nodeId }).rotation.nodes.post({ workspaceId, nodes })),
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .rotation.nodes.post({ workspaceId, nodes }, { query: KNOWS }),
+        ),
     rotationItems: (workspaceId, nodeId, items) =>
-        unwrapDrive(api().nodes({ id: nodeId }).rotation.items.post({ workspaceId, items })),
+        unwrapDrive(
+            api()
+                .nodes({ id: nodeId })
+                .rotation.items.post({ workspaceId, items }, { query: KNOWS }),
+        ),
     freezeNodes: (workspaceId, nodeId, nodes) =>
         unwrapDrive(api().nodes({ id: nodeId }).rotation.freeze.post({ workspaceId, nodes })),
     lookAt: (workspaceId, ask) =>

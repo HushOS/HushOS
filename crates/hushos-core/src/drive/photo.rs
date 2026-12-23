@@ -315,15 +315,28 @@ fn associated(domain: &str, ctx: &PhotoContext, more: &[&str]) -> CoreResult<Vec
     Ok(context(&parts))
 }
 
-/* The MAC over the whole body, the tag's own bytes as zeros, for its first 16 bytes to be written or compared. */
-fn tag_of(body: &[u8], owner: &PhotoOwner, ctx: &PhotoContext) -> CoreResult<Hmac<Sha256>> {
+/// The key `owner`'s tags are made with, which leads back to nothing: not to
+/// the account key it comes from. A new account key ends every tag, so the
+/// sealed `backup` record keeps the ones before ([`crate::BackupChange::OldKey`]).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_tag_key(owner: PhotoOwner) -> CoreResult<SecretBytes> {
+    tag_key(&owner)
+}
+fn tag_key(owner: &PhotoOwner) -> CoreResult<SecretBytes> {
     let user_id = owner.user_id.to_lowercase();
-    let account_key = Zeroizing::new(owner.account_key.to_vec());
-    if uuid(&user_id, "user id").is_err() || account_key.len() != KEY_BYTES {
+    if uuid(&user_id, "user id").is_err() || owner.account_key.len() != KEY_BYTES {
         return Err(input("Invalid account key."));
     }
-    let key = hkdf(&account_key, &context(&[json!(TAG_LABEL), json!(user_id)]))?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_ref()).expect("HMAC takes a key of any length");
+    let key = hkdf(&owner.account_key, &context(&[json!(TAG_LABEL), json!(user_id)]))?;
+    Ok(SecretBytes::new(key.as_ref().to_vec()))
+}
+
+/* The MAC over the whole body, the tag's own bytes as zeros, for its first 16 bytes to be written or compared. */
+fn tag_of(body: &[u8], key: &[u8], ctx: &PhotoContext) -> CoreResult<Hmac<Sha256>> {
+    if key.len() != KEY_BYTES {
+        return Err(input("Invalid photo tag key."));
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     let mut whole: Body = Zeroizing::new(body.to_vec());
     whole[TAG..TAG + TAG_BYTES].fill(0);
     mac.update(&associated("hushos/drive/photo-tag", ctx, &[&encode(&whole)])?);
@@ -332,20 +345,18 @@ fn tag_of(body: &[u8], owner: &PhotoOwner, ctx: &PhotoContext) -> CoreResult<Hma
 
 fn put_tag(body: &mut [u8], owner: Option<&PhotoOwner>, ctx: &PhotoContext) -> CoreResult<()> {
     if let Some(owner) = owner {
-        let tag = tag_of(body, owner, ctx)?.finalize().into_bytes();
+        let tag = tag_of(body, &tag_key(owner)?, ctx)?.finalize().into_bytes();
         put(body, TAG, &tag[..TAG_BYTES]);
     }
     Ok(())
 }
 
 fn is_own(body: &[u8], owner: Option<&PhotoOwner>, ctx: &PhotoContext) -> CoreResult<bool> {
-    match owner {
-        // Compared in constant time.
-        Some(owner) => {
-            Ok(tag_of(body, owner, ctx)?.verify_truncated_left(&body[TAG..TAG + TAG_BYTES]).is_ok())
-        }
-        None => Ok(false),
-    }
+    owner.map_or(Ok(false), |owner| is_tagged(body, &tag_key(owner)?, ctx))
+}
+fn is_tagged(body: &[u8], key: &[u8], ctx: &PhotoContext) -> CoreResult<bool> {
+    // Compared in constant time.
+    Ok(tag_of(body, key, ctx)?.verify_truncated_left(&body[TAG..TAG + TAG_BYTES]).is_ok())
 }
 
 pub(crate) fn seal_body(
@@ -464,6 +475,29 @@ pub fn photo_open(
         Opened::Later => OpenedPhoto::Later,
         Opened::Not => OpenedPhoto::Unopened,
     })
+}
+
+/// Whether one of `keys`, the ones the account had before
+/// ([`crate::BackupReading::photo_keys`]), made this value's tag. That is less
+/// than `own`: whoever has had one of those account keys can make its tags for
+/// good, and somebody may have, or it wouldn't have been replaced. So it counts
+/// only where nobody but this person can change the file, or where the
+/// signature on its version is this person's own.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_tagged_before(
+    value: String,
+    content_key: Vec<u8>,
+    ctx: PhotoContext,
+    keys: Vec<SecretBytes>,
+) -> CoreResult<bool> {
+    let content_key = Zeroizing::new(content_key);
+    let Opened::Body(body) = open_body(&value, &content_key, &ctx)? else { return Ok(false) };
+    for key in &keys {
+        if is_tagged(&body, key, &ctx)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `value` with what `known` knows filled in and everything else in it as it
@@ -665,6 +699,39 @@ mod tests {
         let theirs = photo_seal(print.clone(), key.clone(), at.clone(), Some(owner.clone())).unwrap();
         let Opened::Body(body) = open_body(&theirs, &key, &at).unwrap() else { panic!("opens") };
         assert!(!own(seal_body(&body, &key, &ctx, &random(NONCE_BYTES)).unwrap(), &owner));
+    }
+
+    #[test]
+    fn a_tag_from_before_the_account_key_was_replaced_is_known_by_its_key_alone() {
+        let cases = shared();
+        let (key, ctx, before) = setting(&cases);
+        let kept = photo_tag_key(before.clone()).unwrap();
+        assert_eq!(encode(&kept), text(&cases, "tagKey"));
+        let now = PhotoOwner { account_key: SecretBytes::new(random(32)), ..before.clone() };
+        let own = photo_tag_key(now.clone()).unwrap();
+        let print = PhotoDetails { fingerprint: Some(encode(&random(32))), ..NOTHING };
+        let value = photo_seal(print, key.clone(), ctx.clone(), Some(before)).unwrap();
+        let by = |value: &str, at: &PhotoContext, keys: &[&SecretBytes]| {
+            let keys = keys.iter().map(|key| (*key).clone()).collect();
+            photo_tagged_before(value.into(), key.clone(), at.clone(), keys).unwrap()
+        };
+        assert!(by(&value, &ctx, &[&own, &kept]));
+        assert!(!by(&value, &ctx, &[&own]) && !by(&value, &ctx, &[]));
+        // Under the present key it is nobody's: only who asks for the keys before hears of them.
+        let opened = photo_open(value.clone(), key.clone(), ctx.clone(), Some(now)).unwrap();
+        assert!(matches!(opened, OpenedPhoto::Open { own: false, .. }));
+        // Changed by somebody without the key; or taken from another file.
+        let Opened::Body(mut body) = open_body(&value, &key, &ctx).unwrap() else { panic!("opens") };
+        let at = PhotoContext { object_id: "1f0c1d2e-3a4b-4c5d-9e6f-7a8b9c0d1e2f".into(), ..ctx.clone() };
+        assert!(!by(&seal_body(&body, &key, &at, &random(NONCE_BYTES)).unwrap(), &at, &[&kept]));
+        body[PRINT] ^= 1;
+        assert!(!by(&seal_body(&body, &key, &ctx, &random(NONCE_BYTES)).unwrap(), &ctx, &[&kept]));
+        assert!(photo_tagged_before(value, key.clone(), ctx.clone(), vec![SecretBytes::new(vec![0; 31])])
+            .is_err());
+        // A later app's value says nothing here, and a wrong content key is a mistake with that one too.
+        let later = || "2.".to_owned();
+        assert!(!by(&later(), &ctx, &[&kept]));
+        assert!(photo_tagged_before(later(), key[1..].to_vec(), ctx, vec![kept]).is_err());
     }
 
     #[test]

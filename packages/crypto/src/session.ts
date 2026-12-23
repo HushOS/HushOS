@@ -23,7 +23,7 @@ import {
     publicIdentity,
     type IdentityEnvelope,
 } from './account/identity';
-import { followIdentityLinks, verifyServedIdentity, type MemberLink } from './account/identity-v3';
+import { followIdentityLinks, verifyServedContact, type MemberLink } from './account/identity-v3';
 import {
     createGroupSession,
     isGroupMessage,
@@ -69,6 +69,16 @@ import {
     type SentHash,
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
+import { openPhotoIndex, sealPhotoIndex, type PhotoIndexPlace } from './drive/photo-index-seal';
+import {
+    BACKUP_DOCUMENT,
+    backupSeen,
+    changeBackupRecord,
+    readBackupRecord,
+    type BackupChange,
+    type BackupMark,
+    type BackupSeen,
+} from './drive/backup-record';
 import {
     granterKeysFor,
     openShareWithAny,
@@ -198,6 +208,7 @@ import {
     sealDocument,
     openDocument,
 } from './drive/drive';
+import type { ListSigner } from './drive/history';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
@@ -228,6 +239,13 @@ import {
     type AccountKeyEnvelope,
 } from './protocol';
 
+/* The `backup` record as the server gave it, and what this browser knows of it. `me`: this device's id. */
+type BackupAt = {
+    workspaceId: string;
+    row: { version: number; envelope: string } | null;
+    mark: BackupMark | null;
+    me: string;
+};
 type BaseRequests = {
     securityStart: { password: string; newPassword?: string; action: SecurityAction };
     securityFinish: SecurityChallenge;
@@ -329,6 +347,8 @@ type BaseRequests = {
     /* Whether the keys statement of a served identity of version 2 or 3 holds; pure, needs no unlock. Not a reason to trust. */
     identityVerifyKeys: {
         userId: string;
+        /* As the server says it; version 1, or none, holds for nobody. */
+        identityVersion: number | null;
         identity: {
             keyVersion: number;
             encryptionPublicKey: string;
@@ -639,6 +659,16 @@ type BaseRequests = {
     driveSealDocument: { workspaceId: string; kind: string; version: number; document: unknown };
     driveOpenDocument: { workspaceId: string; kind: string; version: number; envelope: string };
     /*
+     * The `backup` record (drive/backup-record.ts) is read and changed here, never by the two above: the
+     * earlier keys of the photo tags are in it. `row`: as the server gave it, null when there is none.
+     * `mark`: what this browser kept of the record. A change is made on the row given, sealed as the
+     * version after it.
+     */
+    driveReadBackup: BackupAt;
+    driveChangeBackup: BackupAt & {
+        changes: readonly Exclude<BackupChange, { do: 'old-key' }>[];
+    };
+    /*
      * After the server answers a rotation batch: the nodes it applied (ok or
      * already) take the keys driveRotateNodes made as their own, the old ones
      * kept as previous for their unrotated children; drop forgets the rest.
@@ -899,7 +929,10 @@ type BaseRequests = {
         nodeId: string;
         version: DriveVersionEnvelope;
         contentNonce: string;
-        url: string;
+        /* Where it is, or the bytes as they came from there before. */
+        url: string | Uint8Array;
+        /* The bytes as they came are handed back too, still sealed, for this device to keep. */
+        keep?: true;
     };
     /* The sizes sealed in versions of one open node, for a versions list. */
     driveOpenVersions: { workspaceId: string; nodeId: string; versions: DriveVersionEnvelope[] };
@@ -986,6 +1019,12 @@ type BaseRequests = {
     driveDraftOpen: DraftPlace & { record: string };
     /* What a workspace's drafts are filed under, so a family's removal finds them unopened. */
     driveDraftWorkspaceTag: Omit<DraftPlace, 'nodeId'>;
+    /*
+     * A space's photo index (photo-index.ts) as this device keeps it, sealed and opened here under a
+     * key derived from the account root. Open answers null for one that doesn't open: it is built again.
+     */
+    drivePhotoIndexSeal: PhotoIndexPlace & { body: Uint8Array };
+    drivePhotoIndexOpen: PhotoIndexPlace & { sealed: Uint8Array };
     /*
      * The contact guard (contact-guard.ts), sealed and opened here under a key
      * derived from the settings key, so a locked browser holds only
@@ -1247,6 +1286,17 @@ type BaseResults = {
     driveSealDocument: { envelope: string; workspaceKeyVersion: number };
     /* `version`: the number the envelope is sealed to and opened under. */
     driveOpenDocument: { document: unknown; workspaceKeyVersion: number; version: number };
+    driveReadBackup: BackupSeen;
+    driveChangeBackup: BackupSeen & {
+        /* Null without a record to change. */
+        write: {
+            applied: boolean[];
+            /* Null when nothing changes. `over`: the version it was made on. */
+            sealed: { over: number; envelope: string; workspaceKeyVersion: number } | null;
+            /* To keep once the server took it. */
+            mark: BackupMark | null;
+        } | null;
+    };
     driveRotateCommit: { committed: number };
     driveRotateDrop: { dropped: number };
     driveCreateNodes: {
@@ -1303,6 +1353,8 @@ type BaseResults = {
     /* `hashed`: the value names the file's hash. */
     driveUploadPhoto: { photo: string; hashed: boolean };
     driveOpenPhotos: { photos: (OpenedPhoto | null)[] };
+    drivePhotoIndexSeal: { sealed: Uint8Array<ArrayBuffer> };
+    drivePhotoIndexOpen: { body: Uint8Array<ArrayBuffer> | null };
     driveUploadReopen: { chunkCount: number; ciphertextSize: number };
     driveSentTakeIn: {
         keyEnvelope: string;
@@ -1330,7 +1382,7 @@ type BaseResults = {
         contentKeyEnvelope: string;
         versionSignature: string;
     };
-    driveThumbnailFetch: { plaintext: Uint8Array };
+    driveThumbnailFetch: { plaintext: Uint8Array; sealed?: Uint8Array };
     driveOpenVersions: { versions: DriveOpenedVersion[] };
     driveDownloadOpen: { chunkCount: number } & DriveContentInfo;
     driveDownloadChunk: DownloadChunkResult;
@@ -2077,7 +2129,10 @@ export function createCryptoSession() {
         if (thumbnailBytes < 1) throw new CryptoError('This file has no thumbnail.');
         const range = thumbnailRange(suite, plaintextSize, thumbnailBytes);
         const answer = async () => {
-            const read = await readRange(url, range, signal);
+            const read =
+                typeof url === 'string'
+                    ? await readRange(url, range, signal)
+                    : { ok: true as const, bytes: url };
             if (!read.ok)
                 throw new CryptoError(`The thumbnail could not be fetched. ${read.message}`);
             return turn(signal, async () => {
@@ -2095,7 +2150,10 @@ export function createCryptoSession() {
                             thumbnailBytes,
                         },
                     );
-                    return { plaintext: plaintext as Uint8Array };
+                    return {
+                        plaintext: plaintext as Uint8Array,
+                        ...(input.keep && { sealed: read.bytes }),
+                    };
                 } finally {
                     opened.contentKey.fill(0);
                 }
@@ -2256,6 +2314,32 @@ export function createCryptoSession() {
         }
         throw failure;
     }
+    async function sealWorkspaceDocument(
+        workspaceId: string,
+        kind: string,
+        version: number,
+        document: unknown,
+    ) {
+        const sealing = ledger.documentSealKey(workspaceId);
+        const envelope = await sealDocument(document, sealing.key, { workspaceId, kind, version });
+        return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
+    }
+    function requirePagesDocument(kind: string) {
+        if (kind === BACKUP_DOCUMENT)
+            throw new CryptoError('The backup record doesn’t leave the crypto worker.');
+    }
+    async function readBackup({ workspaceId, row, mark, me }: BackupAt) {
+        if (!row) return readBackupRecord(null, mark, me);
+        const opened = await openDocumentUnderAny(
+            workspaceId,
+            BACKUP_DOCUMENT,
+            row.version,
+            row.envelope,
+        ).catch(() => null);
+        // No age: a browser leaves the clearing up to the phones.
+        const served = { version: row.version, document: opened?.document ?? null, age: null };
+        return readBackupRecord(served, mark, me);
+    }
     /*
      * How a personal rotation re-signs each record, from the record as served,
      * exactly as before re-keyed records (they wait for the shipped apps,
@@ -2271,6 +2355,25 @@ export function createCryptoSession() {
             );
     }
     /*
+     * Whose signature is taken for the list of a past key that comes without its entry (ring.ts): of somebody who is
+     * on the family's member list now, in a drive of one's own nobody's but the owner's.
+     */
+    type Closer = (userId: string) => ListSigner | Promise<ListSigner>;
+    function personalCloser(trusted: Map<string, TrustedSigner>): Closer {
+        const me = identityKey!.userId.toLowerCase();
+        const own = trusted.get(me)!;
+        return (userId) =>
+            userId.toLowerCase() === me
+                ? { keys: [own.current, ...own.retired], linksLoaded: true }
+                : null;
+    }
+    function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
+        return (userId) => {
+            const { verdicts, active } = groups.writersOf(workspaceId, group);
+            return active(userId) ? verdicts.listSigner(userId) : null;
+        };
+    }
+    /*
      * One node re-keyed from `old` to `fresh` (rotation-records.ts), signed by
      * the open identity, in the form its workspace's owner calls for (rekeyedFor).
      */
@@ -2282,11 +2385,14 @@ export function createCryptoSession() {
         judge: RecordJudge;
         old: Uint8Array;
         others?: readonly Uint8Array[];
+        earlier?: readonly { key: Uint8Array; epoch: number }[];
         parts?: CarriedParts | null;
         replaced?: PutBackRecords | null;
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
+        closer: Closer;
+        goesBack?: boolean;
     }) {
         return rekeyNodeRecords({
             ...input,
@@ -2433,7 +2539,8 @@ export function createCryptoSession() {
         forLinks = false,
     ) {
         const taken = new Set<Uint8Array>();
-        for (const { node } of [...page.above, ...page.items]) {
+        const own = new Set(page.items.map(({ node }) => node.id));
+        for (const { node, keys } of [...page.above, ...page.items]) {
             const first = judged.right.get(node.id) ?? judged.present.get(node.id);
             for (const epoch of new Set([node.keyEpoch, node.prevKeyEpoch ?? 0])) {
                 const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
@@ -2447,6 +2554,18 @@ export function createCryptoSession() {
                     forLinks,
                 );
             }
+            // At epochs before: a file's past keys may still be sealed under one (ring.ts).
+            if (own.has(node.id))
+                for (const epoch of new Set(keys.map((key) => key.keyEpoch))) {
+                    if (epoch === node.keyEpoch) continue;
+                    const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
+                    ledger.holdEarlier(
+                        workspaceId,
+                        node.id,
+                        epoch,
+                        held.map(({ key }) => key.slice()),
+                    );
+                }
             if (forLinks) continue;
             const now = judged.present.get(node.id);
             if (now)
@@ -2491,6 +2610,7 @@ export function createCryptoSession() {
         granterUserId: string | null,
         node: RotateNodeInput,
         judge: RecordJudge,
+        closer: Closer,
         keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
         /* A holder's walk: a child is tried with its folder's present key as well (ledger.rotateKey). */
@@ -2504,7 +2624,7 @@ export function createCryptoSession() {
             workspaceId,
             node,
             epoch,
-            async ({ old, others, fresh, parentKey, relabeled, correctedPrev }) => {
+            async ({ old, others, earlier, fresh, parentKey, relabeled, correctedPrev }) => {
                 // Opened only by its folder's present key: it counts only if all of it opens with
                 // that, a marked part never does, and nothing is carried for it.
                 if (relabeled) {
@@ -2516,6 +2636,7 @@ export function createCryptoSession() {
                         granterUserId,
                         node,
                         judge,
+                        closer,
                         old,
                         others: [],
                         parts: null,
@@ -2538,8 +2659,11 @@ export function createCryptoSession() {
                     granterUserId,
                     node,
                     judge,
+                    closer,
                     old,
+                    goesBack: !!due?.key,
                     others,
+                    earlier,
                     parts: due ? rest : looks,
                     replaced: due,
                     fresh,
@@ -3101,8 +3225,8 @@ export function createCryptoSession() {
                 }
             }
             case 'identityVerifyKeys': {
-                const { userId, identity } = message.input;
-                return { valid: await verifyServedIdentity(userId, identity) };
+                const { userId, identity, identityVersion } = message.input;
+                return { valid: await verifyServedContact(userId, identity, identityVersion) };
             }
             case 'settingsKeyCreate':
             case 'settingsKeyOpen': {
@@ -3519,6 +3643,10 @@ export function createCryptoSession() {
                 const judge = message.input.group
                     ? await groups.rotationJudge(workspaceId, message.input.group)
                     : personalJudge(trusted);
+                const { group } = message.input;
+                const closer: Closer = group
+                    ? familyCloser(workspaceId, group)
+                    : personalCloser(trusted);
                 // A family folder's shares and links: carried only when the record verifies and
                 // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
                 // out, and end when the node moves to its new key.
@@ -3605,6 +3733,7 @@ export function createCryptoSession() {
                                 granterUserId,
                                 sent,
                                 judge,
+                                closer,
                                 keyed,
                                 carried,
                                 message.input.relabel === true,
@@ -3794,17 +3923,35 @@ export function createCryptoSession() {
             }
             case 'driveSealDocument': {
                 const { workspaceId, kind, version, document } = message.input;
-                const sealing = ledger.documentSealKey(workspaceId);
-                const envelope = await sealDocument(document, sealing.key, {
-                    workspaceId,
-                    kind,
-                    version,
-                });
-                return { envelope: encode(envelope), workspaceKeyVersion: sealing.version };
+                requirePagesDocument(kind);
+                return sealWorkspaceDocument(workspaceId, kind, version, document);
             }
             case 'driveOpenDocument': {
                 const { workspaceId, kind, version, envelope } = message.input;
+                requirePagesDocument(kind);
                 return openDocumentUnderAny(workspaceId, kind, version, envelope);
+            }
+            case 'driveReadBackup':
+                return backupSeen(await readBackup(message.input));
+            case 'driveChangeBackup': {
+                const { workspaceId, changes } = message.input;
+                // The type says so too, but a message can hold anything: one could push the kept keys out.
+                if ((changes as readonly BackupChange[]).some((change) => change.do === 'old-key'))
+                    throw new CryptoError('A page adds no key to the backup record.');
+                const reading = await readBackup(message.input);
+                const seen = backupSeen(reading);
+                if (!seen.record) return { ...seen, write: null };
+                const { document, over, applied, mark } = changeBackupRecord(reading, changes);
+                const sealed = document && {
+                    over,
+                    ...(await sealWorkspaceDocument(
+                        workspaceId,
+                        BACKUP_DOCUMENT,
+                        over + 1,
+                        document,
+                    )),
+                };
+                return { ...seen, write: { applied, sealed, mark } };
             }
             case 'driveRotateCommit':
             case 'driveRotateDrop': {
@@ -4705,7 +4852,7 @@ export function createCryptoSession() {
                     slot: slots(CHUNKS_OUT),
                     whole: (opened) => addLinks.proved(file, opened),
                 });
-                return { chunkCount: chunks };
+                return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
                 const { workspaceId, objectId, versionId, node, name, photo } = message.input;
@@ -4852,6 +4999,16 @@ export function createCryptoSession() {
                 } catch {
                     return { draft: null };
                 }
+            }
+            case 'drivePhotoIndexSeal':
+            case 'drivePhotoIndexOpen': {
+                const { userId, workspaceId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                const where = { userId, workspaceId };
+                return message.operation === 'drivePhotoIndexSeal'
+                    ? { sealed: await sealPhotoIndex(accountKey, where, message.input.body) }
+                    : { body: await openPhotoIndex(accountKey, where, message.input.sealed) };
             }
             case 'contactGuardIds':
             case 'contactGuardSeal':

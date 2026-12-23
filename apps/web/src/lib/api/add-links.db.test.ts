@@ -8,9 +8,12 @@ import {
     sealVersion,
     wrapNodeKey,
 } from '@hushos/crypto/drive';
+import { uploadAudienceDigest } from '@hushos/crypto/backup-record';
 import { linkKeyFrom, passwordKey } from '@hushos/crypto/links';
 import { metadataSavedStatement, versionSavedStatement } from '@hushos/crypto/signatures';
+import { audienceSaid, openersOf } from '@hushos/drive/openers';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
+import { endedRows } from '@/components/drive/sharing/add-link-words';
 import * as addFiles from '../../../../../packages/crypto/src/drive/add-files';
 import type { driveRepository, openAddTicket } from '@hushos/db';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
@@ -34,6 +37,13 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         presignPart: async (key: string) => `https://store.test/${key}`,
         presignGet: async (key: string) => `https://store.test/${key}`,
     }),
+}));
+
+// The rows' words, without the client behind them.
+vi.mock('@/lib/drive/drive', () => ({
+    formatDay: (iso: string) => iso.slice(0, 10),
+    formatWhen: (iso: string) => iso.slice(0, 10),
+    formatTime: (iso: string) => iso.slice(11, 16),
 }));
 
 let edge: Edge;
@@ -328,10 +338,16 @@ async function sentThrough(
     expect(more.body.parts).toEqual(begun.body.parts);
     const again = (await visitors.visit(opened.pass, ticket)).body.ticket;
     const parts = [{ partNumber: 1, etag: 'etag' }];
-    const whole = await visitors.send('POST', `/${ctx.dropId}/complete`, { ticket: again, parts });
+    const end = (on = visitors, shown = again) =>
+        on.send('POST', `/${ctx.dropId}/complete`, {
+            ticket: shown,
+            objectId: ctx.objectId,
+            parts,
+        });
+    const whole = await end();
     expect(whole).toMatchObject({ status: 200, body: { received: true } });
     expect((await visitors.send('DELETE', `/${ctx.dropId}`, { ticket })).status).toBe(409);
-    return { ctx, details, record };
+    return { ctx, details, record, end };
 }
 
 /* Everything that waits for `who`, opened as one of their devices opens it, from the server's word alone. */
@@ -479,8 +495,28 @@ test('what a stranger sends waits sealed, opens for the maker alone, and becomes
         }),
     ).toEqual(record);
     expect(objectId).toBe(ctx.objectId);
+    // What the app offers Report by.
+    expect(node.currentVersion.byLink).toBe(true);
     expect((await who.call('GET', '/add-links/waiting')).body).toMatchObject({ files: [] });
     expect((await deleted(who, who)).body).toEqual({ deleted: false });
+});
+
+/* The answer to its end was lost, and a page that heard "no such upload" would send it all again. */
+test('asked for its end again after it was taken in, one is received, through its own link alone', async () => {
+    const who = await someone();
+    const [made, other] = [await madeBy(who), await madeBy(who)];
+    const { end } = await sentThrough(who, made);
+    const [waits] = await openedBy(who, made.settingsKey);
+    const { asked } = await sealedFor(who, waits);
+    const body = { workspaceId: who.workspaceId, files: [asked] };
+    const { body: said } = await who.call('POST', '/add-links/waiting/take-in', body);
+    expect(said.results).toMatchObject([{ status: 'taken' }]);
+    expect(await end()).toMatchObject({ status: 200, body: { received: true } });
+
+    const elsewhere = visitor(other.token);
+    const opened = await page(await elsewhere.open(), other.secret, PASSWORD);
+    const { ticket } = (await elsewhere.visit(opened.pass)).body;
+    expect((await end(elsewhere, ticket)).status).toBe(404);
 });
 
 test('its maker’s device is told that files came, by ids alone, and nobody else’s is', async () => {
@@ -533,6 +569,58 @@ test('its maker’s device is told that files came, by ids alone, and nobody els
     }
 });
 
+/* Said otherwise by the two, what waits for the folder would never go in. */
+test('who can open a folder is the same to its maker’s device and to the server, with a link past its end', async () => {
+    const [who, sam] = [await someone(), await someone()];
+    const made = await madeBy(who);
+    const at = { workspaceId: who.workspaceId, nodeId: who.folder, granterUserId: who.userId };
+    const shared = await drive.createShare({
+        ...at,
+        granteeUserId: sam.userId,
+        role: 'viewer',
+        keyEpoch: who.folderKeyEpoch,
+        shareEnvelope: randomBytes(4565),
+    });
+    expect(shared.status).toBe('ok');
+    const [live, past] = [randomUUID(), randomUUID()];
+    for (const id of [live, past]) {
+        const link = await drive.createLink({
+            ...at,
+            id,
+            tokenHash: randomBytes(32),
+            keyEpoch: who.folderKeyEpoch,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+            expiresAt: new Date(Date.now() + 86_400_000),
+        });
+        expect(link.status).toBe('ok');
+    }
+    await edge.db.execute(
+        `update drive_links set expires_at = now() - interval '1 second' where id = '${past}'`,
+    );
+    const { folder, workspaceId } = who;
+    const list = async (of: string) =>
+        (await who.call('GET', `/nodes/${folder}/${of}?workspaceId=${workspaceId}`)).body[of];
+    const openers = await openersOf([folder], {
+        shares: () => list('shares'),
+        links: () => list('links'),
+        noted: async () => [],
+    });
+    const said = audienceSaid(openers, null);
+    expect(said.sort()).toEqual([`link:${live}`, `person:${sam.userId}`]);
+    // And it is what the server takes a file on.
+    await sentThrough(who, made);
+    const [waits] = await openedBy(who, made.settingsKey);
+    const { asked } = await sealedFor(who, waits);
+    const { body } = await who.call('POST', '/add-links/waiting/take-in', {
+        workspaceId,
+        files: [{ ...asked, audience: uploadAudienceDigest(said) }],
+    });
+    expect(body.results).toMatchObject([{ status: 'taken' }]);
+});
+
 test('one that is refused, or gone, says so and holds up none beside it', async () => {
     const who = await someone();
     const made = await madeBy(who);
@@ -566,14 +654,52 @@ test('one that is refused, or gone, says so and holds up none beside it', async 
     // The one that waits deleted, the one taken in to the Trash, and the link over.
     const { id: linkId } = made.link;
     expect(undo).toEqual([
-        { linkId, madeById: who.userId, endedAt: null, files: 1, changed: 0, waiting: 1 },
+        {
+            linkId,
+            madeById: who.userId,
+            endedAt: null,
+            files: 1,
+            changed: 0,
+            waiting: 1,
+            waitingUntil: expect.any(String),
+        },
     ]);
     const undone = await who.call('POST', `/add-links/${linkId}/undo`, {
         workspaceId: who.workspaceId,
+        waitingUntil: undo[0].waitingUntil,
     });
     expect(undone).toMatchObject({ status: 200, body: { trashed: 1, deleted: 1 } });
     expect((await who.call('GET', list)).body).toEqual({ links: [], undo: [] });
     expect((await visitor(made.token).open()).status).toBe(404);
+});
+
+test('two links that end at one moment are told apart by what the server says of them', async () => {
+    const who = await someone();
+    const made = [await madeBy(who), await madeBy(who), await madeBy(who)];
+    for (const [at, times] of [1, 1, 2].entries())
+        for (let i = 0; i < times; i++) await sentThrough(who, made[at]!);
+    // All three run out at one moment, and are ended in one go, as a family's setting ends them.
+    await edge.db.execute(`update drive_add_links set expires_at = now() - interval '1 minute'`);
+    const { endExpiredAddLinks } = await import('@hushos/db');
+    expect(await endExpiredAddLinks()).toBe(3);
+
+    const list = `/nodes/${who.folder}/add-links?workspaceId=${who.workspaceId}`;
+    const read = async () => {
+        const { links, undo } = (await who.call('GET', list)).body;
+        expect(links).toEqual([]);
+        return endedRows(undo, () => 'Sam');
+    };
+    const rows = await read();
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map(({ undo }) => undo.endedAt)).size).toBe(1);
+    const said = rows.map(({ name, line }) => `${name}: ${line}`);
+    expect(new Set(said).size).toBe(3);
+    expect(rows.find(({ undo }) => undo.waiting === 2)!.name).toBe('Link ended');
+    expect(said.filter((words) => /^Link [12] ended: /.test(words))).toHaveLength(2);
+    // Each keeps its number when they are read again, as the question does.
+    expect((await read()).map(({ undo, name }) => [undo.linkId, name])).toEqual(
+        rows.map(({ undo, name }) => [undo.linkId, name]),
+    );
 });
 
 test('two links’ senders who chose the same id for a file don’t hold each other up', async () => {
@@ -680,7 +806,7 @@ test('someone else signed in can do nothing with it by its id', async () => {
         for (const [method, path, body] of [
             ['PATCH', `/add-links/${link.id}`, { workspaceId, generation: 1, spaceLimit: null }],
             ['DELETE', `/add-links/${link.id}`, { workspaceId }],
-            ['POST', `/add-links/${link.id}/undo`, { workspaceId }],
+            ['POST', `/add-links/${link.id}/undo`, { workspaceId, waitingUntil: null }],
         ] as const)
             expect((await other.call(method, path, body)).status, `${method} ${path}`).toBe(404);
     }

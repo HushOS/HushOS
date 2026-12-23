@@ -13,6 +13,7 @@ use crate::account::identity_v3::{
 use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
 use crate::primitives::identity_signatures::verify_served_identity;
+use crate::primitives::signatures::MAX_SAFE_INTEGER;
 use crate::trust::contacts::{digest_base64url, key_digest, pin_trust, PinKeys, PinTrust};
 use crate::trust::first_seen::{compare_pin, pin_of_served, PinComparison, ServedContactKeys};
 use serde_json::Value;
@@ -170,10 +171,16 @@ pub fn contact_keys_at(pin: PinKeys, replaced_keys: Vec<ReplacedKeys>, key_versi
 
 /// Whether a served identity's keys belong together: the keys statement of the
 /// version its ML-DSA key has, under both signing keys. The only kind of
-/// identity a pin is made of, and by itself no reason to trust anyone.
+/// identity a pin is made of, and by itself no reason to trust anyone. One the
+/// server calls version 1, or gives no version, holds for nobody, all four keys
+/// beside it or not.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn served_identity_verify(user_id: String, identity: PublicIdentity) -> bool {
-    verify_served_identity(&user_id, &identity)
+pub fn served_identity_verify(
+    user_id: String,
+    identity: PublicIdentity,
+    identity_version: Option<i64>,
+) -> bool {
+    identity_version.unwrap_or(1) >= 2 && verify_served_identity(&user_id, &identity)
 }
 
 /// The links in a reply of the server's, a JSON array, read once for every
@@ -186,7 +193,7 @@ pub fn identity_links_read(json: String) -> CoreResult<Vec<IdentityLink>> {
     let read: Vec<Value> = serde_json::from_str(&json).map_err(|_| invalid())?;
     let link = |value: &Value| -> Option<IdentityLink> {
         let text = |name: &str| value.get(name)?.as_str().map(str::to_string);
-        let version = |name: &str| value.get(name)?.as_u64();
+        let version = |name: &str| value.get(name)?.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER);
         let kind = match value.get("kind") {
             None => "succession",
             Some(kind) => kind.as_str()?,
