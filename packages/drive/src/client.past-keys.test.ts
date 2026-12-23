@@ -353,12 +353,13 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
         epoch: (await rowOf(nodeId)).keyEpoch,
     });
     const past = await older(drives, await present(id), f.member.userId);
-    const change = async () => {
-        await server.startRotation(f.manager.userId, f.ws, plans.id);
+    const start = () => server.startRotation(f.manager.userId, f.ws, plans.id);
+    const walk = async () => {
         const { client } = await f.browser(await f.device(), { pastKeys: true });
         return client.walkRotation((await f.running())!);
     };
-    await change();
+    await start();
+    await walk();
     expect(await f.running()).toBeNull();
     // Its past is under a key that is kept beside the present one, which the name and the present version open with.
     const before = await present(id);
@@ -372,9 +373,10 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
 
     const may = (roles: Parameters<typeof setTestMember>[0]['roles']) =>
         setTestMember({ groupId: f.groupId, userId: f.manager.userId, state: 'active', roles });
+    await start();
     await may([]);
     const [entry] = await entriesOf(id);
-    await expect(change()).rejects.toMatchObject({
+    await expect(walk()).rejects.toMatchObject({
         name: 'RotationUnopenedError',
         items: [{ id, what: 'earlier-version' }],
     });
@@ -382,7 +384,7 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
     expect(await entriesOf(id)).toEqual([entry]);
 
     await may(['billing', 'guardian', 'members']);
-    await change();
+    await walk();
     expect(await f.running()).toBeNull();
     const read = await readsPast(drives, await present(id), past);
     expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);

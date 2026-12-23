@@ -1,4 +1,4 @@
-import { generateKey } from '@hushos/crypto/drive';
+import { generateKey, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '@hushos/crypto/history';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
@@ -199,14 +199,21 @@ describe('a key change of a file with earlier versions', () => {
     test('but not while the file has a version nobody named the key of, which may be under it', async () => {
         const start = await own.file(folder);
         const first = await older(own, start, owner.userId);
-        const second = await older(own, start, owner.userId, { unnamed: true });
-        const file = await through(start, {
-            ring: (ring) => ({ ...ring, named: [{ versionId: second.id, key: null }] }),
-        });
+        const second = await older(own, start, owner.userId);
+        const file = await through(start);
+        // Sealed again under its key, which takes its name (file_versions_clear_key_id).
+        const { contentKey, context } = second;
+        const record = { contentKey, plaintextSize: 10, thumbnailBytes: 0 };
+        const contentKeyEnvelope = buffer(await sealVersion(record, start.key, context));
+        await db
+            .update(fileVersions)
+            .set({ contentKeyEnvelope })
+            .where(eq(fileVersions.id, second.id));
+        expect((await versionsOf(file.id)).find(({ id }) => id === second.id)!.keyId).toBeNull();
         await drive.discardVersion(own.workspaceId, first.id, owner.userId);
         expect(await entriesOf(file.id)).toHaveLength(1);
-        // Without the entry nothing would say which key it is.
-        const now = await through(file, { held: [start] });
+        // The entry is all that a device has of that key.
+        const now = await through(file);
         const read = await readsPast(own, now, second);
         expect(buffer(read.contentKey).equals(buffer(second.contentKey))).toBe(true);
     });
@@ -218,6 +225,7 @@ describe('a key change of a file with earlier versions', () => {
         const save = async (key: Uint8Array) =>
             own.upload({ onto: file, keyId: buffer(await historyKeyId(key)) });
         await expect(save(start.key)).rejects.toThrow('stale');
+        await older(own, file, owner.userId);
         // Nor one that began before the key ended, when it is sent for the new one.
         const begun = await save(file.key);
         const now = await through(file);

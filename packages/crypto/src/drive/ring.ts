@@ -100,7 +100,9 @@ export async function rekeyRing(input: {
                 );
                 if (!entry) continue;
                 past.set(keyId, entry);
-                if (ofEpoch) held.set(keyId, { key: entry.key, epoch: ofEpoch });
+                // No version left says its epoch: the file's present one stands in, and a record re-keyed since reads
+                // as not checked. A version that nobody has named may be under it, and opens with nothing else.
+                held.set(keyId, { key: entry.key, epoch: ofEpoch ?? keyEpoch });
                 break;
             }
         }
@@ -109,8 +111,8 @@ export async function rekeyRing(input: {
         const found = new Map<string, Uint8Array[]>();
         for (const version of history.unnamed) {
             const id = await nameOf(version);
-            const epoch = id && held.get(id)!.epoch;
-            named.push({ versionId: version.id, key: id && epoch ? { id, epoch } : null });
+            const key = id === null ? null : { id, epoch: held.get(id)!.epoch };
+            named.push({ versionId: version.id, key });
             if (!id) continue;
             const line = await lineOf(version);
             found.set(id, [...(found.get(id) ?? []), ...(line ? [line] : [])]);
