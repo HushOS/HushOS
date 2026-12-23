@@ -1,0 +1,69 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_ba84c5d1a20c62 696
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_a70e34fa61fbfc 1267,1280
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_e82e4eb3c368e8 115-122
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_e4e3441bb6797b 1-7,276-301,396-412
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_79a67e87fc902c 16,108
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_661eb2357b3600 18,165
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_9d6e4d95567fff 26
+packages/crypto/src/drive/add-files.test.ts
+  s_4677cab5ae2f49::t_bbc3785d70ba2c 22
+packages/crypto/src/drive/add-files.ts
+  s_4677cab5ae2f49::t_c3cab7328e0039 18-19
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_89822e7f30f4a8 103-108
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_ff08fcb89a19cc 1-470
+packages/crypto/src/drive/short-text.ts
+  s_4677cab5ae2f49::t_952fb4b928ef4c 1-2,73-92
+packages/crypto/src/index.ts
+  s_4677cab5ae2f49::t_df5619068821a7 34-35
+packages/crypto/src/session.add-links.test.ts
+  s_4677cab5ae2f49::t_80ea34a6365c0e 1-465
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_bfce473b6fe025 104-108,190-192,933-947,995,1293-1299,1340,1343-1350,1715-1759,1785-1786,2007,2021-2036,2185,2557-2565,4098-4099,4109-4111,4113,4120,4122,4609-4723
+packages/drive/package.json
+  s_4677cab5ae2f49::t_360208428a6096 10
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_3adeeab59fe8a9 1-106
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_e6c05801b37a53 1-422
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_44dd1ec8ce3ce3 12-19,112,175
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_eab2e97fe4535f 1008,1010,1035-1110,1543-1561
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_93a9a7b112a8a3 44,496-500,1012,1021,1037,7255-7269,7271
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_57752fbaa71184 168-169
+packages/drive/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_6301157f33c658 10,69
+packages/drive/src/sent-files.ts
+  s_4677cab5ae2f49::t_2e90b650efbd88 3,105
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_e2c5fca03ef61c 125
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_8c5228c270bee0 59,75-78,162-163,217-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "01fc4753d3ec11de72d98488fbda1e0c5ef47119",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
