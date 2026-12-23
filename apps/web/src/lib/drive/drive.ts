@@ -198,6 +198,8 @@ export const familyChecked = spaces.checked;
 export const spaceEntries = spaces.entries;
 /* Whether what was read of a workspace since may be shown now; told when the answer may have changed. */
 export const holdSpace = spaces.hold;
+/* Whether what is open over an item there may stay (lib/drive/closes-with-folder.ts). */
+export const folderStands = spaces.stands;
 export const onSpacesChanged = spaces.subscribe;
 
 /* Shown while a key change walks a family folder: adding to a folder it has not reached waits. */

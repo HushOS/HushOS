@@ -64,6 +64,7 @@ import { Route as AuthenticatedAppDriveIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedAppDriveContactsRouteImport } from './routes/_authenticated/app/_drive/contacts'
 import { Route as AuthenticatedAppDriveFamiliesRouteRouteImport } from './routes/_authenticated/app/_drive/families/route'
 import { Route as AuthenticatedAppDriveFamilyRouteRouteImport } from './routes/_authenticated/app/_drive/family/route'
+import { Route as AuthenticatedAppDrivePhotosRouteImport } from './routes/_authenticated/app/_drive/photos'
 import { Route as AuthenticatedAppDriveRecentRouteImport } from './routes/_authenticated/app/_drive/recent'
 import { Route as AuthenticatedAppDriveReferralsRouteImport } from './routes/_authenticated/app/_drive/referrals'
 import { Route as AuthenticatedAppDriveSearchRouteImport } from './routes/_authenticated/app/_drive/search'
@@ -383,6 +384,12 @@ const AuthenticatedAppDriveFamilyRouteRoute =
     path: '/family',
     getParentRoute: () => AuthenticatedAppDriveRoute,
   } as any)
+const AuthenticatedAppDrivePhotosRoute =
+  AuthenticatedAppDrivePhotosRouteImport.update({
+    id: '/photos',
+    path: '/photos',
+    getParentRoute: () => AuthenticatedAppDriveRoute,
+  } as any)
 const AuthenticatedAppDriveRecentRoute =
   AuthenticatedAppDriveRecentRouteImport.update({
     id: '/recent',
@@ -646,6 +653,7 @@ export interface FileRoutesByFullPath {
   '/app/families': typeof AuthenticatedAppDriveFamiliesRouteRouteWithChildren
   '/app/family': typeof AuthenticatedAppDriveFamilyRouteRouteWithChildren
   '/app/contacts': typeof AuthenticatedAppDriveContactsRoute
+  '/app/photos': typeof AuthenticatedAppDrivePhotosRoute
   '/app/recent': typeof AuthenticatedAppDriveRecentRoute
   '/app/referrals': typeof AuthenticatedAppDriveReferralsRoute
   '/app/search': typeof AuthenticatedAppDriveSearchRoute
@@ -731,6 +739,7 @@ export interface FileRoutesByTo {
   '/setup/recovery-key': typeof AuthenticatedSetupRecoveryKeyRoute
   '/app/family': typeof AuthenticatedAppDriveFamilyPageIndexRoute
   '/app/contacts': typeof AuthenticatedAppDriveContactsRoute
+  '/app/photos': typeof AuthenticatedAppDrivePhotosRoute
   '/app/recent': typeof AuthenticatedAppDriveRecentRoute
   '/app/referrals': typeof AuthenticatedAppDriveReferralsRoute
   '/app/search': typeof AuthenticatedAppDriveSearchRoute
@@ -821,6 +830,7 @@ export interface FileRoutesById {
   '/_authenticated/app/_drive/families': typeof AuthenticatedAppDriveFamiliesRouteRouteWithChildren
   '/_authenticated/app/_drive/family': typeof AuthenticatedAppDriveFamilyRouteRouteWithChildren
   '/_authenticated/app/_drive/contacts': typeof AuthenticatedAppDriveContactsRoute
+  '/_authenticated/app/_drive/photos': typeof AuthenticatedAppDrivePhotosRoute
   '/_authenticated/app/_drive/recent': typeof AuthenticatedAppDriveRecentRoute
   '/_authenticated/app/_drive/referrals': typeof AuthenticatedAppDriveReferralsRoute
   '/_authenticated/app/_drive/search': typeof AuthenticatedAppDriveSearchRoute
@@ -913,6 +923,7 @@ export interface FileRouteTypes {
     | '/app/families'
     | '/app/family'
     | '/app/contacts'
+    | '/app/photos'
     | '/app/recent'
     | '/app/referrals'
     | '/app/search'
@@ -998,6 +1009,7 @@ export interface FileRouteTypes {
     | '/setup/recovery-key'
     | '/app/family'
     | '/app/contacts'
+    | '/app/photos'
     | '/app/recent'
     | '/app/referrals'
     | '/app/search'
@@ -1087,6 +1099,7 @@ export interface FileRouteTypes {
     | '/_authenticated/app/_drive/families'
     | '/_authenticated/app/_drive/family'
     | '/_authenticated/app/_drive/contacts'
+    | '/_authenticated/app/_drive/photos'
     | '/_authenticated/app/_drive/recent'
     | '/_authenticated/app/_drive/referrals'
     | '/_authenticated/app/_drive/search'
@@ -1553,6 +1566,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAppDriveFamilyRouteRouteImport
       parentRoute: typeof AuthenticatedAppDriveRoute
     }
+    '/_authenticated/app/_drive/photos': {
+      id: '/_authenticated/app/_drive/photos'
+      path: '/photos'
+      fullPath: '/app/photos'
+      preLoaderRoute: typeof AuthenticatedAppDrivePhotosRouteImport
+      parentRoute: typeof AuthenticatedAppDriveRoute
+    }
     '/_authenticated/app/_drive/recent': {
       id: '/_authenticated/app/_drive/recent'
       path: '/recent'
@@ -1937,6 +1957,7 @@ interface AuthenticatedAppDriveRouteChildren {
   AuthenticatedAppDriveFamiliesRouteRoute: typeof AuthenticatedAppDriveFamiliesRouteRouteWithChildren
   AuthenticatedAppDriveFamilyRouteRoute: typeof AuthenticatedAppDriveFamilyRouteRouteWithChildren
   AuthenticatedAppDriveContactsRoute: typeof AuthenticatedAppDriveContactsRoute
+  AuthenticatedAppDrivePhotosRoute: typeof AuthenticatedAppDrivePhotosRoute
   AuthenticatedAppDriveRecentRoute: typeof AuthenticatedAppDriveRecentRoute
   AuthenticatedAppDriveReferralsRoute: typeof AuthenticatedAppDriveReferralsRoute
   AuthenticatedAppDriveSearchRoute: typeof AuthenticatedAppDriveSearchRoute
@@ -1957,6 +1978,7 @@ const AuthenticatedAppDriveRouteChildren: AuthenticatedAppDriveRouteChildren = {
   AuthenticatedAppDriveFamilyRouteRoute:
     AuthenticatedAppDriveFamilyRouteRouteWithChildren,
   AuthenticatedAppDriveContactsRoute: AuthenticatedAppDriveContactsRoute,
+  AuthenticatedAppDrivePhotosRoute: AuthenticatedAppDrivePhotosRoute,
   AuthenticatedAppDriveRecentRoute: AuthenticatedAppDriveRecentRoute,
   AuthenticatedAppDriveReferralsRoute: AuthenticatedAppDriveReferralsRoute,
   AuthenticatedAppDriveSearchRoute: AuthenticatedAppDriveSearchRoute,

@@ -860,6 +860,29 @@ describe('the thumbnail trailer', () => {
             })) as { plaintext: Uint8Array };
             expect(plaintext).toEqual(webp);
             expect(fetched).toHaveBeenCalledTimes(1);
+
+            // Kept by the device as it came, still sealed, and opened from there without asking again.
+            const asked = {
+                workspaceId: WS,
+                nodeId: B,
+                version: envelope,
+                contentNonce: prepared.contentNonce,
+            };
+            const { sealed } = (await call('driveThumbnailFetch', {
+                ...asked,
+                url: 'https://store/object',
+                keep: true,
+            })) as { sealed: Uint8Array };
+            expect(sealed.join()).not.toContain(webp.subarray(0, 32).join());
+            expect(await call('driveThumbnailFetch', { ...asked, url: sealed })).toEqual({
+                plaintext: webp,
+            });
+            // Damaged on the disk, or cut short: refused, never shown in part.
+            const damaged = sealed.slice();
+            damaged[damaged.length - 20]! ^= 1;
+            for (const url of [damaged, sealed.slice(0, -1), new Uint8Array()])
+                await expect(call('driveThumbnailFetch', { ...asked, url })).rejects.toThrow();
+            expect(fetched).toHaveBeenCalledTimes(2);
         } finally {
             vi.unstubAllGlobals();
         }

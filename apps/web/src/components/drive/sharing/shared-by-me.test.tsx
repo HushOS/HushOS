@@ -4,6 +4,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentType, ReactNode } from 'react';
 import { expect, test, vi } from 'vitest';
+import { createSpaceRegistry } from '@/lib/drive/space-registry';
 
 /*
  * Links that let people add files under Shared, "By me" (docs/editable-links-design.md 10): which one
@@ -32,6 +33,7 @@ const shared = {
     role: 'viewer',
     createdAt: '2026-11-01T00:00:00.000Z',
 };
+const spaces = createSpaceRegistry<never>(() => null as never);
 const server = vi.hoisted(() => ({ addLinks: true }));
 const stopAddLink = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => {}));
 
@@ -46,7 +48,8 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({ stopAddLink: (...args: unknown[]) => stopAddLink(...args) }),
     groupOfSpace: () => null,
-    onSpacesChanged: () => () => {},
+    folderStands: (at: string) => spaces.stands(at),
+    onSpacesChanged: (heard: () => void) => spaces.subscribe(heard),
     refusedIn: () => null,
     driveKeys: { all: ['drive'], mine: ['drive', 'mine'], shared: ['drive', 'shared'] },
     driveError: (error: Error) => error.message,
@@ -90,7 +93,9 @@ vi.mock('@/components/drive/family-area', () => ({ useFamilyArea: () => null }))
 vi.mock('@/components/drive/list-actions', () => ({}));
 vi.mock('@/components/drive/node-actions', () => ({}));
 vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
-vi.mock('@/components/drive/sharing/share-dialog', () => ({ ShareDialog: () => null }));
+vi.mock('@/components/drive/sharing/share-dialog', () => ({
+    ShareDialog: ({ node }: { node: DriveNode | null }) => node && <p>Who can open {node.name}</p>,
+}));
 vi.mock('@/components/drive/sharing/contact-flow', () => ({}));
 
 const { Route } = await import('@/routes/_authenticated/app/_drive/shared');
@@ -124,4 +129,32 @@ test('a question names the link that was picked, and goes when the server stops 
     await act(() => client.refetchQueries({ queryKey: ['capabilities'] }));
     await waitFor(() => expect(screen.queryByText('Turn off this link?')).toBeNull());
     expect(screen.getByText('Trips')).toBeVisible();
+});
+
+test('the sheet and a question of an item in a family’s folder go with the folder', async () => {
+    server.addLinks = true;
+    const folder = {
+        groupId: 'holm',
+        client: { close() {}, knows: () => false } as never,
+        refuseWrite: () => null,
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+        <QueryClientProvider client={client}>
+            <Shared />
+        </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    const opens = [
+        ['Who can open', 'Who can open Trips'],
+        ['Stop sharing with Ana', 'Stop sharing “Trips”?'],
+    ] as const;
+    for (const [action, words] of opens) {
+        spaces.register('w1', folder);
+        await user.click(await screen.findByRole('button', { name: 'More for Trips' }));
+        await user.click(await screen.findByRole('menuitem', { name: action }));
+        expect(await screen.findByText(words)).toBeVisible();
+        act(() => spaces.forget('w1'));
+        await waitFor(() => expect(screen.queryByText(words)).toBeNull());
+    }
 });

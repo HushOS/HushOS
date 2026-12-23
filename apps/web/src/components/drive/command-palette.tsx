@@ -35,7 +35,7 @@ import {
     TextQuoteIcon,
 } from 'lucide-react';
 import { useState } from 'react';
-import { contacts, operator, workspace, type NavItem } from '@/components/app/app-sidebar';
+import { contacts, operator, useWorkspacePlaces, type NavItem } from '@/components/app/app-sidebar';
 import { openDeviceDialog } from '@/components/account/device-control';
 import { Highlight } from '@/components/drive/viewers/highlight';
 import { Kbd } from '@/components/drive/kbd';
@@ -177,6 +177,7 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     const router = useRouter();
     const queryClient = useQueryClient();
     const billing = useBillingEnabled();
+    const workspace = useWorkspacePlaces();
     const { theme, setTheme } = useTheme();
     const unlocked = useAuthView((state) => state.unlockedUserId) === user.id;
     const [confirm, setConfirm] = useState<'empty-trash' | null>(null);
@@ -227,7 +228,8 @@ export function CommandCenter({ user }: { user: { id: string; role: string } }) 
     }
 
     const places: (NavItem & { keywords?: string[] })[] = [
-        ...workspace,
+        ...workspace.before,
+        ...workspace.after,
         contacts,
         ...account.map((item) =>
             // Where nothing is sold, the page is called what it is.

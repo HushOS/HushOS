@@ -1,5 +1,7 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useSyncExternalStore } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type * as Previews from '@/lib/viewers/previews';
@@ -31,7 +33,13 @@ vi.mock('@/lib/viewers/pdf-assets', () => ({
     pdfAssetsReady: async () => {},
     pdfAssetOptions: () => ({}),
 }));
-const { PreviewBody } = await import('./preview');
+/* The text editor as far as the viewer knows it: it says when it has changes. */
+vi.mock('./text-editor', () => ({
+    TextEditor: ({ onDirty }: { onDirty: (dirty: boolean) => void }) => (
+        <textarea aria-label="Text" onChange={() => onDirty(true)} />
+    ),
+}));
+const { Preview, PreviewBody } = await import('./preview');
 
 let nth = 0;
 beforeEach(() => {
@@ -92,3 +100,44 @@ function player() {
     if (!audio) throw new Error('Nothing plays.');
     return audio;
 }
+
+/*
+ * The folder of a file that is open here goes, as a family's does when somebody leaves it: nothing of it
+ * stays in view, but what was typed is the person's to let go of.
+ */
+test.each([
+    ['closes at once with nothing typed', false],
+    ['stays while it has changes, until the person closes it', true],
+])('an editor over a file that is no longer here %s', async (_, typed) => {
+    reads.byEpoch.set(1, async () => new TextEncoder().encode('Lofoten'));
+    const file = row('notes.txt', 'text/plain', 1);
+    const onEnded = vi.fn();
+    const viewer = (ended: boolean) => (
+        <Preview
+            files={ended ? [] : [file]}
+            current={ended ? null : file}
+            onChange={() => {}}
+            onEnded={ended ? onEnded : undefined}
+            onDownload={() => {}}
+            editable={() => true}
+        />
+    );
+    const client = new QueryClient();
+    const { rerender } = render(viewer(false), {
+        wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const text = await screen.findByRole('textbox', { name: 'Text' });
+    if (typed) await userEvent.type(text, 'Reine');
+    rerender(viewer(true));
+    if (typed) {
+        expect(onEnded).not.toHaveBeenCalled();
+        expect(text).toHaveValue('Reine');
+        await userEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
+    }
+    await vi.waitFor(() => expect(onEnded).toHaveBeenCalled());
+    expect(screen.queryByRole('textbox')).toBeNull();
+});

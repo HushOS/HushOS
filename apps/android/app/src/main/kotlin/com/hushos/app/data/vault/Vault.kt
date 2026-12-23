@@ -1718,7 +1718,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 } catch (error: NotFound) {
                     // In the Trash it is left out of its folder's listing as a deleted item is; restored, it would still open
                     // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
-                    if (nodeId !in trashedIds()) pending.remove(ws, nodeId)
+                    val gone = try {
+                        deletedForGood(nodeId)
+                    } catch (said: Exception) {
+                        // The server's answer about this item, or none, holds up no other. This version refused is every item's, of one
+                        // in the Trash there is nothing to say, and anything else (a refused drive, a sign-out) ends the run.
+                        val unclear = said is Unreachable || (said is ApiError && said.code != "trashed" && !Problems.refusedAsOld(said))
+                        if (!unclear) throw said
+                        stuck = stuck ?: said
+                        false
+                    }
+                    if (gone) pending.remove(ws, nodeId)
                     continue
                 }
                 if (rotateInTurn(item, {}, owedOnly = true) != null) finished++
@@ -2064,6 +2074,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val mine = workspaceId.equals(own.workspaceId, ignoreCase = true)
         if (!mine && answer { api.sharedWithMe() }.none { it.workspaceId.equals(workspaceId, ignoreCase = true) }) return true
         return answersGone(workspaceId, id, folder)
+    }
+
+    /*
+     * Whether the server says that this drive's item is deleted for good, asked as `saidGone` asks: refusing the drive, it says so
+     * of everything in it, so the feed is asked for and the item once more. One in the Trash answers, or throws 409 `trashed`.
+     */
+    private fun deletedForGood(id: String): Boolean {
+        fun missing(ask: () -> Unit) = try { answer(ask); false } catch (_: NotFound) { true }
+        // Not known here is whether it was a file, and each of the two answers 404 for one of the other kind.
+        fun gone() = missing { api.children(id, workspaceId, null) } && missing { api.versions(id, workspaceId) }
+        if (!gone()) return false
+        askingDrive(workspaceId) { answer { api.changes(workspaceId, 0, 1) } }
+        return gone()
     }
 
     /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */

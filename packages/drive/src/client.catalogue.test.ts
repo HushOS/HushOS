@@ -1346,6 +1346,31 @@ describe('a reload on a device that holds the tree', () => {
         expect(opener.calls[2]).toEqual(['late.jpg']);
         expect(client.recent(1).map((node) => node.id)).toEqual(['late.jpg']);
     });
+
+    test('the photos on screen open next, each with the folders above it, before what comes first in order', async () => {
+        const s = shelves();
+        s.folder('bulk', 'root');
+        for (let index = 0; index < 800; index++) s.file(`bulk${index}`, 'bulk');
+        s.folder('deep', 'photos');
+        for (const name of ['late.jpg', 'later.jpg']) s.file(name, 'deep');
+        const mirror = createMemoryMirror();
+        await tab(s.api, mirror).buildCatalogue(WS);
+
+        const feed = slowFeed(s.api);
+        const opener = pausedAfterFirst(worker());
+        const client = tab(feed.api, mirror, opener.rpc);
+        client.want({ items: ['late.jpg', 'p3', 'never-heard-of'] });
+        const building = client.buildCatalogue(WS);
+        await expect.poll(() => client.catalogueState.opened).toBeGreaterThan(0);
+        expect([...opener.calls[0]!].sort()).toEqual(['deep', 'late.jpg', 'p3', 'photos', 'root']);
+        expect(client.catalogued('late.jpg')?.name).toBeDefined();
+        expect(client.catalogued('later.jpg')).toBeNull();
+
+        opener.release();
+        feed.release();
+        await building;
+        expect(client.catalogued('later.jpg')?.name).toBeDefined();
+    });
 });
 
 describe('a reload into a folder in the trash', () => {

@@ -209,6 +209,8 @@ async function begin(log: string) {
         STORAGE_BUCKET: bucket,
         // Families on, as self-hosters have them. CI runs the suite with them off as well.
         GROUPS_ENABLED: 'true',
+        // Off by default until it's launched.
+        PHOTOS_ENABLED: 'true',
         TRUSTED_PROXY_HEADER: 'x-forwarded-for',
         EMAIL_ADAPTER: 'smtp',
         SMTP_HOST: '127.0.0.1',
