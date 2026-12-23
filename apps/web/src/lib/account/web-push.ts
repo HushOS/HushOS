@@ -190,7 +190,11 @@ export async function turnOffWebPush(userId: string) {
     await unwrap(apiClient().notifications.registration.delete({}));
 }
 
-type Notice = { title: string; body: string; url: string };
+/*
+ * `about`: what a notice is about, for those that can come many at a time. The next one about the
+ * same takes the place of the one still showing (public/push-sw.js).
+ */
+type Notice = { title: string; body: string; url: string; about?: string };
 
 /*
  * Two-step sign-in's notices (docs/two-step-design.md 7): each says what its email's subject
@@ -315,6 +319,7 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 title: 'Shared with you',
                 body: `${sender ?? 'Someone'} shared something with you.`,
                 url: '/app/shared',
+                about: `shared:${sender ? notification.data.granterUserId : ''}`,
             };
         }
         case 'family-invitation':
@@ -322,6 +327,7 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 title: 'Family invitation',
                 body: 'You’re invited to join a family.',
                 url: '/app/family',
+                about: 'family-invitation',
             };
         // A tap opens Let them in for whoever waits (the oldest, on events that name nobody).
         case 'family-waiting':
@@ -329,20 +335,37 @@ async function noticeFor(id: string): Promise<Notice | null> {
                 title: 'Family',
                 body: 'Someone is waiting to join your family.',
                 url: familyWaitingUrl(notification.data.groupId, notification.data.waitingUserId),
+                about: `family-waiting:${notification.data.groupId}`,
             };
         // Links that let people add files. Opening the folder comes with the page that makes them.
         case 'link-files':
-            return { title: 'New files', body: 'New files came through a link.', url: '/app' };
+            return {
+                title: 'New files',
+                body: 'New files came through a link.',
+                url: '/app',
+                about: 'link-files',
+            };
         case 'link-quarter':
             return {
                 title: 'Storage',
                 body: 'A link has used a quarter of the storage.',
                 url: '/app',
+                about: 'link-quarter',
             };
         case 'link-half':
-            return { title: 'Storage', body: 'A link has used half of the storage.', url: '/app' };
+            return {
+                title: 'Storage',
+                body: 'A link has used half of the storage.',
+                url: '/app',
+                about: 'link-half',
+            };
         case 'link-full':
-            return { title: 'Storage', body: 'A link had no room for a file.', url: '/app' };
+            return {
+                title: 'Storage',
+                body: 'A link had no room for a file.',
+                url: '/app',
+                about: 'link-full',
+            };
     }
 }
 
