@@ -1,0 +1,25 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_7e7d54541c6f26 145-146,148-149,1897,3014,3020-3021,3024-3027,3040,3043,3045,3059-3060,3069,3083-3088,3297-3304
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_5d7b84f724225a 231-232
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_424efb21dec150 59-61,117,158-159,162-166,171-172,181-186,199
+apps/ios/App/Drive/Following.swift
+  s_4677cab5ae2f49::t_c055d620bfa33c 12-13,31-32,53,55,64,68-72,105,122,125-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0fc323d4cbbd52182d7d18c10bf9ed688dbf94f4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
