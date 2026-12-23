@@ -272,6 +272,32 @@ test('a page whose write the browser ends partway leaves none of its rows and it
     expect(Object.keys(await held(mirror)).sort()).toEqual(['a', 'b', 'c', 'root']);
 });
 
+test('a page says what its first failed row failed of, not only that the write ended', async () => {
+    const mirror = createIndexedDbMirror(`mirror-${Math.random()}`);
+    await mirror.apply(WS, 0, [put('root', null, 1, 'folder'), put('b', 'root', 2)], 2);
+    const write = Reflect.get(IDBObjectStore.prototype, 'put') as (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+    ) => IDBRequest<IDBValidKey>;
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        ...args
+    ) {
+        // Taken, then refused by the store, as a full disk refuses it: it holds a b already.
+        if ((args[0] as NodeView).id === 'b') return this.add(args[0]);
+        return write.apply(this, args);
+    });
+    try {
+        const page = [put('a', 'root', 3), put('b', 'root', 4), put('c', 'root', 5)];
+        await expect(mirror.apply(WS, 2, page, 5)).rejects.toMatchObject({
+            name: 'ConstraintError',
+        });
+    } finally {
+        full.mockRestore();
+    }
+    expect(await mirror.cursor(WS)).toBe(2);
+});
+
 test('a family’s photo index is no more to be drawn than its rows, after an older app wrote there', async () => {
     const name = `mirror-${Math.random()}`;
     const mirror = createIndexedDbMirror(name);

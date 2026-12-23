@@ -1858,6 +1858,36 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     function pullFeed(workspaceId: string, from?: number) {
         const mirror = options.mirror!;
         const startedIn = generation;
+        /*
+         * Listen at once, believe in order. What an answer says of the server (its head, the changes of
+         * others, a refusal) counts as it arrives, whether or not its page is ever filed; its rows and
+         * its cursor wait for the page before it to be written.
+         */
+        const ask = async (since: number) => {
+            const page = await api.changes(workspaceId, since, FEED_PAGE);
+            if (generation !== startedIn) return page;
+            saidKept(workspaceId, page);
+            // Where the server stands, as each page says it: writes wait from the first page, before
+            // the next is awaited or this one reaches the mirror, until it is filed.
+            owe(newsOf(page));
+            heardChanges(workspaceId, page.changes);
+            return page;
+        };
+        // The next page's refusal, once what the device holds is withdrawn: it ends the pull, whatever
+        // became of the page before. One that comes after the pull has ended withdraws all the same.
+        let refused: Promise<never> | null = null;
+        let refuse!: (error: unknown) => void;
+        const refusal = new Promise<never>((_, reject) => (refuse = reject));
+        const askAhead = (since: number) => {
+            const page = ask(since);
+            page.catch((error: unknown) => {
+                if (!accessRefused(error)) return;
+                if (generation !== startedIn || catalogueWorkspace !== workspaceId) return;
+                refused = refusal;
+                void withdraw(workspaceId, error).finally(() => refuse(error));
+            });
+            return page;
+        };
         const work = feedChain.then(async () => {
             const arrived: NodeChange[] = [];
             let refile = false;
@@ -1880,21 +1910,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             let firstHead: number | null = null;
             // From nothing, a pull names no deletion: a catalogue that stood anywhere refiles.
             if (cursor === 0 && from) refile = true;
-            // The page after the one being written, asked for meanwhile: one, never more. It counts for
-            // nothing until the pull stands where it was asked from, which only the write brings
-            // about; a pull that goes on from elsewhere, or ends, never looks at it.
+            // The page after the one being written, asked for meanwhile: one, never more. Nothing of it
+            // is filed until the pull stands where it was asked from, which only the write brings
+            // about; a pull that goes on from elsewhere, or ends, never files it.
             let ahead: { from: number; page: Promise<ChangeFeed> } | null = null;
             for (;;) {
-                const page: ChangeFeed = await (ahead?.from === cursor
-                    ? ahead.page
-                    : api.changes(workspaceId, cursor, FEED_PAGE));
+                const page: ChangeFeed = await (ahead?.from === cursor ? ahead.page : ask(cursor));
                 ahead = null;
                 if (generation !== startedIn) break;
-                saidKept(workspaceId, page);
-                // Where the server stands, as each page says it: writes wait from the first page,
-                // before the next is awaited or this one reaches the mirror, until it is filed.
-                owe(newsOf(page));
-                heardChanges(workspaceId, page.changes);
                 // Deletions went by unnamed, on whichever page of an incremental pull it is said:
                 // the mirror may still be current when this pull started from behind it, else it
                 // starts over from nothing.
@@ -1915,22 +1938,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 }
                 for (const change of page.changes)
                     if (change.kind === 'node') remember([change.node]);
-                if (page.hasMore) {
-                    const next = api.changes(workspaceId, page.nextCursor, FEED_PAGE);
-                    // Heard only if it comes to be read: the write may fail first.
-                    next.catch(() => {});
-                    ahead = { from: page.nextCursor, page: next };
-                }
-                if (
-                    !(await mirror.apply(
-                        workspaceId,
-                        cursor,
-                        page.changes,
-                        page.nextCursor,
-                        database,
-                        !page.hasMore && confirming && options.confirms?.() === true,
-                    ))
-                ) {
+                if (page.hasMore)
+                    ahead = { from: page.nextCursor, page: askAhead(page.nextCursor) };
+                const written = await mirror.apply(
+                    workspaceId,
+                    cursor,
+                    page.changes,
+                    page.nextCursor,
+                    database,
+                    !page.hasMore && confirming && options.confirms?.() === true,
+                );
+                if (generation !== startedIn) break;
+                if (!written) {
                     cursor = Math.min(cursor, await mirror.cursor(workspaceId));
                     if (cursor === 0 && from) refile = true;
                     continue;
@@ -1945,7 +1964,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return { arrived, cursor, refile };
         });
         feedChain = work.catch(() => {});
-        return work;
+        const ended = work.then(
+            (pulled) => refused ?? pulled,
+            (error: unknown) => refused ?? Promise.reject(error),
+        );
+        return Promise.race([ended, refusal]);
     }
 
     function holdBack(rows: NodeView[]) {

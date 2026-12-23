@@ -681,6 +681,65 @@ describe('the next page, asked for while one is written', () => {
         expect(client.recent(2000)).toHaveLength(1100);
     });
 
+    test.each([
+        ['while the page before is being written', 404, 'held'],
+        ['before that write fails', 401, 'fails'],
+        ['after that write failed', 404, 'failed'],
+        ['when another tab cleared the device’s copy', 404, 'cleared'],
+    ] as const)('refused %s takes the drive away all the same', async (_, status, write) => {
+        const s = shelves();
+        const mirror = createMemoryMirror();
+        const applying = gated<void>();
+        const answering = gated<void>();
+        const slow = {
+            ...mirror,
+            apply: async (...args: Parameters<TreeMirror['apply']>) => {
+                if (args[2].length < 500) return mirror.apply(...args);
+                await applying.held;
+                if (write === 'cleared') await mirror.clear(WS);
+                else if (write !== 'held') throw new Error('The disk is full.');
+                return mirror.apply(...args);
+            },
+        } satisfies TreeMirror;
+        const client = tab(s.api, slow);
+        await client.buildCatalogue(WS);
+        expect(childIds(client, 'docs')).not.toBeNull();
+
+        for (let index = 0; index < 600; index++) s.file(`f${index}`, 'root');
+        const changes = s.api.changes.bind(s.api);
+        const asked: number[] = [];
+        s.api.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            if (asked.push(since) === 1) return page;
+            await answering.held;
+            throw new DriveApiError(
+                'Not found.',
+                status === 401 ? 'forbidden' : 'not-found',
+                status,
+            );
+        };
+        const pulling = client.catchUp();
+        const heard = expect(pulling).rejects.toThrow(
+            write === 'failed' ? 'The disk is full.' : 'Not found.',
+        );
+        await expect.poll(() => asked).toHaveLength(2);
+        if (write === 'failed') {
+            applying.release();
+            await heard;
+            expect(childIds(client, 'docs')).not.toBeNull();
+        }
+        answering.release();
+        // Nothing of it is shown from then on, whatever the write is still doing.
+        await expect.poll(() => childIds(client, 'docs')).toBeNull();
+        expect(client.catalogueState).toMatchObject({ phase: 'failed', error: 'Not found.' });
+        applying.release();
+        await heard;
+        await expect.poll(() => mirror.rows(WS)).toEqual([]);
+        await settled();
+        expect(await mirror.cursor(WS)).toBe(0);
+        expect(asked).toHaveLength(2);
+    });
+
     test('goes nowhere once Drive locks, and none is asked for after it', async () => {
         const { s, asked } = threePages();
         const mirror = createMemoryMirror();
@@ -2407,6 +2466,32 @@ describe('the write gate', () => {
         expect(client.search('renamed').map((hit) => hit.node.id)).toEqual(['a.md']);
         await api.trash(WS, 'b.md');
         expect(sent).toEqual(['trash b.md']);
+    });
+
+    test('a change by another device on a page asked for ahead closes it before the page before is written', async () => {
+        const s = shelves();
+        for (let index = 0; index < 540; index++) s.file(`old-${index}.md`, 'photos');
+        const { client, api, base, mirror } = await builtTab(s);
+        for (let index = 0; index < 540; index++) await api.trash(WS, `old-${index}.md`);
+        const changes = base.changes.bind(base);
+        base.changes = async (ws, since, limit) => {
+            const page = await changes(ws, since, limit);
+            // Changed once the first page was answered: only the next one says so.
+            if (page.hasMore) s.rekey('docs');
+            return page;
+        };
+        const writing = gated<void>();
+        const apply = mirror.apply.bind(mirror);
+        mirror.apply = async (...args) => {
+            await writing.held;
+            return apply(...args);
+        };
+        expect(client.writeRefusal(WS, null)).toBeNull();
+        const pulling = client.catchUp();
+        await expect.poll(() => client.writeRefusal(WS, null)).toBe(ROW_UNSETTLED);
+        writing.release();
+        await pulling;
+        expect(client.writeRefusal(WS, null)).toBeNull();
     });
 
     test('an empty page that says resync closes it until a refile, which takes out what was deleted unnamed', async () => {
