@@ -6,6 +6,7 @@ import com.hushos.core.identityOpen
 import com.hushos.core.randomBytes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -38,7 +39,9 @@ class OpenedIdentitiesTest {
         }
 
         fun open(): IdentityKeys = current.also { held(holdOpen.also { holdOpen = false }) }
-        fun history(): List<IdentityKeys> = earlier.also { held(holdHistory.also { holdHistory = false }) }
+        @Volatile var broken = emptyList<IdentityKeys>()
+        fun history(): List<Result<IdentityKeys>> = earlier.map { if (it in broken) Result.failure(IllegalStateException("doesn’t open")) else Result.success(it) }
+            .also { held(holdHistory.also { holdHistory = false }) }
     }
 
     private fun keys(all: List<IdentityKeys>) = all.map { it.signingPublicKey }
@@ -111,5 +114,19 @@ class OpenedIdentitiesTest {
         assertNotEquals(ownFingerprint(before), ownFingerprint(after))
         assertEquals(ownFingerprint(after), ownFingerprint(identities.current(afterEnvelope)))
         assertEquals(2, opens)
+    }
+
+    /*
+     * One earlier identity doesn't open. A share sealed to another still opens, and whoever judges by the whole list is
+     * told no, also after a caller that wasn't. Fails if the list without it is ever taken, or kept, as the whole one.
+     */
+    @Test
+    fun anEarlierIdentityThatDoesntOpenIsNeverLeftOutUnsaid() {
+        val server = Server(next, listOf(old, earliest)).apply { broken = listOf(old) }
+        val identities = OpenedIdentities(server::open, server::history)
+        assertEquals(keys(listOf(next, earliest)), keys(identities.all()))
+        assertThrows(IllegalStateException::class.java) { identities.all(strict = true) }
+        server.broken = emptyList()
+        assertEquals(keys(listOf(next, old, earliest)), keys(identities.all(strict = true)))
     }
 }

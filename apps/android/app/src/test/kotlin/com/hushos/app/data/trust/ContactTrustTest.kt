@@ -15,6 +15,7 @@ import com.hushos.app.data.servedKeys
 import com.hushos.app.data.vault.PendingRotations
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.granteeSealer
+import com.hushos.core.Integrity
 import com.hushos.core.PinTrust
 import com.hushos.core.deviceRemember
 import com.hushos.core.keyCommitment
@@ -66,6 +67,34 @@ class ContactTrustTest {
     fun close() {
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
+    }
+
+    /*
+     * A folder this account named before it replaced its keys, and the earlier identity comes back damaged: whom to trust
+     * isn't known, and a rename is refused in words. Once it opens, the name reads as signed with replaced keys, and the
+     * rename goes through. Fails if the name reads as one whose signature doesn't hold.
+     */
+    @Test
+    fun whomToTrustWaitsForEveryEarlierKey() {
+        val id = server.folder(server.root, "Letters")
+        server.replaceMyKeys()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            // Sealed under another account key: well formed, and not this account's to open.
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to JSONObject().put("identities", org.json.JSONArray().put(
+                Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+            else served?.invoke(method, segments, query, body)
+        }
+        val phone = Vault(context, DriveApi(Shared.session(context)!!))
+        val row = phone.listChildren(server.root).single { it.id == id }.node
+        assertNull(runCatching { phone.trust() }.getOrNull()?.let { metadataVerdict(row, it) })
+        val refused = assertThrows(TrustUnavailable::class.java) { phone.rename(id, "Old letters") }
+        assertEquals("HushOS couldn’t check who wrote it, so nothing was changed. Try again later.", refused.message)
+        assertEquals("Letters", server.record(id).name)
+        server.extraRoutes = served
+        assertEquals(Integrity.RETIRED_KEY, metadataVerdict(row, phone.trust()))
+        phone.rename(id, "Old letters")
+        assertEquals("Old letters", server.record(id).name)
     }
 
     private fun grace() = Auth.lookupContact(context, email, vault.api.session)

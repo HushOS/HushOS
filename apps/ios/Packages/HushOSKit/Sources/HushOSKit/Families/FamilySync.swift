@@ -266,10 +266,17 @@ public actor FamilySync: FamilyJudge {
     /* Families whose departures this device is marking left now (finishDepartures), in their turn. */
     var finishing: Set<String> = []
     /* Why the call or the staging that just came to `refused` did (set and read in the family's turn). */
-    enum Refusal { case answered(CallAnswer), notYet }
+    enum Refusal { case answered(CallAnswer), notYet, continueFirst }
     var refusals: [String: Refusal] = [:]
     /* When a family's due work last landed something here or was refused (dueNow). */
     var dueSettled: [String: Date] = [:]
+    /*
+     * Members whose new keys no signed link leads to, by family: not tried at every check (newKeysDue). Each with the entry
+     * the member list had for them then (its key commitment), since another entry is another question.
+     */
+    var unlinkedKeys: [String: [String: String?]] = [:]
+    /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
+    private var wrongAsServed: [String: [UInt64]] = [:]
     /*
      * The family folders the chain this process last committed lists as live (every listed folder less its tombstones),
      * lowercase: what marking someone left gives new keys, as the core reads them.
@@ -1043,7 +1050,9 @@ public actor FamilySync: FamilyJudge {
      * for every call), and the guard an acceptance hands back is stored before anything else of it
      * (docs/optional-verification.md 2.8): a crash after it leaves the guard at or above the record,
      * never below. The record is written only from a committed acceptance, after the guard, and
-     * never over one at a later roster version.
+     * never over one at a later roster version. A list that names keys of this account's the phone
+     * doesn't know is judged again with the ones the server has now, before anything of it is
+     * stored: they may be from another device, and the record keeps what it says of them.
      */
     func accept(_ groupId: String) async throws -> Acceptance {
         var overtaken = 0
@@ -1051,13 +1060,15 @@ public actor FamilySync: FamilyJudge {
             let pinned = try await vault.familyPin(groupId, look: true)
             let row = records.read(userId: userId, groupId: groupId)
             if row == nil && pinned == nil { return .unchecked }
-            let me = try await vault.ownIdentities()
+            var me = try await vault.ownIdentities()
             let checkedAt = Self.checkTime(now())
             var served = try await fetchServed(groupId, after: row?.rosterVersion ?? 0)
             // The write barrier (the web worker's guard owed): raised before the core commits, so no write into the
             // family seals under this acceptance until its guard is stored; let go of if nothing commits.
             let debt = await vault.oweFamilyGuard(groupId)
             let answer: ServedAcceptance
+            // The guard of what the core committed before a second look that failed: owed as after any other failure.
+            var committed: (guardPin: GroupPin, history: PinHistory)?
             do {
                 var first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
                                                     guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
@@ -1066,9 +1077,18 @@ public actor FamilySync: FamilyJudge {
                     first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
                                                     guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
                 }
+                if case .accepted(let chain, _, _, let guardPin) = first, !chain.ownEntryWrongAt().isEmpty, chain.ownEntryWrongAt() != wrongAsServed[groupId] {
+                    if let guardPin { committed = (guardPin, try chain.pinHistory()) }
+                    _ = try await vault.servedIdentityKeys()
+                    try await vault.prepareLedger()
+                    me = try await vault.ownIdentities()
+                    first = try ledger.acceptServed(me: me, groupId: groupId, record: row?.envelope, served: served,
+                                                    guard: await vault.heldFamilyGuard(groupId), checkedAt: checkedAt)
+                    if case .accepted(let chain, _, _, _) = first { wrongAsServed[groupId] = chain.ownEntryWrongAt() }
+                }
                 answer = first
             } catch {
-                await vault.familyGuardKept(debt)
+                if let committed { await vault.familyGuardLeft(debt, committed.guardPin, of: committed.history) } else { await vault.familyGuardKept(debt) }
                 throw error
             }
             if case .accepted = answer {} else { await vault.familyGuardKept(debt) }

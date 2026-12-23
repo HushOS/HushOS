@@ -353,10 +353,18 @@ extension Vault {
      * fails rather than show words it can't confirm are current, and a 401 is `AuthError.sessionEnded`.
      */
     public func currentOwnFingerprint() async throws -> String {
+        try fingerprint(of: try await servedIdentityKeys())
+    }
+
+    /*
+     * The identity's keys as the server has them now: when the one in use is another (the keys were replaced on another
+     * device), it is forgotten and the served one opened, held to this phone's marks as any other.
+     */
+    func servedIdentityKeys() async throws -> IdentityKeys {
         let served = try await Auth.identity(as: session)
         if let opened = identityEnvelope, !served.servesSameIdentity(as: opened) { forgetIdentity() }
         identityCheckedAt = Date()
-        return try fingerprint(of: try await identityKeys())
+        return try await identityKeys()
     }
 
     private func fingerprint(of keys: IdentityKeys) throws -> String {

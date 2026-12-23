@@ -240,7 +240,13 @@ class FamilySync(
     private val forked: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Families route 2 stopped listing that this session wiped on the server's not-member: not asked about again unless listed again. */
     private val settledUnlisted: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
+    /*
+     * Members whose new keys no signed link leads to, by family: not tried at every check (newKeysDue). Each with the entry
+     * the member list had for them then (its key commitment), since another entry is another question.
+     */
+    internal val unlinkedKeys = ConcurrentHashMap<String, Map<String, String?>>()
+    /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
+    private val wrongAsServed = ConcurrentHashMap<String, List<ULong>>()
 
     internal val ledger get() = vault.areaLedger
     internal val userId get() = vault.familyUserId
@@ -701,7 +707,9 @@ class FamilySync(
      * record continued from its roster version; a chain that doesn't continue it fetched again from version 1 with the
      * same record. Overtaken is read again quietly, three times. The family guard goes in as one more mark, read afresh
      * for every call, and the guard an acceptance hands back is stored before anything else of it (2.8). The write
-     * barrier goes up before the core commits and comes down only once that guard is stored.
+     * barrier goes up before the core commits and comes down only once that guard is stored. A list that names keys of this
+     * account's the phone doesn't know is judged again with the ones the server has now, before anything of it is stored:
+     * they may be from another device, and the record keeps what it says of them.
      */
     internal fun accept(groupId: String): Acceptance {
         var overtaken = 0
@@ -709,19 +717,30 @@ class FamilySync(
             val pinned = vault.familyPin(groupId, look = true)
             val row = records.read(userId, groupId)
             if (row == null && pinned == null) return Acceptance.Unchecked
-            val me = vault.ownIdentities()
+            var me = vault.ownIdentities()
             val checkedAt = checkTime(now())
             var served = fetchServed(groupId, row?.rosterVersion ?: 0uL)
             val debt = vault.oweFamilyGuard(groupId)
+            fun judge() = ledger.acceptServed(me, groupId, row?.envelope, served, vault.heldFamilyGuard(groupId), checkedAt)
+            // What the core has committed so far, for a second look that fails: its guard is owed as after any other failure.
+            var committed: ServedAcceptance.Accepted? = null
             val answer = try {
-                var first = ledger.acceptServed(me, groupId, row?.envelope, served, vault.heldFamilyGuard(groupId), checkedAt)
+                var first = judge()
                 if (first is ServedAcceptance.FetchFromVersionOne) {
                     served = fetchServed(groupId, 0uL)
-                    first = ledger.acceptServed(me, groupId, row?.envelope, served, vault.heldFamilyGuard(groupId), checkedAt)
+                    first = judge()
+                }
+                if (first is ServedAcceptance.Accepted && first.chain.ownEntryWrongAt().let { it.isNotEmpty() && it != wrongAsServed[groupId] }) {
+                    committed = first
+                    vault.servedIdentityKeys()
+                    vault.prepareLedger()
+                    me = vault.ownIdentities()
+                    first = judge()
+                    if (first is ServedAcceptance.Accepted) wrongAsServed[groupId] = first.chain.ownEntryWrongAt()
                 }
                 first
             } catch (error: Exception) {
-                vault.familyGuardKept(debt)
+                committed?.let { done -> done.guard?.let { vault.familyGuardLeft(debt, it, done.chain.pinHistory()) } } ?: vault.familyGuardKept(debt)
                 throw error
             }
             if (answer !is ServedAcceptance.Accepted) vault.familyGuardKept(debt)
@@ -1132,7 +1151,9 @@ class FamilySync(
         /* The network's or the server's for now (no answer, a timeout, throttling, a server error): a retry may pass. */
         fun transient(error: Throwable): Boolean = unanswered(error) || (error is FamilyFailure && error.unanswered) ||
             (error is GroupsApiError && (error.status == 408 || error.status == 429 || error.status >= 500)) ||
-            (error is ApiError && (error.status == 408 || error.status == 429 || error.status >= 500))
+            (error is ApiError && (error.status == 408 || error.status == 429 || error.status >= 500)) ||
+            // This account's own identities are read by the sign-in's routes.
+            (error is com.hushos.app.data.account.AuthFailure && (error.status == 408 || error.status == 429 || error.status >= 500))
 
         /* A request that got no answer: nothing was refused, so nothing is taken away. */
         fun unanswered(error: Throwable): Boolean = when (error) {

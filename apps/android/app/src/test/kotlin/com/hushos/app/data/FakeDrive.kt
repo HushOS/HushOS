@@ -89,13 +89,32 @@ class FakeDrive : AutoCloseable {
         return Person(id, envelope, identityOpen(id, root, envelope))
     }
 
-    val me = person(userId, accountKey)
+    var me = person(userId, accountKey)
+        private set
+    /* The account's identities before the one it has now (replaceMyKeys), as the history route serves them. */
+    private val myEarlier = ArrayList<IdentityEnvelope>()
+    /* Succession links by user id, as every route that serves a member's links gives them. */
+    val memberLinks = java.util.concurrent.ConcurrentHashMap<String, JSONArray>()
     /* Grace's identity as the server serves it now: `startOverGrace` replaces it with no signed chain. */
-    var grace = person(UUID.randomUUID().toString(), randomBytes(32u))
+    private var graceKey = randomBytes(32u)
+    var grace = person(UUID.randomUUID().toString(), graceKey)
         private set
 
+    /* "Replace keys", on Grace's device or the account's own: new keys the old ones signed for, and the link between them. */
+    fun replaceGraceKeys(): Person = synchronized(lock) { replaced(grace, graceKey).also { grace = it; owners[graceWorkspace] = it } }
+    fun replaceMyKeys(): Person = synchronized(lock) { myEarlier.add(me.envelope); replaced(me, accountKey).also { me = it } }
+    private fun replaced(from: Person, root: ByteArray): Person {
+        val next = com.hushos.core.identitySucceed(from.id, root, from.envelope)
+        val (old, new) = from.keys to identityOpen(from.id, root, next.identity)
+        memberLinks.getOrPut(from.id.lowercase()) { JSONArray() }.put(JSONObject().put("oldKeyVersion", old.keyVersion.toLong()).put("newKeyVersion", new.keyVersion.toLong())
+            .put("oldEncryptionPublicKey", old.encryptionPublicKey).put("oldSigningPublicKey", old.signingPublicKey).put("oldMlDsaPublicKey", old.mlDsaPublicKey)
+            .put("newEncryptionPublicKey", new.encryptionPublicKey).put("newSigningPublicKey", new.signingPublicKey).put("newMlDsaPublicKey", new.mlDsaPublicKey)
+            .put("newKemPublicKey", new.kemPublicKey).put("signature", next.signature).put("consent", next.consent))
+        return Person(from.id, next.identity, new)
+    }
+
     /* Grace starts her account over (docs/devices-design.md 3): new keys the old ones never signed. */
-    fun startOverGrace() = synchronized(lock) { grace = person(grace.id, randomBytes(32u)); owners[graceWorkspace] = grace }
+    fun startOverGrace() = synchronized(lock) { graceKey = randomBytes(32u); grace = person(grace.id, graceKey); owners[graceWorkspace] = grace }
 
     /* `lookup` answers for Grace's address; `lookups` counts them, `failLookups` makes each one a 500. */
     var lookups = 0
@@ -130,7 +149,16 @@ class FakeDrive : AutoCloseable {
     @Volatile var settingsReadAnswer: Pair<Int, JSONObject>? = null
     /* People besides Grace that `lookup` answers for, by address (lowercase): their keys and name. */
     val others = java.util.concurrent.ConcurrentHashMap<String, Pair<Person, String>>()
-    fun another(email: String, name: String): Person = person(UUID.randomUUID().toString(), randomBytes(32u)).also { others[email.lowercase()] = it to name }
+    fun another(email: String, name: String): Person {
+        val key = randomBytes(32u)
+        return person(UUID.randomUUID().toString(), key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
+    private val otherKeys = HashMap<String, ByteArray>()
+    /* `another`'s, on their own device. */
+    fun replaceKeysOf(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        replaced(before, otherKeys.getValue(before.id)).also { others[email.lowercase()] = it to name }
+    }
     /* Runs once, as the next settings read is answered (another process acting right after it). */
     var onNextSettingsGet: (() -> Unit)? = null
     /*
@@ -943,7 +971,7 @@ class FakeDrive : AutoCloseable {
             get && at("groups") -> ok(JSONObject().put("groups", JSONArray()))
             // The account's own routes (Auth.call).
             get && at("auth", "identity") -> ok(JSONObject().put("identity", Auth.json(me.envelope)))
-            get && at("auth", "identity", "history") -> ok(JSONObject().put("identities", JSONArray()))
+            get && at("auth", "identity", "history") -> ok(JSONObject().put("identities", JSONArray(myEarlier.map { Auth.json(it) })))
             get && at("auth", "settings") -> {
                 if (failSettingsOnceWorkListed && workListed) return 500 to JSONObject().put("message", "Settings are unavailable")
                 if (failSettingsReads) return 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
