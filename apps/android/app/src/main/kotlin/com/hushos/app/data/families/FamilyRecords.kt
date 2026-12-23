@@ -98,7 +98,11 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
             StoredFamily(
                 envelope = if (json.isNull("envelope")) null else json.getString("envelope"),
                 folders = (0 until folders.length()).map { folders.getString(it) },
-                keys = (0 until keys.length()).map { keys.getJSONObject(it) }.map { KeptArea(it.getString("workspaceId"), it.getLong("keyVersion").toULong(), it.getString("envelope")) },
+                keys = (0 until keys.length()).map { keys.getJSONObject(it) }.map {
+                    val version = it.getLong("keyVersion")
+                    if (version < 0) throw org.json.JSONException("no version")
+                    KeptArea(it.getString("workspaceId"), version.toULong(), it.getString("envelope"))
+                },
             )
         } catch (_: org.json.JSONException) {
             StoredFamily(envelope = null, folders = emptyList(), keys = emptyList())

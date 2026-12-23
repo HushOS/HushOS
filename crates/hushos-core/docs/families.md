@@ -599,7 +599,8 @@ The row a phone stores beside the family's record, so the next launch knows befo
 - The row is the sealed state (the store `states`), the folders' ids in the clear and their sealed keys (`KeptArea`). The ids are in the clear so the copies can be deleted while the account is locked.
 - `AreaLedger::change_family` makes the next row from the stored one and what happened. The app reads, asks and writes under one lock, and writes before it does what follows.
     - `Suspended`, `Removed` and `Leaving` take the keys with them. On a locked account the sealed state goes too, and a row without one shows nothing.
-    - `Accepted` takes the member list and the opened folders from the ledger. A key stays only at the version this session opened. A folder the list names no more is retired, and `Cleared` forgets it once its copy has gone.
+    - `Accepted` takes the member list and the opened folders from the ledger. A key stays only at the version this session opened. A folder the list says was deleted is retired, and `Cleared` forgets it once its copy has gone; one the list never had counts for nothing, whoever named it.
+    - `Accepted` doesn't end a leave, since the check may have begun before the leave was sent. Only `Stays` does, or the removal. The web needs no such rule: there a check and a leave take the family's lock in turn.
     - After a refusal there is no committed list, so a check that ends late writes nothing.
 - `AreaLedger::family_standing` says what a row allows: the keys for `open_device`, and what is left to clean up.
 

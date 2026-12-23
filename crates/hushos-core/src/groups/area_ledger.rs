@@ -464,8 +464,9 @@ pub(crate) struct AreaToKeep {
 pub(crate) struct FamilyNow {
     pub(crate) account: ServedAccount,
     pub(crate) member: bool,
-    /* The folders the list names now, and those opened here at the version they are written under. */
+    /* The folders the list names now, those deleted from it, and those opened here at the version they are written under. */
     pub(crate) listed: Vec<String>,
+    pub(crate) retired: Vec<String>,
     pub(crate) opened: HashMap<String, u64>,
 }
 
@@ -3263,7 +3264,7 @@ impl AreaLedger {
             })
             .collect();
         let member = chain.roster.entry(&account.user_id).is_some_and(|entry| entry.active_with(None));
-        Ok(FamilyNow { account, member, listed, opened })
+        Ok(FamilyNow { account, member, listed, retired: chain.retired_areas.clone(), opened })
     }
 
     /*

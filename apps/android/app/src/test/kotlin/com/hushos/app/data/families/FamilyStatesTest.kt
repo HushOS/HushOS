@@ -63,6 +63,8 @@ class FamilyStatesTest {
         records.changeState(user, group) { row }
         file.writeText("{\"envelope\":\"sealed\"")
         assertEquals(StoredFamily(null, emptyList(), emptyList()), records.state(user, group))
+        file.writeText("{\"envelope\":\"sealed\",\"folders\":[],\"keys\":[{\"workspaceId\":\"a\",\"keyVersion\":-1,\"envelope\":\"key\"}]}")
+        assertEquals(StoredFamily(null, emptyList(), emptyList()), records.state(user, group))
         file.delete()
         file.mkdirs()
         assertThrows(FamilyRecords.Unsaved::class.java) { records.state(user, group) }

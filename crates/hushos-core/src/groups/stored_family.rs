@@ -43,7 +43,11 @@ pub struct StoredFamily {
 pub enum FamilyChange {
     /// A check of it was accepted, its folders were opened and the settings pin
     /// is settled. What the member list says is taken from the ledger. `known`:
-    /// folders the settings pin names, for a device that kept no state yet.
+    /// folders the settings pin names, for a device that kept no state yet; one
+    /// that was never this family's counts for nothing.
+    ///
+    /// It doesn't end a leave: the check may have begun before the leave was
+    /// sent, and the server take it all the same.
     Accepted { known: Vec<String> },
     /// The server showed another history than the one checked.
     Suspended,
@@ -51,7 +55,8 @@ pub enum FamilyChange {
     Removed,
     /// A leave is about to be sent.
     Leaving,
-    /// The server refused the leave.
+    /// The server refused the leave, or a check begun after the leave ended
+    /// without an answer still has this account in the family.
     Stays,
     /// The copies of these folders, deleted from the family, are gone.
     Cleared { workspace_ids: Vec<String> },
@@ -134,21 +139,25 @@ fn state_in(account: &ServedAccount, group_id: &str, row: &StoredFamily) -> Opti
 }
 
 /*
- * The state an accepted check leaves. A folder counts once its key opened here. One the member list has no
- * more was deleted from the family (a member list only ever loses one so), and its copy here goes.
+ * The state an accepted check leaves. A folder counts once its key opened here, now or before (`had`: those of the
+ * state, or of a row whose state doesn't open). One the member list says was deleted from the family has its copy here
+ * go, also when only the settings pin names it. One the list never had is no folder of this family's, whoever named it,
+ * and nothing is said of it.
  */
-fn accepted(now: &FamilyNow, before: Option<&State>, known: BTreeSet<String>) -> State {
-    let mut folders = BTreeMap::new();
-    for id in before.map_or(known, |state| state.folders.keys().cloned().collect()) {
-        if !now.listed.contains(&id) {
-            folders.insert(id, Folder::Retired);
-        } else if before.is_some() {
-            folders.insert(id, Folder::Open);
-        }
-    }
-    folders.extend(now.opened.keys().map(|id| (id.clone(), Folder::Open)));
+fn accepted(now: &FamilyNow, before: Option<&State>, had: &[String], known: &[String]) -> State {
+    let had: BTreeSet<String> = match before {
+        Some(state) => state.folders.keys().cloned().collect(),
+        None => had.iter().map(|id| id.to_lowercase()).collect(),
+    };
+    let known = known.iter().filter(|_| before.is_none()).map(|id| id.to_lowercase());
+    let mut folders: BTreeMap<String, Folder> = (known.chain(had.iter().cloned()))
+        .filter(|id| now.retired.contains(id))
+        .map(|id| (id, Folder::Retired))
+        .collect();
+    let open = had.into_iter().filter(|id| now.listed.contains(id));
+    folders.extend(open.chain(now.opened.keys().cloned()).map(|id| (id, Folder::Open)));
     let membership = if now.member { Membership::Member } else { Membership::Removed };
-    State { membership, trust: Trust::Ok, leaving: false, folders }
+    State { membership, trust: Trust::Ok, leaving: before.is_some_and(|state| state.leaving), folders }
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -187,14 +196,13 @@ impl AreaLedger {
             let now = self.family_now(&group_id)?;
             let before = kept.as_ref().and_then(|row| state_in(&now.account, &group_id, row));
             let row = kept.unwrap_or(StoredFamily { envelope: None, folders: vec![], keys: vec![] });
-            // Sealed under an earlier account key, or closed while locked: its folders are checked again.
-            let known = known.iter().chain(&row.folders).map(|id| id.to_lowercase()).collect();
             // Only the keys this check opened again: another is not one the family's keys stand at now.
             let keys = row
                 .keys
                 .into_iter()
                 .filter(|key| now.opened.get(&key.workspace_id) == Some(&key.key_version));
-            return accepted(&now, before.as_ref(), known)
+            // A row sealed under an earlier account key, or closed while locked: its folders are checked again.
+            return accepted(&now, before.as_ref(), &row.folders, &known)
                 .row(&now.account, &group_id, keys.collect())
                 .map(Some);
         }
@@ -225,7 +233,10 @@ impl AreaLedger {
     }
 
     /// What the stored row says of the family; none where it says nothing this
-    /// account sealed, and then nothing shows. Refused on a locked account.
+    /// account sealed, and then nothing shows. Whether a cleanup is owed is then
+    /// told by the member list record, which goes last in every cleanup: the
+    /// server is asked about a family whose record is still here. Refused on a
+    /// locked account.
     pub fn family_standing(
         &self,
         group_id: String,

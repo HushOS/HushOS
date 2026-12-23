@@ -129,11 +129,29 @@ fn only_a_later_accepted_check_ends_a_refusal_and_a_leave_the_server_refused_end
     phone.change(FamilyChange::Stays);
     let standing = phone.standing().unwrap();
     assert!(standing.suspended && !standing.leaving);
+    phone.check(4, &[(FILES, 2), (PHOTOS, 1)]);
     phone.change(FamilyChange::Accepted { known: vec![] });
     let standing = phone.standing().unwrap();
     assert!(!standing.suspended && !standing.removed && !standing.leaving);
     // The keys went with the refusal: the folders show once they are kept again.
     assert!(standing.shows.is_empty());
+}
+
+/* The check began before the leave was sent and ends after: the server may take the leave yet. */
+#[test]
+fn a_check_that_ends_while_a_leave_is_out_leaves_the_family_hidden_until_the_leave_is_settled() {
+    let mut phone = Phone::checked(4);
+    let keys = phone.row.clone().unwrap().keys;
+    phone.change(FamilyChange::Leaving);
+    phone.change(FamilyChange::Accepted { known: vec![] });
+    phone.row.as_mut().unwrap().keys = keys.clone();
+    let standing = phone.standing().unwrap();
+    assert!(standing.leaving && standing.shows.is_empty());
+    phone.change(FamilyChange::Accepted { known: vec![] });
+    assert!(phone.row.as_ref().unwrap().keys.is_empty());
+    phone.change(FamilyChange::Stays);
+    phone.row.as_mut().unwrap().keys = keys;
+    assert_eq!(phone.shows(), [PHOTOS, FILES]);
 }
 
 #[test]
@@ -186,18 +204,25 @@ fn a_key_from_before_a_key_change_goes_with_the_check_that_opened_the_new_one() 
     assert_eq!(phone.shows(), [PHOTOS]);
 }
 
-/* The settings pin or an unreadable row names folders this device can't vouch for any more. */
+/*
+ * The settings pin, or a row whose state doesn't open, names folders this device can't vouch for any more: one of
+ * another family or of the drive among them loses nothing by it.
+ */
 #[test]
-fn a_folder_known_from_elsewhere_counts_only_once_it_opens_here_and_its_copy_goes_if_it_was_deleted() {
+fn a_folder_named_from_elsewhere_loses_its_copy_only_if_this_family_deleted_it() {
+    const ELSEWHERE: &str = "0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c";
     for unreadable in [false, true] {
         let mut phone = Phone::new();
         phone.check(5, &[]);
-        let known = vec![FILES.to_string(), PHOTOS.to_string()];
+        let known = vec![FILES.to_string(), PHOTOS.to_uppercase(), ELSEWHERE.to_string()];
         let row = StoredFamily { envelope: Some("AA".into()), folders: known.clone(), keys: vec![] };
         phone.row = unreadable.then_some(row);
         phone.change(FamilyChange::Accepted { known: if unreadable { vec![] } else { known } });
-        assert_eq!(phone.row.as_ref().unwrap().folders, [PHOTOS], "unreadable: {unreadable}");
+        // One this device had stays known for a cleanup; one the pin alone names counts once it opens here.
+        let folders: &[&str] = if unreadable { &[PHOTOS, FILES] } else { &[PHOTOS] };
+        assert_eq!(phone.row.as_ref().unwrap().folders, folders, "unreadable: {unreadable}");
         assert_eq!(phone.standing().unwrap().retired, [PHOTOS], "unreadable: {unreadable}");
+        assert!(phone.shows().is_empty(), "unreadable: {unreadable}");
     }
 }
 
