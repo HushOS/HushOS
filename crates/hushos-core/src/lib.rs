@@ -48,6 +48,8 @@ pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;
 pub use drive::photo::*;
+pub use drive::photo_index::*;
+pub use drive::photo_timeline::*;
 pub use drive::replaced::*;
 pub use drive::reports::*;
 pub use drive::reports_v3::*;

@@ -2,7 +2,7 @@
 
 The photo index: what Photos draws from before the tree is open (`docs/photos-design.md` 4.2). One for each space on a device, the person's own drive and each family's folder. It's a copy of what the tree says, so it's thrown away and built again whenever anything about it doesn't fit. It never leaves the device, and no two apps share one: another layout costs a rebuild and nothing else.
 
-The web's half is `packages/crypto/src/drive/photo-index.ts` and `photo-index-seal.ts`. A Rust half reads the same file and must give the same answers.
+The web's half is `packages/crypto/src/drive/photo-index.ts` and `photo-index-seal.ts`; what goes along with a photo is in `apps/web/src/lib/photos/timeline.ts`. The phones' is `drive/photo_index.rs` and `drive/photo_timeline.rs` in the core. Both read the same file and give the same answers.
 
 - `bun run --cwd packages/crypto fixtures:photo-index` writes the file. Nothing in it is random.
 - The bytes are put together by `make_photo_index_cases.py`, a third implementation. What the timeline shows, and in which order, is stated there by hand.
@@ -63,3 +63,9 @@ A state an app doesn't know reads as not known.
 6. **Nothing is brought back.** What the index has and the tree doesn't goes from it as soon as the tree is open. Until then a photo in it may be drawn, and nothing can be done with it.
 7. **The order** (`timeline`), newest first: by the clock's reading where the photo was taken (2 and 3), and by this device's clock at that moment for the rest. Of one moment, by id, the lowest first. The months are counted along it. `zone` in the file is this device's: from each moment on, that many minutes east.
 8. **Yours and a family's:** the own drive's timeline takes marks 1, and a family's with 1 and 8 both. A family's own timeline takes 1. `wanted` in the file is what an entry must have.
+9. **What goes along with a photo** (`halves`) where it's moved, copied, downloaded or deleted: the video of a Live Photo, the RAW of a JPEG. Only what is certainly its own, as a video left behind is a small thing and another photo's in the Trash isn't.
+    - A copy of a pair has the number of the first. So the files of one number in one folder count. Two alone are a pair, whatever they're called. Of more, two are when their names before the ending are the same but for case, and nobody else among them has it.
+    - Two alone need that name too while photos are still to be read (`reading`): the rest of them may be missing.
+    - None at all while a file of that number isn't known here (`unknown`), unless it is a video or a RAW that's in the timeline itself (`shown`). None where either was replaced or renamed since it was read (`now`).
+    - A half alone is a photo, or a video, like any other.
+    - Before anything is done, the app asks the tree: both still there, outside the Trash, and confirmed by the server.

@@ -74,7 +74,7 @@ pub fn photo_copied(read: PhotoDetails, original: PhotoDetails) -> PhotoDetails 
     }
 }
 
-fn kind_of(name: &str, mime: &str) -> PhotoKind {
+pub(crate) fn kind_of(name: &str, mime: &str) -> PhotoKind {
     // A name that only begins with a dot has no extension.
     let extension = match name.rfind('.') {
         Some(at) if at > 0 => name[at + 1..].to_lowercase(),

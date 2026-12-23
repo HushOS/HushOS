@@ -283,16 +283,78 @@ timeline = [
             at(2, local(1704067199999)),  # a millisecond before
             at(3, local(-2177452800000)),  # 1 January 1901
             at(4, local(-62125920000000)),  # 23 April of the year 1
+            at(5, local(-3600000)),  # 31 December 1969, 23:00
         ]}],
-        "order": [1, 2, 3, 4],
+        "order": [1, 2, 5, 3, 4],
         "months": [
             {"year": 2024, "month": 1, "first": 0, "count": 1},
             {"year": 2023, "month": 12, "first": 1, "count": 1},
-            {"year": 1901, "month": 1, "first": 2, "count": 1},
-            {"year": 1, "month": 4, "first": 3, "count": 1},
+            {"year": 1969, "month": 12, "first": 2, "count": 1},
+            {"year": 1901, "month": 1, "first": 3, "count": 1},
+            {"year": 1, "month": 4, "first": 4, "count": 1},
         ],
     },
     {"name": "nothing", "zone": [[None, 0]], "indexes": [{"wanted": 1, "photos": []}], "order": [], "months": []},
+]
+
+# n, name, the half it is. `folder`: another than the first. `unknown`: in the index, and no row of it here.
+# `shown`: a video or a RAW that stands in the timeline itself, as no picture of its folder stands for it.
+# `now`: what the tree has by now, another version or other details than were read.
+def pair_file(n, name, pair, folder="c", unknown=False, now=None, shown=False):
+    return {
+        "id": photo_id(n),
+        "name": name,
+        "folderId": f"c0000000-0000-4000-8000-{ord(folder):012d}",
+        "pair": pair,
+        **({"unknown": True} if unknown else {}),
+        **({"now": now} if now else {}),
+        **({"shown": True} if shown else {}),
+    }
+
+
+STILL = pair_file(1, "IMG_1.HEIC", half("live-still"))
+VIDEO = pair_file(2, "IMG_1.MOV", half("live-video"))
+STILL_COPY = pair_file(3, "IMG_1 (copy).HEIC", half("live-still"))
+VIDEO_COPY = pair_file(4, "IMG_1 (copy).MOV", half("live-video"))
+
+
+# `along`: every photo that has a file going along with it, and that file. `reading`: not all is read yet.
+def goes(name, files, along, reading=False):
+    return {"name": name, "reading": reading, "files": files, "along": [[photo_id(a), photo_id(b)] for a, b in along]}
+
+
+halves = [
+    goes(
+        "the file hidden behind it, whatever it is called, and nothing of any other",
+        [
+            pair_file(1, "Beach.HEIC", half("live-still")),
+            VIDEO,
+            pair_file(3, "DSC_9.JPG", half("raw-jpeg", OTHER_PAIR)),
+            pair_file(4, "DSC_9.ARW", half("raw", OTHER_PAIR)),
+            pair_file(6, "IMG_1.MOV", half("live-video", "9" * 32)),
+        ],
+        [(1, 2), (3, 4)],
+    ),
+    goes("a Live Photo's number and a RAW's are two, also where they are the same", [STILL, pair_file(2, "IMG_1.DNG", half("raw"))], []),
+    goes("of two pairs that were one before they were copied, each its own", [STILL, VIDEO, STILL_COPY, VIDEO_COPY], [(1, 2), (3, 4)]),
+    goes("a copy of the picture alone has none: the video is the first one's", [STILL, VIDEO, STILL_COPY], [(1, 2)]),
+    goes("nor does a copy of the video alone go along", [STILL, VIDEO, VIDEO_COPY], [(1, 2)]),
+    goes("none where two pictures have one name", [STILL, VIDEO, pair_file(5, "img_1.heic", half("live-still"))], []),
+    goes("none where two videos have one name", [STILL, VIDEO, pair_file(6, "IMG_1.MOV", half("live-video"))], []),
+    goes("two alone in a folder need no name in common", [STILL_COPY, VIDEO], [(3, 2)]),
+    goes("while photos are still to be read they do: the first one may be among them", [STILL_COPY, VIDEO], [], reading=True),
+    goes("and with it they are a pair before all is read", [STILL, VIDEO], [(1, 2)], reading=True),
+    goes("none while a file of the pair isn't known here: it may be beside them", [STILL, VIDEO, {**STILL_COPY, "unknown": True}], []),
+    goes("a copy of the video that is shown somewhere else is no reason to leave it behind", [STILL, VIDEO, pair_file(4, "IMG_1.MOV", half("live-video"), folder="d", unknown=True, shown=True)], [(1, 2)]),
+    goes("a copy in another folder is no reason to leave it behind", [STILL, VIDEO, pair_file(3, "IMG_1.HEIC", half("live-still"), folder="d")], [(1, 2)]),
+    goes("none from another folder", [STILL, pair_file(2, "IMG_1.MOV", half("live-video"), folder="d", shown=True)], []),
+    goes("none of another version by now", [STILL, {**VIDEO, "now": "version"}], []),
+    goes("none with other details by now", [STILL, {**VIDEO, "now": "details"}], []),
+    goes("none for a picture replaced meanwhile", [{**STILL, "now": "version"}, VIDEO], []),
+    goes("none for a picture with other details by now", [{**STILL, "now": "details"}, VIDEO], []),
+    goes("one half alone is a photo, or a video, like any other", [STILL, pair_file(4, "DSC_9.ARW", half("raw", OTHER_PAIR))], []),
+    goes("an ending so long that little is left of the name is none", [pair_file(1, "a." + "b" * 127, half("live-still")), pair_file(2, "a." + "c" * 127, half("live-video"))], [], reading=True),
+    goes("one a letter shorter is one", [pair_file(1, "a." + "b" * 126, half("live-still")), pair_file(2, "a." + "c" * 126, half("live-video"))], [(1, 2)], reading=True),
 ]
 
 out = {
@@ -306,5 +368,6 @@ out = {
     "files": files,
     "shown": shown,
     "timeline": timeline,
+    "halves": halves,
 }
 pathlib.Path(__file__).with_name("photo-index-cases.json").write_text(json.dumps(out, indent=4) + "\n")
