@@ -191,6 +191,9 @@ internal class WorkCursor {
     }
 }
 
+/* The keys `name` owes wait for a later version of the app: the server takes no key change from this one. */
+internal class KeysNeedUpdate(val name: String, refusal: Exception) : Exception(refusal.message, refusal)
+
 /*
  * Subtree rotation, as the web does it after a share is revoked: every node
  * below the root gets a fresh key at the target epoch, parents first; its

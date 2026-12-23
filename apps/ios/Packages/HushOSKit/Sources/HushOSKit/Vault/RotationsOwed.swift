@@ -201,6 +201,7 @@ public struct KeysStillToChange: WholeSentence {
         switch reason {
         case RotationError.stuck: return "\(over), but some of its keys couldn’t change: not all of it opens here."
         case RotationError.blocked: return "\(over), but its keys wait for another key change to finish."
+        case let refused where kept && AppUpdate.needed(refused): return "\(over), but its keys haven’t changed yet. \(AppUpdate.words)"
         default: break
         }
         return "\(over), but its keys haven’t changed yet. " + (kept ? "HushOS tries again shortly." : notSaved)

@@ -1,5 +1,6 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.vault.KeysNeedUpdate
 import com.hushos.app.data.families.rekeyFamilyItem
 import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
@@ -1763,10 +1764,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * Finishes what a key replacement left (or a grantee's new keys need): quietly, once the drive is open, at most
      * daily unless a replacement is waiting. Progress shows in Advanced; only people left out or a failure are said.
      */
+    private var saidTooOld = false
     private fun resealIfDue() = viewModelScope.launch {
         // A rotation that stopped (no trust set, no network) is finished first: its shares are sealed as part of it.
-        val finished = quietly { it.finishRotations() }
+        var waits: String? = null
+        val finished = quietly { try { it.finishRotations() } catch (old: KeysNeedUpdate) { waits = old.name; 0 } }
         if (finished != null && finished > 0) afterRotation()
+        // Only an update helps, and nothing else on this phone says so: once each time the app runs.
+        waits?.takeIf { finished != null && !saidTooOld }?.let { saidTooOld = true; notifyUntilRead(StopWords.tooOld(it)) }
         if (state.value.resealing != null || quietly { it.resealDue() } != true) return@launch
         val result = quietly { vault -> vault.resealLedgerShares { done, total -> _state.update { it.copy(resealing = done to total) } } }
         _state.update { it.copy(resealing = null) }

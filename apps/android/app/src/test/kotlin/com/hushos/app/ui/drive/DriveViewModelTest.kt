@@ -1047,4 +1047,36 @@ class DriveViewModelTest {
         other.getCompleted()
         assertEquals("without its camera either", sent())
     }
+
+    /*
+     * A stopped share still owes a folder its new keys, and the server takes no key change from this version any more. The
+     * person is told which folder and what helps, once, and it stays owed. Fails if it is only ever passed over: whoever was
+     * stopped keeps the folder's keys, and nobody knows.
+     */
+    @Test
+    fun keysOnlyAnUpdateCanChangeAreSaid() {
+        val owed = com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication())
+        owed.add(server.workspace, trips)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.getOrNull(3) == "rotation" && segments.lastOrNull() == "work") {
+                asked.incrementAndGet()
+                426 to org.json.JSONObject().put("code", "unsupported").put("message", "Update HushOS to finish this.")
+            } else null
+        }
+        fun finishOwed() {
+            val job = DriveViewModel::class.java.getDeclaredMethod("resealIfDue").apply { isAccessible = true }.invoke(model) as kotlinx.coroutines.Job
+            eventually("it was tried") { job.isCompleted }
+        }
+        finishOwed()
+        eventually("it is said") { model.state.value.notice != null }
+        assertEquals("The keys of “Trips” haven’t changed yet. Update HushOS to keep using it.", model.state.value.notice!!.text)
+        assertEquals(listOf(server.workspace to trips), owed.all())
+        model.dismissNotice()
+        val before = asked.get()
+        finishOwed()
+        assertTrue("it is tried again", asked.get() > before)
+        assertEquals(null, model.state.value.notice)
+        server.extraRoutes = null
+    }
 }

@@ -536,6 +536,8 @@ extension OnFakeDrive {
         }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
         for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
+        // The server takes no key change from this version: only an update brings it.
+        #expect(words(.earlier, DriveAPIError.server(426, AppUpdate.words)) == "A share or link of “Trip” was stopped, but its keys haven’t changed yet. Update HushOS to keep using it.")
         #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription.contains("Maya may still be able to open “Trip”"))
     }
 

@@ -1,5 +1,6 @@
 package com.hushos.app.data.vault
 
+import com.hushos.app.data.platform.Problems
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -1684,16 +1685,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Items with a stop this phone had no room to note since their last key change began: no older record's counts for it. */
     private val unnotedStops: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
 
-    /* Rotations that stopped before they finished, tried again; one whose item is gone is forgotten. Returns how many finished. */
+    /*
+     * Rotations that stopped before they finished, tried again; one whose item is gone is forgotten. Returns how many finished.
+     * Throws `KeysNeedUpdate` when the server takes none of them from this version of the app.
+     */
     fun finishRotations(): Int {
         val pending = PendingRotations.of(context)
         var finished = 0
         var stuck: Exception? = null
         for ((ws, nodeId) in pending.all()) {
             if (ws != workspaceId) { pending.remove(ws, nodeId); continue }
+            var name: String? = null
             try {
                 val item = try {
-                    RekeyTop(resolve(nodeId).node)
+                    resolve(nodeId).let { name = it.name; RekeyTop(it.node) }
                 } catch (unread: ItemUnreadable) {
                     // Its own row doesn't open: what is kept of it may open what is inside, and where it sits is all a new key needs.
                     RekeyTop(nodes.unread(ws, nodeId) ?: throw unread)
@@ -1709,7 +1714,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // item's key change is under way (409 `rotating`), which may be owed here too: it goes first, this one next time.
                 if (error is ApiError && (error.code == "trashed" || error.code == "rotating")) continue
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
-                if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
+                if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat)
+                    throw name?.takeIf { Problems.refusedAsOld(error) }?.let { KeysNeedUpdate(it, error) } ?: error
                 stuck = stuck ?: error
             }
         }
