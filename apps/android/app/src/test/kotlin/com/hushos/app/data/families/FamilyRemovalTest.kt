@@ -743,13 +743,15 @@ class FamilyRemovalTest {
         family.rotatingAnswers.clear()
         assertEquals(1, kept(phone).size)
         family.rotatingAnswers.add { _, _ -> 403 to JSONObject().put("code", "forbidden").put("message", "Managers only.") }
-        val (next, ended) = reopened(phone)
+        val told = ArrayList<CallEnd>()
+        val (next, ended) = reopened(phone) { told.add(it) }
         assertEquals(emptyList<RemovalEnd>(), ended)
-        assertEquals(listOf("Grace wasn’t removed from ${summary.name}."), said(next))
+        assertEquals(listOf("Grace wasn’t removed from ${summary.name}."), told.map { (it as CallEnd.Refused).words })
         assertTrue(intents(next).isEmpty() && kept(next).isEmpty())
-        val (after, again) = reopened(next)
+        val (after, again) = reopened(next) { told.add(it) }
+        assertEquals("said once", 1, told.size)
         assertEquals(emptyList<RemovalEnd>(), again)
-        assertEquals(emptyList<String>(), said(after))
+        assertEquals(emptyList<String>(), said(next) + said(after))
         assertTrue(view(after).members.any { it.userId.equals(graceId, ignoreCase = true) })
     }
 
@@ -1795,10 +1797,10 @@ class FamilyRemovalTest {
         return 409 to JSONObject().put("code", "stale").put("message", "Another change to the family landed first.")
     }
     /* The next process opens the family's page: what the removals kept there came to. */
-    private fun reopened(first: FamilyFixture.Phone): Pair<FamilyFixture.Phone, List<RemovalEnd>> {
+    private fun reopened(first: FamilyFixture.Phone, told: (CallEnd) -> Unit = {}): Pair<FamilyFixture.Phone, List<RemovalEnd>> {
         val next = phone(first.folder)
         val ended = ArrayList<RemovalEnd>()
-        next.sync.resumeOutbox(summary, continued = { _, end -> ended.add(end) })
+        next.sync.resumeOutbox(summary, told = { _, end -> told(end) }, continued = { _, end -> ended.add(end) })
         return next to ended
     }
 
