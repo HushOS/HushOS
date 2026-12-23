@@ -1,0 +1,33 @@
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_41f2f1c9a756ed 559-702
+packages/drive/src/client.ts
+  s_4499c7887a4b22::t_886f8b0d8e159b 1883-1886,1888-1891,1918-1923
+packages/drive/src/mirror.test.ts
+  s_4677cab5ae2f49::t_f681aba9d4575f 3,245-271
+packages/drive/src/mirror.ts
+  s_4677cab5ae2f49::t_09e677742483b5 254-255,269-271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "187c196fb082ec68477b4595c34d80632794e46c",
+  "prompts": {},
+  "sessions": {
+    "s_4499c7887a4b22": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a24a-ee8d-7ca1-8911-af2572573739",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
