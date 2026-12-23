@@ -198,8 +198,11 @@ describe('family folder writers', () => {
         const ana = gone.find((writer) => writer.userId === ANA)!;
         expect(ana.served).toBeNull();
         expect(ana.links).toBeNull();
+        expect(ana.gone).toBe(true);
         const other = gone.find((writer) => writer.userId === OUTSIDER)!;
         expect(other).toMatchObject({ served: null, links: null });
+        // Only a member the server answered for is gone: someone outside the family, or one it left out, isn't.
+        expect(other.gone).toBeFalsy();
         expect(other.pinned!.trustedVia).toBeNull();
         expect(other.personal).toEqual({ current: outsider.signingPublicKey, retired: [] });
         // Route 6 down: no member is served, so none of their keys can be vouched for or retired.
@@ -209,5 +212,50 @@ describe('family folder writers', () => {
         expect(answered).toBe(false);
         expect(down).toHaveLength(1);
         expect(down[0]).toMatchObject({ userId: SAM, served: null, links: null });
+        expect(down[0]!.gone).toBeFalsy();
+        // Said wrongly once, it is right with the next answer.
+        const { writers: back } = await groupWriters(
+            context([{ userId: ANA, identity: true }]),
+            GROUP,
+            {},
+        );
+        expect(back[0]).toMatchObject({ userId: ANA, gone: false });
+        expect(back[0]!.served).not.toBeNull();
+    });
+
+    test('only an explicit null says an account is gone: anything else that is no identity waits', async () => {
+        const answer = async (change: (row: Record<string, unknown>) => void) => {
+            const ctx = context([
+                { userId: SAM, identity: true },
+                { userId: ANA, identity: true },
+            ]);
+            const { identities } = await ctx.api.identities(GROUP, null);
+            change(identities[1] as never);
+            ctx.api.identities = async () => ({ identities, next: null });
+            return groupWriters(ctx, GROUP, { [ANA]: await v3Pin(ANA) });
+        };
+        const nulled = await answer((row) => (row.identity = null));
+        expect(nulled.loaded).toBe(true);
+        expect(nulled.writers.find(({ userId }) => userId === ANA)!.gone).toBe(true);
+        const malformed: Record<string, (row: Record<string, unknown>) => void> = {
+            'left out': (row) => delete row.identity,
+            'a word': (row) => (row.identity = 'none'),
+            false: (row) => (row.identity = false),
+            'an empty object': (row) => (row.identity = {}),
+            'a key left out': (row) =>
+                delete (row.identity as Record<string, unknown>).mlDsaPublicKey,
+            'links left out': (row) => delete row.links,
+        };
+        for (const [what, change] of Object.entries(malformed)) {
+            const { writers, loaded } = await answer(change);
+            // Nothing is signed by it, and what they wrote waits as for someone never asked for.
+            expect(loaded, what).toBe(false);
+            const ana = writers.find(({ userId }) => userId === ANA)!;
+            expect(ana, what).toMatchObject({ served: null, links: null });
+            expect(ana.gone, what).toBeFalsy();
+            expect(ana.pinned, what).not.toBeNull();
+            // The others were answered for.
+            expect(writers.find(({ userId }) => userId === SAM)!.served, what).not.toBeNull();
+        }
     });
 });

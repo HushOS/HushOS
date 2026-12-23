@@ -319,6 +319,22 @@ describe('checking writers again', () => {
         expect(client.search('notes')).toEqual([]);
         expect(client.search('lease')).toEqual([]);
     });
+
+    test('what the tree and the feed bring is checked while a link to the same drive is open', async () => {
+        const s = drive();
+        const client = createDriveClient(rpc, s.api, {
+            mirror: createMemoryMirror(),
+            viaLink: () => 'a-link',
+            verify: allVerified,
+        });
+        await client.buildCatalogue(WS);
+        s.file('lease.pdf', 'root');
+        await client.catchUp();
+        const rows = client.recent(50);
+        expect(rows).toHaveLength(2);
+        for (const { id, integrity } of rows)
+            expect(integrity, id).toMatchObject({ metadata: 'verified' });
+    });
 });
 
 describe('rows a later launch may draw before its own check (a family folder)', () => {

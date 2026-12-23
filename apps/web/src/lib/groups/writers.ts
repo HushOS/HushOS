@@ -1,9 +1,30 @@
 import type { GroupWriter } from '@hushos/crypto';
 import { pinTrust } from '@hushos/crypto/pins';
 import { signersFromPins, type Pin } from '@hushos/drive/trust';
+import type { MemberIdentity } from './api';
 import type { GroupContext } from './context';
 import { pinsById } from '@/lib/families/family-pin';
 import { fetchIdentities } from './sync';
+
+const SERVED_KEYS = [
+    'encryptionPublicKey',
+    'signingPublicKey',
+    'mlDsaPublicKey',
+    'kemPublicKey',
+] as const;
+/*
+ * Whether route 6 answered for this member: their identity and its links, or an explicit null,
+ * which alone says their account is gone. A field left out or of another type is no answer.
+ */
+function answersFor({ identity, links }: MemberIdentity) {
+    if (identity === null) return true;
+    return (
+        typeof identity === 'object' &&
+        typeof identity.keyVersion === 'number' &&
+        SERVED_KEYS.every((key) => typeof identity[key] === 'string') &&
+        Array.isArray(links)
+    );
+}
 
 /*
  * Who may have written what a family folder holds, as group verdicts take
@@ -17,15 +38,16 @@ import { fetchIdentities } from './sync';
  * or links, which the worker reads as "did not load" (a signature none of
  * their known keys holds is `unchecked`, never bad). `loaded` is then false,
  * and nothing is signed by such a check: a key a member has replaced reads as
- * theirs still.
+ * theirs still. The same goes while any member's entry is not an answer
+ * (`answersFor`), and that member did not load.
  */
 export async function groupWriters(
     ctx: GroupContext,
     groupId: string,
     contacts: Record<string, Pin>,
 ): Promise<{ writers: GroupWriter[]; loaded: boolean }> {
-    const answered = await fetchIdentities(ctx, groupId).catch(() => null);
-    const identities = answered ?? new Map<string, never>();
+    const page = await fetchIdentities(ctx, groupId).catch(() => null);
+    const identities = [...(page ?? [])].filter(([, member]) => answersFor(member));
     // Ids compared without case on both sides: the worker finds a writer's roster entry by the
     // lowercased id, so a server serving a member's id in other letters must not lose their pin
     // (and with it the key-conflict warning a planted entry raises).
@@ -73,6 +95,8 @@ export async function groupWriters(
                   }
                 : null,
             links: member.identity ? member.links : null,
+            // Read afresh each time and kept nowhere: a server that said so wrongly is right next time.
+            gone: member.identity === null,
             personal: personal.get(userId.toLowerCase()) ?? null,
         });
     for (const [userId, signer] of personal)
@@ -84,5 +108,5 @@ export async function groupWriters(
                 links: null,
                 personal: signer,
             });
-    return { writers: [...out.values()], loaded: answered !== null };
+    return { writers: [...out.values()], loaded: identities.length === page?.size };
 }

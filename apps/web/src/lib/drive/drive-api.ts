@@ -21,7 +21,7 @@ let activeLink: { token: string; workspaceId: string } | null = null;
 export function setActiveLink(link: { token: string; workspaceId: string } | null) {
     activeLink = link;
 }
-function viaLink(workspaceId: string) {
+export function viaLink(workspaceId: string) {
     return activeLink && activeLink.workspaceId === workspaceId ? activeLink.token : null;
 }
 /* Likewise for an operator reviewing a report: reads in the reported workspace come from the snapshot. */
@@ -88,8 +88,7 @@ const serverApi: DriveApi = {
         unwrapDrive(api().workspaces({ id: workspaceId }).epochs.post({ count })),
     createRoot: (workspaceId, input) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).root.post(input)),
-    children: (workspaceId, parentId, after) => {
-        const token = viaLink(workspaceId);
+    children: (workspaceId, parentId, after, token = viaLink(workspaceId)) => {
         if (token) return linkApi.children(token, parentId, after);
         const reportId = viaReport(workspaceId);
         if (reportId) return reportApi.children(reportId, parentId);
