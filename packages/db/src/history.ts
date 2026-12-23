@@ -252,7 +252,8 @@ export async function pastPage(tx: Tx, nodeIds: readonly string[]) {
     const out = new Map<string, PastPage>();
     if (!nodeIds.length) return out;
     const { rows: entries } = await tx.execute<PastPage['entries'][number]>(sql`
-        select node_id, key_id, key_envelope, key_epoch, waits, listed, signer_id, signer_key_version, signature
+        select node_id, key_id, key_envelope, key_epoch, waits, listed, signer as signer_id, signer_key_version,
+               signature
         from drive_history_keys where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
     const { rows: kept } = await tx.execute<PastPage['kept'][number] & { node_id: string }>(sql`
         select node_id, key_id, key_envelope, key_epoch from drive_replaced_history

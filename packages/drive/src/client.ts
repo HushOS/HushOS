@@ -4466,11 +4466,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ws = node.workspaceId;
         await ready(ws);
         const now = await lookAgain(node);
-        const from = now && (await versions(now)).find((version) => version.id === versionId);
-        if (!from) throw new DriveApiError('This version no longer exists.', 'not-found', 404);
-        const present = now.currentVersion?.id;
+        const present = now?.currentVersion?.id;
         if (!present || present !== node.currentVersion?.id || now.changeSeq === null)
             throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        const from = (await versions(now)).find((version) => version.id === versionId);
+        if (!from) throw new DriveApiError('This version no longer exists.', 'not-found', 404);
         const sealed = await rpc('driveRestoreVersion', {
             workspaceId: ws,
             nodeId: now.id,
