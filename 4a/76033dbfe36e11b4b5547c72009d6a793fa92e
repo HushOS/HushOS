@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_d1d59c9687b3e6 23,27,277,281-291
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_3b458515519dd1 295-296,468-473,475-477,682-690,701
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_24cbc250e6ce1c 197-198,3333-3334,3336,3338-3343
+apps/ios/App/Drive/RecentsView.swift
+  s_4677cab5ae2f49::t_345880be25ede1 337-338,378-383,386,391-392,394,396,398,403,406-410,436,463-464,468,475-477,492,586,597,606-608,612,616,641,645-646,648,650-651,654,658
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DeletionAsk.swift
+  s_4677cab5ae2f49::t_5cf2c152d6d478 1-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4a76033dbfe36e11b4b5547c72009d6a793fa92e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
