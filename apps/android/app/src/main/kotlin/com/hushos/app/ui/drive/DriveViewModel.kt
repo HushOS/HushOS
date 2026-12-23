@@ -2770,12 +2770,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private var loadingAgain: Job? = null
 
-    /* Try again, after the drive didn't load: Home's Recent and tags, and the folders that couldn't be opened. */
+    /* Try again, after the drive didn't load: Home's Recent and tags, the Trash, and the folders that couldn't be opened. */
     fun loadAgain() {
         if (loadingAgain?.isActive == true) return
         loadingAgain = viewModelScope.launch {
             val folders = state.value.failedFolders.filterNot(families::isFamilyFolder)
-            (listOf(refreshRecents(), refreshTags()) + folders.map { refresh(it) }).joinAll()
+            val trash = if (state.value.trashes[TrashPlace.Mine]?.loaded == true) null else refreshTrash()
+            (listOfNotNull(refreshRecents(), refreshTags(), trash) + folders.map { refresh(it) }).joinAll()
         }
     }
 
@@ -2783,7 +2784,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun servedAgain() {
         if (!state.value.unloaded) return
         _state.update { it.copy(unloaded = false) }
-        if (loadingAgain?.isActive != true) { loadAgain(); refreshTrash() }
+        loadAgain()
     }
 
     private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =

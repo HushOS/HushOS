@@ -386,7 +386,7 @@ struct TrashView: View {
         List { Section { Group {
             if state.list.rows.isEmpty {
                 if place == .mine, store.unloaded, !state.loaded {
-                    UnloadedView { await store.loadAgain(); await store.refreshTrash() }.bareRow(top: Alpine.Space.s12)
+                    UnloadedView().bareRow(top: Alpine.Space.s12)
                 } else if let problem = state.problem {
                     EmptyStateView(title: "The Trash couldn’t be opened", message: "\(problem) Nothing in it has been deleted.") {
                         Button { Task { await retry() } } label: { Text("Try again") }.buttonStyle(SecondaryCapsuleStyle())

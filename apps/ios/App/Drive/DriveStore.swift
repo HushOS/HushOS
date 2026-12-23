@@ -1777,7 +1777,7 @@ final class DriveStore {
         return drive == nil || drive == myWorkspace?.lowercased()
     }
 
-    /* Try again, after the drive didn't load: the top folder, Recent and tags, and the folders that couldn't be opened. */
+    /* Try again, after the drive didn't load: the top folder, Recent and tags, the Trash, and the folders that couldn't be opened. */
     func loadAgain() async {
         guard !loadingAgain else { return }
         loadingAgain = true
@@ -1788,6 +1788,7 @@ final class DriveStore {
         _ = await loadRoot()
         await refreshRecents()
         await refreshTags()
+        if trashes[.mine]?.loaded != true { await refreshTrash() }
         for id in failed where folders[id] == nil { await refresh(folder: id) }
     }
 
@@ -1795,7 +1796,7 @@ final class DriveStore {
     private func servedAgain() {
         guard unloaded else { return }
         unloaded = false
-        if !loadingAgain { Task { await loadAgain(); await refreshTrash() } }
+        Task { await loadAgain() }
     }
 
     func refreshRecents(session: Session? = nil) async {
