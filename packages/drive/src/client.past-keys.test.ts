@@ -433,8 +433,14 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         const file = await at(id);
         const second = await older(drives, file, f.member.userId);
         if (noise) await unopenable(id);
-        // As a member's change leaves it: a manager's may sign that key's list again.
+        // As a member's change leaves it: somebody who manages the family may sign that key's list again.
         await db.update(driveHistoryKeys).set({ waits: true });
+        await setTestMember({
+            groupId: f.groupId,
+            userId: f.member.userId,
+            state: 'active',
+            roles: ['members'],
+        });
         const [closed] = await entriesOf(id);
 
         const run = await change(drives, await at(plans.id), f.manager.userId);
@@ -443,17 +449,22 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
         const { keyId, listed } = closed!;
         const statement = historyListStatement({
-            ...{ workspaceId: f.ws, nodeId: id, keyId, listed },
-            signerId: f.manager.userId,
+            workspaceId: f.ws,
+            nodeId: id,
+            keyId,
+            listed,
+            signerId: by,
             signerKeyVersion: 1,
         });
-        const signature = signerFor(f.manager.userId).sign(statement);
-        const his = await run.send(file, above.now, {
-            by: f.manager.userId,
+        const signature = signerFor(by).sign(statement);
+        const sent = await run.send(file, above.now, {
+            by,
+            dead: true,
             ring: (ring) => ({ ...ring, closes: [...ring.closes, { keyId, signature }] }),
         });
-        const sent = await run.send(his.now, above.now, { by, dead: true });
-        expect([above.status, his.status, sent.status]).toEqual(['ok', 'ok', 'ok']);
+        expect([above.status, sent.status]).toEqual(['ok', 'ok']);
+        const again = (await entriesOf(id)).find((entry) => entry.keyId.equals(keyId));
+        expect(again!.signature).toEqual(Buffer.from(signature));
         // And one that nobody has named the key of yet.
         const third = await older(drives, file, f.member.userId, { unnamed: true });
         const { requests } = await walks();
@@ -714,7 +725,7 @@ describe('a manager’s browser, after a member’s key change of a file with pa
         [
             'an entry that opens with nothing',
             (id: string) =>
-                `update drive_history_keys set key_envelope = decode(repeat('5a', 136), 'hex') where node_id = '${id}'`,
+                `update drive_history_keys set key_envelope = decode(repeat('5a', 168), 'hex') where node_id = '${id}'`,
         ],
         [
             'a list with a signature that doesn’t hold',

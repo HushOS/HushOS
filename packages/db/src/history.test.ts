@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '@hushos/crypto/history';
 import { judgePast } from '@hushos/crypto/replaced-history';
@@ -611,6 +612,77 @@ describe('in a family, a member’s batch', () => {
         });
     });
 
+    test('and stays the one signed last in a folder set aside, whatever a later batch says of its entries', async () => {
+        const inner = await family.folder(top);
+        const start = await family.file(inner);
+        const past = await older(family, start, carol.userId);
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const folder = await run.send(inner, above.now);
+        const hers = await run.send(start, folder.now, { by: carol.userId });
+        expect([hers.status, await run.finish()]).toEqual(['ok', true]);
+        const { keyId } = (await entriesOf(start.id))[0]!;
+
+        // The manager's batch signs its list again, and the folder is set aside with the file in it.
+        const next = await change(family, above.now, manager.userId);
+        const top2 = await next.send(above.now, area);
+        const folder2 = await next.send(folder.now, top2.now);
+        const statement = historyListStatement({
+            workspaceId: family.workspaceId,
+            nodeId: start.id,
+            keyId,
+            signerId: manager.userId,
+            signerKeyVersion: 1,
+            listed: await linesOf(start.id, past.id),
+        });
+        const signature = signerFor(manager.userId).sign(statement);
+        // As a device does, with an entry that names the list it signs.
+        const key = generateKey();
+        const keyEnvelope = buffer(
+            await sealHistoryEntry(
+                {
+                    workspaceId: family.workspaceId,
+                    nodeId: start.id,
+                    keyId,
+                    keyEpoch: next.targetEpoch,
+                },
+                key,
+                {
+                    key: start.key,
+                    list: createHash('sha256').update(statement).digest(),
+                    upgrade: null,
+                    reserved: null,
+                },
+            ),
+        );
+        const his = await next.send(hers.now, folder2.now, {
+            key,
+            ring: (ring) => ({
+                ...ring,
+                entries: ring.entries.map((entry) =>
+                    entry.keyId.equals(keyId) ? { keyId, keyEnvelope } : entry,
+                ),
+                closes: [...ring.closes, { keyId, signature }],
+            }),
+        });
+        expect(his.status).toBe('ok');
+        expect(await setAside(next, folder.now)).toBe('ok');
+        expect(await next.finish()).toBe(true);
+        const entry = async () =>
+            (await entriesOf(start.id)).find((each) => each.keyId.equals(keyId))!;
+        expect((await entry()).prevSignerId).toBe(carol.userId);
+
+        const thaw = await change(family, folder.now, manager.userId, 'every', true);
+        const again = await thaw.send(folder.now, top2.now, { before: folder2.now });
+        const last = await thaw.send(his.now, again.now, {
+            by: carol.userId,
+            ring: (ring) => ({ ...ring, fromBefore: true }),
+        });
+        expect([again.status, last.status]).toEqual(['ok', 'ok']);
+        expect((await entry()).signerId).toBe(manager.userId);
+        expect((await readsPast(family, last.now, past)).listed).toBe(true);
+    });
+
     test('of a file given a second key in the change leaves no entry for its own key when it is set aside', async () => {
         const file = await family.file(top);
         const past = await older(family, file, carol.userId);
@@ -1053,7 +1125,7 @@ describe('in a family, a member’s batch', () => {
                     const others = ring.entries.filter((entry) => !entry.keyId.equals(keyId));
                     return {
                         ...ring,
-                        entries: [...others, { keyId, keyEnvelope: garbage(136) }],
+                        entries: [...others, { keyId, keyEnvelope: garbage(168) }],
                         closes: [{ keyId, signature: signerFor(carol.userId).sign(statement) }],
                         named: [{ versionId: found.id, key: { id: keyId, epoch: file.epoch } }],
                     };
@@ -1111,6 +1183,8 @@ describe('in a family, a member’s batch', () => {
             const his = await next.send(file, top, {
                 by: manager.userId,
                 key,
+                // Its present version went with her batch, and its name came back.
+                before: hers.now,
                 ring: async () => {
                     const { history } = await next.work(file.id);
                     const to = { key, epoch: next.targetEpoch };

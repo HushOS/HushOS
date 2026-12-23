@@ -259,15 +259,12 @@ export async function change(
             };
             const row = await rowOf(item.id);
             const records = { ...item, key: (sending.before ?? item).key };
-            const name = await drives.name(
-                row.metadataEnvelope!,
-                item.id,
-                row.metadataVersion,
-                records.key,
-            );
+            const called = (key: Uint8Array) =>
+                drives.name(row.metadataEnvelope!, item.id, row.metadataVersion, key);
+            const name = (await called(records.key)) ?? (await called(item.key));
             const file = row.kind === 'file';
             const { history } = await work(item.id);
-            const had = sending.before ? { ...history!, ...history!.before! } : history;
+            const had = sending.before && file ? { ...history!, ...history!.before! } : history;
             const made = file ? await ringOf(drives, item, from, next, had, sending.held) : null;
             const taken = made && { ...made, fromBefore: !!sending.before };
             const ring = sending.ring ? await sending.ring(taken!) : taken;
