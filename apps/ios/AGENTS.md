@@ -124,6 +124,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 ### One account at a time
 
 - Per account, never across. The queue's records (`BackgroundTransfers.Record.owner`) and Save to HushOS's notes (`ShareHandoff.owner`) say whose they are.
+- What the queue is given belongs to the session it began in (`QueueSession`, `DriveStore.queueSession`), an upload's taken when its files are picked and carried to the queue: copying them can outlast a sign-out. It ends where the queue is cleared (`BackgroundTransfers.cancelAll`), never with a session that is only suspended. Once it ended, the queue takes nothing, the copies go and nothing is said. A session that ended by itself (a bare 401) stands for the queue: `AppModel.sessionClosed` closes the store (`DriveStore.close`), a late photo or scan goes where its folder was when it was picked (`UploadPlace`) and waits for its account, and what needs the session (a picked folder, a share) is said to have stopped (`sayStopped`). Never `AccountOwner.signedIn` for what was picked earlier. What an app before 2.0 queued may name the wrong owner (`Record.ownerPicked` unset): it goes with its file only when its folder was never this drive's, by the phone's whole copy of this drive and the server's not-found, given twice (`Vault.ownsOlderUpload`). A row of a share or a family, or where an item was last seen, proves nothing here. One named as Take photo or Scan document names it stays then, as it may be the only copy. Until a row is settled it is not offered Files. Tests: `QueueSessionTests`, `anOlderUploadGoesOnlyWhenItsFolderWasNeverThisDrives`.
 - `TransferOwnership` runs them only for that account and keeps them while nobody is signed in. It drops another account's (or an unowned one's) without a request to the server.
 - `AccountStore` keys the group's account data by `AccountOwner`: the same user id on another server is another account.
 - `TemporaryCopies.claim` does the same for each process's temporary folder (the app at sign-in, the Files extension through its gate).
@@ -987,6 +988,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 ### Save to HushOS
 
 - Files: `HushOSKit/Transfers/SaveTargets.swift`, `Share/SaveModel.swift`/`SaveView.swift` (Android's SaveTargets).
+- Nothing is saved while a shared file is still being read: the button and `save()` both ask `StagedSave.ready` (Android's `SaveViewModel.canSave`). A file that couldn't be read is said, and stands first among the rows. So is one picked for an upload that didn't come along (`Uploads.swift`, `sayMissing`), until it is read.
 - The picker lists Files' own folders, then each family this account is an accepted member of, under its name, with the folders this phone may write in.
 - Every family call goes through the session's own `FamilySync.shared(for:)` (none once the session ended). Only while the sheet's session is still the keychain's (`SaveTargets.stands`, `SessionEnded`).
 - Before sealing into a family folder, the family is checked again (`SaveTargets.open`).
