@@ -1,8 +1,10 @@
 import { SIZES } from '@hushos/crypto/sizes';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import {
     goesWith,
+    lockForRevocation,
     lockWorkspace,
     removeNodesIn,
     selectNodes,
@@ -12,8 +14,10 @@ import {
     type Signer,
     type VersionRow,
 } from './drive';
+import { visited, type Visit } from './sent-files';
 import {
     accountIdentities,
+    driveAddLinks,
     driveNodes,
     driveReportEvents,
     driveReportItems,
@@ -83,13 +87,9 @@ export async function listOperators() {
 const reportKeyHolds = (operator: { identityVersion: number }, envelope: Buffer) =>
     envelope.length === (operator.identityVersion < 3 ? SIZES.report[2] : SIZES.reportV3);
 
-export type CreateReport = {
+/* What every report says, whatever it is about. */
+export type ReportFiling = {
     id: string;
-    workspaceId: string;
-    nodeId: string;
-    keyEpoch: number;
-    linkId: string | null;
-    shareId: string | null;
     category: ReportCategory;
     reason: string;
     reporterUserId: string | null;
@@ -97,6 +97,66 @@ export type CreateReport = {
     reporterAddressHash: Buffer | null;
     keys: { operatorUserId: string; keyEnvelope: Buffer }[];
 };
+export type CreateReport = ReportFiling & {
+    workspaceId: string;
+    nodeId: string;
+    keyEpoch: number;
+    linkId: string | null;
+    shareId: string | null;
+};
+
+/* Whether every current operator can open it: a report is not filed otherwise. */
+async function sealedToAll(keys: ReportFiling['keys']) {
+    const operators = await listOperators();
+    const sealedTo = new Map(keys.map((key) => [key.operatorUserId, key.keyEnvelope]));
+    return (
+        operators.length > 0 &&
+        operators.length === sealedTo.size &&
+        operators.every((operator) => {
+            const envelope = sealedTo.get(operator.userId);
+            return envelope !== undefined && reportKeyHolds(operator, envelope);
+        })
+    );
+}
+
+/* The open report this reporter already filed about the same thing. */
+async function openAlready(tx: Tx, input: ReportFiling, about: SQL) {
+    const reporter = input.reporterUserId
+        ? eq(driveReports.reporterUserId, input.reporterUserId)
+        : input.reporterAddressHash
+          ? eq(driveReports.reporterAddressHash, input.reporterAddressHash)
+          : undefined;
+    if (!reporter) return null;
+    const [open] = await tx
+        .select({ id: driveReports.id })
+        .from(driveReports)
+        .where(and(about, eq(driveReports.status, 'open'), reporter));
+    return open?.id ?? null;
+}
+
+/* The row, its keys and the first line of its record; null when the id is taken. */
+async function fileRow(
+    tx: Tx,
+    { keys, ...filing }: ReportFiling,
+    about: Omit<typeof driveReports.$inferInsert, keyof ReportFiling>,
+) {
+    const [report] = await tx
+        .insert(driveReports)
+        .values({ ...filing, ...about })
+        // The id is the client's (sealed into every key envelope): one already taken is
+        // refused alike whoever filed it, before anything else is written.
+        .onConflictDoNothing()
+        .returning();
+    if (!report) return null;
+    await tx.insert(driveReportKeys).values(keys.map((key) => ({ reportId: filing.id, ...key })));
+    await tx.insert(driveReportEvents).values({
+        reportId: filing.id,
+        actorUserId: filing.reporterUserId,
+        action: 'reported',
+        note: null,
+    });
+    return report;
+}
 
 type Snapshot = NodeRow & { currentVersion: VersionRow | null; depth: number };
 
@@ -182,36 +242,9 @@ export async function createReport(input: CreateReport) {
             return { status: 'not-found' as const };
         if (chain.trashed) return { status: 'not-found' as const };
         if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
-        // Every current operator must be able to open it, or the report is not filed.
-        const operators = await listOperators();
-        const sealedTo = new Map(input.keys.map((key) => [key.operatorUserId, key.keyEnvelope]));
-        if (
-            !operators.length ||
-            operators.length !== sealedTo.size ||
-            operators.some((operator) => {
-                const envelope = sealedTo.get(operator.userId);
-                return !envelope || !reportKeyHolds(operator, envelope);
-            })
-        )
-            return { status: 'operators-changed' as const };
-        const reporter = input.reporterUserId
-            ? eq(driveReports.reporterUserId, input.reporterUserId)
-            : input.reporterAddressHash
-              ? eq(driveReports.reporterAddressHash, input.reporterAddressHash)
-              : undefined;
-        if (reporter) {
-            const [open] = await tx
-                .select({ id: driveReports.id })
-                .from(driveReports)
-                .where(
-                    and(
-                        eq(driveReports.nodeId, input.nodeId),
-                        eq(driveReports.status, 'open'),
-                        reporter,
-                    ),
-                );
-            if (open) return { status: 'duplicate' as const, reportId: open.id };
-        }
+        if (!(await sealedToAll(input.keys))) return { status: 'operators-changed' as const };
+        const already = await openAlready(tx, input, eq(driveReports.nodeId, input.nodeId));
+        if (already) return { status: 'duplicate' as const, reportId: already };
         const [root] = await selectNodes(tx, [input.nodeId]);
         if (!root) return { status: 'not-found' as const };
         const [owner] = await tx
@@ -220,38 +253,20 @@ export async function createReport(input: CreateReport) {
             .innerJoin(users, eq(users.id, personalWorkspaces.userId))
             .where(eq(personalWorkspaces.workspaceId, input.workspaceId));
         const { items, truncated } = await snapshotSubtree(tx, root);
-        const [report] = await tx
-            .insert(driveReports)
-            .values({
-                id: input.id,
-                workspaceId: input.workspaceId,
-                nodeId: input.nodeId,
-                nodeKind: root.kind,
-                keyEpoch: input.keyEpoch,
-                linkId: input.linkId,
-                shareId: input.shareId,
-                category: input.category,
-                reason: input.reason,
-                reporterUserId: input.reporterUserId,
-                reporterEmail: input.reporterEmail,
-                reporterAddressHash: input.reporterAddressHash,
-                uploaderUserId: owner?.id ?? null,
-                uploaderEmail: owner?.email ?? null,
-                itemCount: items.length,
-                itemsTruncated: truncated,
-            })
-            // The id is the client's (sealed into every key envelope): one already taken is
-            // refused alike whoever filed it, before anything else is written.
-            .onConflictDoNothing()
-            .returning();
+        const { workspaceId, nodeId, keyEpoch, linkId, shareId, ...filing } = input;
+        const report = await fileRow(tx, filing, {
+            workspaceId,
+            nodeId,
+            nodeKind: root.kind,
+            keyEpoch,
+            linkId,
+            shareId,
+            uploaderUserId: owner?.id ?? null,
+            uploaderEmail: owner?.email ?? null,
+            itemCount: items.length,
+            itemsTruncated: truncated,
+        });
         if (!report) return { status: 'conflict' as const };
-        await tx.insert(driveReportKeys).values(
-            input.keys.map((key) => ({
-                reportId: input.id,
-                operatorUserId: key.operatorUserId,
-                keyEnvelope: key.keyEnvelope,
-            })),
-        );
         for (let at = 0; at < items.length; at += 200) {
             const some = items.slice(at, at + 200);
             const links = await throughLinks(
@@ -297,13 +312,40 @@ export async function createReport(input: CreateReport) {
                 })),
             );
         }
-        await tx.insert(driveReportEvents).values({
-            reportId: input.id,
-            actorUserId: input.reporterUserId,
-            action: 'reported',
-            note: null,
+        return { status: 'ok' as const, report };
+    });
+}
+
+/*
+ * Reports the page of an "add files" link, by whoever is on a visit there. `title` is the sealed
+ * title their page showed: the report keeps the server's own, and one that has changed since is
+ * refused (`stale`), so the evidence is what they saw and what the maker had put there.
+ */
+export async function createPageReport(visit: Visit, input: ReportFiling & { title: Buffer }) {
+    return db.transaction(async (tx) => {
+        const found = await visited(tx, visit);
+        if (found.status !== 'ok') return found;
+        const { link } = found;
+        const { title, ...filing } = input;
+        if (!link.title.equals(title)) return { status: 'stale' as const };
+        if (!(await sealedToAll(input.keys))) return { status: 'operators-changed' as const };
+        const already = await openAlready(tx, input, eq(driveReports.linkId, link.id));
+        if (already) return { status: 'duplicate' as const, reportId: already };
+        const [maker] = await tx
+            .select({ email: users.email })
+            .from(users)
+            .where(eq(users.id, link.makerUserId));
+        const report = await fileRow(tx, filing, {
+            workspaceId: link.workspaceId,
+            linkId: link.id,
+            pageTitle: link.title,
+            uploaderUserId: link.makerUserId,
+            uploaderEmail: maker?.email ?? null,
+            // There are no bytes to copy.
+            evidenceStatus: 'skipped',
         });
-        return { status: 'ok' as const, report: report! };
+        if (!report) return { status: 'conflict' as const };
+        return { status: 'ok' as const, report };
     });
 }
 
@@ -593,6 +635,7 @@ async function lockReport(tx: Tx, reportId: string) {
         .select({
             workspaceId: driveReports.workspaceId,
             nodeId: driveReports.nodeId,
+            linkId: driveReports.linkId,
             status: driveReports.status,
             heldAt: driveReports.heldAt,
             releasedAt: driveReports.releasedAt,
@@ -607,8 +650,8 @@ async function lockReport(tx: Tx, reportId: string) {
  * Deletes what lets anyone open a released report, and what it kept about
  * people: who reported it (the account, or the anonymous reporter's address
  * and email, and the share they saw it through, which names them too), their
- * reason in their own words, and the uploader's email. Its evidence requests
- * go too, and the worker purges the evidence copy. The snapshot in
+ * reason in their own words, and the uploader's email. A page's title goes with
+ * them. Its evidence requests go too, and the worker purges the evidence copy. The snapshot in
  * `drive_report_items` loses its envelopes, signatures and who wrote what;
  * what stays is the tree's shape and the object ids the evidence purge needs
  * to find the copies it deletes. The audit trail stays, without the reporter
@@ -650,6 +693,7 @@ async function release(tx: Tx, reportId: string, now: Date) {
             reporterEmail: null,
             uploaderEmail: null,
             shareId: null,
+            pageTitle: null,
             updatedAt: now,
         })
         .where(eq(driveReports.id, reportId))
@@ -664,6 +708,8 @@ export type Resolution =
      * would go: how many that people put there, and the newest change among them (goesWith).
      */
     | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
+    /* For a page, and only there: its link ends. */
+    | { status: 'link-ended'; hold: boolean }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
@@ -675,6 +721,10 @@ export type Resolution =
  * anybody's own files taken with what they added. A report that is
  * already closed is refused rather than closed again, so a second resolve can
  * neither turn a release back into a hold nor take content down after the fact.
+ *
+ * A page has nothing to remove but its link, which ends as when its maker turns it off: the folder,
+ * what was added and what waits stay. So a page report never reaches the removal of items, nor an
+ * item's the ending of one link (`other-kind`).
  */
 export async function resolveReport(reportId: string, actorUserId: string, resolution: Resolution) {
     return db.transaction(async (tx) => {
@@ -682,6 +732,15 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
         if (!current) return { status: 'not-found' as const };
         if (isReleased(current)) return { status: 'released' as const };
         if (current.status !== 'open') return { status: 'closed' as const };
+        const page = current.nodeId === null;
+        if (resolution.status === (page ? 'removed' : 'link-ended'))
+            return { status: 'other-kind' as const };
+        let ended = 0;
+        if (
+            resolution.status === 'link-ended' &&
+            (await lockForRevocation(tx, current.workspaceId))
+        )
+            ended = await endAddLinks(tx, eq(driveAddLinks.id, current.linkId!));
         if (resolution.status === 'removed') {
             const { workspaceId } = current;
             const { nodeIds } = resolution;
@@ -710,7 +769,7 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
         let [report] = await tx
             .update(driveReports)
             .set({
-                status: resolution.status,
+                status: resolution.status === 'link-ended' ? 'removed' : resolution.status,
                 heldAt: hold ? (current.heldAt ?? now) : null,
                 filedWith: resolution.status === 'filed' ? resolution.filedWith : undefined,
                 filedReference:
@@ -730,9 +789,12 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
             note:
                 resolution.status === 'filed'
                     ? [resolution.filedWith, resolution.filedReference].filter(Boolean).join(' · ')
-                    : hold
-                      ? 'kept on hold'
-                      : null,
+                    : [
+                          resolution.status === 'link-ended' && !ended && 'already off',
+                          hold && 'kept on hold',
+                      ]
+                          .filter(Boolean)
+                          .join(' · ') || null,
         });
         return { status: 'ok' as const, report: report! };
     });
@@ -800,12 +862,12 @@ export function heldObjectCondition(objectIdColumn: { getSQL(): unknown }) {
 /*
  * Workspaces no open or held report names: a deleted family folder's purge
  * leaves the others where they are, with everything in them (nodes, records,
- * origin drops), until the report lets go.
+ * origin drops), until the report lets go. The report of a page holds nothing.
  */
 export function unheldWorkspaceCondition(workspaceIdColumn: { getSQL(): unknown }) {
     return sql`not exists (
         select 1 from ${driveReports} r
-        where r.workspace_id = ${workspaceIdColumn}
+        where r.workspace_id = ${workspaceIdColumn} and r.node_id is not null
           and (r.status = 'open' or r.held_at is not null)
     )`;
 }

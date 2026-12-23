@@ -33,11 +33,11 @@ import {
     reportContentHash,
     reportKeys,
     reportQueryOptions,
-    STATUS_LABELS,
+    statusLabel,
 } from '@/lib/admin/reports';
 import { cue } from '@/lib/platform/sounds';
 import type { ReportEventView, ReportItemMark, ReportView } from '@hushos/drive/api';
-import { contentSize, type DriveNode } from '@hushos/drive/client';
+import { contentSize, type DriveNode, type ReportedPage } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 import {
@@ -114,7 +114,7 @@ function ReportDetail() {
                 title={categoryLabel(report.category)}
                 description={
                     <>
-                        {STATUS_LABELS[report.status]}
+                        {statusLabel(report)}
                         {report.releasedAt ? ', released' : report.heldAt ? ', on hold' : ''}.
                         Reported {formatWhen(report.createdAt, { lower: true })}
                         {due ? (
@@ -152,7 +152,11 @@ function ReportDetail() {
     );
 }
 
+/* What was opened: an item, or the page of a link that lets people add files, which has only a title. */
+type Opened = { node: DriveNode } | { page: ReportedPage };
+
 function Facts({ report }: { report: ReportView }) {
+    const page = report.nodeKind === 'page';
     return (
         <div className={`${box} divide-y divide-rule`}>
             <div className={row}>
@@ -164,14 +168,16 @@ function Facts({ report }: { report: ReportView }) {
             <div className={row}>
                 <span className={label}>Item</span>
                 <span className={value}>
-                    {report.nodeKind === 'folder'
-                        ? `A folder holding ${report.itemCount - 1} ${report.itemCount - 1 === 1 ? 'item' : 'items'}${report.itemsTruncated ? ', more than the snapshot kept' : ''}`
-                        : 'One file'}
-                    {report.via === 'drive'
-                        ? ', reported from the Drive it is in'
-                        : report.via
-                          ? `, seen via a ${report.via}`
-                          : ''}
+                    {page
+                        ? 'The page of a link that lets people add files'
+                        : report.nodeKind === 'folder'
+                          ? `A folder holding ${report.itemCount - 1} ${report.itemCount - 1 === 1 ? 'item' : 'items'}${report.itemsTruncated ? ', more than the snapshot kept' : ''}`
+                          : 'One file'}
+                    {page || !report.via
+                        ? ''
+                        : report.via === 'drive'
+                          ? ', reported from the Drive it is in'
+                          : `, seen via a ${report.via}`}
                 </span>
             </div>
             <div className={row}>
@@ -191,21 +197,23 @@ function Facts({ report }: { report: ReportView }) {
                     {report.uploader.suspended ? ' · suspended' : ''}
                 </span>
             </div>
-            <div className={row}>
-                <span className={label}>Evidence</span>
-                <span className={value}>
-                    {
+            {!page && (
+                <div className={row}>
+                    <span className={label}>Evidence</span>
+                    <span className={value}>
                         {
-                            pending: 'Waiting for the worker to copy the bytes',
-                            copied: 'Copied to the evidence store',
-                            skipped:
-                                'No evidence store configured; the hold keeps the bytes in the primary bucket',
-                            failed: 'The copy failed; the worker will try the rest again',
-                            purged: 'Copy deleted after dismissal',
-                        }[report.evidenceStatus]
-                    }
-                </span>
-            </div>
+                            {
+                                pending: 'Waiting for the worker to copy the bytes',
+                                copied: 'Copied to the evidence store',
+                                skipped:
+                                    'No evidence store configured; the hold keeps the bytes in the primary bucket',
+                                failed: 'The copy failed; the worker will try the rest again',
+                                purged: 'Copy deleted after dismissal',
+                            }[report.evidenceStatus]
+                        }
+                    </span>
+                </div>
+            )}
             {report.filedWith && (
                 <div className={row}>
                     <span className={label}>Filed with</span>
@@ -218,7 +226,9 @@ function Facts({ report }: { report: ReportView }) {
             <div className={row}>
                 <span className={label}>Ids</span>
                 <span className={`${mono} text-muted-foreground`}>
-                    report {report.id} · node {report.nodeId} · workspace {report.workspaceId}
+                    report {report.id}
+                    {report.nodeId ? ` · node ${report.nodeId}` : ''} · workspace{' '}
+                    {report.workspaceId}
                 </span>
             </div>
         </div>
@@ -287,7 +297,9 @@ function Contents({
     onPick: (picked: ReadonlySet<string>) => void;
 }) {
     const { userId } = useDrive();
-    const [opened, setOpened] = useState<{ node: DriveNode } | null>(null);
+    const [opened, setOpened] = useState<Opened | null>(null);
+    const node = opened && 'node' in opened ? opened.node : null;
+    const page = report.nodeKind === 'page';
     const [folderId, setFolderId] = useState<string | null>(null);
     const [previewing, setPreviewing] = useState<DriveNode | null>(null);
     const [pending, setPending] = useState(false);
@@ -300,10 +312,11 @@ function Contents({
         setError('');
         try {
             await openIdentity(userId);
-            setActiveReport({ reportId: report.id, workspaceId: report.workspaceId });
+            // A page is nothing of the Drive it is in, which is read as ever.
+            if (!page) setActiveReport({ reportId: report.id, workspaceId: report.workspaceId });
             const result = await driveClient.openReport(report.id);
-            setOpened({ node: result.node });
-            setFolderId(result.node.kind === 'folder' ? result.node.id : null);
+            setOpened(result);
+            if (result.node) setFolderId(result.node.kind === 'folder' ? result.node.id : null);
             await queryClient.invalidateQueries({ queryKey: reportKeys.one(report.id) });
         } catch (cause) {
             setActiveReport(null);
@@ -336,8 +349,8 @@ function Contents({
             {!opened ? (
                 <div className={`${box} flex flex-col gap-3 px-4 py-4`}>
                     <p className="text-sm leading-relaxed text-muted-foreground">
-                        The reporter sealed the key to this item to you. Opening it decrypts on this
-                        device and adds a “viewed” entry to the record.
+                        The reporter sealed the key to this {page ? 'page’s title' : 'item'} to you.
+                        Opening it decrypts on this device and adds a “viewed” entry to the record.
                     </p>
                     {error && (
                         <p
@@ -352,11 +365,18 @@ function Contents({
                             <LockOpenIcon />
                             <PendingLabel
                                 pending={pending}
-                                idle="Open the content"
+                                idle={page ? 'Open the title' : 'Open the content'}
                                 busy="Opening"
                             />
                         </Button>
                     </div>
+                </div>
+            ) : 'page' in opened ? (
+                <div className={`${box} flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3`}>
+                    <span className={label}>Title</span>
+                    <span className="min-w-0 text-sm font-medium wrap-anywhere">
+                        {opened.page.title || 'None'}
+                    </span>
                 </div>
             ) : opened.node.kind === 'file' ? (
                 <div className={`${box} flex flex-wrap items-center gap-3 px-4 py-3`}>
@@ -486,11 +506,11 @@ function Contents({
                 </div>
             )}
             {opened && (
-                <EvidenceTools report={report} events={events} marks={marks} node={opened.node} />
+                <EvidenceTools report={report} events={events} marks={marks} opened={opened} />
             )}
-            {opened && (
+            {node && (
                 <Preview
-                    files={opened.node.kind === 'file' ? [opened.node] : files}
+                    files={node.kind === 'file' ? [node] : files}
                     current={previewing}
                     onChange={setPreviewing}
                     onDownload={(node) => void downloadAsShown(node)}
@@ -509,12 +529,12 @@ function EvidenceTools({
     report,
     events,
     marks,
-    node,
+    opened,
 }: {
     report: ReportView;
     events: ReportEventView[];
     marks: ReadonlyMap<string, ReportItemMark>;
-    node: DriveNode;
+    opened: Opened;
 }) {
     const queryClient = useQueryClient();
     const [fetching, setFetching] = useState<'pending' | 'ready' | null>(null);
@@ -531,7 +551,7 @@ function EvidenceTools({
     async function reseal() {
         setResealing(true);
         try {
-            const { added } = await driveClient.resealReport(report.id, node);
+            const { added } = await driveClient.resealReport(report.id, opened);
             await Promise.all([
                 holders.refetch(),
                 queryClient.invalidateQueries({ queryKey: reportKeys.one(report.id) }),
@@ -589,7 +609,7 @@ function EvidenceTools({
     async function download() {
         setPacket({ done: 0, total: 1 });
         try {
-            const built = await buildEvidencePacket(report, events, marks, node, (done, total) =>
+            const built = await buildEvidencePacket(report, events, marks, opened, (done, total) =>
                 setPacket({ done, total }),
             );
             const name = await saveEvidencePacket(report, built.entries);
@@ -599,9 +619,12 @@ function EvidenceTools({
             toast.add({
                 type: 'success',
                 title: `${name} saved`,
-                description: built.includeFiles
-                    ? `${built.files.length} files with hashes, the report, the record and the guidance.`
-                    : `Hashes and metadata for ${built.files.length} files, the report, the record and the guidance. The files themselves are withheld for this category.`,
+                description:
+                    'page' in opened
+                        ? 'The page’s title, the report, the record and the guidance.'
+                        : built.includeFiles
+                          ? `${built.files.length} files with hashes, the report, the record and the guidance.`
+                          : `Hashes and metadata for ${built.files.length} files, the report, the record and the guidance. The files themselves are withheld for this category.`,
             });
         } catch (error) {
             cue('error');
@@ -670,9 +693,11 @@ function EvidenceTools({
                 )}
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
-                {guidance.includeFiles
-                    ? 'The packet holds the files, their MD5, SHA-1 and SHA-256, the report, the record and where to file. Built on this device; every download is on the record.'
-                    : 'For this category the packet holds hashes and metadata only, never the files: hand those to the authority through its own channel. Built on this device; every download is on the record.'}
+                {'page' in opened
+                    ? 'The packet holds the title, the report, the record and where to file. Built on this device; every download is on the record.'
+                    : guidance.includeFiles
+                      ? 'The packet holds the files, their MD5, SHA-1 and SHA-256, the report, the record and where to file. Built on this device; every download is on the record.'
+                      : 'For this category the packet holds hashes and metadata only, never the files: hand those to the authority through its own channel. Built on this device; every download is on the record.'}
                 {report.evidenceStatus === 'copied'
                     ? ' Fetching from the evidence store reads the worker’s copy instead of the primary bucket, for when the primary copy is missing.'
                     : ''}
@@ -737,9 +762,14 @@ function Actions({
     const open = report.status === 'open';
     const released = report.releasedAt !== null;
     const folder = report.nodeKind === 'folder';
+    const page = report.nodeKind === 'page';
     const taken = !folder || whole === true ? 'whole' : picked.size > 0 ? 'picked' : null;
     const nodeIds =
-        taken === 'whole' ? [report.nodeId] : taken === 'picked' ? [...picked].sort() : [];
+        taken === 'picked'
+            ? [...picked].sort()
+            : taken === 'whole' && report.nodeId
+              ? [report.nodeId]
+              : [];
     const removal = useQuery({
         queryKey: [...reportKeys.one(report.id), 'removal', nodeIds],
         queryFn: () => reportApi.removal(report.id, nodeIds),
@@ -773,7 +803,7 @@ function Actions({
                             tone="destructive"
                             onClick={() => setAction(action === 'remove' ? null : 'remove')}
                         >
-                            Remove content
+                            {page ? 'Turn off the link' : 'Remove content'}
                         </ActionRow>
                         <ActionRow
                             active={action === 'file'}
@@ -859,6 +889,12 @@ function Actions({
                                     }),
                                 'Content removed',
                             );
+                        if (action === 'remove' && page)
+                            void run(
+                                'resolve',
+                                () => reportApi.resolve(report.id, { status: 'link-ended', hold }),
+                                'Link turned off',
+                            );
                         if (action === 'suspend') suspend();
                         if (action === 'file')
                             void run(
@@ -877,9 +913,10 @@ function Actions({
                 >
                     {action === 'dismiss' && (
                         <p className="text-sm leading-relaxed text-muted-foreground">
-                            Closes the report as unfounded. Without a hold the bytes are released to
-                            the owner’s ordinary deletion, the evidence copy is removed, and every
-                            operator’s key to it is deleted, so it can’t be opened again.
+                            Closes the report as unfounded.{' '}
+                            {page
+                                ? 'Without a hold the title and every operator’s key to it are deleted, so it can’t be opened again.'
+                                : 'Without a hold the bytes are released to the owner’s ordinary deletion, the evidence copy is removed, and every operator’s key to it is deleted, so it can’t be opened again.'}
                         </p>
                     )}
                     {action === 'suspend' && (
@@ -888,7 +925,14 @@ function Actions({
                             owner may have had no part in it.
                         </p>
                     )}
-                    {action === 'remove' && (
+                    {action === 'remove' && page && (
+                        <p className="text-sm leading-relaxed text-muted-foreground">
+                            Nobody can add files with it any more. The folder, the files added and
+                            those still waiting stay. Without a hold, the title and every operator’s
+                            key to it are deleted as the report closes.
+                        </p>
+                    )}
+                    {action === 'remove' && !page && (
                         <>
                             {folder && (
                                 <RadioGroup
@@ -937,14 +981,17 @@ function Actions({
                                 checked={hold}
                                 onCheckedChange={(checked) => setHold(checked === true)}
                             />
-                            Keep the bytes on hold after closing
+                            {page
+                                ? 'Keep the title on hold after closing'
+                                : 'Keep the bytes on hold after closing'}
                         </label>
                     )}
                     {action === 'file' && (
                         <>
                             <p className="text-sm leading-relaxed text-muted-foreground">
                                 Records who you filed this with and their reference. A filed report
-                                is always held: someone else now relies on the bytes.
+                                is always held: someone else now relies on{' '}
+                                {page ? 'the title' : 'the bytes'}.
                             </p>
                             <label
                                 htmlFor={`${id}-authority`}
@@ -1002,7 +1049,7 @@ function Actions({
                             }
                             disabled={
                                 pending !== null ||
-                                (action === 'remove' && !goes) ||
+                                (action === 'remove' && !page && !goes) ||
                                 (action === 'file' && !authority.trim()) ||
                                 (action === 'note' && !note.trim())
                             }
@@ -1014,7 +1061,9 @@ function Actions({
                                     action === 'dismiss'
                                         ? 'Dismiss'
                                         : action === 'remove'
-                                          ? 'Remove'
+                                          ? page
+                                              ? 'Turn off'
+                                              : 'Remove'
                                           : action === 'file'
                                             ? 'Mark as filed'
                                             : action === 'suspend'
@@ -1060,6 +1109,7 @@ const ACTION_LABELS: Record<string, string> = {
     dismissed: 'Dismissed',
     removed: 'Closed: content removed',
     'content-removed': 'Content removed',
+    'link-ended': 'Closed: link turned off',
     filed: 'Filed with an authority',
     held: 'Put on hold',
     released: 'Hold released',

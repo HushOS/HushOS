@@ -9,7 +9,7 @@ import {
 } from '../primitives/sealing-v3';
 import { count, statement, text } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
-import type { ReportContext } from './reports';
+import type { AnyReportContext } from './reports';
 
 /*
  * Report suite 3 (docs/identity-v3-design.md 3): the node key sealed to an
@@ -20,17 +20,22 @@ import type { ReportContext } from './reports';
  * those keys.
  */
 
-/* ["hushos/drive/report",3,"ml-kem-1024",workspaceId,nodeId,keyEpoch,reportId,operatorUserId,operatorKeyVersion] */
-function reportKind(ctx: ReportContext, operatorKeyVersion: number): AnonymousKind {
+/*
+ * ["hushos/drive/report",3,"ml-kem-1024",workspaceId,nodeId,keyEpoch,reportId,operatorUserId,operatorKeyVersion]
+ * ["hushos/drive/page-report",3,"ml-kem-1024",workspaceId,linkId,reportId,operatorUserId,operatorKeyVersion]
+ */
+function reportKind(ctx: AnyReportContext, operatorKeyVersion: number): AnonymousKind {
+    const page = 'linkId' in ctx;
     return {
-        info: 'hushos/drive/report-key/v3',
+        info: page ? 'hushos/drive/page-report-key/v3' : 'hushos/drive/report-key/v3',
         fields: statement([
-            'hushos/drive/report',
+            page ? 'hushos/drive/page-report' : 'hushos/drive/report',
             3,
             'ml-kem-1024',
             text(ctx.workspaceId, 'workspace id'),
-            text(ctx.nodeId, 'node id'),
-            count(ctx.keyEpoch, 'key epoch'),
+            ...(page
+                ? [text(ctx.linkId, 'link id')]
+                : [text(ctx.nodeId, 'node id'), count(ctx.keyEpoch, 'key epoch')]),
             text(ctx.reportId, 'report id'),
             text(ctx.operatorUserId, 'user id'),
             count(operatorKeyVersion, 'key version'),
@@ -47,7 +52,7 @@ function reportKind(ctx: ReportContext, operatorKeyVersion: number): AnonymousKi
 export async function sealReportKeyV3(
     nodeKey: Uint8Array,
     operator: Parameters<typeof verifyIdentityKeysV3>[1],
-    ctx: ReportContext,
+    ctx: AnyReportContext,
 ) {
     if (nodeKey.length !== 32) throw new CryptoError('Invalid node key.');
     if (!(await verifyIdentityKeysV3(ctx.operatorUserId, operator)))
@@ -62,7 +67,7 @@ export async function sealReportKeyV3(
 export async function openReportKeyV3(
     envelope: Uint8Array,
     operator: SealOpener & { keyVersion: number },
-    ctx: ReportContext,
+    ctx: AnyReportContext,
 ) {
     return openAnonymousV3(envelope, operator, reportKind(ctx, operator.keyVersion));
 }

@@ -422,6 +422,13 @@ export type VerifiedRecords = {
     }[];
 }[];
 export type RekeyChecked = { rekeyer: RecordIntegrity; via: string | null; bound: boolean | null };
+/* The page of an "add files" link as an operator opened it: its title ('' for none), and what it came from. */
+export type ReportedPage = {
+    linkId: string;
+    title: string;
+    sealed: Omit<CryptoRequests['driveOpenPageReport'], 'sealTo'>;
+};
+
 export type DriveClientOptions = {
     /*
      * A workspace whose key the caller has already opened in the worker, and
@@ -5277,38 +5284,58 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function openReport(reportId: string) {
         if (!options.reportApi) throw new Error('Reports cannot be opened on this client.');
         if (!currentUserId) throw new Error('Open Drive first.');
-        const opened = await options.reportApi.open(reportId);
-        remember([opened.node]);
-        guestWorkspaceId = opened.report.workspaceId;
-        if (!opened.keyEnvelope)
+        const {
+            report,
+            node: reported,
+            page,
+            keyEnvelope,
+        } = await options.reportApi.open(reportId);
+        const { workspaceId } = report;
+        if (reported) {
+            remember([reported]);
+            guestWorkspaceId = workspaceId;
+        }
+        if (!keyEnvelope)
             throw new Error(
                 'This report was filed before you became an operator, so it was not sealed to you. Another operator can open it.',
             );
+        const sealed = { workspaceId, reportId, operatorUserId: currentUserId, keyEnvelope };
+        if (page) {
+            const sealedPage = { ...sealed, linkId: page.linkId, title: page.title };
+            const { title } = await rpc('driveOpenPageReport', { ...sealedPage, sealTo: [] });
+            return { report, page: { linkId: page.linkId, title, sealed: sealedPage } };
+        }
+        if (!reported) throw new Error('This report has nothing to open.');
         await rpc('driveOpenReport', {
-            workspaceId: opened.report.workspaceId,
-            nodeId: opened.node.id,
-            keyEpoch: opened.node.keyEpoch,
-            reportId,
-            operatorUserId: currentUserId,
-            keyEnvelope: opened.keyEnvelope,
+            ...sealed,
+            nodeId: reported.id,
+            keyEpoch: reported.keyEpoch,
         });
-        const [node] = await decorate([opened.node]);
-        return { report: opened.report, node: node! };
+        const [node] = await decorate([reported]);
+        return { report, node: node! };
     }
 
     /* Seals an opened report's key to the operators who cannot open it yet. */
-    async function resealReport(reportId: string, node: DriveNode) {
+    async function resealReport(
+        reportId: string,
+        opened: { node: DriveNode } | { page: ReportedPage },
+    ) {
         if (!options.reportApi) throw new Error('Reports cannot be opened on this client.');
-        const { operators } = await options.reportApi.keyHolders(reportId);
-        const missing = operators.filter((operator) => !operator.sealed);
+        const holders = await options.reportApi.keyHolders(reportId);
+        const missing = holders.operators
+            .filter((operator) => !operator.sealed)
+            .map(({ sealed: _sealed, ...operator }) => operator);
         if (!missing.length) return { added: 0 };
-        const { envelopes } = await rpc('driveSealReport', {
-            workspaceId: node.workspaceId,
-            nodeId: node.id,
-            keyEpoch: node.keyEpoch,
-            reportId,
-            operators: missing.map(({ sealed: _sealed, ...operator }) => operator),
-        });
+        const { envelopes } =
+            'page' in opened
+                ? await rpc('driveOpenPageReport', { ...opened.page.sealed, sealTo: missing })
+                : await rpc('driveSealReport', {
+                      workspaceId: opened.node.workspaceId,
+                      nodeId: opened.node.id,
+                      keyEpoch: opened.node.keyEpoch,
+                      reportId,
+                      operators: missing,
+                  });
         return options.reportApi.reseal(
             reportId,
             envelopes.map((e) => ({ operatorUserId: e.userId, keyEnvelope: e.keyEnvelope })),

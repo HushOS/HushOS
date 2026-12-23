@@ -214,6 +214,7 @@ export const adminApi = new Elysia().use(guards).guard({ mutation: true, admin: 
                         peoples: t.Integer({ minimum: 0 }),
                         latest: t.Integer({ minimum: 0 }),
                     }),
+                    t.Object({ status: t.Literal('link-ended'), hold: t.Boolean() }),
                     t.Object({
                         status: t.Literal('filed'),
                         filedWith: t.String({ minLength: 1, maxLength: 200 }),
