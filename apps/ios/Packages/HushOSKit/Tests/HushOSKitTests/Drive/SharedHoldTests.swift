@@ -82,11 +82,89 @@ struct SharedHoldTests {
         var other = SharedHold()
         #expect(await other.look(at: at(cover), listed: [], by: vault, gone: never) == .unsure)
     }
+
+    /*
+     * Opened from a link before the shares were listed, or once its share had just ended: still known to be out of a share, so
+     * its end closes it. Fails if it is held by nothing, or if a folder of this account's own with the id of a shared one is
+     * taken for that one.
+     */
+    @Test func whateverWayItIsOpenedItsShareIsNoted() async throws {
+        let (letters, old, trips) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
+        try await hold(letters, under: UUID().uuidString.lowercased())
+        try await hold(old, under: letters)
+        #expect(await vault.openedThrough(at(old), listed: [at(trips), at(letters)]) == at(letters))
+        let through = await vault.openedThrough(at(old), listed: [])
+        #expect(through == at(letters))
+        var held = SharedHold(through: through)
+        #expect(await held.look(at: at(old), listed: [at(trips)], by: vault, gone: { true }) == .ended)
+        #expect(await held.look(at: at(old), listed: [], by: vault, gone: never) == .ended)
+        let mine = NodeRef(workspaceId: UUID().uuidString.lowercased(), nodeId: old)
+        #expect(await vault.openedThrough(mine, listed: [at(letters), at(old)]) == mine)
+    }
+
+    /*
+     * Two asks for the shares overlap, and the first is answered last, as the server had it before the share ended. Fails if
+     * the vault takes that in: its row, its key and what this person may do there would stand over the newer answer's.
+     */
+    @Test func theVaultTakesNoListInThatALaterOneOvertook() async throws {
+        let shared = try sharesAnswer()
+        SharesAnswer.status = 200
+        SharesAnswer.held = []
+        defer { SharesAnswer.held = nil }
+        let first = Task { try await vault.listShares() }
+        while SharesAnswer.held?.count != 1 { try await Task.sleep(for: .milliseconds(5)) }
+        let second = Task { try await vault.listShares() }
+        while SharesAnswer.held?.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        SharesAnswer.held?[1].answer(Data(#"{"shares":[]}"#.utf8))
+        let newer = try await second.value
+        SharesAnswer.held?[0].answer(shared)
+        let late = try await first.value
+        #expect(late.number == newer.number && late.mounts.isEmpty)
+        #expect(await vault.shareRoles.isEmpty)
+    }
+
+    /*
+     * A list is on its way into the vault, and what it asks there never comes. Fails if the next one, asked for later, waits for
+     * it: Shared would stand still. Or if the first, once it goes on, leaves what it says here.
+     */
+    @Test func aListStuckOnItsWayInHoldsNoLaterOneUp() async throws {
+        SharesAnswer.status = 200
+        SharesAnswer.held = []
+        defer { SharesAnswer.held = nil }
+        func isHeld(_ count: Int) async throws { while SharesAnswer.held?.count != count { try await Task.sleep(for: .milliseconds(5)) } }
+        let first = Task { try await vault.listShares() }
+        try await isHeld(1)
+        SharesAnswer.held?[0].answer(try sharesAnswer())
+        // The first asks for something of this account's own.
+        try await isHeld(2)
+        nonisolated(unsafe) var newer: ShareList?
+        let second = Task { newer = try await vault.listShares() }
+        try await isHeld(3)
+        SharesAnswer.held?[2].answer(Data(#"{"shares":[]}"#.utf8))
+        for _ in 0 ..< 400 where newer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(newer?.mounts.isEmpty == true)
+        SharesAnswer.held?[1].answer(Data())
+        #expect(try await first.value.mounts.isEmpty)
+        try await second.value
+        #expect(await vault.shareRoles.isEmpty)
+    }
+
+    /* A folder of Sam's as the server says it is shared. */
+    private func sharesAnswer() throws -> Data {
+        let id = UUID().uuidString.lowercased()
+        let node = NodeView(id: id, workspaceId: sam, parentId: nil, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1,
+                            metadataEnvelope: "", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        let share = SharedWithMeView(id: "share", workspaceId: sam, role: "editor", keyEpoch: 1, shareEnvelope: "", prevShareEnvelope: nil, prevKeyEpoch: nil, createdAt: "",
+                                     granter: .init(id: "sam", name: "Sam", email: "sam@example.com", encryptionPublicKey: ""), node: node)
+        return Data(#"{"shares":["#.utf8) + (try JSONEncoder().encode(share)) + Data("]}".utf8)
+    }
 }
 
 /* What is shared with this account: no connection (nil), a refusal, or nothing at all (200). */
 private final class SharesAnswer: URLProtocol {
     nonisolated(unsafe) static var status: Int?
+    /* The requests waiting for the test to answer them, while it holds them. */
+    nonisolated(unsafe) static var held: [SharesAnswer]?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -95,7 +173,12 @@ private final class SharesAnswer: URLProtocol {
         guard let status = Self.status else { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(status == 200 ? #"{"shares":[]}"#.utf8 : #"{"message":"No"}"#.utf8))
+        if Self.held != nil { Self.held?.append(self); return }
+        answer(Data(status == 200 ? #"{"shares":[]}"#.utf8 : #"{"message":"No"}"#.utf8))
+    }
+
+    func answer(_ data: Data) {
+        client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
 

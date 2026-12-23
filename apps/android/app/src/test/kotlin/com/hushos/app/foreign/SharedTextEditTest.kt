@@ -12,6 +12,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
 import com.hushos.app.ui.drive.ClosesWithShare
 import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.FolderStack
 import com.hushos.app.ui.drive.Gate
 import com.hushos.app.ui.freshCompose
 import com.hushos.app.ui.viewers.TextEdit
@@ -79,11 +80,12 @@ class SharedTextEditTest {
         eventually("the folder is listed") { model.state.value.folders[folder]?.isNotEmpty() == true }
         val row = model.itemIn(server.graceWorkspace, folder)!!
         val screen = OnScreen()
+        val stack = FolderStack(model::openedThrough).apply { open(row) }
         Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
             val state by produceState(model.state.value) { model.state.collect { value = it } }
-            ClosesWithShare(model, state, row) { screen.closed++ }
+            ClosesWithShare(model, state, stack) { screen.closed++ }
         }
-        eventually("it is on screen") { model.sharedFolder === row }
+        eventually("it is on screen") { model.foldersOnScreen === stack }
         return screen
     }
 

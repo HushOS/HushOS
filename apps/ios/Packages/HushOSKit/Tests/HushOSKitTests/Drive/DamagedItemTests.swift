@@ -474,8 +474,14 @@ extension OnFakeDrive {
         }
     }
 
+    private static func keptFolder(_ id: String, in drive: String) -> Opened {
+        let node = NodeView(id: id, workspaceId: drive, parentId: "p", kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
+                            currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        return Opened(node: node, metadata: NodeMetadata(name: id, mime: nil, size: nil, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
     /*
-     * Files kept on their own from someone who still shares something. Fails if a copy outlives its own share, if no answer
+     * Files, and folders, kept on their own from someone who still shares something. Fails if a copy outlives its own share, if no answer
      * or a refusal of the whole drive takes one, or if a file the server just listed, one of this drive's or a kept folder's
      * is judged here.
      */
@@ -493,7 +499,7 @@ extension OnFakeDrive {
             switch parts.last {
             case "workspace": return served ? (200, workspace) : (404, ["code": "not-found", "message": "x"])
             case "shares": return (200, ["shares": [row]])
-            case "versions":
+            case "versions", "children":
                 asked.append(parts[parts.count - 2])
                 return (status, ["code": status == 404 ? "not-found" : "busy", "message": "x"])
             default: return nil
@@ -506,8 +512,19 @@ extension OnFakeDrive {
                 return made
             }
             Offline.write([entry(listed, sam), entry(inside, sam), entry(withFolder, sam, folder: "k"), entry(mine, server.workspace)])
-            let ended = await vault.endedShareFiles(roots: [listed], shared: [sam])
-            #expect(ended == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
+            func ended() async -> [Offline.KeptID] {
+                var ended: [Offline.KeptID] = []
+                for one in await vault.keptInDoubt(own: server.workspace, roots: [NodeRef(workspaceId: sam, nodeId: listed)])
+                where await vault.keptGone(one.ref, isFolder: one.isFolder) { ended.append(one.kept) }
+                return ended
+            }
+            #expect(await ended() == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
+            #expect(Set(asked) == [inside])
+            // The same for folders, asked what is in them.
+            asked = []
+            Offline.write([])
+            for (id, drive) in [(listed, sam), (inside, sam), (mine, server.workspace)] { Offline.rememberFolder(Self.keptFolder(id, in: drive)) }
+            #expect(await ended() == (status == 404 && served ? [Offline.KeptID(id: inside, workspaceId: sam)] : []))
             #expect(Set(asked) == [inside])
         }
     }

@@ -557,13 +557,19 @@ final class DriveStore {
     /* The file out of a share in the viewer, which says so: a zip read there leaves no copy to be asked about. */
     @ObservationIgnored var sharedOnScreen: NodeRef?
     /* The folders out of a share on screen, for the same look; a viewer over them, which goes first (ClosesWithShare). */
-    @ObservationIgnored var sharedFoldersOnScreen: Set<String> = []
+    @ObservationIgnored var sharedFoldersOnScreen: Set<NodeRef> = []
     var viewerOpen = false
-    /* The answer (mountsSeen) an ended share was told of: what else was open from it closes without a second notice. */
-    @ObservationIgnored private var endedTold = 0
+    /* The shares no longer listed, until they are again. */
+    @ObservationIgnored private var sharesEnded: Set<NodeRef> = []
+    /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
+    @ObservationIgnored private var endedTold: Set<NodeRef> = []
+    /* The removal of what was kept, for the list that counts: it tells of that, before anything open says it closes. */
+    @ObservationIgnored private var clearingUp: Task<Void, Never>?
     /* Moved on by each answer of what is shared with this account that counts (ShareLists). */
     private(set) var mountsSeen = 0
     @ObservationIgnored private let shareLists = ShareLists<[ShareMount]>()
+    /* What the list that counts leaves open, asked of the server: no list waits for the answer. */
+    @ObservationIgnored private let shareQuestions = ShareQuestions()
     @ObservationIgnored private var mountsAt = Date.distantPast
     var busy = false
     /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
@@ -1242,10 +1248,15 @@ final class DriveStore {
         var settling: Task<Void, Never>?
         do {
             settling = try await shareLists.list {
-                let found = try await session.owner.mountShares()
-                return current(session) ? found : nil
-            } show: { seen, found in
+                let found = try await session.owner.listShares()
+                return current(session) ? (found.number, found.mounts) : nil
+            } stands: { current(session) } show: { seen, found in
+                let places = Set(found.map(\.place))
+                sharesEnded = sharesEnded.union(mounts.map(\.place)).subtracting(places)
                 (mounts, mountsError, mountsSeen, mountsAt) = (found, nil, seen, Date())
+                shareQuestions.listed(found.map { ($0.share.workspaceId, $0.id) })
+                let look = SharesLook(session: session, seen: seen, mounts: found, kept: kept, copies: copies)
+                clearingUp = Task { await dropUnshared(look) }
             } settle: { [weak self] seen, found in
                 await self?.settleKeptShares(SharesLook(session: session, seen: seen, mounts: found, kept: kept, copies: copies))
             }
@@ -1273,28 +1284,45 @@ final class DriveStore {
     /*
      * How `file`, which `share` held, stopped being shared; nil while it is. A file can be shared by itself and with a folder
      * above it that isn't known here, so while anything else of that drive is shared, only the server's answer for the file
-     * ends it. Said of the list as it is now: whoever waits for it looks at `mountsSeen` again.
+     * ends it. That may take as long as its requests do: whoever waits for it looks at `mountsSeen` again.
      */
     func shareEnded(_ share: NodeRef, holding file: NodeRef) async -> SharedEnd? {
         if mounts.contains(where: { $0.place == share }) { return nil }
+        await clearingUp?.value
         return await goneFromShares(file)
     }
 
-    /* The server's answers for files, once for each list of shares: the viewer closes and the copy under it goes by the same one. */
-    @ObservationIgnored private var sharesAsked: (seen: Int, files: [NodeRef: Task<SharedEnd?, Never>]) = (0, [:])
-    private func goneFromShares(_ file: NodeRef) async -> SharedEnd? {
-        guard mounts.contains(where: { $0.place.workspaceId == file.workspaceId }) else { return .gone }
-        if sharesAsked.seen != mountsSeen { sharesAsked = (mountsSeen, [:]) }
-        let vault = vault
-        let asked = sharesAsked.files[file] ?? Task { await vault.sharedItemEnd(file, isFolder: false) }
-        sharesAsked.files[file] = asked
-        return await asked.value
+    /*
+     * Whether anything still shares what is open (ShareQuestions). Nothing does: its kept copy goes and is told of first, and
+     * its opened copy, both of those here as it was asked.
+     */
+    private func goneFromShares(_ item: NodeRef, isFolder: Bool = false) async -> SharedEnd? {
+        guard let session = beginSession() else { return nil }
+        let kept = Set(Offline.entries().filter { $0.folderId == nil }.map(\.keptID) + Offline.keptFolders().map(\.keptID)).filter { $0.groupId == nil && $0.workspaceId == item.workspaceId && $0.id == item.nodeId }
+        let copied = TemporaryCopies.shareCopies().contains(item)
+        let vault = session.owner
+        guard let end = await shareQuestions.end(of: item, ask: { await vault.sharedItemEnd(item, isFolder: isFolder) }), current(session) else { return nil }
+        await shareLists.clearing {
+            if end == .gone { await dropKept(kept, session) }
+            if copied { await Offline.apart { [copies = vault.copySession] in TemporaryCopies.forgetShareCopies([item], session: copies) } }
+        }
+        return end
+    }
+
+    /*
+     * What `item`, being opened, is open through (Vault.openedThrough): nil for this account's own and a family's, which no
+     * share's end closes.
+     */
+    func openedThrough(_ item: Opened) async -> NodeRef? {
+        guard let own = myWorkspace, item.node.workspaceId.lowercased() != own.lowercased(), !isFamily(item) else { return nil }
+        return await vault.openedThrough(item.ref, listed: Set(mounts.map(\.place)))
     }
 
     /* Where `item` stands with the share it was opened through, by the shares as last listed. */
     func standing(_ item: Opened, held: inout SharedHold) async -> SharedHold.Standing {
+        await clearingUp?.value
         let (vault, ref, folder) = (vault, item.ref, item.isFolder)
-        return await held.look(at: ref, listed: mounts.map(\.place), by: vault) { await vault.sharedItemEnd(ref, isFolder: folder) != nil }
+        return await held.look(at: ref, listed: mounts.map(\.place), by: vault) { await self.goneFromShares(ref, isFolder: folder) != nil }
     }
 
     /* A folder out of a share comes back on screen: what the last answer said of it may be old by now. */
@@ -1302,11 +1330,25 @@ final class DriveStore {
         if Date().timeIntervalSince(mountsAt) > 8 { await refreshMounts() }
     }
 
-    /* Once an answer, for the first thing that closes with the share. */
-    func sayShareEnded(_ name: String) {
-        guard endedTold != mountsSeen else { return }
-        endedTold = mountsSeen
-        notify("“\(name)” is no longer shared with you.", important: true)
+    /* `item` closes, its share having ended: told once for each share, by whatever goes first (`sayUnshared`, for what was kept). */
+    func sayShareEnded(_ item: Opened, through share: NodeRef?) {
+        let about: Set<NodeRef> = share.map { [item.ref, $0] } ?? [item.ref]
+        guard endedTold.isDisjoint(with: about) else { return }
+        endedTold.formUnion(about)
+        notify("“\(item.name)” is no longer shared with you.", important: true)
+    }
+
+    /* What an ended share took off this phone is always told of, unless that very item was as it closed. */
+    private func sayUnshared(_ removed: [Offline.Unshared]) async {
+        func at(_ item: Offline.Unshared) -> NodeRef { NodeRef(workspaceId: item.workspaceId, nodeId: item.id) }
+        let shares = await vault.holders(sharesEnded, of: Set(removed.map(at))).values
+        let untold = removed.filter { !endedTold.contains(at($0)) }
+        endedTold.formUnion(removed.map(at) + shares)
+        guard !untold.isEmpty else { return }
+        notify(untold.count == 1
+            ? "“\(untold[0].name)” is no longer shared with you, so this phone removed it."
+            : "\(untold.count) items are no longer shared with you, so this phone removed them.",
+            important: true)
     }
 
     /*
@@ -1315,11 +1357,13 @@ final class DriveStore {
      */
     func endedWithShare(_ item: Opened, after error: Error) async -> Bool {
         guard case DriveAPIError.notFound = error, !isFamily(item), !isOwn(item) else { return false }
-        var held = SharedHold()
-        guard await standing(item, held: &held) == .shared, await refreshMounts() != nil, let session = beginSession() else { return false }
-        let seen = mountsSeen
-        guard await standing(item, held: &held) == .ended, current(session), mountsSeen == seen else { return false }
-        sayShareEnded(item.name)
+        guard let session = beginSession(), let through = await openedThrough(item) else { return false }
+        let before = mountsSeen
+        await refreshMounts()
+        guard current(session), mountsSeen > before else { return false }
+        var held = SharedHold(through: through)
+        guard await standing(item, held: &held) == .ended, current(session) else { return false }
+        sayShareEnded(item, through: held.share)
         return true
     }
 
@@ -2359,7 +2403,7 @@ final class DriveStore {
         } catch DriveAPIError.notFound {
             // Gone itself, or its share ended. The whole drive or share refused for now takes nothing.
             guard await vault.keptFolderGone(kept) else { return 0 }
-            await Offline.apart { _ = Offline.forgetFolder(at) }
+            if own { await Offline.apart { _ = Offline.forgetFolder(at) } } else if let session = beginSession() { await dropKept([at], session) }
             return 0
         } catch {
             // Offline: the copies already here stay; the next sync tries again.
@@ -2518,12 +2562,29 @@ final class DriveStore {
         refreshKeptFolders(includingShares: true)
     }
 
-    /* The shares were listed, by whoever asked (refreshMounts): what an ended one left on this phone goes, and a replaced file is fetched. */
+    /*
+     * The shares were listed, by whoever asked (refreshMounts): what an ended one left on this phone goes, by the list alone, as
+     * the next one waits for this. Then what it leaves open is asked about, and a replaced file is fetched, without waiting.
+     */
     private func settleKeptShares(_ look: SharesLook) async {
-        await dropUnshared(look)
+        await clearingUp?.value
         await dropOpenedCopies(look)
         guard current(look) else { return }
+        await askAboutKept(look)
         await refreshKeptShareFiles()
+    }
+
+    /* What is kept from someone who still shares something else, asked about one by one; what is gone goes, if it was here before the list. */
+    private func askAboutKept(_ look: SharesLook) async {
+        guard let own = myWorkspace else { return }
+        let vault = look.session.owner
+        let doubted = await vault.keptInDoubt(own: own, roots: Set(look.mounts.map(\.place))).filter { look.kept.contains($0.kept) }
+        guard current(look) else { return }
+        let folders = Set(doubted.filter(\.isFolder).map(\.ref))
+        shareQuestions.ask(about: doubted.map(\.ref)) { await vault.keptGone($0, isFolder: folders.contains($0)) ? .gone : nil } ended: { [weak self] item in
+            guard let self, current(look.session) else { return }
+            await shareLists.clearing { await self.dropKept(Set(doubted.filter { $0.ref == item }.map(\.kept)), look.session) }
+        }
     }
 
     /* Files kept on their own out of shares whose newer version couldn't be fetched: tried again after a growing wait, as a kept folder's are. */
@@ -2546,40 +2607,43 @@ final class DriveStore {
     /*
      * What was opened from a share that ended goes from the temporary copies too: of those here before the shares were asked
      * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again. The one
-     * in the viewer stays as long as the viewer does, whichever one that is once the server has answered.
+     * in the viewer stays while its drive shares anything: the viewer asks (`goneFromShares`).
      */
     private func dropOpenedCopies(_ look: SharesLook) async {
-        guard !look.copies.isEmpty, current(look.session) else { return }
-        var gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
-        var asked: Set<NodeRef> = []
-        while current(look), let open = sharedOnScreen, gone.contains(open), asked.insert(open).inserted {
-            if await goneFromShares(open) == nil { gone.remove(open) }
-        }
+        guard !look.copies.isEmpty, current(look) else { return }
+        let places = Set(look.mounts.map(\.place))
+        var gone = look.copies.subtracting(await look.session.owner.within(places, look.copies))
         guard current(look) else { return }
+        if let open = sharedOnScreen, places.contains(where: { $0.workspaceId == open.workspaceId }) { gone.remove(open) }
         await Offline.apart { [gone, copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
 
     /* Its session still open, and no list of the shares asked for later has come since: what was found out about it still counts. */
     private func current(_ look: SharesLook) -> Bool { current(look.session) && mountsSeen == look.seen }
 
-    /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
+    /* Copies kept from everyone who shares nothing with this account any more go, and the notice says so. */
     private func dropUnshared(_ look: SharesLook) async {
-        let session = look.session
-        guard current(session), let own = myWorkspace else { return }
-        let shared = Set(look.mounts.map(\.share.workspaceId))
-        let ended = await session.owner.endedShareFiles(roots: Set(look.mounts.map(\.share.node.id)), shared: shared)
-        guard current(look) else { return }
-        // Known to have ended: the viewer and the copy under it go by that too, and don't ask again.
-        if sharesAsked.seen != mountsSeen { sharesAsked = (mountsSeen, [:]) }
-        for file in ended { if let drive = file.workspaceId { sharesAsked.files[NodeRef(workspaceId: drive, nodeId: file.id)] = Task { .gone } } }
-        let removed = await Offline.apart { [kept = look.kept, copies = session.owner.copySession] in Offline.forgetUnshared(own: own, shared: shared, ended: ended, among: kept, session: copies) }
+        let roots = Set(look.mounts.map(\.place))
+        endedTold.subtract(await look.session.owner.within(roots, endedTold))
+        guard current(look), let own = myWorkspace else { return }
+        await dropKept(look.session) { [kept = look.kept, shared = Set(roots.map(\.workspaceId)), copies = look.session.owner.copySession] in
+            Offline.forgetUnshared(own: own, shared: shared, among: kept, session: copies)
+        }
+    }
+
+    /* These go: the server says that nothing shares them any more. */
+    private func dropKept(_ ended: Set<Offline.KeptID>, _ session: Session) async {
+        guard !ended.isEmpty, let own = myWorkspace else { return }
+        await dropKept(session) { [copies = session.owner.copySession] in
+            Offline.forgetUnshared(own: own, shared: Set(ended.compactMap(\.workspaceId)), ended: ended, among: ended, session: copies)
+        }
+    }
+
+    private func dropKept(_ session: Session, _ forget: @escaping @Sendable () -> [Offline.Unshared]) async {
+        let removed = await Offline.apart(forget)
         guard !removed.isEmpty, current(session) else { return }
         offlineVersion += 1
-        endedTold = mountsSeen
-        notify(removed.count == 1
-            ? "“\(removed[0].name)” is no longer shared with you, so this phone removed it."
-            : "\(removed.count) items are no longer shared with you, so this phone removed them.",
-            important: true)
+        await sayUnshared(removed)
     }
 
     /*

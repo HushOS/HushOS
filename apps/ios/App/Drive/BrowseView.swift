@@ -220,28 +220,33 @@ struct BrowseView: View {
 private struct ClosesWithShare: ViewModifier {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let folderId: String
-    /* The folder, once a share held it: that share, and whether the folder is kept on this phone, whose removal has its own notice. */
-    @State private var seen: (folder: Opened, held: SharedHold, kept: Bool)?
+    /* The very row this place on the stack was opened with; nil for Files' top and a family's own pages. */
+    let folder: Opened?
+    /* The share it is open through, noted as it first comes on screen: `share` is nil in this account's own and in a family's. */
+    @State private var open: SharedHold?
 
     func body(content: Self.Content) -> some View {
         content
             .task(id: "\(store.mountsSeen)-\(store.viewerOpen)") {
-                guard let folder = seen?.folder ?? store.mounts.lazy.compactMap(\.root).first(where: { $0.id == folderId }) ?? store.known(folderId), !store.isOwn(folder), !store.isFamily(folder) else { return }
-                store.sharedFoldersOnScreen.insert(folderId)
-                var held = seen?.held ?? SharedHold()
-                let list = store.mountsSeen
-                let standing = await store.standing(folder, held: &held)
-                guard !Task.isCancelled, store.mountsSeen == list else { return }
-                if standing == .shared {
-                    seen = (folder, held, store.isOnPhone(folder))
-                } else if standing == .ended, let seen, !store.viewerOpen {
-                    if !seen.kept { store.sayShareEnded(folder.name) }
-                    dismiss()
+                guard let folder, store.myWorkspace != nil else { return }
+                if open == nil {
+                    let through = await store.openedThrough(folder)
+                    guard !Task.isCancelled else { return }
+                    open = SharedHold(through: through)
                 }
+                guard var held = open, held.share != nil else { return }
+                store.sharedFoldersOnScreen.insert(folder.ref)
+                // Opened before the shares were listed at all.
+                guard store.mountsSeen > 0 else { Task { await store.askSharesAgain() }; return }
+                let standing = await store.standing(folder, held: &held)
+                guard !Task.isCancelled else { return }
+                open = held
+                guard standing == .ended, !store.viewerOpen else { return }
+                store.sayShareEnded(folder, through: held.share)
+                dismiss()
             }
-            .onAppear { if seen != nil { Task { await store.askSharesAgain() } } }
-            .onDisappear { store.sharedFoldersOnScreen.remove(folderId) }
+            .onAppear { if open?.share != nil { Task { await store.askSharesAgain() } } }
+            .onDisappear { if let folder { store.sharedFoldersOnScreen.remove(folder.ref) } }
     }
 }
 
@@ -256,6 +261,8 @@ struct FolderView: View {
     let folderId: String
     let title: String
     var isRoot = false
+    /* The row it was opened with, for a folder on a stack. */
+    var opened: Opened?
     @State private var loaded = false
     @State private var showingImporter = false
     @State private var showingFolder = false
@@ -405,7 +412,7 @@ struct FolderView: View {
         .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
         .navigationDestination(for: Opened.self) { folder in
             // Handed over, not inherited: the header's buttons can be drawn before a pushed folder has its stack's environment.
-            FolderView(folderId: folder.id, title: folder.name).environment(store)
+            FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store)
         }
         .refreshable {
             await store.refresh(folder: folderId)
@@ -477,7 +484,7 @@ struct FolderView: View {
         }
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: children, store: store)
-        .modifier(ClosesWithShare(folderId: folderId))
+        .modifier(ClosesWithShare(folder: isRoot ? nil : opened))
         .onChange(of: children.map(\.id)) { _, ids in selection.formIntersection(ids) }
         // Its tag deleted, here or by someone else in the family: the folder again, never an empty list under no tag.
         .onChange(of: tagFilter != nil && tagList.standing(tagFilter) == nil) { _, gone in if gone { tagFilter = nil } }

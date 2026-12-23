@@ -705,11 +705,12 @@ class DriveViewModelTest {
         eventually("the folder is listed") { model.state.value.folders[folder]?.isNotEmpty() == true }
         val row = model.itemIn(server.graceWorkspace, folder)!!
         val screen = OnScreen()
+        val stack = FolderStack(model::openedThrough).apply { open(row) }
         Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
             val state by androidx.compose.runtime.produceState(model.state.value) { model.state.collect { value = it } }
-            ClosesWithShare(model, state, row) { screen.closed++ }
+            ClosesWithShare(model, state, stack) { screen.closed++ }
         }
-        eventually("it is on screen") { model.sharedFolder === row }
+        eventually("it is on screen") { model.foldersOnScreen === stack }
         return screen
     }
 

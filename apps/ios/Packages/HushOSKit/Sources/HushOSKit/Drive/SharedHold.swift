@@ -10,7 +10,8 @@ import Foundation
 public struct SharedHold: Equatable, Sendable {
     public private(set) var share: NodeRef?
 
-    public init() {}
+    /* `share`: what it is open through, as it was opened (Vault.openedThrough); nil for what no share was known to hold. */
+    public init(through share: NodeRef? = nil) { self.share = share }
 
     public enum Standing: Sendable { case shared, unsure, ended }
 
