@@ -7,6 +7,7 @@ import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as historyDevice from '../../../../../packages/db/test/history-device';
 import type * as dbSignatures from '../../../../../packages/db/src/signatures';
 import type * as keptDevice from '../../../../../packages/db/test/kept-device';
+import { HUSHOS_VERSION } from '@/lib/platform/version';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -60,7 +61,7 @@ async function drive<T>(
     const as = {
         cookie,
         api: '/api/drive',
-        headers: { 'hushos-client': 'web/1.16.0' },
+        headers: { 'hushos-client': `web/${HUSHOS_VERSION}` },
     };
     const call = (method: Parameters<Edge['call']>[0], path: string, body?: object) =>
         edge.call(method, path, body, as);

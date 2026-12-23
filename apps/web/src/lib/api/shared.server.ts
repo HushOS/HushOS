@@ -36,6 +36,8 @@ import {
     MAX_SEALS_PER_CALL,
 } from '@hushos/groups/protocol';
 import { followsGroupWrites, groupWriteMinimums } from '@/lib/groups/group-write-floor';
+import { servedMinimums } from './client-floors';
+import { HUSHOS_VERSION } from '@/lib/platform/version';
 import { storageEnv } from '@hushos/env/storage';
 import { CANCELLATION_REASONS } from '@hushos/billing/protocol';
 import { appEnv } from '@hushos/env/app';
@@ -311,11 +313,17 @@ export function requestCountry(request: Request) {
 }
 
 /*
- * Every Drive request names its client; one below the operator's minimum for
- * that client is refused with 426 and told how to update, before any work.
+ * Every Drive request names its client; one below the minimum for that client (the
+ * operator's, or what is turned on needs: client-floors.ts) is refused with 426 and
+ * told how to update, before any work.
  */
-export const clientMinimums = parseMinimums(storageEnv.DRIVE_CLIENT_MINIMUMS);
-export const legacyClientMinimums = legacyMinimums(clientMinimums);
+const configuredMinimums = parseMinimums(storageEnv.DRIVE_CLIENT_MINIMUMS);
+export const clientMinimums = servedMinimums(
+    configuredMinimums,
+    { pastKeys: storageEnv.DRIVE_PAST_KEYS_ENABLED },
+    HUSHOS_VERSION,
+);
+export const legacyClientMinimums = legacyMinimums(configuredMinimums);
 if (legacyClientMinimums.length > 0)
     serverLog.warn({
         message:

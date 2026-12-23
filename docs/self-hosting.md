@@ -1743,7 +1743,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
     - On Android it stops as failed. The file stays on the phone, and Retry sends it after the update.
     - A phone too old for the update can never send it.
 - Clients from before 1.0.0 sent a protocol number (`ios/3`). They count as older than any product-version minimum.
-- Clients with no entry are served whatever their version.
+- Clients with no entry are served whatever their version, unless something you turned on needs a newer one: [`DRIVE_PAST_KEYS_ENABLED`](#earlier-versions-in-a-key-change) does.
 - Whole-number minimums written before 1.0.0 (`web/3`) still work as they did for those old clients, and every product-version client passes them. The server logs a deprecation warning at startup: replace them with product versions.
 
 #### Earlier versions in a key change
@@ -1752,7 +1752,9 @@ When someone loses access to a folder, the folder and all in it get new keys. As
 
 **Once you have turned it on, go forward, not back:** leave it on, and don't go back to a release that doesn't have it.
 
-- **Leave it off for now.** The phone apps can't do it yet. Once it is on, an app that can't is refused every key change (426, "Update HushOS to finish this."). It works as before otherwise. The change stays open until an app that can finishes it.
+- **Leave it off for now.** The phone apps that can do it come with 2.0.0.
+- **Older apps aren't served any more once it is on.** Phone apps and open web tabs from before 2.0.0 get 426 from Drive, families and shares, whatever `DRIVE_CLIENT_MINIMUMS` says: that can only set the minimum higher. A phone asks for the update, a tab to be reloaded. Nobody is signed out, files kept on the phone still open, and what waits to upload goes up after the update. Read [Client minimums](#client-minimums) first, for uploads that are on their way.
+- **An app that is served and still can't do it,** such as a build of your own, is refused every key change (426, "Update HushOS to finish this."). The change stays open until an app that can finishes it.
 - **If it is turned off anyway,** nothing is lost and every version still opens:
     - A file that has past keys goes on with them, on or off. An app that can't take them along is refused when it comes to such a file (409, `unsupported`), and nothing of the file changes.
     - Every other file goes the old way, by any app.
