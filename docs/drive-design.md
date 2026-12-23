@@ -1818,10 +1818,11 @@ A family folder's walk is mostly the core's: its ledger opens and seals each nod
 
 Built 2026-12-22, on the server, the web, iPhone, Mac and Android. A key change in a family folder is walked by whichever member's device is open. The server can't compare what a batch seals with what it takes the place of. So before a batch from somebody who doesn't manage the family gives an item a new key, the server keeps what it replaces, sealed as it was, until a manager's device has compared the two (`packages/db/src/kept.ts`, `keepReplaced`).
 
-**What is kept,** in three tables (`drive_replaced_keys`, `drive_replaced_parts`, `drive_replaced_steps`):
+**What is kept,** in four tables (`drive_replaced_keys`, `drive_replaced_parts`, `drive_replaced_steps`, `drive_replaced_history`):
 
 - **A name** and **each version's record**, with their signatures and origins: one of each name (by its metadata version) and of each version, the first since the item was last confirmed. A later batch only adds its sender to `replaced_by`: a version's content key never changes, and a name only with its version number, so the first says all there is.
 - **The item's wrapped key,** only with a part that wasn't kept yet, and the wrapped keys of the folders above it as they stood.
+- **A file's past keys** (`docs/version-history-design.md` section 4): of each entry replaced, the first since the last confirmation.
 - **What a move or a rename left waiting** goes along, since a new key ends that.
 - **Nothing** of a manager's own batch, but a name it puts an earlier one in place of, nor of the top folder, whose key is the member list's to check. A batch that only wraps an item again keeps its key as a move does.
 

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { decode, encode } from '../primitives/keys';
+import { garbage, idOf, keptDrive } from './kept-testkit';
 import {
     judgeReplaced,
     settleReplaced,
@@ -89,4 +90,56 @@ test.each(cases)('$name', async ({ expected, ...input }) => {
         for (const { answers, verdict } of settles)
             expect(settleReplaced(ask, answers)).toEqual(verdict);
     }
+});
+
+test('an earlier version that opens with nothing may be under a past key that isn’t here: its file is asked', async () => {
+    const drive = await keptDrive('earlier', { family: true });
+    const item = await drive.make('item', drive.root);
+    const version = await drive.version(item, 'first');
+    const shut = garbage('version', 84);
+    for (let batch = 0; batch < 3; batch++)
+        await drive.batch(item, { versions: { [version.id]: shut } });
+    const judged = async (missing: boolean) => {
+        const input = drive.replaced(item);
+        const [served] = input.page.items;
+        const { keys } = served!.replaced;
+        // A wrap of a key it had, under one of the folder's that nobody here has.
+        const keyEpoch = served!.node.keyEpoch - 1;
+        const lost = { ...keys[0]!, keyEpoch, parentId: idOf('gone'), parentKeyEpoch: 1 };
+        const past = {
+            entries: [
+                {
+                    keyId: encode(new Uint8Array(16)),
+                    keyEnvelope: garbage('entry', 168),
+                    keyEpoch: served!.node.keyEpoch,
+                    ofEpoch: keyEpoch,
+                    waits: false,
+                    listed: '',
+                    signature: garbage('signature', 64),
+                    signerId: idOf('manager'),
+                    signerKeyVersion: 1,
+                    rest: null,
+                },
+            ],
+            kept: [],
+            versions: [],
+        };
+        const { asks } = await judgeReplaced({
+            ...input,
+            page: {
+                ...input.page,
+                items: [
+                    {
+                        ...served!,
+                        past,
+                        versions: [{ ...served!.versions[0]!, earlier: true }],
+                        replaced: { ...served!.replaced, keys: missing ? [...keys, lost] : keys },
+                    },
+                ],
+            },
+        });
+        return asks[0]!.versions[0];
+    };
+    expect(await judged(false)).toMatchObject({ opens: false, shut: true });
+    expect(await judged(true)).toMatchObject({ opens: false, shut: false });
 });

@@ -331,7 +331,7 @@ async function purgeEarlier(
     const client = clientFor(node.workspaceId);
     const purged = await purgeEarlierVersions(
         {
-            versions: (file) => client.versions(file),
+            versionsNow: (file) => client.versionsNow(file),
             discardVersion: (file, versionId, whileCurrent) =>
                 client.discardVersion(file, versionId, whileCurrent),
             admitQueued: placeTakesWrites,
@@ -344,9 +344,9 @@ async function purgeEarlier(
     if (signal.aborted || !stands()) throw new ToolCancelled();
     if (purged.status === 'unsupported') throw new Error(PURGE_UNSUPPORTED(node.name));
     if (purged.status !== 'purged') throw new Error(PURGE_INCOMPLETE(node.name));
-    const left = await client.versions(node);
+    const left = await client.versionsNow(node);
     if (!stands()) throw new ToolCancelled();
-    if (left.length !== 1 || left[0]!.id !== kept || !left[0]!.current)
+    if (left?.length !== 1 || left[0]!.id !== kept || !left[0]!.current)
         throw new Error(PURGE_INCOMPLETE(node.name));
     const listing = await queryClient.fetchQuery({
         ...folderQueryOptions(node.parentId!, node.workspaceId),
