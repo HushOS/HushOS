@@ -1,0 +1,103 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_aae63819303340 103
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/SaveToHushOS.kt
+  s_4677cab5ae2f49::t_4cecdfc8a4793b 60
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/PhotoDetailsSheet.kt
+  s_4677cab5ae2f49::t_e692af922e1d1b 56
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ArchiveScreen.kt
+  s_4677cab5ae2f49::t_ddc38527839659 81
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ArrivalsUi.kt
+  s_4677cab5ae2f49::t_3a570dc404b921 57
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_2791539a8e67d5 43,46,54-60,323,332,336,345-346
+  s_4677cab5ae2f49::t_76ccfb1343798d 44-45,47-53,320,342
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilyCheck.kt
+  s_4677cab5ae2f49::t_f2633737a9e0a7 44
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_743a2690578abc 61
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/FirstKitScreen.kt
+  s_4677cab5ae2f49::t_baf72c8b7db9e1 57
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/InviteScreen.kt
+  s_4677cab5ae2f49::t_06c08f3236f2f2 52
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignupScreen.kt
+  s_4677cab5ae2f49::t_ef91be726984f7 74
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_03f68c887dbd0a 3
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_0141d72caec24b 3
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_5c1376f503d09c 97
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/DeviceApprovalUi.kt
+  s_4677cab5ae2f49::t_6121039fd023ea 88
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SelfHosting.kt
+  s_4677cab5ae2f49::t_3bbce8d65d4f19 31
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TagsScreen.kt
+  s_4677cab5ae2f49::t_00e5d95227f16d 70
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/AddLinksUi.kt
+  s_4677cab5ae2f49::t_53fcaeb9c51041 76
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_ddac4aaeea67b6 1959
+  s_4677cab5ae2f49::t_ca592bc669aa18 1962
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_9ce7b568e54ffd 1119
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/Unverified.kt
+  s_4677cab5ae2f49::t_e6a9b59245bf8c 29
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_ec9dec21872efc 1022
+  s_4677cab5ae2f49::t_3498e0121613bc 1021
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_9fe16bf629766e 88
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_a1912a7238f438 589,678
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilyJoin.kt
+  s_4677cab5ae2f49::t_037c082b2943b5 42
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/HomeScreen.kt
+  s_4677cab5ae2f49::t_4956bc78e6cf60 79
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_68a97f580d4187 108
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_fd9ba3220d8c8e 3
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Components.kt
+  s_4677cab5ae2f49::t_b171b9f6c245cb 45-46,119-123,125-126,131,143,146
+  s_19ff629f69ca88::t_fca4799990e2a4 149
+  s_4677cab5ae2f49::t_8c5b31e0a457fe 114-118,124,139-140,147
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_1bc966148db135 1066
+  s_4677cab5ae2f49::t_c56b5b0914b775 1067
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/PickerSignIn.kt
+  s_4677cab5ae2f49::t_2f5b9b687a52b1 23
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_53c36c240020b8 96
+DESIGN.md
+  s_4677cab5ae2f49::t_c398fd322de1dc 364
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/RecoverScreen.kt
+  s_4677cab5ae2f49::t_e71404600e0724 78
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/ContactsUi.kt
+  s_4677cab5ae2f49::t_5a215ba47e1a67 63
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/PhraseGate.kt
+  s_4677cab5ae2f49::t_9ddb9203097761 32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9e9f10e5819793ed298f6b6ee81d5decd6ff93b7",
+  "prompts": {},
+  "sessions": {
+    "s_19ff629f69ca88": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af1fd32fa66920c76",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
