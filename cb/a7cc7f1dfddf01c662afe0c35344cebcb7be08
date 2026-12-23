@@ -1,0 +1,47 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_7dcdfef4a52855 344,824
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_c3a9498c969977 393,398
+apps/android/app/src/main/kotlin/com/hushos/app/MainActivity.kt
+  s_4677cab5ae2f49::t_2354cc4f34d61a 3,10,13,34-38
+apps/android/app/src/main/kotlin/com/hushos/app/PickerSignInActivity.kt
+  s_4677cab5ae2f49::t_475f6a5bafe915 4,11,15,27-31
+apps/android/app/src/main/kotlin/com/hushos/app/ShareActivity.kt
+  s_4677cab5ae2f49::t_66cbf517a893bc 3,10,19-23
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Appearance.kt
+  s_4677cab5ae2f49::t_bd866d4603a962 1-47
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_f6d8882311a9d1 13,25,29,41,46-47,69,91,98,125,137,143,214,273
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SettingsPages.kt
+  s_4677cab5ae2f49::t_58d901e145f3a2 7-8,21-22,34,52,60,189-211
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_c97b1b27607489 270,276
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_910b4eb7b7fcbb 22,92,173
+apps/ios/App/Account/SettingsPages.swift
+  s_4677cab5ae2f49::t_5b557be06c17f0 12,217-272
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_23403bcb984ce4 25
+apps/ios/FilesUI/FileProviderUIController.swift
+  s_4677cab5ae2f49::t_c965524b5d0282 58
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/Appearance.swift
+  s_4677cab5ae2f49::t_287f0cf984ec0f 1-29
+apps/ios/Share/ShareViewController.swift
+  s_4677cab5ae2f49::t_2cedc0f3968173 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cba7cc7f1dfddf01c662afe0c35344cebcb7be08",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
