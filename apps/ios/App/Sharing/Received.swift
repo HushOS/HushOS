@@ -432,7 +432,7 @@ struct SharedView: View {
             }
             mineLoaded = true
         } else {
-            if let look = await store.refreshMounts() { await store.settleKeptShares(look) }
+            await store.refreshMounts()?.value
         }
     }
 }

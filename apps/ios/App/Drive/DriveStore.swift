@@ -561,8 +561,9 @@ final class DriveStore {
     var viewerOpen = false
     /* The answer (mountsSeen) an ended share was told of: what else was open from it closes without a second notice. */
     @ObservationIgnored private var endedTold = 0
-    /* Moved on by each answer of what is shared with this account. */
+    /* Moved on by each answer of what is shared with this account that counts (ShareLists). */
     private(set) var mountsSeen = 0
+    @ObservationIgnored private let shareLists = ShareLists<[ShareMount]>()
     @ObservationIgnored private var mountsAt = Date.distantPast
     var busy = false
     /* New folders drawn while their creation is at the server (PendingFolders): inert until it answers. */
@@ -1231,21 +1232,24 @@ final class DriveStore {
         return latest.first(where: matches) ?? recents.first(where: matches)
     }
 
+    /* The shares, listed again. Answers the list's settling (settleKeptShares), for who waits for it; nil when nothing new came. */
     @discardableResult
-    func refreshMounts() async -> SharesLook? {
+    func refreshMounts() async -> Task<Void, Never>? {
         guard let session = beginSession() else { return nil }
         // Taken before the server is asked: what is kept meanwhile, or by whoever signs in meanwhile, isn't what it answers about.
         let kept = Set(Offline.entries().map(\.keptID) + Offline.keptFolders().map(\.keptID))
         let copies = TemporaryCopies.shareCopies()
-        var look: SharesLook?
+        var settling: Task<Void, Never>?
         do {
-            let found = try await session.owner.mountShares()
+            settling = try await shareLists.list {
+                let found = try await session.owner.mountShares()
+                return current(session) ? found : nil
+            } show: { seen, found in
+                (mounts, mountsError, mountsSeen, mountsAt) = (found, nil, seen, Date())
+            } settle: { [weak self] seen, found in
+                await self?.settleKeptShares(SharesLook(session: session, seen: seen, mounts: found, kept: kept, copies: copies))
+            }
             guard current(session) else { return nil }
-            mounts = found
-            mountsError = nil
-            mountsSeen += 1
-            mountsAt = Date()
-            look = SharesLook(session: session, seen: mountsSeen, mounts: found, kept: kept, copies: copies)
         } catch {
             // Left before it answered (Shared's task ends with the tab): what was shown stays.
             guard current(session), let words = ErrorWords.say(error) else { return nil }
@@ -1255,7 +1259,7 @@ final class DriveStore {
         // Opening shares may have moved a granter's pin along their succession: whose signatures count changed with it.
         // Not tied to the screen that asked: cancelled with Shared's task, it marked every file "Couldn't check".
         Task { await refreshSigners() }
-        return look
+        return settling
     }
 
     /*
@@ -1267,8 +1271,9 @@ final class DriveStore {
     }
 
     /*
-     * How `file`, which `share` held, stopped being shared; nil while it is. A file can be shared by itself and with a folder above it that
-     * isn't known here, so while anything else of that drive is shared, only the server's answer for the file ends it.
+     * How `file`, which `share` held, stopped being shared; nil while it is. A file can be shared by itself and with a folder
+     * above it that isn't known here, so while anything else of that drive is shared, only the server's answer for the file
+     * ends it. Said of the list as it is now: whoever waits for it looks at `mountsSeen` again.
      */
     func shareEnded(_ share: NodeRef, holding file: NodeRef) async -> SharedEnd? {
         if mounts.contains(where: { $0.place == share }) { return nil }
@@ -1294,8 +1299,7 @@ final class DriveStore {
 
     /* A folder out of a share comes back on screen: what the last answer said of it may be old by now. */
     func askSharesAgain() async {
-        guard Date().timeIntervalSince(mountsAt) > 8, let look = await refreshMounts() else { return }
-        await settleKeptShares(look)
+        if Date().timeIntervalSince(mountsAt) > 8 { await refreshMounts() }
     }
 
     /* Once an answer, for the first thing that closes with the share. */
@@ -1312,15 +1316,15 @@ final class DriveStore {
     func endedWithShare(_ item: Opened, after error: Error) async -> Bool {
         guard case DriveAPIError.notFound = error, !isFamily(item), !isOwn(item) else { return false }
         var held = SharedHold()
-        guard await standing(item, held: &held) == .shared, let look = await refreshMounts() else { return false }
-        guard current(look.session), await standing(item, held: &held) == .ended else { return false }
+        guard await standing(item, held: &held) == .shared, await refreshMounts() != nil, let session = beginSession() else { return false }
+        let seen = mountsSeen
+        guard await standing(item, held: &held) == .ended, current(session), mountsSeen == seen else { return false }
         sayShareEnded(item.name)
-        await settleKeptShares(look)
         return true
     }
 
     /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
-    struct SharesLook {
+    private struct SharesLook {
         let session: Session
         /* `mountsSeen` as it was then: a newer list decides for itself. */
         let seen: Int
@@ -2510,15 +2514,15 @@ final class DriveStore {
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
                 || !TemporaryCopies.shareCopies().isEmpty || sharedOnScreen != nil || !sharedFoldersOnScreen.isEmpty else { return }
-        if let look = await refreshMounts() { await settleKeptShares(look) }
+        await refreshMounts()?.value
         refreshKeptFolders(includingShares: true)
     }
 
-    /* The shares were listed, by Shared or the tick: what an ended one left on this phone goes, and a replaced file is fetched. */
-    func settleKeptShares(_ look: SharesLook) async {
-        await dropOpenedCopies(look)
+    /* The shares were listed, by whoever asked (refreshMounts): what an ended one left on this phone goes, and a replaced file is fetched. */
+    private func settleKeptShares(_ look: SharesLook) async {
         await dropUnshared(look)
-        guard current(look.session) else { return }
+        await dropOpenedCopies(look)
+        guard current(look) else { return }
         await refreshKeptShareFiles()
     }
 
@@ -2555,7 +2559,7 @@ final class DriveStore {
         await Offline.apart { [gone, copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
 
-    /* Its session still open, and no newer list of the shares come since. */
+    /* Its session still open, and no list of the shares asked for later has come since: what was found out about it still counts. */
     private func current(_ look: SharesLook) -> Bool { current(look.session) && mountsSeen == look.seen }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
@@ -2565,6 +2569,9 @@ final class DriveStore {
         let shared = Set(look.mounts.map(\.share.workspaceId))
         let ended = await session.owner.endedShareFiles(roots: Set(look.mounts.map(\.share.node.id)), shared: shared)
         guard current(look) else { return }
+        // Known to have ended: the viewer and the copy under it go by that too, and don't ask again.
+        if sharesAsked.seen != mountsSeen { sharesAsked = (mountsSeen, [:]) }
+        for file in ended { if let drive = file.workspaceId { sharesAsked.files[NodeRef(workspaceId: drive, nodeId: file.id)] = Task { .gone } } }
         let removed = await Offline.apart { [kept = look.kept, copies = session.owner.copySession] in Offline.forgetUnshared(own: own, shared: shared, ended: ended, among: kept, session: copies) }
         guard !removed.isEmpty, current(session) else { return }
         offlineVersion += 1

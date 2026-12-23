@@ -682,8 +682,8 @@ private fun SortMenu(expanded: Boolean, dismiss: () -> Unit, view: String, sortK
 
 /*
  * A folder out of what somebody shares with this account closes when that share ends, as the viewer does: its names are no
- * longer this person's to read. Only the server's list of shares says so, and only of the share that held the folder. An editor
- * open over it is the app's own, and stays with its text.
+ * longer this person's to read. Only the server's list of shares says so, and only of the share that held the folder. A viewer
+ * over it goes first, and is what the app names. An editor open over it is the app's own, and stays with its text.
  */
 @Composable
 fun ClosesWithShare(model: DriveViewModel, state: DriveState, folder: Opened?, close: () -> Unit) {
@@ -693,12 +693,13 @@ fun ClosesWithShare(model: DriveViewModel, state: DriveState, folder: Opened?, c
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
     // Back on screen: what the last answer said of it may be old by now.
     LaunchedEffect(folder?.id) { if (held != null) model.askSharesNow() }
-    LaunchedEffect(folder?.id, state.sharesSeen) {
+    val under = state.viewing != null || state.archive != null || state.reading != null
+    LaunchedEffect(folder?.id, state.sharesSeen, under) {
         val shares = state.shares
         if (folder == null || shares == null) return@LaunchedEffect
         val through = model.throughShare(folder)
         if (through != null) held = through
-        else if (held != null && shares.none { it.share.node.id == held && it.share.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+        else if (!under && held != null && shares.none { it.share.node.id == held && it.share.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             // Without an answer the folder stays, and is asked about again at the next list.
             if (!model.folderEnded(folder)) return@repeatOnLifecycle
             model.sayShareEnded(folder.name)

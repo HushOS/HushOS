@@ -230,8 +230,9 @@ private struct ClosesWithShare: ViewModifier {
                 guard let folder = seen?.folder ?? store.mounts.lazy.compactMap(\.root).first(where: { $0.id == folderId }) ?? store.known(folderId), !store.isOwn(folder), !store.isFamily(folder) else { return }
                 store.sharedFoldersOnScreen.insert(folderId)
                 var held = seen?.held ?? SharedHold()
+                let list = store.mountsSeen
                 let standing = await store.standing(folder, held: &held)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, store.mountsSeen == list else { return }
                 if standing == .shared {
                     seen = (folder, held, store.isOnPhone(folder))
                 } else if standing == .ended, let seen, !store.viewerOpen {
