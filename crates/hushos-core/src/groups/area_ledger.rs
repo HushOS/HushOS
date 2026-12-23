@@ -1471,6 +1471,12 @@ impl State {
 }
 
 impl State {
+    fn served_account(&self) -> Option<ServedAccount> {
+        let (user_id, signing_public_key) = self.account.clone()?;
+        let store_key = self.store_key.clone()?;
+        Some(ServedAccount { user_id, signing_public_key, store_key, generation: self.generation })
+    }
+
     /*
      * The verdict glue's view of a family (the worker's verdicts): its
      * committed chain, or the fork its last acceptance was, or nothing; the
@@ -2978,10 +2984,7 @@ impl State {
 impl AreaLedger {
     /* The unlocked account as an acceptance runs for it: user id, signing key, store key and generation. */
     pub(crate) fn served_account(&self) -> Option<ServedAccount> {
-        let state = self.lock();
-        let (user_id, signing_public_key) = state.account.clone()?;
-        let store_key = state.store_key.clone()?;
-        Some(ServedAccount { user_id, signing_public_key, store_key, generation: state.generation })
+        self.lock().served_account()
     }
 
     /*
@@ -3245,13 +3248,10 @@ impl AreaLedger {
 
     /* The family as it is after an accepted check: refused without one, or once a list was refused since. */
     pub(crate) fn family_now(&self, group_id: &str) -> CoreResult<FamilyNow> {
-        let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
         let state = self.lock();
-        let chain = state.chains.get(group_id).filter(|_| {
-            // Locked or changed hands since the account was read, or a refusal came.
-            state.generation == account.generation && !state.refused.contains(group_id)
-        });
-        let chain = chain.ok_or_else(|| refused(NO_CHAIN))?;
+        let account = state.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        // A refusal let go of the list (uncommit).
+        let chain = state.chains.get(group_id).ok_or_else(|| refused(NO_CHAIN))?;
         let versions = (chain.area_keys.keys())
             .filter_map(|id| Some((id.clone(), area_write_version_of(chain, id)?)))
             .collect::<HashMap<_, _>>();
