@@ -1,0 +1,21 @@
+crates/hushos-core/src/drive/drive.rs
+  s_4677cab5ae2f49::t_e03c370a298a8d 646,938
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_b37454262ed542 3361-3362
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3072e10249c371276bca03ed23e7fbf373b91165",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
