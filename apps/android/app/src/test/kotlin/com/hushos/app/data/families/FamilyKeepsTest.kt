@@ -21,6 +21,8 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.familyFolderStale
 import com.hushos.app.data.drive.keptCopy
 import com.hushos.app.data.drive.mayJudge
+import com.hushos.app.data.drive.familyStanding
+import com.hushos.app.data.drive.FamilyStanding
 import com.hushos.app.data.drive.indexAreas
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.FailedTransfer
@@ -30,6 +32,8 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.keptAdmits
 import com.hushos.app.data.vault.keptMayLeave
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -990,5 +994,64 @@ class FamilyKeepsTest {
         assertEquals(Offline.Entry("00000000-0000-8000-8000-00000000000a", "A.txt", "00000000-0000-8000-8000-00000000000b", 1, null, "2026-10-01T00:00:00Z", "w"), Offline.entries(app).single())
         assertEquals(Offline.Folder("f", "F", "2026-10-01T00:00:00Z", "w", "r"), Offline.folders(app).single())
         assertEquals(File(Offline.root(app), "00000000-0000-8000-8000-00000000000a/00000000-0000-8000-8000-00000000000b/A.txt"), Offline.file(app, Offline.entries(app).single()))
+    }
+
+    /* Every page of the family folder's changes after the next `after` contradicts itself: more to come, and nothing after it. */
+    private fun contradict(after: Int, deleted: String? = null) {
+        val routes = server.extraRoutes
+        var pages = 0
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments != listOf("drive", "workspaces", family.workspaceId, "changes") || ++pages <= after) routes?.invoke(method, segments, query, body) else {
+                val next = query.getValue("since").toInt() + 1
+                val changes = JSONArray()
+                deleted?.let { changes.put(JSONObject().put("kind", "tombstone").put("changeSeq", next).put("nodeId", it).put("parentId", JSONObject.NULL)) }
+                200 to JSONObject().put("changes", changes).put("nextCursor", next).put("hasMore", true).put("head", next).put("droppedThrough", 0).put("resync", false)
+            }
+        }
+    }
+
+    /*
+     * A page that says the kept file was deleted, but contradicts itself, so none of it is taken: the file is still there. Fails if
+     * the copy goes on the word of a page that was refused, now or at the next look.
+     */
+    @Test
+    fun aDeletionOnARefusedPageDeletesNothing() {
+        val phone = appVault()
+        keep(family.fileId)
+        val routes = server.extraRoutes
+        contradict(after = 0, deleted = family.fileId)
+        phone.indexAreas(areas)
+        assertEquals(family.fileId, phone.item(family.workspaceId, family.fileId)?.id)
+        server.extraRoutes = routes
+        assertTrue(phone.families.sync(family.summary) is FamilyState.Accepted)
+        phone.indexAreas(areas)
+        phone.refreshOffline(listOf(family.fileId))
+        assertEquals("marker-family", text(family.fileId))
+    }
+
+    /*
+     * The kept file was deleted, and the page after the one that says so contradicts itself: nothing is decided until the list was read
+     * to its end, and then the copy goes. Fails if it goes halfway, or if what the first page said is forgotten.
+     */
+    @Test
+    fun aDeletionCountsOnceTheListWasReadToItsEnd() {
+        val phone = appVault()
+        keep(family.fileId)
+        server.bury(family.fileId)
+        server.touch(family.rootId)
+        server.changesPage = 1
+        val routes = server.extraRoutes
+        contradict(after = 1)
+        phone.indexAreas(areas)
+        phone.refreshOffline(listOf(family.fileId))
+        assertEquals("deleted halfway", family.fileId, phone.item(family.workspaceId, family.fileId)?.id)
+        assertEquals("marker-family", text(family.fileId))
+        server.extraRoutes = routes
+        assertTrue(phone.families.sync(family.summary) is FamilyState.Accepted)
+        phone.indexAreas(areas)
+        assertEquals(FamilyStanding.Gone, phone.familyStanding(phone.areaIndexes.values.single(), family.fileId))
+        phone.refreshOffline(listOf(family.fileId))
+        assertNull(phone.item(family.workspaceId, family.fileId))
+        assertNull(entry(family.fileId))
     }
 }

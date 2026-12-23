@@ -326,7 +326,12 @@ extension Vault {
         // where it would be kept (`sealedThumbnail`). Not at a proof, where the folder stays and its pictures are its own.
         if lettingGo {
             let went = copySession.whileOpen { TemporaryCopies.letGo(workspaces); return letGoRows(workspaces, rows: rows) }
-            if rows, let went { if went { rowsOwed.subtract(workspaces) } else { rowsOwed.formUnion(workspaces) } }
+            switch (went, rows) {
+            case (true?, true): rowsOwed.subtract(workspaces)
+            case (false?, true): rowsOwed.formUnion(workspaces)
+            case (false?, false): refusalsOwed.formUnion(workspaces)
+            default: break
+            }
         }
         evictedRows.formUnion(gone.union(kept))
         forgetParents(gone)
@@ -336,8 +341,31 @@ extension Vault {
         return gone.union(kept)
     }
 
+    /*
+     * Whether every mirror let go of them. One on the disk that didn't open as this vault was made isn't an empty one: what an
+     * earlier launch kept is still in it, so it is opened for this, and nothing is gone while it can't be.
+     */
     private func letGoRows(_ workspaces: Set<String>, rows: Bool) -> Bool {
-        [mirror, areaMemory].compactMap(\.self).reduce(true) { $1.letGo(of: workspaces, rows: rows) && $0 }
+        var gone = [mirror, areaMemory].compactMap(\.self).reduce(true) { $1.letGo(of: workspaces, rows: rows) && $0 }
+        if mirror == nil, let mirrorOnDisk { gone = mirrorOnDisk()?.letGo(of: workspaces, rows: rows) == true && gone }
+        guard gone else { return false }
+        refusalsOwed.subtract(workspaces)
+        // Our own let-go is no other process's: what a check began with moves by it too.
+        for workspace in workspaces {
+            for group in checksBegun.keys { checksBegun[group]?[workspace, default: 0] += 1 }
+            for group in familyChecks.keys { familyChecks[group]?.letGoes[workspace, default: 0] += 1 }
+        }
+        return true
+    }
+
+    /*
+     * Whether the mirror knows of every refusal of these family folders, trying again the ones it wouldn't take: until it does, the
+     * copy keeps its mark, and what another process asked for before the refusal may still be kept. No sealed row goes by it.
+     */
+    func refusalsKept(_ ids: some Collection<String>) -> Bool {
+        let owed = refusalsOwed.intersection(ids)
+        guard !owed.isEmpty else { return true }
+        return copySession.whileOpen { letGoRows(owed, rows: false) } == true
     }
 
     /*

@@ -28,6 +28,21 @@ import Testing
     }
 
     /*
+     * The app signs out and another account of the same family signs in; the extension, still holding the first one's mirror, lets
+     * go of the family late. Fails if the second account's rows go, or the first one's folder is written into its store.
+     */
+    @Test func aLetGoFromBeforeASignOutTakesNothingOfTheNextAccounts() throws {
+        let files = try #require(Mirror(url: file))
+        fill(files, folder)
+        #expect(try #require(Mirror(url: file)).wipe())
+        let next = try #require(Mirror(url: file))
+        fill(next, folder)
+        let count = next.letGoes(of: folder)
+        #expect(files.letGo(of: [folder]), "nothing of its own is left")
+        #expect(next.workspaces() == [folder] && next.letGoes(of: folder) == count)
+    }
+
+    /*
      * The app lets go of a family while the extension waits for a page of one of its folders: the page isn't kept, and only
      * that folder's rows and pictures went. Fails if the count goes with the rows, if it is asked outside the write, or if a
      * let-go takes another folder's.

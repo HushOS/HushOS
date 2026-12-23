@@ -364,4 +364,134 @@ class AreaIndexTest {
         assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
         assertEquals(emptySet<String>(), phone.vault.indexedAreas())
     }
+
+    private fun sql(vault: Vault, statement: String) = vault.mirror.write { it.execSQL(statement) }
+
+    /*
+     * This account was taken out of the family, and the disk refuses to delete the folder's rows just then: what names the folder
+     * stays, so the next check deletes them. Fails if the record goes first and the rows stay on the phone for good.
+     */
+    @Test
+    fun rowsTheDiskKeptAreDeletedByTheNextCheck() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        sql(phone.vault, "CREATE TRIGGER stuck BEFORE DELETE ON feed_rows BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        assertTrue(runCatching { phone.sync.wipe(family.groupId) }.isFailure)
+        assertEquals("nothing of it is answered meanwhile", emptyList<String>(), phone.vault.areaAll().map { it.id })
+        assertEquals(listOf(family.workspaceId), phone.records.read(family.member.id, family.groupId)?.areas)
+        sql(phone.vault, "DROP TRIGGER stuck")
+        phone.sync.wipe(family.groupId)
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+        assertNull(phone.records.read(family.member.id, family.groupId))
+    }
+
+    /* The family accepted, its folders not read yet: a listing is all this phone has of them. */
+    private fun listedOnly(): Vault {
+        freshMirror()
+        return family.phone().also { assertTrue(it.sync.sync(family.summary) is FamilyState.Accepted) }.vault
+    }
+
+    /*
+     * A listing had the file; Sam renamed it since, in a folder the feed doesn't bring, so the index never opens it. Fails if where
+     * the file is is told by the listing's row.
+     */
+    @Test
+    fun aRowOnlyAListingOpenedIsNotJudgedByHowItWas() {
+        val trips = server.folder(family.rootId, "Trips")
+        val itinerary = server.file(trips, "Itinerary.txt", "rome".toByteArray())
+        server.missedByFeed.add(trips)
+        val vault = listedOnly()
+        vault.listChildren(family.rootId, family.workspaceId)
+        assertTrue(vault.listChildren(trips, family.workspaceId).any { it.id == itinerary })
+        val listed = listOf(trips, itinerary).map { vault.item(family.workspaceId, it)!!.node }
+        server.renameAs(itinerary, "Rome.txt")
+        assertTrue(vault.indexAreas(areas))
+        assertEquals("the listing's row isn't held: not the case tested", "Itinerary.txt", vault.item(family.workspaceId, itinerary)?.name)
+        assertTrue(vault.unplaced(family.workspaceId, itinerary))
+        assertEquals(FamilyStanding.Unknown, vault.familyStanding(vault.areaIndexes.values.single(), itinerary))
+
+        // The same listing answered late, once the folder had been read.
+        val late = listedOnly()
+        assertTrue(late.indexAreas(areas))
+        for (row in listed) late.open(row)
+        assertEquals("Itinerary.txt", late.item(family.workspaceId, itinerary)?.name)
+        assertTrue(late.unplaced(family.workspaceId, itinerary))
+    }
+
+    /*
+     * A listing had a file that the folder's whole feed, read for the first time after, doesn't name: only the server's word for that
+     * file says what became of it. Fails if the listing's row goes on answering for it.
+     */
+    @Test
+    fun aRowTheFirstReadingLeavesOutIsAskedAbout() {
+        val vault = listedOnly()
+        assertTrue(vault.listChildren(family.rootId, family.workspaceId).any { it.id == family.fileId })
+        server.drop(family.fileId)
+        server.touch(family.rootId)
+        assertTrue(vault.indexAreas(areas))
+        assertNull(vault.item(family.workspaceId, family.fileId))
+        assertEquals(FamilyStanding.Omitted, vault.familyStanding(vault.areaIndexes.values.single(), family.fileId))
+    }
+
+    /*
+     * The feed starts over while the file changes past where the refill ends: it isn't gone. Then it is deleted, and its deletion
+     * dropped before this phone asked again, so the next refill, past it, doesn't name it either. Fails if the file is taken for
+     * gone at first, or is found for good after.
+     */
+    @Test
+    fun aRowChangedPastARefillsEndIsJudgedOnceTheFeedIsThere() {
+        val vault = indexed()
+        server.touch(family.rootId)
+        server.renameAs(family.fileId, "Cookbook.txt")
+        vault.listChildren(family.rootId, family.workspaceId)
+        server.missedByFeed.add(family.fileId)
+        server.tombstonesDroppedThrough = Int.MAX_VALUE
+        vault.indexAreas(areas)
+        assertEquals(listOf("Cookbook.txt"), search(vault, "cookbook").map { it.name })
+        server.drop(family.fileId)
+        server.touch(family.rootId)
+        assertTrue(vault.indexAreas(areas))
+        assertEquals(emptyList<String>(), search(vault, "cookbook").map { it.name })
+        assertNull(vault.item(family.workspaceId, family.fileId))
+        server.missedByFeed.remove(family.fileId)
+    }
+
+    /*
+     * The family is refused and the disk won't note it just then: the copy keeps its mark, and a page another vault asked for before
+     * may still land. The next check notes it whatever it ends in, and the sealed rows stay. Fails if a refusal that wasn't
+     * written is forgotten, or if trying again deletes the rows.
+     */
+    @Test
+    fun aRefusalTheDiskDidNotTakeIsNotedByTheNextCheck() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.indexAreas(areas)
+        val mirror = phone.vault.familyMirror
+        val asked = mirror.letGoes(family.workspaceId)
+        sql(phone.vault, "CREATE TRIGGER stuck BEFORE INSERT ON let_goes BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+        phone.sync.refuse(family.groupId)
+        assertTrue("the disk took it: not the case tested", mirror.confirmed(family.workspaceId) && mirror.letGoes(family.workspaceId) == asked)
+        sql(phone.vault, "DROP TRIGGER stuck")
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        assertFalse(mirror.confirmed(family.workspaceId))
+        assertTrue(mirror.letGoes(family.workspaceId) > asked)
+        assertEquals(listOf(family.workspaceId.lowercase()), mirror.workspaces())
+    }
+
+    /*
+     * A key change made on this phone drops every row it holds, to be read again; nothing changed in the family folder, so its feed
+     * brings nothing. Fails if the folder's files are never found again in this run.
+     */
+    @Test
+    fun rowsAKeyChangeDroppedAreOpenedAgain() {
+        val vault = indexed()
+        vault.nodes.forgetRows()
+        assertEquals(emptyList<String>(), search(vault, "recipes").map { it.id })
+        assertTrue(vault.indexAreas(areas))
+        assertEquals(listOf(family.fileId), search(vault, "recipes").map { it.id })
+        assertFalse("told again for nothing", vault.indexAreas(areas))
+    }
 }

@@ -7,6 +7,7 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyEpoch
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.isFamilyWorkspace
+import com.hushos.app.data.vault.refusalsKept
 import com.hushos.client.Failure
 import com.hushos.client.Feed
 import com.hushos.client.FeedAnswer
@@ -49,6 +50,11 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
     internal val heard = HashSet<String>()
     internal val deleted = HashSet<String>()
     /*
+     * Rows a refill left out that changed after where the feed stood, so it said nothing of them yet: judged again at the end of
+     * every pull, whether it names them or not, until the feed has come that far. Under `areaIndexLock` too.
+     */
+    internal val ahead = HashSet<String>()
+    /*
      * The family's accepted check this reading of the feed was made under (FamilySessionState.acceptedCheck): null while it
      * is being read, and when the latest check hadn't ended accepted as it began. Only the kept copies' rule asks it.
      */
@@ -82,17 +88,19 @@ fun Vault.indexAreas(areas: Map<String, String>): Boolean = synchronized(areaInd
     for ((workspaceId, groupId) in areas) {
         if (!isFamilyWorkspace(workspaceId)) continue
         val held = areaIndexes[workspaceId.lowercase()]
-        changed = try {
+        try {
             if (held != null && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
             else areaIndexes[workspaceId.lowercase()] = buildArea(workspaceId, groupId)
-            val index = areaIndexes.getValue(workspaceId.lowercase())
-            (index.untold || changed).also { index.untold = false }
         } catch (error: NotAuthenticated) {
             throw error
         } catch (error: Exception) {
             // No answer, a refusal: what was indexed stays (its rows stand or fall with the folder), tried at the next sync.
             android.util.Log.w("HushOSAreas", "family folder index: ${error.javaClass.simpleName}")
-            changed
+        }
+        // Told whether this pull ended well or not: one before it, or a kept copy's own, may have changed something.
+        areaIndexes[workspaceId.lowercase()]?.takeIf(::stands)?.let { index ->
+            if (index.untold) changed = true
+            index.untold = false
         }
     }
     changed
@@ -130,8 +138,12 @@ private fun Vault.pullArea(index: AreaIndex) {
     // Nothing is judged by it while it changes, nor once this pull got no answer.
     val check = familyState.acceptedCheck(index.groupId)
     index.check = null
+    // A refusal the mirror doesn't know yet comes first: nothing asked for before it is kept, by any vault.
+    if (!refusalsKept(listOf(index.workspaceId))) throw FamilyIndexStale()
     // From before anything is asked: what a let-go meanwhile makes void is never kept (FamilyMirror.commit).
     val letGoes = familyMirror.letGoes(index.workspaceId)
+    // And what a key change made here dropped, to be read again under the folder's new key: the feed may never name those rows again.
+    for (id in index.ids.keys) if (item(index.workspaceId, id) == null && !nodes.gone(index.workspaceId, id)) index.pending.add(id)
     index.feed.reopen(index.pending.toList())
     while (true) {
         val read = readArea(index, letGoes)
@@ -146,7 +158,12 @@ private fun Vault.pullArea(index: AreaIndex) {
         index.check = check
         if (check != null) index.asked = asked
         // What the next launch may draw from this copy before it asks: only what this very check vouches for, under a top folder that opened.
-        if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) familyMirror.confirm(index.workspaceId, read.at, letGoes)
+        if (check != null && check == familyState.acceptedCheck(index.groupId) && stands(index) && topOpen(index)) {
+            // Only the next launch goes by the mark: this reading stands without it. An ended session's end is passed on.
+            try { familyMirror.confirm(index.workspaceId, read.at, letGoes) } catch (error: SQLiteException) {
+                android.util.Log.w("HushOSAreas", "family folder mark: ${error.javaClass.simpleName}")
+            }
+        }
         return
     }
 }
@@ -203,13 +220,16 @@ private fun Vault.readArea(index: AreaIndex, letGoes: Long): AreaReading {
 
 /*
  * The feed read to its end: what changed since it last was, judged as it is now. What is deleted goes; every row newer than
- * the one held here answers nothing until it is opened.
+ * the one held here answers nothing until it is opened. A first reading names no change, and hands out no row whose folder is
+ * missing or gone: every row held already, from a listing, is judged by it then.
  */
 private fun Vault.settle(index: AreaIndex, read: AreaReading) {
     fun held(id: String) = item(index.workspaceId, id)?.node?.changeSeq?.toULong()
     fun behind(id: String, change: ULong) { if ((held(id) ?: 0uL) < change) index.pending.add(id) }
+    val judged = index.heard + index.deleted + index.ahead
     if (index.heard.isNotEmpty() || index.deleted.isNotEmpty()) index.untold = true
-    for (id in index.heard + index.deleted) {
+    index.ahead.clear()
+    for (id in if (read.report.built) judged + nodes.rowsIn(index.workspaceId).map { it.id } else judged) {
         val now = index.feed.place(id)
         if (now != null) {
             behind(id, now.changeSeq)
@@ -222,8 +242,14 @@ private fun Vault.settle(index: AreaIndex, read: AreaReading) {
             // Left out by a refill, which names no deletion: one changed after where the feed stands (a write landing
             // meanwhile) can't be judged by that yet, and the next pull brings it.
             val change = held(id)
-            if (change != null && change > read.at.cursor) continue
-            if (change != null) remove(index.workspaceId, id)
+            if (change != null && change > read.at.cursor) {
+                index.ahead.add(id)
+                continue
+            }
+            if (change != null) {
+                remove(index.workspaceId, id)
+                index.untold = true
+            }
         }
         index.pending.remove(id)
         index.ids.remove(id)
@@ -268,9 +294,19 @@ internal fun Vault.unopened(index: AreaIndex): List<NodeView> {
     }
 }
 
-/* Whether what is held of a row says how it was before: the feed has it newer, not opened here. A write from here may have moved it on since. */
-internal fun Vault.waits(index: AreaIndex, id: String): Boolean =
-    id in index.pending && index.feed.place(id).let { now -> now == null || (item(index.workspaceId, id)?.node?.changeSeq?.toULong() ?: 0uL) < now.changeSeq }
+/*
+ * Whether what is held of a row says how it was before: the feed has it newer, not opened here. A write from here may have moved it
+ * on since. One this index didn't open (a listing did, and its folder is missing or gone in the feed) is compared with the feed
+ * each time.
+ */
+internal fun Vault.waits(index: AreaIndex, id: String): Boolean {
+    val waiting = id in index.pending
+    if (!waiting && index.ids.containsKey(id)) return false
+    val held = item(index.workspaceId, id)?.node?.changeSeq?.toULong()
+    if (!waiting && held == null) return false
+    val now = index.feed.place(id) ?: return waiting
+    return (held ?: 0uL) < now.changeSeq
+}
 
 /* Whether where a family folder's row is can't be told from what is held: it, or a folder above it, is newer in the feed. */
 fun Vault.unplaced(workspaceId: String, id: String): Boolean {

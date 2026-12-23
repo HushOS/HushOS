@@ -744,6 +744,7 @@ public actor FamilySync: FamilyJudge {
         let groupId = summary.id
         guard FamilyRecords.valid(groupId) else { return .failed("Please try again.") }
         unlisted[groupId] = nil
+        await vault.familyChecking(groupId)
         let mark = FamilyMarks.marks.beginInterval("Check family", id: FamilyMarks.marks.makeSignpostID())
         let state = await check(summary)
         if case .accepted = state { FamilyMarks.marks.endInterval("Check family", mark, "accepted") } else { FamilyMarks.marks.endInterval("Check family", mark, "not accepted") }

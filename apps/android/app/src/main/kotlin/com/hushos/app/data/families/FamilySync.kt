@@ -39,6 +39,7 @@ import com.hushos.app.data.vault.prepareLedger
 import com.hushos.app.data.vault.saveGroupPin
 import com.hushos.app.data.vault.sweepFamilyCopies
 import com.hushos.app.data.vault.trustAndPins
+import com.hushos.app.data.vault.refusalsKept
 import com.hushos.app.data.vault.rowsGone
 import kotlinx.coroutines.asContextElement
 import com.hushos.core.AcceptedRosters
@@ -444,6 +445,7 @@ class FamilySync(
     /* One sync's work, inside the family's turn: an end other than accepted (afterAcceptance says that one) is the family's latest check too. */
     internal fun run(summary: GroupSummary): FamilyState {
         var accepted = false
+        vault.refusalsKept()
         try {
             return FamilyMarks.timed(FamilyMarks.CHECK, { state: FamilyState -> if (state is FamilyState.Accepted) "accepted" else "not accepted" }) { check(summary) }
                 .also { accepted = it is FamilyState.Accepted }

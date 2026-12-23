@@ -129,6 +129,16 @@ final class Mirror {
      * anything of it is asked for: handed to the write, it refuses what a let-go since overtook.
      */
     func letGoes(of workspaceId: String) -> Int? { count(Self.letGoesKey(workspaceId)) }
+
+    /* The same for every folder that has a count, by folder; nil when they couldn't be read. */
+    func letGoes() -> [String: Int]? {
+        let prefix = Self.letGoesKey("")
+        let read = checkedQuery("SELECT key, json FROM documents WHERE key >= ? AND key < ?", bind: [prefix, "let-goes;"]) { statement -> (String, Int)? in
+            Int(String(decoding: blob(statement, 1), as: UTF8.self)).map { (String(text(statement, 0).dropFirst(prefix.count)), $0) }
+        }
+        return read.map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
+    }
+
     private static func letGoesKey(_ workspaceId: String) -> String { "let-goes:\(workspaceId.lowercased())" }
 
     /* Whether rows here are a family folder's, never this account's own drive or another's: so too when it couldn't be read. */
