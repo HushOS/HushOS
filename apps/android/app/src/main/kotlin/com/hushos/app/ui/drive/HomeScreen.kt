@@ -549,8 +549,9 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         AlertDialog(
             onDismissRequest = { removingUnnamed = null },
             title = { Text("Remove from this phone?") },
-            text = { Text(if (unnamed.count == 1) "The file stays in HushOS." else "The files stay in HushOS.") },
-            confirmButton = { TextButton(onClick = { model.forgetUnopened(unnamed); removingUnnamed = null; model.notify("Off this phone, still in HushOS.") }) { Text("Remove") } },
+            // Nothing says what they were, so not that they stay in HushOS.
+            text = { Text(if (unnamed.count == 1) "1 file that can’t be opened here." else "${unnamed.count} files that can’t be opened here.") },
+            confirmButton = { TextButton(onClick = { model.forgetUnopened(unnamed); removingUnnamed = null; model.notify("Removed from this phone.") }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { removingUnnamed = null }) { Text("Cancel") } },
         )
     }

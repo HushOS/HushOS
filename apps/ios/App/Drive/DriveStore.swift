@@ -2313,7 +2313,8 @@ final class DriveStore {
         let gone = await Offline.apart { Offline.forget(which) }
         await lookAtUnopened()
         offlineVersion += 1
-        notify(gone ? "Off this phone, still in HushOS." : ErrorWords.generic)
+        // Nothing says what they were, so not that they are still in HushOS.
+        notify(gone ? "Removed from this phone." : ErrorWords.generic)
     }
 
     /* Brings a kept folder's files in line with the folder: what is missing or replaced comes down, what left it goes. */
