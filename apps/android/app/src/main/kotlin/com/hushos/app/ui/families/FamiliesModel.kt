@@ -303,6 +303,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* When the server was asked for the families it last listed (System.nanoTime), and whether one this phone knows is left that it neither listed nor said is over. */
     private class Listing(val asked: Long, val unsettled: Boolean)
     private var listing: Listing? = null
+    /* The list being asked for now: whose session's, when it was asked, and over once it is answered. */
+    private class ListRun(val session: FamilySession, val asked: Long) { val done = kotlinx.coroutines.Job() }
+    private var listRun: ListRun? = null
     private data class Found(val listed: List<GroupSummary>, val gone: List<FamilySync.Revised>, val unsettled: List<String>, val unlisted: Set<String>)
     /* When each family's last answered check began (System.nanoTime). */
     private val asked = HashMap<String, Long>()
@@ -1712,6 +1715,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     suspend fun unread(id: String, since: Long): String? {
         val s = begin() ?: return FamilyWords.NO_ANSWER
+        // One that began after the tap (the app's own start asks too) is waited for, not asked beside.
+        listRun?.takeIf { it.session.generation == s.generation && it.session.owner === s.owner && it.asked - since >= 0 }?.done?.join()
         if (listing?.let { it.asked - since < 0 || it.unsettled } != false) listFamilies(s)
         // One this phone knows that the server neither lists nor says is over may hold it.
         if (!gate.current(s) || listing?.let { it.asked - since >= 0 && !it.unsettled } != true) return FamilyWords.NO_ANSWER
@@ -1785,8 +1790,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /* Route 2, and what became of a family it stopped listing: the families it listed, null without an answer. None is checked. */
     private suspend fun listFamilies(s: FamilySession): List<GroupSummary>? {
+        val run = ListRun(s, System.nanoTime()).also { listRun = it }
+        try { return listNow(s, run.asked) } finally {
+            if (listRun === run) listRun = null
+            run.done.complete()
+        }
+    }
+
+    private suspend fun listNow(s: FamilySession, asked: Long): List<GroupSummary>? {
         listenForRemovals(s)
-        val asked = System.nanoTime()
         val result = gate.run(s) {
             s.owner.families.let { sync ->
                 val (listed, gone) = sync.listReconciling()
@@ -2265,6 +2277,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // The ended session's pass: nobody waits on it any longer (refreshFamilies), whatever it is still stuck on.
         passRunning?.second?.complete()
         passRunning = null
+        listRun?.done?.complete(); listRun = null
         list = null; served = null; invitation = null; checking = null; listing = null; asked.clear()
         states.clear(); names.clear(); shown.clear(); details.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()

@@ -59,7 +59,7 @@ struct BrowseView: View {
                     }
                     .onFinishedAppearing {
                         waiting = true
-                        if link.answered { Task { await follow(link) } }
+                        if let now = following, now.answered { Task { await follow(now) } }
                     }
                     .onDisappear { waiting = false }
                 }
@@ -129,6 +129,8 @@ struct BrowseView: View {
         case .files, .node:
             store.route = nil
             let link = Following(link, since: store.routedAt, for: store.account)
+            // The last one's page, still there, is this one's now: whatever becomes of it, no page is left without a link.
+            if following?.paged == true { link.page() }
             following = link
             Task { await follow(link) }
         default:
