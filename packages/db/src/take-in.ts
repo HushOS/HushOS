@@ -70,6 +70,7 @@ export async function listWaitingFiles(userId: string, after: string | null = nu
         )
         .orderBy(asc(driveSentFiles.objectId))
         .limit(WAITING_PAGE + 1);
+    if (!rows.length) return { rows: [], more: false };
     const page = rows.slice(0, WAITING_PAGE);
     // The way up to each folder, itself included, and what of that is in the Trash.
     const paths = await db.transaction((tx) =>

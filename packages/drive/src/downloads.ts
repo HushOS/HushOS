@@ -942,6 +942,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         order.push(id);
         emit();
         ticker ??= setInterval(tick, 750);
+        /* Asks about these. Not of one that was cancelled while they were looked for. */
+        function ask(files: DriveNode[]) {
+            if (d.cancelled) throw new Error('Cancelled.');
+            return confirm(files);
+        }
         /* Whether it goes on with these: not when the answer was no, or it was cancelled meanwhile. */
         async function refused(answer: Promise<boolean>) {
             const yes = await answer;
@@ -960,7 +965,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     if (!file.currentVersion) throw new Error('This file has no content yet.');
                     // Saved under the name it is asked about.
                     if (file !== single) set(d, { name: file.name, size: contentSize(file) ?? 0 });
-                    const answer = confirm([file]);
+                    const answer = ask([file]);
                     if (answer !== true && (await refused(Promise.resolve(answer)))) return;
                     const sink = await options.openSink({ name: file.name, size: d.item.size });
                     d.sink = sink;
@@ -976,7 +981,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                         ? await Promise.all(nodes.map(async (node) => current(node)))
                         : nodes;
                     const files = await plan(picked, '', []);
-                    const answer = confirm(files.map(({ node }) => node));
+                    const answer = ask(files.map(({ node }) => node));
                     if (answer !== true && (await refused(Promise.resolve(answer)))) return;
                     await mintUrls(d, files);
                     const list = files.map((file) => ({ name: file.name, size: file.size }));
