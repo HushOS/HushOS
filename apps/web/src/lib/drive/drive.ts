@@ -42,7 +42,7 @@ import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
-import { copyName } from '@/lib/drive/free-name';
+import { copyNames } from '@/lib/drive/free-name';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -579,17 +579,18 @@ export async function copyInto(
     const listing = await queryClient.fetchQuery(
         folderQueryOptions(destination.id, destination.workspaceId),
     );
-    const taken = new Set(listing.children.map((child) => child.name));
+    const names = copyNames(
+        nodes.map((node) => node.name),
+        new Set(listing.children.map((child) => child.name)),
+    );
     let done = 0;
     try {
-        for (const node of nodes) {
-            const name = copyName(node.name, taken);
-            taken.add(name);
+        for (const [at, node] of nodes.entries()) {
             const before = done;
             await clientFor(destination.workspaceId).copyTree(
                 await fileNow(node),
                 destination,
-                name,
+                names[at]!,
                 (made) => {
                     done = before + made;
                     onProgress?.(done);
@@ -616,7 +617,7 @@ export function sortNodes(nodes: DriveNode[]) {
 }
 
 // Lives in lib/platform/format, which public pages load without the drive client; re-exported here.
-export { copyName, nextName } from '@/lib/drive/free-name';
+export { nextName } from '@/lib/drive/free-name';
 export { formatBytes } from '@/lib/platform/format';
 export { isNetworkFailure, OFFLINE_WORDS };
 

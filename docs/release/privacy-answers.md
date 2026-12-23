@@ -58,14 +58,15 @@ Definitions (https://developer.apple.com/app-store/app-privacy-details/, checked
 
 ### Privacy manifest (`PrivacyInfo.xcprivacy`)
 
-Since 1 May 2024 Apple refuses uploads that use a "required reason" API without declaring it (https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api, checked 2026-10-05). Each bundle with its own executable needs its own file. The code uses:
+Since 1 May 2024 Apple refuses uploads that use a "required reason" API without declaring it (https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api, checked 2026-10-05, the reasons again on 2026-12-23). Each bundle with its own executable needs its own file. The code uses:
 
 - **UserDefaults**: the app (`AppModel.lastEmail`, `@AppStorage` sort and recent searches, `BackgroundAccess`) and `HushOSKit/Drive/Offline.swift` (`UserDefaults(suiteName: group)`), which every extension links. Reasons `CA92.1` (app only) and `1C8F.1` (app group).
 - **File timestamps**: `HushOSKit/Vault/Vault+Writes.swift` reads `.modificationDate` of the file being uploaded; `ShareHandoff.swift` reads `contentModificationDateKey` in the app group; the File Provider handles `creationDate`/`contentModificationDate`. Reasons `C617.1` (files in the app or app group container) and `3B52.1` (files the person chose).
-- No disk-space, boot-time or keyboard APIs were found.
+- **Disk space**: the app (`App/Transfers/Uploads.swift`) reads `volumeAvailableCapacityForImportantUsageKey` before the camera opens and says so when there is no room for a photo. Reason `E174.1`.
+- No boot-time or keyboard APIs. Measure time with `ContinuousClock`, never `systemUptime` or `mach_absolute_time`. The Rust core and the packages bring only file timestamps (`stat`, `fstat`, `lstat`); `nm -u` on each binary of a build shows it.
 - `uname` (`HushOSKit/Account/DeviceModel.swift`, the hardware model identifier for the device's name) is not a required-reason API.
 
-It is `apps/ios/Privacy/PrivacyInfo.xcprivacy`, in the resources of all five targets (`App`, `Files`, `FilesUI`, `Share`, `Widgets`, all linking HushOSKit). Check the archive (`Products/Applications/HushOS.app/PrivacyInfo.xcprivacy` and each `PlugIns/*.appex/PrivacyInfo.xcprivacy`). Its contents:
+It is `apps/ios/Privacy/PrivacyInfo.xcprivacy`, in the resources of all six targets (`App`, `Files`, `FilesUI`, `Share`, `Widgets`, `Notifications`, all linking HushOSKit). Check the archive (`Products/Applications/HushOS.app/PrivacyInfo.xcprivacy` and each `PlugIns/*.appex/PrivacyInfo.xcprivacy`). Its contents:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -96,6 +97,14 @@ It is `apps/ios/Privacy/PrivacyInfo.xcprivacy`, in the resources of all five tar
             <array>
                 <string>C617.1</string>
                 <string>3B52.1</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>E174.1</string>
             </array>
         </dict>
     </array>

@@ -373,6 +373,8 @@ Today the whole tree is on the device, sealed, and is opened in the background. 
 - It is a copy of what the tree holds. If it is missing, damaged or from another version, it is thrown away and built again. Fast open's plan said "not now" to a sealed snapshot of the whole tree; this is a small part of one, for one page, and settles nothing about the rest.
 - **It never brings anything back.** Until the tree is open a photo from it is only drawn. What the tree doesn't have goes from it then: deleted, in the Trash, or in a family's folder this person can't open any more.
 - **The first time** the photos are read a few at a time, the newest first, and shown as they come.
+- **A device that holds nothing yet** needs the whole list of files first, which takes seconds. So with the list's first page it also asks for the last 500 changes, and draws the photos among them whose folders it knows. They are checked like every other and only drawn: nothing is done with one until the list has it. A refusal of that request counts as one of the list's own, and it stops with a lock or once the list is in.
+- **What comes in above moves nothing that is looked at, on every client.** At the very top with nothing begun, the page stays at the top and the new ones appear there. Once somebody has scrolled away from it, opened a photo (closing it again too), selected one, has the focus on one, or has a menu open or a finger or button down, the place is held: that of the photo pressed or with the focus, else of the first on the screen.
 - The grid keeps only the rows on screen. Months are counted in the index, so jumping to 2014 reads nothing in between.
 
 **Thumbnails**
@@ -398,16 +400,21 @@ Measured on the web's index, 23 December 2026: 50,000 photos and 5,000 other fil
 
 The web's page the same day, on the built app: 50,000 photos in the real database and mirror, a small picture 40 ms away.
 
-|                                                               |                                   |
-| ------------------------------------------------------------- | --------------------------------- |
-| First rows, from the kept index                               | 0.4 s after the page is asked for |
-| Every picture on the screen                                   | 1.4 s                             |
-| Ten years on, by the handle: rows, then every picture         | 0.02 s, 0.9 s                     |
-| Frames while scrolling: half of them within, 95%, the longest | 17, 21 and 47 ms                  |
-| Photos in the page at once                                    | 115                               |
-| **First rows on a device that holds nothing yet**             | **14 to 33 s**                    |
+|                                                                          |                                   |
+| ------------------------------------------------------------------------ | --------------------------------- |
+| First rows, from the kept index                                          | 0.4 s after the page is asked for |
+| Every picture on the screen                                              | 1.4 s                             |
+| Ten years on, by the handle: rows, then every picture                    | 0.02 s, 0.9 s                     |
+| Frames while scrolling: half of them within, 95%, the longest            | 17, 21 and 47 ms                  |
+| Photos in the page at once                                               | 115                               |
+| Selecting one, then all 50,000                                           | 0.03 s, 0.07 s                    |
+| Frames while dragging over photos: half of them within, 95%              | 17, 22 ms                         |
+| **On a device that holds nothing yet:** the first photos, their pictures | 0.5 s, 0.9 s                      |
+| The rest of them, of 5,000, 10,000 and 50,000                            | 2 to 3 s, 4 s, 17 s               |
 
-The last one misses the budget of 2 seconds. A new device reads the whole list of files, 118 MB in 100 requests one after the other, before it opens the first. My files' search and Home's Recent wait for the same.
+The last two were measured together, from the first request for the list. Without asking for the newest beside it, the first photos came after 2 to 2.5 s at 5,000 and 10,000, and after 5.5 to 7 s at 50,000 (14 to 33 s on a busy computer).
+
+The 17 seconds are the whole list, before anything else can be done with it: 5 s to fetch 114 MB in 101 requests one after the other, 9 s to open and check 50,000 files, and 3 s to read what their records say of the photos. My files' search and Home's Recent wait for the first two as well.
 
 ### 4.3 Albums are folders
 
@@ -450,6 +457,12 @@ Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. 
 - **On the web:** drag from a photo's corner or the space between, Shift and a click for a range, Shift and the arrows.
 - **Without dragging:** each photo is a switch that says "Selected". Every month's heading has **Select all** while selecting. A photo's menu has **Select up to here**, from the last one pressed. Both are actions a screen reader lists. Together they reach every selection a drag can.
 - The count is said when a drag ends, not at every photo.
+- **What goes along with a photo** that is moved, copied, downloaded or deleted: a Live Photo's video, a JPEG's RAW, and only what is certainly its own. A video left behind is a small thing; another photo's video in the Trash isn't. The rule, the same on every client:
+    - A pair counts within one folder. One picture and one other half in it belong together, whatever they are called.
+    - **A copy has the first one's pair number.** With more of either in the folder, two belong together by their name before its ending (case aside), and only where no other picture or half of the pair has that name. So copies made together get one name between them: "IMG_1 (copy 2)" for both, also where only one of them needed it.
+    - The names decide as well while the index is still being read. Nothing goes along while a file of the pair isn't known on this device.
+    - Both halves still have the version and details that the index read, and both are the server's word. One replaced elsewhere may be of no pair any more.
+    - Not done: a pair number of its own for each copy, which would need no names. The copy's details are sealed anew anyway, but the number is inside the `photo` value. The worker would have to open that value, and seal it again under the account's code; for a value somebody else sealed, that turns their word into this account's. Both copies need the same new number, in the web's worker and in the phones' core. That is a change to the cryptography with a review of its own.
 
 ## 5. Places
 

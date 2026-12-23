@@ -196,6 +196,12 @@ describe('a folder a member’s batch gave a dead key', () => {
         expect(await client.tryAgain(row)).toBe('opened');
         expect(await frozen(plans)).toBe(false);
         expect(await f.reads(plans)).toEqual(['Plans']);
+        // Pressed in another tab too, behind that one: it isn't given new keys once more.
+        const given = await epochOf(plans);
+        const { client: second } = await f.browser(await f.device(), { shares: true });
+        await second.listFolder(f.top.id);
+        expect(await second.tryAgain(row)).toBe('opened');
+        expect(await epochOf(plans)).toBe(given);
     });
 
     test('is given another at the last try, where it can have one by then', async () => {

@@ -134,6 +134,7 @@ export function DateHandle({
         >
             <div
                 // The edge itself takes a mouse; a finger there scrolls, unless the handle shows.
+                data-own-drag
                 className="group/date absolute inset-y-0 -right-6 w-7 max-md:right-0 md:pointer-fine:pointer-events-auto"
                 onPointerDown={(event) => {
                     if (event.button !== 0) return;
