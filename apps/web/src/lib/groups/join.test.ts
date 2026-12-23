@@ -203,6 +203,7 @@ async function invitedFamily() {
             sleep: async () => {},
             now: () => new Date('2026-10-16T12:00:00.000Z'),
             identities: async () => ({ identity: bob.identity, history: [] }),
+            openIdentity: async () => bob.served,
             forgetFolders: async () => {},
             forgetCopies: async () => {},
             rotations: null,
