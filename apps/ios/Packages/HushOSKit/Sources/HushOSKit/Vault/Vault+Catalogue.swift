@@ -443,9 +443,12 @@ extension Vault {
                         // what they hold and the trashed fall out, read with the rows so they are of the same mirror.
                         let read = mirror.shapes(workspaceId, recent: feedHasTree ? 0 : recentPick)
                         catalogueMarks.endInterval("Read mirror", reading)
-                        if let picked = read?.recent {
-                            recentPicked = picked
-                            feed.wantRows(ids: picked.ids)
+                        if let picked = read?.recent { recentPicked = picked }
+                        // The Trash with it when a screen waits for that: the feed holds one such list. No more than a thousand
+                        // of it, as these open ahead of everything, on the actor.
+                        let trashed: [String] = trashWanted && !feedHasTree ? (read?.rows ?? []).lazy.filter(\.trashed).prefix(1_000).map(\.id) : []
+                        if let first = read?.recent.map({ $0.ids + trashed }) ?? (trashed.isEmpty ? nil : Array(trashed)) {
+                            feed.wantRows(ids: first)
                             openWanted = true
                         }
                         step = try feed.answer(answer: read.map { .rows(state: $0.state, rows: $0.rows) } ?? .failed(.storage))
@@ -908,6 +911,31 @@ extension Vault {
         return feed.all(standing: .trashed).compactMap { own($0) }.sorted(by: Opened.byTrashed).map { item in
             (item, item.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
         }
+    }
+
+    /*
+     * The Trash as this device's copy has it, for looking at while the server is asked: its rows open ahead of the rest when
+     * the drive starts opening for it, and nothing of it is restored, deleted or counted before `trashList` answered. Nil
+     * without a whole copy, and for a drive the server refused.
+     */
+    public func trashFromDevice() async -> TrashList? {
+        guard catalogueStands() else { return nil }
+        trashWanted = true
+        if catalogueState == .idle { _ = startBuild() }
+        let found = await whileOpening { heldTrash() }
+        return catalogueStands() ? found : nil
+    }
+
+    /* The device's copy of the Trash once every row of it was tried; one that doesn't open is `trashList`'s to say. */
+    func heldTrash() -> TrashList? {
+        guard let feed = listingFeed, let ws = shownWorkspace?.workspaceId else { return nil }
+        var rows: [Opened] = []
+        for id in feed.all(standing: .trashed) {
+            if let row = own(id) { rows.append(row) } else if catalogueClosed[NodeRef(workspaceId: ws, nodeId: id)] == nil { return nil }
+        }
+        return TrashList(rows: rows.sorted(by: Opened.byTrashed).map { row in
+            trashRow(row, parentTrashed: row.node.parentId.flatMap { feed.place(id: $0) }?.standing == .trashed)
+        })
     }
 
     /* What is in this account's Trash and doesn't open here: said to be missing, never left out in silence. */

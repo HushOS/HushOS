@@ -22,7 +22,10 @@ sealed interface TrashPlace {
 /* What a place's Trash shows and what is under way in it (DriveState.trashes). */
 data class TrashState(
     val list: TrashList = TrashList(),
-    /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
+    /*
+     * Whether it was ever read, and why the last read of it failed: never shown as empty before either. Rows before it are
+     * this phone's copy (`FamiliesModel.showTrashFromDevice`), and take no action.
+     */
     val loaded: Boolean = false,
     val problem: String? = null,
     /* Rows being restored or deleted: each shows it is under way. */

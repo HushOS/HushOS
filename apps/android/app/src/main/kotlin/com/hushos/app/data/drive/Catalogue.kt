@@ -5,6 +5,7 @@ import com.hushos.app.data.vault.OpenThreads
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Recents
 import com.hushos.app.data.vault.TrashItem
+import com.hushos.app.data.vault.TrashList
 import com.hushos.app.data.vault.UnreadTrash
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.heardKept
@@ -756,14 +757,37 @@ private fun Vault.isPurged(folder: String?, workspaceId: String): Boolean {
 }
 
 /*
+ * The Trash as this device's copy has it, for looking at while the server is asked: its rows, and the folders above them,
+ * opened ahead of the rest. Nothing of it is restored, deleted or counted before `ownTrash` answered. Null without a whole
+ * copy, and for a drive the server refused; one that doesn't open here is `ownTrash`'s to say.
+ */
+fun Vault.trashFromDevice(): TrashList? {
+    val tree = catalogueDevice
+    if (tree != null) {
+        val rows = LinkedHashSet<String>()
+        // One whose folder isn't here can't be opened, nor put back.
+        for (row in tree.byId.values) if (row.trashed) for (step in tree.chain(row.id).orEmpty()) rows.add(step.id)
+        for (part in (tree.rows(rows) ?: return null).chunked(RECENT_PART)) {
+            val stands = earlyLock.withLock { (catalogueDevice === tree).also { if (it) openEarly(part, workspaceId) } }
+            // The whole tree is in its place by now, or the drive was let go of.
+            if (!stands) break
+        }
+        earlyLock.withLock { if (catalogueDevice === tree) return TrashList(heldTrash(workspaceId)) }
+    }
+    return catalogueTrash()?.let { TrashList(it) }
+}
+
+/*
  * Trashed rows, newest first, as the server lists them; the id breaks ties so the order holds between loads. One trashed
  * by itself in a folder since deleted for good (`cataloguePurged`, not one only trashed here) can't come back, and isn't
  * listed.
  */
 fun Vault.catalogueTrash(): List<TrashItem>? {
     if (catalogueState != CatalogueState.READY) return null
-    val ws = workspaceId
-    return nodes.rowsIn(ws).filter { it.node.trashedAt != null && !isPurged(it.node.parentId, ws) }
+    return heldTrash(workspaceId)
+}
+
+private fun Vault.heldTrash(ws: String): List<TrashItem> =
+    nodes.rowsIn(ws).filter { it.node.trashedAt != null && !isPurged(it.node.parentId, ws) }
         .sortedWith(compareByDescending<Opened> { it.node.trashedAt }.thenBy { it.id })
         .map { item -> TrashItem(item, item.node.parentId?.let { heldNode(ws, it)?.trashedAt } != null, folderName(item.node.parentId), foldersAbove(item)) }
-}

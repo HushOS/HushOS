@@ -130,8 +130,10 @@ struct SettingsView: View {
                 await store.refreshFamilies()
             }
             .task {
-                await store.refreshTrash()
-                await load()
+                // Side by side: the plan and storage don't wait for the Trash.
+                async let trash: Void = store.refreshTrash()
+                async let figures: Void = load()
+                _ = await (trash, figures)
                 await store.refreshFamilies()
             }
         }

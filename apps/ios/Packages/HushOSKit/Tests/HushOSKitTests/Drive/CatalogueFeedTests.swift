@@ -771,6 +771,7 @@ extension OnFakeDrive {
             #expect(await vault.catalogueTrash() == nil)
             #expect(await vault.contentsFromDevice(of: server.root) == nil)
             #expect(await vault.recentsFromDevice() == nil)
+            #expect(await vault.trashFromDevice() == nil)
             #expect(await !vault.takeCatalogueWithdrawn(), "told more than once")
         }
     }
@@ -1178,6 +1179,72 @@ extension OnFakeDrive {
         #expect(await vault.catalogueUnreadTrash().isEmpty)
         _ = try await vault.sync()
         #expect(try #require(await vault.catalogueTrash()).map(\.item.id) == [server.g])
+    }
+
+    /*
+     * The Trash as this device last had it is there to look at: its rows open ahead of the rest of the drive, and it answers
+     * while the server is out of reach. Fails if it waits for the whole drive or for the server, or if what was trashed on
+     * another device since is told from a copy that can't know it.
+     */
+    @Test func theTrashShowsFromThisDeviceBeforeTheServerAnswers() async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        feed.trash(server.g, at: 7)
+        let file = Self.newMirror()
+        #expect(try await vault(feed, at: file).buildCatalogue())
+        feed.trash(server.f, at: 8)
+
+        let vault = try await vault(feed, at: file)
+        await vault.pickRecent(0)
+        feed.failing = [feed.asked.count + 1]
+        let asked = feed.asked.count
+        let seen = HookLog<String>()
+        await vault.setAfterOpenBatch {
+            guard seen.all.isEmpty else { return }
+            let rows = await vault.heldTrash()?.rows.map { "\($0.item.name) in \($0.above.first?.name ?? "-")" }
+            // F, a file of A's that nobody waits for, is still to open.
+            let rest = await vault.catalogueChildren(of: server.a) == nil
+            seen.add("\(rows ?? []), the rest to open \(rest), asked \(feed.asked.count - asked)")
+        }
+        let shown = try #require(await vault.trashFromDevice())
+        #expect(shown.rows.map(\.item.id) == [server.g])
+        #expect(await !vault.buildCatalogue())
+        let g = try #require(shown.rows.first)
+        #expect(seen.all == ["[\"\(g.item.name) in \(try #require(g.above.first?.name))\"], the rest to open true, asked 0"])
+        #expect(await vault.catalogueTrash() == nil, "counted before the server answered")
+        _ = try await vault.sync()
+        #expect(Set(try await vault.trashList().rows.map(\.item.id)) == [server.f, server.g])
+    }
+
+    /*
+     * The tag list kept sealed on this phone is there before the server answers, opens under this account's key alone, and is
+     * gone with the session. Fails if it waits for the server, or shows after a sign-out.
+     */
+    @Test func theTagsKeptHereShowBeforeTheServerAnswers() async throws {
+        try await sessions {
+            let feed = try FeedServer()
+            let server = feed.drive
+            var kept = TagRegistry.empty
+            _ = try kept.add(name: "Recipes")
+            let envelope = base64urlEncode(bytes: try documentSeal(ctx: DocumentContext(workspaceId: server.workspace, kind: "tags", version: 3),
+                                                                   workspaceKey: server.workspaceKey, json: try kept.json()))
+            let sent = HookLog<String>()
+            server.intercept = { method, parts, _ in
+                guard parts.suffix(2) == ["documents", "tags"] else { return nil }
+                sent.add(method)
+                return (200, ["document": ["kind": "tags", "version": 3, "envelope": envelope, "updatedAt": ""]])
+            }
+            let file = Self.newMirror(), account = CopyEpoch()
+            let first = try await vault(feed, at: file)
+            #expect(await first.tagsFromDevice() == nil, "none was kept yet")
+            _ = try await first.tags()
+
+            let later = try await vault(feed, at: file, account: account)
+            #expect(await later.tagsFromDevice()?.tags.map(\.name) == ["Recipes"])
+            #expect(sent.all == ["GET"], "asked for before it was shown")
+            TemporaryCopies.endAccount(account)
+            #expect(await later.tagsFromDevice() == nil)
+        }
     }
 
     /*

@@ -55,6 +55,7 @@ import com.hushos.app.data.families.familyItemNamed
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.FamilyTags
 import com.hushos.app.data.drive.tags
+import com.hushos.app.data.drive.trashFromDevice
 import com.hushos.app.ui.drive.thumbnailItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1563,6 +1564,16 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         error.rethrowIfCancelled()
         if (error is NotAuthenticated) model.lostSession() else failed(error)
         return null
+    }
+
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at, not `loaded`, so nothing is done to them. */
+    suspend fun showTrashFromDevice(session: FamilySession) {
+        val held = own(session, {}) { java.util.Optional.ofNullable(it.trashFromDevice()) }?.orElse(null) ?: return
+        val place = com.hushos.app.ui.drive.TrashPlace.Mine
+        model.updateState { st ->
+            val now = st.trashes[place] ?: com.hushos.app.ui.drive.TrashState()
+            if (now.loaded || st.unloaded || session.owner.ownWorkspaceId == null) st else st.copy(trashes = st.trashes + (place to now.copy(list = held)))
+        }
     }
 
     /* My files' Trash read again, for the session it was asked in. */

@@ -3043,7 +3043,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* This account's own Trash, with what in it doesn't open here said to be missing (`unread`), as a family's is. */
     fun ownTrash(): TrashList {
-        catalogueTrash()?.let { return TrashList(it, unread = catalogueUnreadTrash()) }
+        // Only once this vault read the feed to its end: Empty Trash deletes everything the server holds, what was trashed
+        // on another device since the copy kept here among it.
+        if (cataloguePulled) catalogueTrash()?.let { return TrashList(it, unread = catalogueUnreadTrash()) }
         val ws = workspaceId
         var after: String? = null
         val result = ArrayList<TrashItem>()

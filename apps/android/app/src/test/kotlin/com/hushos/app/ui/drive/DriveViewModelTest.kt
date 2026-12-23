@@ -109,6 +109,30 @@ class DriveViewModelTest {
     }
 
     /*
+     * The app starts on its Trash (a link) while the server doesn't answer: what the phone kept of it is listed, to look at.
+     * Fails if the Trash is asked for before the drive has read the phone's copy, and shows nothing until the server answers.
+     */
+    @Test
+    fun aStartOnTheTrashListsWhatThePhoneKept() {
+        server.trash(photo)
+        model.refreshTrash(pulled = true)
+        eventually("in the Trash") { model.state.value.trashes[TrashPlace.Mine]?.let { it.loaded && it.list.rows.size == 1 } == true }
+        model.viewModelScope.cancel()
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (asks.substringBefore('?').substringAfterLast('/') in setOf("changes", "trash")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            model = DriveViewModel(RuntimeEnvironment.getApplication())
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.refreshTrash()
+            eventually("the kept rows") { model.state.value.trashes[TrashPlace.Mine]?.list?.rows?.map { it.item.name } == listOf("Trip.txt") }
+            assertEquals("not what the server says", false, model.state.value.trashes[TrashPlace.Mine]?.loaded)
+        } finally {
+            let.countDown()
+        }
+        eventually("the server's") { model.state.value.trashes[TrashPlace.Mine]?.loaded == true }
+    }
+
+    /*
      * The server refuses this account's drive while its lists are on screen, one listing read before the refusal still on its
      * way: the folders' rows, Recent, search and the Trash let go of it, that listing isn't drawn, and Files offers to try
      * again. Once the server has the drive again, trying does it. Fails if a row of it stays, or comes back with a late answer.

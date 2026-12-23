@@ -102,9 +102,10 @@ public enum Devices {
         return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: json))
     }
 
-    /* The account's devices, this one first. */
+    /* The account's devices, this one first, once it has said what it is. */
     public static func list(as owner: SharedKeychain.Session? = nil) async throws -> [AccountDevice] {
-        try decode([AccountDevice].self, try await Auth.call("/api/auth/devices", as: owner)["devices"])
+        await DeviceRegistrations.shared.settled(owner ?? Auth.currentSession)
+        return try decode([AccountDevice].self, try await Auth.call("/api/auth/devices", as: owner)["devices"])
     }
 
     /* This phone describes itself, once: its kind, its name and its key (32 bytes, base64url). */

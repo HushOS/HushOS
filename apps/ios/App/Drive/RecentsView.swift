@@ -342,7 +342,8 @@ struct TrashView: View {
 
     private var place: TrashPlace { family ? store.trashFamily.map { .family($0.id) } ?? .mine : .mine }
     private var state: DriveStore.TrashState { store.trashes[place] ?? DriveStore.TrashState() }
-    private var plan: EmptyTrashPlan { EmptyTrashPlan(state.list, refused: store.trashRefused) }
+    /* Of what was read alone: the phone's own copy, shown until then, is only looked at. */
+    private var plan: EmptyTrashPlan { EmptyTrashPlan(state.loaded ? state.list : TrashList(), refused: store.trashRefused) }
 
     /*
      * Select all and Done while selecting; otherwise only Select, as Files' and Photos' Recently
@@ -502,6 +503,13 @@ struct TrashView: View {
                 }
                 .padding(.horizontal, Alpine.Space.s1)
                 .accessibilityElement(children: .combine)
+            } else if !state.loaded, !state.list.rows.isEmpty, let problem = state.problem {
+                HStack(spacing: Alpine.Space.s2) {
+                    Text(problem).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
+                    Spacer(minLength: 0)
+                    Button("Try again") { Task { await retry() } }.font(Theme.Text.callout)
+                }
+                .padding(.horizontal, Alpine.Space.s1)
             } else if !state.list.rows.isEmpty {
                 Text(TrashWords.kept).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted)
                     .padding(.horizontal, Alpine.Space.s1)
@@ -526,7 +534,7 @@ struct TrashView: View {
         let working = state.emptying != nil || spinning
         let failed = state.restoreProblem?.failed.contains { $0.row.id == row.id } == true
         let note = spinning && state.emptying != nil ? "Deleting forever…" : failed ? "Couldn’t be restored" : store.trashLine(row)
-        if store.trashRefused(row) != nil {
+        if !state.loaded || store.trashRefused(row) != nil {
             NodeRow(item: row.item, note: note, access: false).itemRow()
         } else if selecting {
             let picked = selection.contains(row.id)

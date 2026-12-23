@@ -74,6 +74,7 @@ import com.hushos.app.data.drive.confirmedGone
 import com.hushos.app.data.drive.listFromDevice
 import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
+import com.hushos.app.data.drive.tagsFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
@@ -468,6 +469,8 @@ data class DriveState(
             ahead = ahead.mapValues { (_, rows) -> rows.filterNot { its(it.row) } }.filterValues { it.isNotEmpty() },
             recents = left, latest = latest.filterNot(its), recentsRead = if (left.isEmpty()) false else recentsRead,
             trashes = trashes - TrashPlace.Mine,
+            // The list this phone kept, shown until the server's was read.
+            tags = if (tagsRead == true) tags else TagRegistry.empty(),
             thumbnails = thumbnails.filterKeys { thumbnailItem(it) !in ids },
         )
     }
@@ -687,7 +690,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     // A session from before devices describes this phone and gets its key.
                     (check.getOrNull() as? com.hushos.app.data.account.SessionCheck.SignedIn)?.device?.let { device ->
                         val signed = user.getOrNull()!!
-                        launch(Dispatchers.IO) { runCatching { Auth.registerDevice(context, device, signed.id, signed.email, session = stored) } }
+                        stored?.let { com.hushos.app.data.account.DeviceRegistrations.begin(it) { Auth.registerDevice(context, device, signed.id, signed.email, session = it) } }
                     }
                 }
                 user.isFailure && withContext(Dispatchers.IO) { Shared.session(context) } != null -> {
@@ -1300,6 +1303,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A step for a change this session makes, naming what this phone can answer to a server that reads it (StepNames.atChange). */
     suspend fun stepChallenge(purpose: com.hushos.app.data.account.StepPurpose): Result<com.hushos.core.StepChallenge?> =
         twoStep {
+            com.hushos.app.data.account.DeviceRegistrations.settled(it)
             // Another device is named only by a phone that holds this account's device key: it asks with that key.
             val device = com.hushos.app.data.account.DeviceApprovals.ownKey(it, Shared.deviceIdentity(context)) != null
             com.hushos.app.data.account.TwoStep.challenge(it, purpose, com.hushos.app.data.account.StepAdverts.stored(context), device = device)
@@ -1535,7 +1539,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 if (answer is com.hushos.app.data.account.SessionCheck.SignedIn) {
                     val signed = answer.user
                     if (state.value.user?.id == signed.id) confirmed(signed) else _state.update { it.copy(sessionPending = false) }
-                    answer.device?.let { device -> viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.registerDevice(context, device, signed.id, signed.email, session = asked) } } }
+                    answer.device?.let { device -> com.hushos.app.data.account.DeviceRegistrations.begin(asked) { Auth.registerDevice(context, device, signed.id, signed.email, session = asked) } }
                 } else _state.update { it.copy(sessionPending = false) }
                 // The drive stays open under it: a link that waited for this answer opens now.
                 routePendingLink()
@@ -3207,12 +3211,24 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val session = families.begin() ?: return
         if (place is TrashPlace.Family) { families.refreshTrash(place.groupId, session); return }
         val failed = { words: String -> updateTrash(place) { it.copy(problem = words) } }.takeIf { state.value.trashes[place]?.loaded != true }
+        // Beside the read, never before it: a large drive's copy may open after the server has answered.
+        if (failed != null) viewModelScope.launch {
+            // Opened right after a start, before the drive has read the phone's copy: there is nothing to show until then.
+            loadRoot()
+            deviceFolders?.await()
+            families.showTrashFromDevice(session)
+        }
         families.refreshOwnTrash(session) { if (it is DriveRefused) unloaded(session.owner) else requestFailed(it, failed) }
     }
 
     /* This account's tags, then each family folder's that this phone can open (`familyTagPlaces`). */
     fun refreshTags() = viewModelScope.launch {
         val from = vault
+        // My files' as this phone kept them, while the server is asked.
+        if (from != null && state.value.tagsRead == null) {
+            val kept = withContext(Dispatchers.IO) { runCatching { from.tagsFromDevice() }.getOrNull() }
+            if (kept != null && vault === from) _state.update { if (it.tagsRead == null && !it.unloaded) it.copy(tags = kept) else it }
+        }
         val read = load { it.tags().first }
         // An account since left has no tags to show here.
         if (vault !== from) return@launch

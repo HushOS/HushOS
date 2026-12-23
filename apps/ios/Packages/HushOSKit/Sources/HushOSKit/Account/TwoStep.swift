@@ -1192,6 +1192,8 @@ public enum TwoStep {
 
     /* The account's two-step settings; nil on a server that has two-step off (501), where Account shows nothing of it. */
     public static func status(as owner: SharedKeychain.Session? = nil) async throws -> TwoStepStatus? {
+        // Whether this phone can ask another device is read beside it.
+        await DeviceRegistrations.shared.settled(owner ?? Auth.currentSession)
         let reply = try await Auth.request(statusPath, as: owner)
         if reply.status == 501 { return nil }
         if reply.status == 401 { throw AuthError.sessionEnded(session: reply.session.tag) }
@@ -1217,6 +1219,7 @@ public enum TwoStep {
     ) async throws -> StepChallenge? {
         // The session is read once: what this phone names, and what it remembers, are for that session's server.
         guard let session = Auth.currentSession else { throw AuthError.message("Sign in first.") }
+        await DeviceRegistrations.shared.settled(session)
         // Another device is named only by a phone that holds this account's device key: it asks with that key.
         let device = device ?? (DeviceApprovals.ownKey(for: session) != nil)
         // The methods are named to a server that said it reads them, and to one never heard either way (a session

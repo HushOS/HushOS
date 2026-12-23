@@ -110,6 +110,60 @@ class DeviceFirstTest {
     }
 
     /*
+     * The Trash as this phone last had it is there to look at with nothing asked, each row with the folder it was in, and it
+     * answers for good only once the feed was read: another device trashed a file meanwhile, and the start's own pull doesn't
+     * get through. Fails if the copy waits for the server, or if Empty Trash could be offered over a list without that file.
+     */
+    @Test
+    fun theTrashShowsFromThePhoneAndWaitsForTheFeedToAnswer() {
+        val a = server.folder(server.root, "A")
+        val kept = server.file(a, "kept.txt", "1".toByteArray())
+        val since = server.file(a, "since.txt", "2".toByteArray())
+        server.trash(kept)
+        lastStart()
+        server.trash(since)
+
+        val vault = vault()
+        assertNull("nothing opened yet", vault.trashFromDevice())
+        assertNotNull(vault.loadSavedWorkspace())
+        assertTrue(vault.openFromDevice(server.root))
+        val asked = server.requests.size
+        val shown = vault.trashFromDevice()
+        assertEquals(listOf("kept.txt" to "A"), shown?.rows?.map { it.item.name to it.wasIn })
+        assertEquals("nothing asked of the server to show it", emptyList<String>(), server.requests.drop(asked))
+
+        // The start's pull is cut off: the tree opens from the copy alone.
+        answering("changes", null)
+        runCatching { vault.buildCatalogue() }
+        answeringAgain()
+        assertEquals(listOf("kept.txt"), vault.trashFromDevice()?.rows?.map { it.item.name })
+        assertEquals("the server's own list", setOf("kept.txt", "since.txt"), vault.ownTrash().rows.map { it.item.name }.toSet())
+    }
+
+    /*
+     * The tag list kept sealed on this phone, with nothing asked, and never another account's: it opens under this drive's key
+     * alone. Fails if it waits for the server.
+     */
+    @Test
+    fun theTagsKeptOnThePhoneShowWithNothingAsked() {
+        var stored: org.json.JSONObject? = null
+        server.extraRoutes = { method, parts, _, body ->
+            if (parts.takeLast(2) != listOf("documents", "tags")) null else {
+                if (method == "PUT") stored = org.json.JSONObject().put("kind", "tags").put("version", 1).put("envelope", body.getString("envelope")).put("updatedAt", "")
+                200 to org.json.JSONObject().put("document", stored ?: org.json.JSONObject.NULL)
+            }
+        }
+        lastStart()
+        vault().let { first -> first.tags(); assertNull("the server had none", first.tagsFromDevice()); first.saveTags { it.add("Recipes") }; first.tags() }
+
+        val vault = vault()
+        val asked = server.requests.size
+        assertEquals(listOf("Recipes"), vault.tagsFromDevice()?.tags?.map { it.name })
+        assertEquals(emptyList<String>(), server.requests.drop(asked))
+        server.extraRoutes = null
+    }
+
+    /*
      * Recent before the catalogue is built: five items changed, in two folders. Fails if a folder is listed again for each
      * item in it (a folder of 10,000 is many pages, once for every one of its files that changed), or if the index of where
      * rows sit, written whole, is written for each. The index on disk names them all: a job or the Files app starts from it.

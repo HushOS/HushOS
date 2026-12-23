@@ -109,7 +109,10 @@ final class DriveStore {
 
     struct TrashState {
         var list = TrashList()
-        /* Whether it was ever read, and why the last read of it failed: never shown as empty before either. */
+        /*
+         * Whether it was ever read, and why the last read of it failed: never shown as empty before either. Rows before it are
+         * this phone's copy (`showTrashFromDevice`), and take no action.
+         */
         var loaded = false
         var problem: String?
         /* Rows being restored or deleted, and the whole Trash being emptied ("4 of 12"): each shows it is under way. */
@@ -1782,6 +1785,10 @@ final class DriveStore {
     func refreshTags(in workspace: String? = nil) async -> Bool {
         guard let session = beginSession() else { return false }
         let mark = tagMark(workspace)
+        // My files' as this phone kept them, while the server is asked; a change waits for its answer (`tagsRead`).
+        if workspace == nil, !tagLists.holds(nil), let kept = try? await inSession(session, { await $0.tagsFromDevice() }), let kept, current(session), !unloaded {
+            tagLists.showKept(kept)
+        }
         do {
             guard let read = try await inSession(session, { try await $0.tags(in: workspace) }) else { return false }
             return publishTags(read, in: workspace, session: session, mark: mark)
@@ -1976,6 +1983,8 @@ final class DriveStore {
         let mark = familyListings.mark(place.groupId)
         let ticket = listingOrder.begin()
         func stands() -> Bool { current(session) && familyListings.admits(mark, states: familyStates) && listingOrder.admits(ticket, of: "trash:\(place)") }
+        // Beside the read, never before it: a large drive's copy may open after the server has answered.
+        if place == .mine, trashes[.mine]?.loaded != true { Task { await showTrashFromDevice(session) } }
         do {
             let list: TrashList
             if let groupId = place.groupId {
@@ -2005,6 +2014,13 @@ final class DriveStore {
             // Rows already shown stay, and the failure is said as any is; with nothing to show, the place says why.
             if trashes[place]?.loaded != true, !isSessionEnd(error) { trashes[place, default: TrashState()].problem = FamilyWords.error(error) } else { report(error) }
         }
+    }
+
+    /* My files' Trash from this phone's copy until the server's is read: rows to look at, not `loaded`, so nothing is done to them. */
+    private func showTrashFromDevice(_ session: Session) async {
+        guard let held = try? await inSession(session, { await $0.trashFromDevice() }), let held,
+              current(session), !unloaded, trashes[.mine]?.loaded != true else { return }
+        trashes[.mine, default: TrashState()].list = held
     }
 
     private func familyProblem(_ state: FamilyState) -> String {
@@ -3641,6 +3657,7 @@ final class DriveStore {
     private func refusedDrive(_ error: Error) -> Bool {
         guard DriveAPIError.refusesDrive(error) else { return false }
         unloaded = true
+        tagLists.dropKept()
         trashes[.mine] = nil
         // A read of the Trash already on its way says what was there before: it shows nothing when it lands.
         listingOrder.close("trash:\(TrashPlace.mine)")

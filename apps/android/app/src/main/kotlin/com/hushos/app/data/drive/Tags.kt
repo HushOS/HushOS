@@ -175,6 +175,15 @@ fun Vault.tags(ws: String = workspaceId): Pair<TagRegistry, Int> {
     return TagRegistry.parse(json) to document.second
 }
 
+/* This account's own list as the sealed copy kept here has it, with nothing asked; null without one, or when it doesn't open. */
+fun Vault.tagsFromDevice(): TagRegistry? {
+    val ws = (loadSavedWorkspace() ?: return null).workspaceId
+    val kept = mirror.document("tags:$ws")?.let { org.json.JSONObject(it) }?.takeIf { !it.isNull("envelope") } ?: return null
+    return runCatching {
+        TagRegistry.parse(documentOpen(DocumentContext(ws, TAGS_KIND, kept.getInt("version").toULong()), workspaceKey(), base64urlDecode(kept.getString("envelope"))))
+    }.getOrNull()
+}
+
 private fun Vault.familyTags(ws: String): Pair<TagRegistry, Int> {
     // Never opened under any key but the family's: a folder whose family isn't open in this vault waits for it.
     if (!areaLedger.isArea(ws)) throw Refused("Tags couldn’t be opened", com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)

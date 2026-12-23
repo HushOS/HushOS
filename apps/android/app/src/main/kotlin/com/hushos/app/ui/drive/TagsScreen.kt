@@ -126,7 +126,7 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     }
     val shown = places.filter { !several || whose == 0 || (whose == 1) == (it.workspace == null) }
     val tags = shown.flatMap(::placed)
-    val loading = shown.any { if (it.workspace == null) state.tagsRead == null else registryOf(it) == null && failedIn(it) == null }
+    val loading = shown.any { if (it.workspace == null) state.tagsRead == null && state.tags.tags.isEmpty() else registryOf(it) == null && failedIn(it) == null }
     // My files' own reason is in the message every page shows; a family folder's is said here.
     val failed: List<Pair<TagsPlace, String?>> = shown.mapNotNull { place ->
         if (place.workspace == null) (place to null).takeIf { state.tagsRead == false } else failedIn(place)?.let { place to it.words }

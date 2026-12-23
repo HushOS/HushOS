@@ -61,6 +61,25 @@ struct TagRegistryTests {
         #expect(lists["area"].tags.count == 1)
     }
 
+    /* The list kept on this phone is looked at, never taken for read: whatever the server says then stands, an older or an empty list too. */
+    @Test func theListKeptHereGivesWayToWhateverTheServerSays() throws {
+        var kept = TagRegistry.empty
+        _ = try kept.add(name: "Beach")
+        var lists = TagLists()
+        lists.showKept(kept)
+        #expect(lists[nil].tags.map(\.name) == ["Beach"] && !lists.holds(nil))
+        lists.show(.empty, version: 0, in: nil)
+        #expect(lists[nil].tags.isEmpty && lists.holds(nil))
+        // Read already: the copy isn't put over it, nor taken away with a refusal.
+        lists.showKept(kept)
+        lists.dropKept()
+        #expect(lists[nil].tags.isEmpty && lists.holds(nil))
+        lists = TagLists()
+        lists.showKept(kept)
+        lists.dropKept()
+        #expect(lists[nil].tags.isEmpty)
+    }
+
     @Test func newTagsTakeTheFolderSwatchesInTurnAndOldPresetsAreKept() throws {
         var registry = try TagRegistry(json: Data(document.utf8))
         #expect(registry.tags.first { $0.id == work }?.colour == "blue")

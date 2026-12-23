@@ -862,8 +862,10 @@ struct ItemTagsSheet: View {
                         }
                     }
                     ForEach(shown) { tag in
-                        let on = selected.contains(tag.id)
+                        // Before the list is read: what this phone kept, to look at.
+                        let on = read == nil ? registry.tags(of: item.id).contains { $0.id == tag.id } : selected.contains(tag.id)
                         Button {
+                            guard read != nil else { return }
                             if on { selected.remove(tag.id) } else { selected.insert(tag.id) }
                         } label: {
                             HStack(spacing: Alpine.Space.s3) {
