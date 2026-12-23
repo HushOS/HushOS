@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_210c8071530aa2 2801,2815-2819,2824,2828-2829
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_67d6ff14b93004 306-308,1718-1719,1793-1800,2280
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_154cbec8c2de8b 59,126-127
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_8c4f61d8740238 445-447
+apps/ios/App/Drive/Following.swift
+  s_4677cab5ae2f49::t_14a8aa46bdb966 100,116-126,130,140,145,154-155,189
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_80f659a2709e37 129-130,334-335,633-634,636-637,656-660
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "468e9994d4796add4f9ae03aa9e43e3ef91434b8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
