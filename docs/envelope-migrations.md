@@ -142,7 +142,7 @@ A conversion is requested, held for 7 days, then run. In the run, the switch com
     - the new root's password envelope (new OPAQUE registration), or none under Keys need a device, and its recovery envelope (new phrase);
     - the identity succession to new keys (version 2 identity, hybrid-signed by the old identity);
     - every history identity rewrapped under the new root;
-    - a new settings key with the settings re-sealed;
+    - a new settings key with the settings re-sealed, and what else is under a key from it: the private notes on the account's links (`drive_links.note_envelope`), which are lost if the switch leaves them;
     - every `workspace_keys` row of the account rewrapped under the new root: the personal workspace's grant and every area self-grant (section 5), as master-key rotation already must;
     - deletion of every guardian seal, every other device's bundle and key, and every other session.
 

@@ -118,6 +118,9 @@ pub(crate) const VERSION_ENVELOPE_4: usize = sealed(VERSION_RECORD_4);
 pub(crate) const PHOTO_BODY: usize = 131;
 pub(crate) const PHOTO_1: usize = sealed(PHOTO_BODY);
 
+/// A link's private note (drive/link_note.rs), before it is sealed: its length and at most 400 bytes.
+pub(crate) const LINK_NOTE: usize = sealed(SHORT_TEXT_BODY);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +206,7 @@ mod tests {
                 "versionEnvelope": { "1": KEY_ENVELOPE, "2": VERSION_ENVELOPE, "3": VERSION_ENVELOPE },
                 "versionEnvelopeV4": VERSION_ENVELOPE_4,
                 "photo": { "1": PHOTO_1 },
+                "linkNote": LINK_NOTE,
                 "writerSignature": { "1": ED25519.signature },
             }),
             shared,

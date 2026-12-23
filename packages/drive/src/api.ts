@@ -911,6 +911,11 @@ export type LinkView = {
     useCount: number;
     lastUsedAt: string | null;
     createdAt: string;
+    /*
+     * What its maker noted about it for themselves, sealed under their settings key; null for none.
+     * Served to its maker alone, so there only where they may write one.
+     */
+    noteEnvelope?: string | null;
     /* In a family folder: who made the link, or null. */
     sharedById?: string | null;
     recordDigest?: string | null;
@@ -1388,6 +1393,7 @@ export interface DriveApi {
                 secretEnvelope?: string;
             };
             expiresAt?: string | null;
+            noteEnvelope?: string | null;
         },
     ): Promise<{ link: LinkView; changeSeq?: number | null }>;
     /* Change feeds: the caller's workspace, and each share received (410 once it is revoked). */

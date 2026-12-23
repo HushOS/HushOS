@@ -2,6 +2,7 @@ import '@/lib/server-only';
 import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
+import { SIZES } from '@hushos/crypto/sizes';
 import { LINK_TOKEN_HEADER, MAX_BATCH_PARTS, MAX_KEPT_CONFIRM } from '@hushos/drive/protocol';
 import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
@@ -16,6 +17,7 @@ import {
     idSeedSchema,
     audienceSchema,
     batchNodeSchema,
+    bytesSchema,
     completedNameSchema,
     copiesCheckSchema,
     keptConfirmationsSchema,
@@ -935,6 +937,7 @@ export const driveApi = new Elysia()
                         expiresAt: t.Optional(
                             t.Union([t.String({ format: 'date-time' }), t.Null()]),
                         ),
+                        noteEnvelope: t.Optional(t.Union([bytesSchema(SIZES.linkNote), t.Null()])),
                     }),
                     response: { 200: linkResponse },
                 },
