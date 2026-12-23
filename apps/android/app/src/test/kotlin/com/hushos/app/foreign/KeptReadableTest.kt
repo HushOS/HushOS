@@ -184,6 +184,20 @@ class KeptReadableTest {
         assertFalse(file.exists())
     }
 
+    /* Stopped while it was written, and removed since: what there is of it goes at the next start, not after 30 days as an unfinished download. */
+    @Test
+    fun whatAStoppedSealingLeftGoes() {
+        val row = file("plan.txt", "plan".toByteArray())
+        keepReadable(app, row, "plan".toByteArray())
+        assertThrows(Stopped::class.java) { stepping({ if (it == "compare") throw Stopped() }, ::start) }
+        assertEquals(1, parts().size)
+        newProcess()
+        assertTrue(Offline.forget(app, entry(row).key))
+        assertEquals(1, parts().size)
+        start()
+        assertEquals(listOf("kept-key", "list"), files())
+    }
+
     /* Removed as it is being sealed, by a disk that keeps the file, or renamed: it stays gone, or has its new name. */
     @Test
     fun whatIsDoneMeanwhileCounts() {

@@ -131,6 +131,22 @@ import Testing
         }
     }
 
+    /* Stopped while it was written, and removed since: what there is of it goes at the next start, not after 30 days as an unfinished download. */
+    @Test func whatAStoppedSealingLeftGoes() throws {
+        try onPhone { phone in
+            let entry = phone.entry(try phone.place(), "plan.txt")
+            try Offline.keepEarly(entry, Data("plan".utf8))
+            #expect(throws: Stopped.self) { try start(phone, phone.store { if $0 == "compare" { throw Stopped() } }) }
+            #expect(Offline.forget(entry))
+            // As a phone that went off leaves it: nothing after the stop ran.
+            let folder = phone.store().folder(try #require(KeptPlace(entry)))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("half".utf8).write(to: folder.appendingPathComponent(KeptStore.sealing))
+            try start(phone)
+            #expect(phone.files() == ["kept-key", "list"])
+        }
+    }
+
     /* Removed as it is being sealed, by a disk that keeps the file, or renamed: it stays gone, or has its new name. */
     @Test(arguments: [false, true]) func whatIsDoneMeanwhileCounts(removed: Bool) throws {
         try onPhone { phone in
