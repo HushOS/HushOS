@@ -1576,6 +1576,68 @@ class DriveViewModelTest {
     }
 
     /*
+     * A file that came through a link was listed as a text file, and has been renamed on another device since to one that can
+     * run. What goes to the share sheet is what came down, and the question names it. Fails if the row that was tapped is what
+     * is asked about, which lets it go without a word.
+     */
+    @Test
+    fun aFileRenamedMeanwhileIsAskedAboutAsWhatItIsNow() {
+        servesFiles()
+        val sent = mapOf("sent-link" to "a link")
+        val report = server.file(trips, "Report.txt", "report".toByteArray(), sent)
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val tapped = model.state.value.folders.getValue(trips).single { it.id == report }
+        server.renameAs(report, "Report.js", sent)
+        // Heard of, and not drawn yet.
+        val heard = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) { model.currentVault!!.list(trips, fresh = true) }
+        eventually("the new name is heard of") { heard.isCompleted }
+        val asked = model.viewModelScope.async { model.downloadOpened(tapped, quiet = true) }
+        eventually("the copy is made") { asked.isCompleted }
+        val copy = asked.getCompleted()!!
+        val app = RuntimeEnvironment.getApplication()
+        com.hushos.app.ui.sendFiles(app, listOf(copy.uri to copy.file), model)
+        main()
+        assertEquals("Send a copy of “Report.js”?", model.addLinks.running?.title)
+        assertEquals(null, shadowOf(app).nextStartedActivity)
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("it went") { shadowOf(app).nextStartedActivity != null }
+    }
+
+    /*
+     * A folder that doesn't open here holds a folder one of this account's links is on. Fails if its deletion for good is asked
+     * about without the files that wait there, or if files sent elsewhere are counted with it.
+     */
+    @Test
+    fun deletingAFolderThatDoesntOpenCountsWhatWaitsBelowIt() {
+        val inbox = server.folder(trips, "Inbox")
+        val other = server.folder(server.root, "Other")
+        val ws = server.node(trips).workspaceId
+        fun id() = java.util.UUID.randomUUID().toString()
+        val links = listOf(listOf(server.root, trips, inbox), listOf(server.root, other)).associateBy { id() }
+        server.extraRoutes = { _, segments, _, _ ->
+            fun objects(all: List<org.json.JSONObject>) = org.json.JSONArray(all)
+            when (segments) {
+                listOf("drive", "capabilities") -> 200 to org.json.JSONObject().put("addLinks", true)
+                listOf("drive", "add-links", "waiting") -> 200 to org.json.JSONObject().put("after", org.json.JSONObject.NULL)
+                    .put("links", objects(links.map { (link, path) ->
+                        org.json.JSONObject().put("id", link).put("workspaceId", ws).put("nodeId", path.last()).put("generation", 1).put("record", "")
+                            .put("path", org.json.JSONArray(path)).put("trashed", org.json.JSONArray())
+                    }))
+                    .put("files", objects(links.keys.flatMap { link -> List(2) {
+                        org.json.JSONObject().put("id", id()).put("linkId", link).put("objectId", id()).put("keyEnvelope", "").put("body", "").put("contentSuite", 2)
+                            .put("chunkCount", 1).put("contentNonce", "").put("ciphertextSize", "17").put("url", "https://store.test/x")
+                    } }))
+                else -> null
+            }
+        }
+        val folder = model.state.value.folders.getValue(server.root).single { it.id == trips }.node
+        val asked = model.viewModelScope.async { model.addLinks.lossWith(folder) }
+        eventually("counted") { asked.isCompleted }
+        assertEquals(com.hushos.app.ui.sharing.WaitingLoss.Known(2), asked.getCompleted())
+    }
+
+    /*
      * A file was opened, then saved here as a new version, and is handed on from a row no listing has drawn again yet: what
      * goes out is the new version, though the old one's copy is still on disk. Fails if a photo whose location was just
      * removed is sent with it.

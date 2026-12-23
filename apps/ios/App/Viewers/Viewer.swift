@@ -745,7 +745,7 @@ private struct KeptCopyViewer: View {
                     OfflineCapsule(text: "You’re offline. This is an older version.").padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
                 }
                 if ArchiveEntries.handles(name: entry.name, mime: entry.mime) {
-                    ArchiveScreen(kept: file, name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
+                    ArchiveScreen(kept: file, entry: entry)
                 } else {
                     QuickLookView(url: file)
                 }
@@ -784,11 +784,19 @@ private struct KeptCopyViewer: View {
 
     /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
     private func send() {
+        guard mayLeave() else { return }
+        Task {
+            let leaving = Leaving(entry, row: await store.vault.row(of: entry.keptID))
+            store.handOver(leaving, .send) { if mayLeave() { sending = file } }
+        }
+    }
+
+    private func mayLeave() -> Bool {
         guard store.current(session), ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
             store.notify(FamilyWords.openAgain)
-            return
+            return false
         }
-        sending = file
+        return true
     }
 }
 

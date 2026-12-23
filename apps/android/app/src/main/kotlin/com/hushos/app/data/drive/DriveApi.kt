@@ -115,7 +115,7 @@ data class Signer(val id: String) {
     }
 }
 
-private fun JSONObject.nullableString(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
+internal fun JSONObject.nullableString(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
 private val ROW_ID = Regex("[A-Za-z0-9_-]{1,64}")
 
@@ -133,13 +133,15 @@ data class VersionView(
     val signer: Signer? = null, val signature: String? = null,
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
     val objectStatus: String? = null,
+    /* What it holds came through a link that lets people add files, and is still that. */
+    val byLink: Boolean = false,
 ) {
     companion object {
         fun from(json: JSONObject) = VersionView(
             json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
-            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
+            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"), json.optBoolean("byLink"),
         )
     }
 }
@@ -294,7 +296,7 @@ data class ShareFamily(
     }
 }
 
-private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
 /* The Drive API over HttpURLConnection with the stored session cookie; every method is one route. */
 class DriveApi(val session: Shared.Session) : RootApi {
@@ -381,7 +383,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         return text
     }
 
-    private fun get(path: String): JSONObject = finish(open(path, "GET"))
+    internal fun get(path: String): JSONObject = finish(open(path, "GET"))
 
     private fun send(path: String, body: JSONObject, method: String = "POST"): JSONObject {
         val connection = open(path, method)
@@ -406,7 +408,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     /* A write into `workspaceId`: the final gate, then the request. */
-    private fun write(workspaceId: String, path: String, body: JSONObject, method: String = "POST", onSend: () -> Unit = {}): JSONObject {
+    internal fun write(workspaceId: String, path: String, body: JSONObject, method: String = "POST", onSend: () -> Unit = {}): JSONObject {
         beforeWrite(workspaceId)
         onSend()
         return send(path, body, method)
@@ -416,7 +418,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     private fun write(path: String, body: JSONObject, method: String = "POST", onSend: () -> Unit = {}): JSONObject =
         write(body.optString("workspaceId").ifEmpty { throw ApiError(400, "This change names no drive.") }, path, body, method, onSend)
 
-    private fun q(vararg pairs: Pair<String, String?>) =
+    internal fun q(vararg pairs: Pair<String, String?>) =
         pairs.filter { it.second != null }.joinToString("&", prefix = "?") { "${it.first}=${URLEncoder.encode(it.second, "UTF-8")}" }
 
     // Reads
