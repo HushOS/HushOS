@@ -14,6 +14,10 @@ final class TwoStepSettings {
     private(set) var status: TwoStepStatus?
     private(set) var loaded = false
     private(set) var problem = ""
+    /* Read before a change since: `status` is not what the account has now. */
+    private var stale = false
+    /* Changes made so far: an answer asked for before the last of them doesn't end `stale`. */
+    private var changes = 0
     private(set) var events: [SecurityEvent] = []
     /* Whether this iPhone can use a passkey or security key for the server it is signed in to: read with the settings. */
     private(set) var passkeys = false
@@ -45,6 +49,7 @@ final class TwoStepSettings {
     }
 
     func load(_ store: DriveStore) async {
+        let asked = changes
         do {
             let next = try await TwoStep.status()
             passkeys = Passkeys.usableNow
@@ -52,6 +57,7 @@ final class TwoStepSettings {
             status = next
             problem = ""
             loaded = true
+            if asked == changes { stale = false }
             // The log is beside the settings, never instead of them: a failure there leaves it out.
             if next != nil { events = (try? await TwoStep.securityEvents()) ?? events }
         } catch {
@@ -61,11 +67,16 @@ final class TwoStepSettings {
         }
     }
 
-    /* A sheet is done, or may have changed something: what it says, once, and the settings read again. */
-    func finish(_ said: String, _ store: DriveStore) {
+    /* A sheet is done, or may have changed something: what it says, once, and the settings read again. `ways`: which ways there are may be what changed. */
+    func finish(_ said: String, _ store: DriveStore, ways: Bool = true) {
         if !said.isEmpty { store.notify(said) }
+        if ways { stale = true; changes += 1 }
         Task { await load(store) }
     }
+
+    /* What the account has now, for every page to show: nothing while it is being read after a change, or couldn't be read (`TwoStepUnread` says so). */
+    var current: TwoStepStatus? { problem.isEmpty && loaded && !stale ? status : nil }
+    var reading: Bool { problem.isEmpty && (!loaded || stale) }
 
     /* Which kind is asked for first: it changes only an order, so no password and no step. */
     func askFirst(_ kind: StepKind, _ store: DriveStore) {
@@ -94,7 +105,7 @@ extension View {
             case .app(let mode): AuthenticatorSheet(mode: mode, email: email, done: done)
             case .key(let first): KeySheet(first: first, email: email, done: done)
             case .device(let first): DeviceMethodSheet(first: first, approvers: settings.status?.approvers ?? [], email: email, done: done)
-            case .rename(let method): RenameKeySheet(method: method, done: done)
+            case .rename(let method): RenameKeySheet(method: method, done: { settings.finish($0, store, ways: false) })
             case .remove(let method, let last): RemoveMethodSheet(method: method, last: last, done: done)
             case .codes: NewCodesSheet(email: email, done: done)
             }
@@ -120,14 +131,8 @@ struct TwoStepView: View {
 
     var body: some View {
         List {
-            if !settings.problem.isEmpty {
-                Section {
-                    Text(settings.problem).foregroundStyle(Alpine.danger).alpineRow()
-                    Button("Try again") { Task { await settings.load(store) } }.foregroundStyle(Alpine.primary).alpineRow()
-                }
-            } else if !settings.loaded {
-                Section { ProgressView().frame(maxWidth: .infinity).alpineRow() }
-            } else if let status = settings.status {
+            TwoStepUnread(settings: settings)
+            if let status = settings.current {
                 if status.on { ways(status) } else { choices(status) }
                 if !settings.events.isEmpty {
                     Section { NavigationLink(value: SettingsRoute.twoStepActivity) { SettingsRow(title: "Recent activity") }.alpineRow() }
@@ -200,6 +205,20 @@ struct TwoStepView: View {
     }
 }
 
+/* In place of what a two-step page shows, while that is being read or couldn't be: an old answer is never offered as if it stood. */
+private struct TwoStepUnread: View {
+    @Environment(DriveStore.self) private var store
+    let settings: TwoStepSettings
+
+    var body: some View {
+        if !settings.problem.isEmpty {
+            NotRead(words: settings.problem, colour: Alpine.danger) { await settings.load(store) }
+        } else if settings.reading {
+            Section { ProgressView().frame(maxWidth: .infinity).alpineRow() }
+        }
+    }
+}
+
 /* A way to confirm it's you: its sign, its name, what it takes, and an arrow while it can be chosen. */
 struct WayRow: View {
     let symbol: String
@@ -250,7 +269,8 @@ struct TwoStepWayView: View {
 
     var body: some View {
         List {
-            if let status {
+            TwoStepUnread(settings: settings)
+            if let status = settings.current {
                 switch kind {
                 case .webauthn:
                     if let key { one(key, status) } else { several(status) }
@@ -360,7 +380,8 @@ struct BackupCodesView: View {
 
     var body: some View {
         List {
-            if let status = settings.status, status.on {
+            TwoStepUnread(settings: settings)
+            if let status = settings.current, status.on {
                 Section {
                     SettingsRow(title: "Backup codes", value: status.codesLeft, valueColour: status.codesLow ? Alpine.warning : Alpine.inkMuted).alpineRow()
                     Button("New codes") { settings.open = .codes }.foregroundStyle(Alpine.primary).alpineRow()

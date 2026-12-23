@@ -2150,7 +2150,7 @@ private let notTheCode = StepError.refused(.deviceCode, "That code didn’t matc
         #expect(try !status([app], otherDevice: true).canTurnOnDevice(ownKey: true))
         // No other device signed in: what to do first is said, and nothing to press.
         let alone = try status([], on: false, otherDevice: false)
-        #expect(alone.showsDevice && alone.deviceNote == "Sign in again on another device first")
+        #expect(alone.showsDevice && alone.deviceNote == "No other device can approve yet")
         #expect(!alone.canTurnOnDevice(ownKey: true))
         // A 1 is not the server's yes.
         #expect(try !status([app], otherDevice: 1).showsDevice)

@@ -498,6 +498,50 @@ class DriveViewModelTest {
     }
 
     /*
+     * Turning two-step on removes the other devices unless the box is unticked. A list the server didn't give is no list of
+     * none: the box stays, without a number. Fails if an unreadable answer reads as "no other devices", which hid it.
+     */
+    @Test
+    fun devicesThatCouldNotBeReadStillOfferToBeKept() {
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "devices")) 200 to org.json.JSONObject() else null }
+        val others = kotlinx.coroutines.runBlocking { model.otherDevices() }
+        assertEquals(null, others)
+        assertTrue(com.hushos.app.data.account.OthersOffer(others).shown)
+        server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "devices")) 200 to org.json.JSONObject().put("devices", org.json.JSONArray()) else null }
+        assertEquals(0, kotlinx.coroutines.runBlocking { model.otherDevices() })
+        server.extraRoutes = null
+    }
+
+    /*
+     * The backup codes are shown once. Fails if the page takes the share sheet opening for the codes being saved: its last
+     * button says Done then, to someone who closed the sheet and has them nowhere.
+     */
+    @Test
+    fun codesAreSavedOnceAnAppTookThem() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { com.hushos.app.ui.HushOSTheme { com.hushos.app.ui.account.CodesScreen(model, com.hushos.app.data.account.TwoStepFlow(), listOf("abcd-efgh"), "me@example.org") {} } }
+        fun nodes(): List<androidx.compose.ui.semantics.SemanticsNode> {
+            var root: androidx.compose.ui.node.RootForTest? = null
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) root = view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            look(activity.window.decorView)
+            fun all(node: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> = listOf(node) + node.children.flatMap(::all)
+            return root?.semanticsOwner?.rootSemanticsNode?.let(::all).orEmpty()
+        }
+        fun named(text: String) = nodes().firstOrNull { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.any { it.text == text } == true }
+        eventually("the codes are shown") { named("Save the codes") != null }
+        named("Save the codes")!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+        settle()
+        assertEquals(android.content.Intent.ACTION_CHOOSER, shadowOf(activity).nextStartedActivity?.action)
+        assertTrue("the sheet only opened", named("Done") == null && named("I wrote them down") != null)
+        val taken = android.content.Intent().putExtra(android.content.Intent.EXTRA_CHOSEN_COMPONENT, android.content.ComponentName("com.example.passwords", "com.example.passwords.Save"))
+        com.hushos.app.ui.account.KitPicked.sender(activity).sendIntent(activity, 0, taken, null, null)
+        eventually("an app took them") { named("Done") != null }
+    }
+
+    /*
      * Uploads that didn't fit go again as soon as the Trash is empty, while the plan, the devices and the invite are still
      * being read. Fails if room made waits for any of them: a server slow to answer about the invite held the uploads back.
      */

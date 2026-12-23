@@ -881,8 +881,8 @@ data class TwoStepStatus(
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     val showsDevice: Boolean get() = device != null || otherDevice != null
-    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
-    val deviceNote: String? get() = "Sign in again on another device first".takeIf { device == null && otherDevice == false }
+    /* Why Approve on another device can't be turned on: no other device could, or this one has no key to ask with. The server doesn’t say which, so nobody is sent to sign in somewhere for nothing. */
+    val deviceNote: String? get() = "No other device can approve yet".takeIf { device == null && otherDevice == false }
     /*
      * Turn on is offered only while another device could approve it, on a phone with a device key of its own to ask
      * with, and only with a device to choose: the server refuses a request to turn it on that names none.

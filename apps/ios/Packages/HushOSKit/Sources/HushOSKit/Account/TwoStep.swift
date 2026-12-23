@@ -1004,8 +1004,8 @@ public struct TwoStepStatus: Sendable, Equatable {
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     public var showsDevice: Bool { device != nil || otherDevice != nil }
-    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
-    public var deviceNote: String? { device == nil && otherDevice == false ? "Sign in again on another device first" : nil }
+    /* Why Approve on another device can't be turned on: no other device could, or this one has no key to ask with. The server doesn’t say which, so nobody is sent to sign in somewhere for nothing. */
+    public var deviceNote: String? { device == nil && otherDevice == false ? "No other device can approve yet" : nil }
     /* Turn on is offered only while there is a device to choose to approve it, on a phone with a device key of its own to ask with. */
     public func canTurnOnDevice(ownKey: Bool) -> Bool { device == nil && otherDevice == true && !approvers.isEmpty && ownKey }
     /* Whether `kind` is what the step asks for first: the one the server names, or the only one there is. */

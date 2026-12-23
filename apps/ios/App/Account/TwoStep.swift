@@ -730,28 +730,25 @@ private struct BackupCodesList: View {
     }
 }
 
-/* The backup codes as a note, through the share sheet (Save to Files, Print, a password manager), never its Copy. */
+/* The backup codes as a note, through the share sheet (Save to Files, Print, a password manager), never its Copy, and not into HushOS, where nobody signing in can read them. */
 @MainActor
 enum CodesShare {
     /* What the sheet may not do with them. */
     static let excluded: [UIActivity.ActivityType] = [.copyToPasteboard]
 
-    /* `saved`: something took them; closed without a choice, nothing did. */
+    /* `saved`: something took them; closed without a choice, or put into HushOS itself, nothing did (`RecoveryKit.kept`). */
     static func present(_ note: String, saved: @escaping () -> Void) {
-        let sheet = UIActivityViewController(activityItems: [CodesNote(text: note)], applicationActivities: nil)
+        let item = NSItemProvider(object: note as NSString)
+        item.suggestedName = "HushOS backup codes.txt"
+        // Marked as a recovery kit is, so Save to HushOS isn't offered for them either.
+        item.registerDataRepresentation(forTypeIdentifier: RecoveryKit.mark, visibility: .all) { done in done(Data(), nil); return nil }
+        let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
         sheet.excludedActivityTypes = excluded
-        sheet.completionWithItemsHandler = { _, completed, _, _ in if completed { saved() } }
+        sheet.completionWithItemsHandler = { activity, completed, _, _ in
+            if completed, RecoveryKit.kept(by: activity?.rawValue, app: Bundle.main.bundleIdentifier ?? "com.hushos.app") { saved() }
+        }
         TextPrompt.topController()?.present(sheet, animated: true)
     }
-}
-
-/* The note with its subject, as the share sheet takes them. */
-private final class CodesNote: NSObject, UIActivityItemSource {
-    let text: String
-    init(text: String) { self.text = text }
-    func activityViewControllerPlaceholderItem(_: UIActivityViewController) -> Any { "" }
-    func activityViewController(_: UIActivityViewController, itemForActivityType _: UIActivity.ActivityType?) -> Any? { text }
-    func activityViewController(_: UIActivityViewController, subjectForActivityType _: UIActivity.ActivityType?) -> String { "HushOS backup codes" }
 }
 
 /*

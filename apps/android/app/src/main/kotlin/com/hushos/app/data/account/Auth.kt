@@ -851,9 +851,9 @@ object Auth {
         store(Shared.DeviceIdentity(userId, deviceEmailHash(email), id, key.seed))
     }
 
-    /* The account's devices, this one first. */
+    /* The account's devices, this one first. An answer without the list is thrown: read as none, it would hide that turning two-step on removes the others. */
     fun devices(context: Context, `as`: Shared.Session? = null): List<AccountDevice> {
-        val list = call(context, "/api/auth/devices", `as` = `as`).optJSONArray("devices") ?: return emptyList()
+        val list = call(context, "/api/auth/devices", `as` = `as`).optJSONArray("devices") ?: throw AuthFailure("Your devices didn’t load.")
         return (0 until list.length()).map { AccountDevice.from(list.getJSONObject(it)) }
     }
 

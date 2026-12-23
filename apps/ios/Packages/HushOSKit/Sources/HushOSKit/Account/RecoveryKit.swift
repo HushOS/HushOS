@@ -10,7 +10,7 @@ import HushOSCore
 public enum RecoveryKit {
     public static let fileName = "hushos-recovery-kit.txt"
 
-    /* A kit is marked with this on its way to the share sheet, and Save to HushOS doesn't take what bears it (its activation rule in project.yml): iOS has no other way to leave an app's own extension out. */
+    /* A kit, and the backup codes, are marked with this on its way to the share sheet, and Save to HushOS doesn't take what bears it (its activation rule in project.yml): iOS has no other way to leave an app's own extension out. */
     public static let mark = "com.hushos.recovery-kit"
 
     /*
