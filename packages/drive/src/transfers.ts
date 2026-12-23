@@ -2110,6 +2110,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     objectIdSeed: seeds.object,
                     contentKeyEnvelope: prepared.contentKeyEnvelope,
                     versionSignature: prepared.versionSignature,
+                    keyId: prepared.keyId,
                     contentNonce: prepared.contentNonce,
                     contentSuite: CONTENT_SUITE,
                     chunkCount: prepared.chunkCount,
@@ -2771,7 +2772,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (u.owed) options.owedPhotos?.drop(u.owed);
                 throw new Error(RECORD_UNSURE);
             }
-            const { contentKeyEnvelope, versionSignature } = await seal(
+            const { contentKeyEnvelope, versionSignature, keyId } = await seal(
                 u,
                 generation,
                 'driveUploadRewrap',
@@ -2795,6 +2796,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                         keyEpoch: replaces.keyEpoch,
                         contentKeyEnvelope,
                         versionSignature,
+                        keyId,
                     }),
                 );
             } catch (error) {
@@ -2852,7 +2854,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 ],
             }),
         );
-        const { contentKeyEnvelope, versionSignature } = await seal(
+        const { contentKeyEnvelope, versionSignature, keyId } = await seal(
             u,
             generation,
             'driveUploadRewrap',
@@ -2882,6 +2884,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 },
                 contentKeyEnvelope,
                 versionSignature,
+                keyId,
             }),
         );
         u.nodeId = nodeId;

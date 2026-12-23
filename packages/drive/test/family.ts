@@ -416,7 +416,7 @@ export async function family() {
                 asked(
                     'compared',
                     items.map((item) => item.id),
-                    server.confirmReplaced(by, ws, items),
+                    server.confirmReplaced(by, ws, items, pastKeys),
                 ),
             downloadUrls: (_ws: string, versions: string[]) =>
                 asked('urls', versions, server.downloadUrls(by, ws, versions)),

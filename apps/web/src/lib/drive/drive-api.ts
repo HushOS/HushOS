@@ -349,7 +349,9 @@ const serverApi: DriveApi = {
         return unwrapDrive('items' in ask ? replaced.look.post(ask) : replaced.get({ query: ask }));
     },
     confirmReplaced: (workspaceId, items) =>
-        unwrapDrive(api().workspaces({ id: workspaceId }).replaced.confirm.post({ items })),
+        unwrapDrive(
+            api().workspaces({ id: workspaceId }).replaced.confirm.post({ items, pastKeys: true }),
+        ),
     rekeysDue: (workspaceId) => unwrapDrive(api().workspaces({ id: workspaceId }).rekeys.get()),
     workspaceGrants: (workspaceId) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).grants.get()),

@@ -3,6 +3,7 @@ import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@h
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { createIdentity } from '@hushos/crypto/identity';
 import { generateKey, openNodeKey, openVersion } from '../../crypto/src/drive/drive';
+import { historyKeyId } from '../../crypto/src/drive/history';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import {
     closeDatabase,
@@ -11,6 +12,7 @@ import {
     holdOwnWorkspace,
     resetDatabase,
     setTestMember,
+    signerFor,
 } from '../../db/test/helpers';
 import {
     buffer,
@@ -24,6 +26,8 @@ import {
 } from '../../db/test/history-device';
 import { driveOf, partsOf, rowOf, type Item } from '../../db/test/kept-device';
 import { SAVED } from '../../db/test/signed';
+import { db } from '../../db/src/client';
+import { driveReplacedHistory } from '../../db/src/schema';
 import { family } from '../test/family';
 import { minted, share, type Account } from '../test/fixtures';
 import type * as StorageEnv from '@hushos/env/storage';
@@ -519,4 +523,189 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
     const read = await readsPast(drives, await present(id), past, f.publicKey);
     expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
     expect(read.listed).toBe(true);
+});
+
+describe('versions of a file whose key has changed', () => {
+    /* The owner's browser, opened afterwards, with the file as its folder lists it. */
+    async function listed(id: string) {
+        const { userId, workspaceId } = owner;
+        const sent: string[] = [];
+        const api = {
+            workspace: async () => ({ ...(await server.getWorkspace(userId)), grant }),
+            children: (_: string, folder: string, after?: string) =>
+                server.listChildren(userId, workspaceId, folder, after),
+            history: (_: string, node: string, after?: string) =>
+                server.listHistory(userId, workspaceId, node, after),
+            restoreVersions: (_: string, files: server.RestoreVersionWire[]) => {
+                sent.push(...files.map((file) => file.fromVersionId));
+                return server.restoreVersions(userId, workspaceId, files);
+            },
+        } as unknown as DriveApi;
+        const current = Buffer.from(signerFor(editor.userId).publicKey).toString('base64url');
+        const client = createDriveClient((await unlocked()) as unknown as Rpc, api, {
+            signers: async () => ({ [editor.userId]: { current, retired: [] } }),
+        });
+        await client.open(userId);
+        const row = async () =>
+            (await client.listFolder(shared.id)).children.find((child) => child.id === id)!;
+        return { client, row, sent };
+    }
+
+    test('open by their past key, and read as their writer’s while they are on its list', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        await changeKeys();
+        const { client, row } = await listed(file.id);
+        const shown = async () => {
+            const version = (await client.versions(await row())).find(({ id }) => id === past.id)!;
+            return [version.content?.plaintextSize, version.integrity];
+        };
+        expect(await shown()).toEqual([10, 'verified']);
+        // It still opens, but nothing says any more that it was there when the key ended.
+        await db.execute(
+            `update drive_history_keys set signature = decode(repeat('5a', 64), 'hex') where node_id = '${file.id}'`,
+        );
+        expect(await shown()).toEqual([10, 'unchecked']);
+    });
+
+    test('are restored as a new version of the same bytes, under the file’s present key', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        await changeKeys();
+        const { client, row } = await listed(file.id);
+        const before = await row();
+        const after = await client.restoreVersion(before, past.id);
+        const current = after.currentVersion!;
+        expect(current.id).not.toBe(past.id);
+        const restored = (await versionsOf(file.id)).find((version) => version.id === current.id)!;
+        const { key } = await now(file.id);
+        const context = { ...past.context, versionId: current.id };
+        const opened = await openVersion(restored.contentKeyEnvelope!, key, context);
+        expect(buffer(opened.contentKey).equals(buffer(past.contentKey))).toBe(true);
+        expect(restored.keyId!.equals(buffer(await historyKeyId(key)))).toBe(true);
+        expect((await row()).integrity).toMatchObject({ version: 'verified' });
+        // The next change needs nothing more of it.
+        await changeKeys();
+        expect((await row()).content?.plaintextSize).toBe(10);
+    });
+
+    test('are restored over the version the person saw, and over no newer one', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const { client, row, sent } = await listed(file.id);
+        const before = await row();
+        await (await theirs.upload({ onto: file })).finish();
+        const was = await rowOf(file.id);
+        await expect(client.restoreVersion(before, past.id)).rejects.toMatchObject({
+            code: 'stale',
+        });
+        expect([await rowOf(file.id), sent]).toEqual([was, []]);
+    });
+
+    test('are restored after a key change that came between, sealed again under the new key', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const { client, row } = await listed(file.id);
+        const before = await row();
+        await changeKeys();
+        const after = await client.restoreVersion(before, past.id);
+        const restored = (await versionsOf(file.id)).find(
+            (version) => version.id === after.currentVersion!.id,
+        )!;
+        const { key } = await now(file.id);
+        expect(restored.keyId!.equals(buffer(await historyKeyId(key)))).toBe(true);
+    });
+});
+
+describe('a manager’s browser, after a member’s key change of a file with past keys', () => {
+    /* A file with a past key a manager's change closed, and one a member's did. What `spoil` does is of that change. */
+    async function walked(spoil: (id: string) => Promise<unknown> = async () => {}) {
+        const f = await family();
+        const plans = await f.folder(f.top, 'Plans');
+        const { id } = await f.file(plans, 'Will');
+        const may = (roles: Parameters<typeof setTestMember>[0]['roles']) =>
+            setTestMember({ groupId: f.groupId, userId: f.manager.userId, state: 'active', roles });
+        const item = async () => ({
+            id,
+            key: await f.keyOf(id),
+            epoch: (await rowOf(id)).keyEpoch,
+        });
+        const drives = driveOf(f.ws, f.manager.userId);
+        const change = async () => {
+            await server.startRotation(f.manager.userId, f.ws, plans.id);
+            const { client } = await f.browser(await f.device(), { pastKeys: true });
+            await client.walkRotation((await f.running())!);
+            expect(await f.running()).toBeNull();
+        };
+        const first = await older(drives, await item(), f.member.userId);
+        await change();
+        const second = await older(drives, await item(), f.member.userId);
+        await may([]);
+        await change();
+        await may(['billing', 'guardian', 'members']);
+        await spoil(id);
+        const { client, requests } = await f.browser(await f.device(), { pastKeys: true });
+        const settle = async () => {
+            const passes = [];
+            for (let pass = 0; pass < 3; pass++)
+                passes.push(
+                    await client.settleReplaced(f.ws, { changeKeys: client.changeKeptKeys }),
+                );
+            return passes;
+        };
+        /* Its earlier versions open with what the server has, and are on the lists. */
+        const whole = async () => {
+            for (const past of [first, second]) {
+                const read = await readsPast(drives, await item(), past, f.publicKey);
+                expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+                expect(read.listed).toBe(true);
+            }
+        };
+        const waits = async () => [
+            (await entriesOf(id)).filter((entry) => entry.waits).length,
+            (await partsOf(id)).length,
+            await db.$count(driveReplacedHistory),
+        ];
+        return { settle, whole, waits, requests, change };
+    }
+
+    test('lets go of what was kept when it is the same, without a key change', async () => {
+        const { settle, whole, waits, requests } = await walked();
+        expect(await waits()).not.toEqual([0, 0, 0]);
+        const [pass] = await settle();
+        expect(pass).toMatchObject({ restored: 0, left: 0, retry: false, more: false });
+        expect(await waits()).toEqual([0, 0, 0]);
+        expect(requests.filter(({ what }) => what === 'start')).toEqual([]);
+        await whole();
+    });
+
+    test.each([
+        [
+            'an entry that opens with nothing',
+            (id: string) =>
+                `update drive_history_keys set key_envelope = decode(repeat('5a', 136), 'hex') where node_id = '${id}'`,
+        ],
+        [
+            'a list with a signature that doesn’t hold',
+            (id: string) =>
+                `update drive_history_keys set signature = decode(repeat('5a', 64), 'hex') where node_id = '${id}' and waits`,
+        ],
+        [
+            'versions without their key’s name',
+            (id: string) =>
+                `update file_versions set key_id = null, key_epoch = null, unopened = true, key_id_waits = true
+                 where node_id = '${id}' and superseded_at is not null`,
+        ],
+    ])('puts right %s, and lets go of what was kept only then', async (_, spoiled) => {
+        const { settle, whole, waits, requests, change } = await walked((id) =>
+            db.execute(spoiled(id)),
+        );
+        await settle();
+        expect(requests.filter(({ what }) => what === 'start')).toHaveLength(1);
+        await whole();
+        expect(await waits()).toEqual([0, 0, 0]);
+        // And the next change takes them along.
+        await change();
+        await whole();
+    });
 });

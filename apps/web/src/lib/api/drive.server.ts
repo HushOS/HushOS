@@ -1064,11 +1064,15 @@ export const driveApi = new Elysia()
                 '/drive/workspaces/:id/replaced/confirm',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ items: replacedConfirmationsSchema }),
+                    body: t.Object({
+                        items: replacedConfirmationsSchema,
+                        // From an app that compares a file's past keys as well.
+                        pastKeys: t.Optional(t.Boolean()),
+                    }),
                     response: { 200: replacedConfirmedResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.confirmReplaced(user.id, params.id, body.items),
+                    drive.confirmReplaced(user.id, params.id, body.items, body.pastKeys),
             )
             // Change feeds: a range over the workspace's sequence; a share's is filtered to its subtree.
             .get(

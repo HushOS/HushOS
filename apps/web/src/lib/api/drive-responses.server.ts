@@ -572,6 +572,34 @@ export const replacedResponse = t.Object({
                     }),
                 ),
             }),
+            past: t.Optional(
+                t.Object({
+                    entries: t.Array(
+                        t.Object({
+                            keyId: t.String(),
+                            keyEnvelope: t.Nullable(t.String()),
+                            keyEpoch: t.Integer(),
+                            ofEpoch: t.Nullable(t.Integer()),
+                            waits: t.Boolean(),
+                            listed: t.String(),
+                            signerId: t.Nullable(t.String()),
+                            signerKeyVersion: t.Integer(),
+                            signature: t.String(),
+                            rest: t.Nullable(t.String()),
+                        }),
+                    ),
+                    kept: t.Array(
+                        t.Object({
+                            keyId: t.String(),
+                            keyEnvelope: t.String(),
+                            keyEpoch: t.Integer(),
+                        }),
+                    ),
+                    versions: t.Array(
+                        t.Object({ id: t.String(), keyId: t.Nullable(t.String()) }),
+                    ),
+                }),
+            ),
         }),
     ),
     ...keptAround,

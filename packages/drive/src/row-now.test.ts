@@ -293,10 +293,10 @@ async function browser(asking: (what: string, input?: unknown) => unknown = () =
         changes: (_: string, since: number) =>
             asked('changes', () => server.changes(me, ws, since)),
         kept: () => asked('kept', () => server.kept(me, ws)),
-        versions: (_: string, id: string) =>
-            asked('versions', () => server.listVersions(me, ws, id)),
-        restoreVersion: (_: string, id: string) =>
-            asked('restore version', () => server.restoreVersion(me, ws, id)),
+        history: (_: string, id: string, after?: string) =>
+            asked('versions', () => server.listHistory(me, ws, id, after)),
+        restoreVersions: (_: string, files: server.RestoreVersionWire[]) =>
+            asked('restore version', () => server.restoreVersions(me, ws, files)),
         allocateEpochs: (_: string, count: number) =>
             asked('epochs', () => server.allocateEpochs(me, ws, count)),
         copy: (_: string, id: string, input: Parameters<typeof server.copyNode>[3]) =>

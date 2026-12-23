@@ -101,7 +101,10 @@ export type OpenKey = {
     keyId: Buffer;
     count: number;
     digest: string;
-    /* The list itself, where the file has versions whose key isn't known: the device adds those it finds under it. */
+    /*
+     * The list itself, where the file has versions whose key isn't known, or was named by a batch nobody who may has
+     * compared: the device adds those it finds under it.
+     */
     listed: Buffer | null;
 };
 export type HistoryWork = {
@@ -215,7 +218,8 @@ function pastOf(entries: HistoryWork['entries'], versions: readonly Earlier[]) {
         if (entry) entry.ofEpoch ??= version.key_epoch;
         else under.set(key, [...(under.get(key) ?? []), version]);
     }
-    const whole = versions.some((version) => version.key_id === null);
+    // Also where a name waits: a manager's device may find that another key opens the version.
+    const whole = versions.some((version) => version.key_id === null || version.key_id_waits);
     const open = [...under.values()].map((each): OpenKey => {
         const listed = listOf(each);
         return {
@@ -226,6 +230,58 @@ function pastOf(entries: HistoryWork['entries'], versions: readonly Earlier[]) {
         };
     });
     return { entries, open };
+}
+
+/* What a manager's device compares of a file's past keys (kept-repair.ts, listReplaced). */
+export type PastPage = {
+    entries: (EntryRow & {
+        listed: Buffer;
+        signer_id: string | null;
+        signer_key_version: number;
+        signature: Buffer;
+        ofEpoch: number | null;
+        /* Of one that waits: the lines of the versions under it that don't. */
+        rest: Buffer | null;
+    })[];
+    kept: { key_id: Buffer; key_envelope: Buffer; key_epoch: number }[];
+    /* The earlier versions whose key a batch named since the file was last confirmed, or nobody has. */
+    versions: { id: string; keyId: Buffer | null }[];
+};
+/* Of these files, by file; nothing for one without past keys. */
+export async function pastPage(tx: Tx, nodeIds: readonly string[]) {
+    const out = new Map<string, PastPage>();
+    if (!nodeIds.length) return out;
+    const { rows: entries } = await tx.execute<PastPage['entries'][number]>(sql`
+        select node_id, key_id, key_envelope, key_epoch, waits, listed, signer_id, signer_key_version, signature
+        from drive_history_keys where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
+    const { rows: kept } = await tx.execute<PastPage['kept'][number] & { node_id: string }>(sql`
+        select node_id, key_id, key_envelope, key_epoch from drive_replaced_history
+        where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
+    const versions = await earlierOf(tx, nodeIds);
+    for (const id of nodeIds) {
+        const own = versions.filter((version) => version.node_id === id);
+        const past: PastPage = {
+            entries: entries
+                .filter((entry) => entry.node_id === id)
+                .map((entry) => {
+                    const under = own.filter((version) => version.key_id?.equals(entry.key_id));
+                    return {
+                        ...entry,
+                        ofEpoch: under[0]?.key_epoch ?? null,
+                        rest: entry.waits
+                            ? listOf(under.filter((version) => !version.key_id_waits))
+                            : null,
+                    };
+                }),
+            kept: kept.filter((entry) => entry.node_id === id),
+            versions: own
+                .filter((version) => version.key_id_waits || version.key_id === null)
+                .map((version) => ({ id: version.id, keyId: version.key_id })),
+        };
+        const waits = own.some((version) => version.key_id_waits);
+        if (past.entries.length || past.kept.length || waits) out.set(id, past);
+    }
+    return out;
 }
 
 /* What a batch says of a file's past, beside its present version. */

@@ -387,6 +387,7 @@ export function harness(
                 return {
                     contentNonce: 'n',
                     contentKeyEnvelope: `c-${calls.filter((call) => call === operation).length}`,
+                    keyId: `key-of-${(input as CryptoRequests['driveUploadPrepare']).nodeId}`,
                     chunkCount: chunks,
                     ciphertextSize: plaintextSize + 16 * chunks,
                     thumbnail: null,
@@ -458,7 +459,10 @@ export function harness(
                 refuseOtherEpoch(input as CryptoRequests['driveUploadRewrap']);
                 signed.push({ operation, signAs });
                 await options.rewrapHold?.();
-                return { contentKeyEnvelope: `rewrapped-under-${nodeId}` } as CryptoResults[K];
+                return {
+                    contentKeyEnvelope: `rewrapped-under-${nodeId}`,
+                    keyId: `key-of-${nodeId}`,
+                } as CryptoResults[K];
             }
             default:
                 throw new Error(`unexpected ${operation}`);

@@ -11,7 +11,7 @@ import {
     type Tx,
     type Walk,
 } from './drive';
-import { confirmHistory, pastWaits, type PastKeys } from './history';
+import { confirmHistory, pastPage, pastWaits, type PastKeys } from './history';
 import { asideWithPast, dropKept, dropReplaced, isHolder, NO_JIT } from './kept';
 
 /*
@@ -711,7 +711,7 @@ export type EarlierGrantRow = {
 
 /*
  * The items of a page by id, or those of `items` that have anything: each as listKept has it, with its
- * versions' records as they are now, and with the keys and records a batch replaced; the folders above;
+ * versions' records as they are now, with the keys and records a batch replaced, and with a file's past keys; the folders above;
  * and every step above any of those keys. `grants`: this person's own grants of the family folder's
  * earlier keys that those steps name, since the one they are served has only the present key. All of one
  * moment. Items in the Trash are in it, and those inside a folder deleted forever are not.
@@ -748,6 +748,7 @@ export async function listReplaced(input: {
                             keys: replaced?.keys.get(item.node.id) ?? [],
                             parts: replaced?.parts.get(item.node.id) ?? [],
                         },
+                        past: replaced?.past.get(item.node.id) ?? null,
                     }));
                     return {
                         status: 'ok' as const,
@@ -823,13 +824,16 @@ async function replacedOf(
                   order by g.workspace_key_version, g.grantee_key_version desc`)
           ).rows
         : [];
+    const past = await pastPage(tx, ids);
+    const pastKeys = [...past.values()].reduce((sum, { entries }) => sum + entries.length, 0);
     return {
         parts: byNode(parts),
         keys: byNode(keys),
         versions: byNode(versions),
         steps,
         grants,
-        cut: steps.length + keys.length > most,
+        past,
+        cut: steps.length + keys.length + pastKeys > most,
     };
 }
 

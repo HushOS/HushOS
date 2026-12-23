@@ -434,6 +434,28 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
                 replacedBy: Signer[];
             } & SignedRecordView)[];
         };
+        /*
+         * A file's past keys, where it has any (docs/drive-design.md, "What a member's batch replaced"): each entry
+         * with its list and who signed that, `kept`, the first of each a batch replaced, and which of `versions`
+         * are earlier ones whose key such a batch named, or nobody has. `rest`, of an entry that waits: the lines of
+         * the versions under it that aren't among those.
+         */
+        past?: {
+            entries: {
+                keyId: string;
+                keyEnvelope: string | null;
+                keyEpoch: number;
+                ofEpoch: number | null;
+                waits: boolean;
+                listed: string;
+                signerId: string | null;
+                signerKeyVersion: number;
+                signature: string;
+                rest: string | null;
+            }[];
+            kept: { keyId: string; keyEnvelope: string; keyEpoch: number }[];
+            versions: { id: string; keyId: string | null }[];
+        };
     })[];
     replacedSteps: KeptPage['steps'];
     grants: {
@@ -872,7 +894,7 @@ export type HistoryPage = {
         keyEpoch: number;
         /* The digests of the versions there were when the key ended, and who signed for them. */
         listed: string;
-        signer: Signer;
+        signer: Signer & { keyVersion: number };
         signature: string;
     }[];
     nextCursor: string | null;

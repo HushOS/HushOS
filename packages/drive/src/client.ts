@@ -4,6 +4,8 @@ import type {
     DriveContentInfo,
     DriveSignedNode,
     DriveSignedVersion,
+    Listed,
+    PastKey,
     DriveSigners,
     DriveVersionEnvelope,
     FamilyListEntry,
@@ -164,8 +166,10 @@ export type DriveNode = NodeView & {
     integrity: NodeIntegrity | Pending | null;
 };
 
+/* A version as Versions lists it: an earlier one with the past key it is under, where the server names one. */
+type ListedVersion = VersionView & { pastKey?: PastKey };
 /* The version as the worker wants it: envelope, suite, and suite 1's row size. */
-export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
+export function versionEnvelopeOf(version: ListedVersion): DriveVersionEnvelope {
     return {
         id: version.id,
         objectId: version.objectId,
@@ -174,6 +178,7 @@ export function versionEnvelopeOf(version: VersionView): DriveVersionEnvelope {
         plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
         // A key change carried it as it was: the worker tries no key on it.
         ...(version.unopened ? { unopened: true } : {}),
+        ...(version.pastKey ? { pastKey: version.pastKey } : {}),
     };
 }
 
@@ -284,26 +289,33 @@ export function replacedInput(page: ReplacedPage): CryptoRequests['driveJudgeRep
         signature: record.signature,
         rekey: servedRekeyOf(record.rekey),
     });
+    const recordOf = (version: ReplacedPage['items'][number]['versions'][number]) => ({
+        id: version.id,
+        objectId: version.objectId,
+        contentSuite: version.contentSuite,
+        contentKeyEnvelope: version.contentKeyEnvelope,
+        plaintextSize: version.plaintextSize === null ? null : Number(version.plaintextSize),
+        ...(version.unopened ? { unopened: true } : {}),
+    });
     return {
         ...page,
-        items: page.items.map(({ node, versions, replaced, ...item }) => ({
+        items: page.items.map(({ node, versions, replaced, past, ...item }) => ({
             ...item,
             node,
+            past: past && {
+                ...past,
+                versions: past.versions.flatMap(({ id, keyId }) => {
+                    const version = versions.find((each) => each.id === id);
+                    return version ? [{ ...recordOf(version), ...signed(version), keyId }] : [];
+                }),
+            },
             kind: node.kind,
             name: {
                 signer: node.metadataSigner?.id ?? null,
                 signature: node.metadataSignature ?? null,
                 rekey: servedRekeyOf(node.metadataRekey),
             },
-            versions: versions.map((version) => ({
-                id: version.id,
-                objectId: version.objectId,
-                contentSuite: version.contentSuite,
-                contentKeyEnvelope: version.contentKeyEnvelope,
-                plaintextSize:
-                    version.plaintextSize === null ? null : Number(version.plaintextSize),
-                ...(version.unopened ? { unopened: true } : {}),
-            })),
+            versions: versions.map(recordOf),
             replaced: {
                 keys: replaced.keys,
                 parts: replaced.parts.map((part) => ({
@@ -333,7 +345,7 @@ export function signedNodeOf(node: NodeView, versions: VersionView[]): DriveSign
         versions: versions.map(signedVersionOf),
     };
 }
-function signedVersionOf(version: VersionView): DriveSignedVersion {
+function signedVersionOf(version: ListedVersion): DriveSignedVersion {
     return {
         id: version.id,
         objectId: version.objectId,
@@ -342,6 +354,7 @@ function signedVersionOf(version: VersionView): DriveSignedVersion {
         signer: version.signer?.id ?? null,
         signature: version.signature ?? null,
         rekey: servedRekeyOf(version.rekey),
+        ...(version.pastKey ? { pastKey: version.pastKey } : {}),
     };
 }
 
@@ -468,6 +481,8 @@ export type VerifiedRecords = {
         integrity: RecordIntegrity;
         via: string | null;
         rekey?: RekeyChecked | null;
+        /* Of one under a past key: whether it is on the list that closed the key. */
+        listed?: Listed;
     }[];
 }[];
 export type RekeyChecked = { rekeyer: RecordIntegrity; via: string | null; bound: boolean | null };
@@ -962,6 +977,7 @@ const isKeysPending = (error: unknown) =>
     error instanceof Error && error.message === KEY_CHANGE_PENDING;
 /* Refused by the gate, unsent, for a key change of this tab's own alone. */
 const heldByKeys = (error: unknown) => isBehind(error) && isKeysPending(error);
+const FILE_CHANGED = 'This file changed. Try again.';
 /* Whether a seal or its write was refused for what a fresh look at the item may settle: its key moved. */
 function keyMoved(error: unknown) {
     if (error instanceof DriveApiError) return error.code === 'stale';
@@ -1432,10 +1448,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // still being confirmed would otherwise vouch for what they wrote.
         await trustedSigners();
         await ready(workspaceId);
+        const closed = nodes.some((node) => node.versions?.some((version) => version.pastKey));
+        const owner = closed ? await ownerOf(workspaceId) : undefined;
         const { nodes: verified } = await rpc('driveVerify', {
             workspaceId,
             signers: await trustedSigners(),
             nodes,
+            ...(owner ? { owner } : {}),
         });
         return verified.map((node) => ({
             id: node.id,
@@ -1447,8 +1466,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 integrity: version.integrity,
                 via: null,
                 rekey: version.rekey ? { ...version.rekey, via: null } : null,
+                ...(version.listed ? { listed: version.listed } : {}),
             })),
         }));
+    }
+    /* Whose drive a shared item is in, who closes its files' past keys: undefined for one's own. */
+    async function ownerOf(workspaceId: string) {
+        if (workspaceId === ownWorkspaceId()) return undefined;
+        const mount = (await mountShares()).find(({ node }) => node.workspaceId === workspaceId);
+        return mount?.granter.id;
     }
     /* The trust set, or a refusal: nothing is checked or re-signed against a guess. */
     async function trustedSigners() {
@@ -4295,6 +4321,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             versionIdSeed,
             contentKeyEnvelope: sealed.contentKeyEnvelope,
             versionSignature: sealed.versionSignature,
+            keyId: sealed.keyId,
         });
         return (await decorate([result.node]))[0]!;
     }
@@ -4356,7 +4383,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const link = viaLink(node.workspaceId);
         let listed = await versionsNow(node);
         if (!listed.length)
-            return [] as (VersionListView & {
+            return [] as (VersionListView & { pastKey?: PastKey } & {
                 content: DriveContentInfo | null;
                 integrity: RecordIntegrity | null;
                 rekeyed: RekeyNote | null;
@@ -4393,7 +4420,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const check = checked.get(version.id);
             return {
                 ...version,
-                integrity: link ? null : (check?.integrity ?? 'unchecked'),
+                // One under a past key is what its writer signed, and there when the key ended: with only
+                // the first known, nobody can say that it is as old as it says.
+                integrity: link
+                    ? null
+                    : check && (check.listed ?? 'listed') === 'listed'
+                      ? check.integrity
+                      : 'unchecked',
                 rekeyed: link
                     ? null
                     : rekeyNoteOf(version.rekey, version.signer ?? null, check?.rekey),
@@ -4407,9 +4440,63 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             };
         });
     }
+    /*
+     * An earlier version as a new one on top (docs/version-history-design.md 5): the same stored bytes, its record
+     * sealed again under the file's present key. After a key change that came between, the file is read again and it
+     * goes once more, as long as the version it takes the place of is the one the person saw.
+     */
     async function restoreVersion(node: DriveNode, versionId: string) {
-        const result = await api.restoreVersion(node.workspaceId, versionId);
-        return (await decorate([result.node]))[0]!;
+        const startedIn = session;
+        const { id, seed } = await newId('version', node.workspaceId);
+        for (let again = true; ; again = false) {
+            await pastKeyChange(node.workspaceId, startedIn);
+            try {
+                return await restoreOnce(node, versionId, { id, seed }, startedIn);
+            } catch (error) {
+                if (!again || !keyMoved(error)) throw error;
+            }
+        }
+    }
+    async function restoreOnce(
+        node: DriveNode,
+        versionId: string,
+        made: { id: string; seed: string },
+        startedIn: number,
+    ) {
+        const ws = node.workspaceId;
+        await ready(ws);
+        const now = await lookAgain(node);
+        const from = now && (await versions(now)).find((version) => version.id === versionId);
+        if (!from) throw new DriveApiError('This version no longer exists.', 'not-found', 404);
+        const present = now.currentVersion?.id;
+        if (!present || present !== node.currentVersion?.id || now.changeSeq === null)
+            throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        const sealed = await rpc('driveRestoreVersion', {
+            workspaceId: ws,
+            nodeId: now.id,
+            keyEpoch: now.keyEpoch,
+            version: versionEnvelopeOf(from),
+            versionId: made.id,
+            signAs: signatureFormFor(from.integrity),
+        });
+        const file = {
+            nodeId: now.id,
+            changeSeq: now.changeSeq,
+            fromVersionId: versionId,
+            expectedVersionId: present,
+            versionId: made.id,
+            versionIdSeed: made.seed,
+            ...sealed,
+        };
+        const check = () => {
+            if (session !== startedIn) throw new WriteRefused(DRIVE_CLOSED);
+        };
+        const send = () => server.restoreVersions(ws, [file]);
+        const [result] = (await sendAdmitted(ws, undefined, send, { check })).results;
+        if (result?.status === 'restored') return (await decorate([result.node]))[0]!;
+        const moved = result?.reason === 'stale' || result?.reason === 'rotating';
+        const code = moved ? 'stale' : 'conflict';
+        throw new DriveApiError(result?.message ?? FILE_CHANGED, code, 409);
     }
     /*
      * A copy this device made and didn't share, gone only while `versionId`, the version it saved, is
@@ -6840,7 +6927,22 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /* A file's versions as the server lists them now, newest first, none opened: whether it is the same list as before. */
     async function versionsNow(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
-        return (await api.versions(node.workspaceId, node.id)).versions;
+        const listed: (VersionListView & { pastKey?: PastKey })[] = [];
+        for (let after: string | undefined; ;) {
+            const page = await api.history(node.workspaceId, node.id, after);
+            for (const { keyId, keyEpoch: ofEpoch, ...version } of page.versions) {
+                const past = page.pastKeys.find((each) => each.keyId === keyId);
+                if (!past) {
+                    listed.push(version);
+                    continue;
+                }
+                const { signer, ...entry } = past;
+                const by = { signerId: signer.id, signerKeyVersion: signer.keyVersion };
+                listed.push({ ...version, pastKey: { ...entry, ...by, ofEpoch } });
+            }
+            if (!page.nextCursor) return listed;
+            after = page.nextCursor;
+        }
     }
 
     /*

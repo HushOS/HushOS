@@ -205,7 +205,7 @@ A digest covers a version's id, object, suite, record, signer and signature.
 - **A key has a name of its own, not an epoch.** A file can have two keys at one epoch after a move, and a stale device can write a version under a key that is only among the kept ones. The device that uploads says which key it used, and each of those keys gets its own row.
 - **The server can check completeness.** The batch must bring exactly one row for each `key_id` its earlier versions name, no more and no fewer. A device can't forget one.
 
-A version from an older app, or from before this, has no `key_id`. The key change's work brings those records whole, the device tries the file's present, previous and kept keys as #679 does, and sends each one's `key_id` back. **There are never many of these.** From the release that keeps more versions, a new version without a `key_id` is refused with "Update HushOS", so a file has at most the two it had before and the first of one an old app made. A device may also answer "I have no such key", for a `key_id` that somebody made up: the versions stay, read "Doesn't open", and the walk goes on. Kept envelopes go only once every version is named.
+A version from an older app, or from before this, has no `key_id`. The key change's work brings those records whole, the device tries the file's present, previous and kept keys as #679 does, and sends each one's `key_id` back. **There are never many of these.** A save by an older app, which names none, is taken as it is today, and a file keeps only a few such versions: the bound comes with the versions kept longer (section 11, 4). A device may also answer "I have no such key", for a `key_id` that somebody made up: the versions stay, read "Doesn't open", and the walk goes on. Kept envelopes go only once every version is named.
 
 **Why not a wrapped key per version, sealed again each time?** That is what we have now, less the signature, and it has the same virtues as the ring: nothing depends on anything else. It was measured the same way: 7 microseconds to seal one again, so 200 versions of 10,000 files are 14 s, about 400 MB each way and 2,000,000 rows updated under the lock. A file has as many keys as it had key changes in the time its versions cover, usually none or one. So the ring is that idea with each key carried once.
 
@@ -280,7 +280,7 @@ Better besides: an old version keeps its writer's signature. Today a key change 
 
 Checked in the code: the phones list every earlier version the server sends. The web shows one, and is always current.
 
-- **Saving** works unchanged until more versions are kept (PR 4). From then on a new version of a file has to name its key, and an app from before PR 3 is told to update. New files are taken from any app.
+- **Saving** goes on working. A new version from an app from before PR 3 doesn't name its key, and a file keeps only a few of those once more versions are kept (PR 4).
 - **The old list route keeps answering with every version**, up to the ceiling. It must not hide the ones an old app can't open: "Replace and delete the original" lists the versions, deletes those, and says the original is gone. If some were left out, that would be false.
 - **The new restore route is there only while the server is set to carry past keys** (`DRIVE_PAST_KEYS_ENABLED`). Otherwise it answers as any route the server doesn't have, so no two versions of a file share their bytes on a server that never turned it on. What counts and deletes versions knows of such pairs either way.
 - **The old restore route ends for a file once it has a past key**: "Update HushOS to restore this version." It swaps two versions without sealing anything, so it could make present a version whose record is under a past key, which then opens for nobody who looks at the file. Until a file has one, released apps restore as they do now. A swapped version was also the file twice, and a row has room for one time. An old app can't make a new version instead, because its record names the version it is for.
@@ -288,7 +288,7 @@ Checked in the code: the phones list every earlier version the server sends. The
 - **A release from before past keys** can run on the same database, and change no key of a file that has some: the database refuses it.
 - **"Waits here for 30 days"** in an old app is roughly right for the newest and wrong for the rest. Accepted.
 
-So reading and restoring ship one release before the server keeps more than one (section 11).
+The server keeps more than one only while files carry their past keys (`DRIVE_PAST_KEYS_ENABLED`, `docs/self-hosting.md`).
 
 ## 6. Mistakes, hostile editors, ransomware
 
@@ -387,7 +387,7 @@ Each covers the web, iPhone and Android, with the server, the core and the Mac w
 1. **Who may delete** (section 6, "The rule"), with `written_by`, which it can't do without. Small, and closes half of a hole that is open today: an editor can no longer delete what they saved over, but two saves still push it out.
    **Then, if released apps cope, 1b:** beside the newest earlier version a file keeps one more, the last that a person wrote and somebody else saved over, for 30 days. Never more than two, so key changes stay as small as they are. It closes the other half against one person; two who take turns can still push it out, until PR 4. If released apps don't cope with a second earlier version, there is no 1b.
 2. **#679**, on every client. Already under way.
-3. **Past keys:** `key_id`, the ring and its lists in TypeScript and Rust, key changes that carry only the present version, restoring as a new version and the old restore's end, the paged list route. The server still keeps one earlier version. **Released, and the phones' minimum for key changes raised, before the next.**
+3. **Past keys:** `key_id`, the ring and its lists in TypeScript and Rust, key changes that carry only the present version, restoring as a new version and the old restore's end, the paged list route. The server still keeps one earlier version.
 4. **Keeping more:** the age rule, protection, space and limits, the ceiling of twice the plan, deleting forever in fixed statements, the Versions screen, the setting, the storage page, and every text in section 8. This is the release people notice.
 5. **Put a folder back to a day.**
 6. **Compare two versions:** images and text.
@@ -409,6 +409,6 @@ The owner agreed to all of these.
 8. **People who can only view** see the present version, not the past ones. The security page will say that this is the server's rule.
 9. **Put a folder back to a day** comes in the second release. The first already keeps what it needs.
 10. **Moving a file into or out of a family folder** leaves its earlier versions behind, with the number shown first. For now: it is a real loss, and the alternative is uploading all of them.
-11. **Old apps** can't restore a version once we keep more, until they are updated. From the release after that, they can't save over a file either.
+11. **Old apps** can't restore a version once we keep more, until they are updated. They can still save over a file.
 12. **Before the identity upgrade,** with signed lists for old versions agreed in both designs first.
 13. **Moving out of a family folder:** a member who isn't a manager can move out only what is theirs alone. They can copy anything.

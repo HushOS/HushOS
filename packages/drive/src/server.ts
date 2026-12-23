@@ -9,6 +9,7 @@ import {
     type IdKind,
     type NameBefore,
     type NodeRow,
+    type PastPage,
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
@@ -4532,6 +4533,27 @@ export async function confirmKept(userId: string, workspaceId: string, items: Ke
     return { results: done.results };
 }
 
+const pastView = ({ entries, kept, versions }: PastPage) => ({
+    entries: entries.map((entry) => ({
+        keyId: b64(entry.key_id),
+        keyEnvelope: entry.key_envelope && b64(entry.key_envelope),
+        keyEpoch: entry.key_epoch,
+        ofEpoch: entry.ofEpoch,
+        waits: entry.waits,
+        listed: b64(entry.listed),
+        signerId: entry.signer_id,
+        signerKeyVersion: entry.signer_key_version,
+        signature: b64(entry.signature),
+        rest: entry.rest && b64(entry.rest),
+    })),
+    kept: kept.map((entry) => ({
+        keyId: b64(entry.key_id),
+        keyEnvelope: b64(entry.key_envelope),
+        keyEpoch: entry.key_epoch,
+    })),
+    versions: versions.map(({ id, keyId }) => ({ id, keyId: keyId && b64(keyId) })),
+});
+
 /* What a batch of a key change replaced in a family folder, for a manager's device to compare (ReplacedPage in api.ts). */
 export async function replaced(
     userId: string,
@@ -4557,7 +4579,7 @@ export async function replaced(
     return {
         ...view,
         items: view.items.map((item, at) => {
-            const { versions, replaced: was } = page.items[at]!;
+            const { versions, replaced: was, past } = page.items[at]!;
             return {
                 ...item,
                 versions: versions.map((version) => ({
@@ -4586,6 +4608,7 @@ export async function replaced(
                         ...signed(part),
                     })),
                 },
+                ...(past ? { past: pastView(past) } : {}),
             };
         }),
         replacedSteps: page.replacedSteps.map(keptStepView),
@@ -4606,6 +4629,7 @@ export async function confirmReplaced(
     userId: string,
     workspaceId: string,
     items: { id: string; changeSeq: number }[],
+    pastKeys = false,
 ) {
     if (items.length < 1 || items.length > MAX_KEPT_CONFIRM)
         throw new DriveError('invalid', `Send between 1 and ${MAX_KEPT_CONFIRM} items at a time.`);
@@ -4614,7 +4638,7 @@ export async function confirmReplaced(
     await requireMember(userId, workspaceId);
     await limitKept('confirm', userId, KEPT_CONFIRMS_PER_MINUTE);
     const done = await busyAsConflict(
-        keptRepository.confirmReplaced({ workspaceId, userId, items }),
+        keptRepository.confirmReplaced({ workspaceId, userId, items, pastKeys }),
     );
     if (done.status === 'not-holder') throw notKeptHolder();
     return { results: done.results };
