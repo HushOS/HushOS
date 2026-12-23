@@ -1,0 +1,16 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  h_f7ba60a6997566 108,110,117,124,126,150,170,309-310,312,654,724-725,740,857,865-866,870
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  h_f7ba60a6997566 148,154,167,173,179,181,186,209,220,224,234,255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e9b6ab6fc4ea817390f1b31befbb7cacb9a1b94e",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
