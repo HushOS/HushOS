@@ -1,0 +1,25 @@
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_115661f7695abc 373,376,972,975,1848
+apps/web/src/components/drive/sharing/access.test.tsx
+  s_4677cab5ae2f49::t_f776eea000e50f 10,25-28,33,36,44-71,76-77,79,87,95-96
+apps/web/src/components/drive/sharing/access.tsx
+  s_4677cab5ae2f49::t_aa469ea8acff18 18-33,37-39,44,51-52,61,64
+apps/web/src/components/shared/access-cell.tsx
+  s_4677cab5ae2f49::t_19b766d8e00ea3 29-30,40,45,47,49-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "702f11f20f93143e594b0040a5b849555670201d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
