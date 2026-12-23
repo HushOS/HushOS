@@ -771,6 +771,9 @@ class ImageEditingTest {
         val adopted = bench.file(read.id)
         assertEquals("renamed.png" to adopted, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.NONE))
         assertEquals("photo (redacted).png" to read, ImageEditing.copyName(read, adopted, ImageEditing.Kind.PNG, EditedMark.REDACTED))
+        // Signed as the copy in My files by now: the name is still made from the opened photo's, never "(redacted) (redacted)".
+        val made = bench.add("photo (redacted).png", "copy")
+        assertEquals("photo (redacted).png" to made, ImageEditing.copyName(made, made, ImageEditing.Kind.PNG, EditedMark.REDACTED, "photo.png"))
     }
 
     /*

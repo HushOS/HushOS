@@ -98,6 +98,8 @@ struct ImageEditorScreen: View {
     @State private var refused = false
     /* The row the bytes were read from: a new file is signed as it is. */
     @State private var read: Opened?
+    /* The opened photo's name: a new file's is made from it, whatever `read` and the file written became since. */
+    @State private var photo: String?
     /* The file written is the one opened, and its history may still hold the original (not purged). */
 
     @State private var saving = false
@@ -559,6 +561,7 @@ struct ImageEditorScreen: View {
                                        hasLocation: opened.hasLocation, versionId: file.node.currentVersion?.id)
             target = file
             read = file
+            photo = file.name
             marked = file
             destination = at
             startedFrom = file.node.currentVersion?.id
@@ -738,7 +741,7 @@ struct ImageEditorScreen: View {
             }
             let sources = try await vault.copySources(of: from, named: file)
             guard stillOn(token) else { return }
-            let name = imageEditedName(source: file.name, heic: saveState.apart && source.kind == .heic, mark: mark) ?? file.name
+            let name = imageEditedName(source: photo ?? file.name, heic: saveState.apart && source.kind == .heic, mark: mark) ?? file.name
             let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault),
                                                 stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
@@ -750,6 +753,7 @@ struct ImageEditorScreen: View {
             if place?.holds(made.file) == true, let versionId = made.versionId {
                 // Its place, its right to write and its file move on together.
                 (destination, refused) = (place, false)
+                read = TextEditing.signedAs(from, made: made.file, versionId: versionId, at: place)
                 marked = ImageEditing.marked(marked ?? shown, after: made.file, versionId: versionId, at: destination)
                 heldWork()?.moved(to: made.file, grant: store.editGrant(for: made.file))
                 target = made.file
@@ -902,7 +906,7 @@ struct ImageEditorScreen: View {
     private func remember() {
         guard !ending, phase == .editing, let source, let target, let destination else { return }
         let state = ImageEditorState(source: source, marks: marking.saved, saveState: saveState, target: target,
-                                     startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read,
+                                     startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read, photo: photo,
                                      status: status, askingLeave: confirmLeave, unsaved: edited)
         let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item))
         work.remember(state)
@@ -923,6 +927,7 @@ struct ImageEditorScreen: View {
         saveSession = state.saveSession
         destination = state.destination
         read = state.read
+        photo = state.photo
         status = state.status
         phase = .editing
         store.imageWork.hold(work, key: item.ref, owner: store.vault)
@@ -989,6 +994,7 @@ struct ImageEditorState {
     let saveSession: SaveSession
     let destination: EditDestination
     let read: Opened?
+    let photo: String?
     let status: String?
     let askingLeave: Bool
     /* An edit no save has yet. */

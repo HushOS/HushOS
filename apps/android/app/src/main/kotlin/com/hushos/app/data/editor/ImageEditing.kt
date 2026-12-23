@@ -361,9 +361,10 @@ object ImageEditing {
      * A new file's name, and the row it comes from (a copy is signed as that row too: copySources' `named`, as the text
      * editor's copy is): a marked or HEIC name is made from the row the bytes were read from (`source`); a copy under the
      * same name takes the name of the row being written (`target`, which may be a renamed row a save adopted since).
+     * `photo`: the opened photo's name, still that once `source` is the copy made of it (TextEditing.signedAs).
      */
-    fun copyName(source: Opened, target: Opened, kind: Kind, mark: EditedMark): Pair<String, Opened> =
-        name(source.name, kind, mark)?.let { it to source } ?: (target.name to target)
+    fun copyName(source: Opened, target: Opened, kind: Kind, mark: EditedMark, photo: String = source.name): Pair<String, Opened> =
+        name(photo, kind, mark)?.let { it to source } ?: (target.name to target)
 
     /* "Sam", "Sam and anyone with the link", "Sam, Alex and anyone with the link". */
     fun who(people: List<String>, link: Boolean): String? {

@@ -99,6 +99,7 @@ import { atHand, type StandIn, useStandIn } from '@/lib/viewers/stand-in';
 import { swipeAllowed } from '@/lib/viewers/swipe';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
 import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
+import type { KeptEdit } from '@/lib/images/edit-hand-over';
 
 /*
  * The viewer: one file at a time over the folder, with the neighbours a key
@@ -183,6 +184,7 @@ export function Preview({
     editable,
     viewOnly,
     unasked = false,
+    resume = null,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
@@ -215,12 +217,27 @@ export function Preview({
     viewOnly?: (node: DriveNode) => boolean;
     /* A visitor's page and a report's: downloads there ask nothing about files that can run. */
     unasked?: boolean;
+    /*
+     * Unsaved changes to `current`, a photo, from an editor that went with its page: its editor opens with
+     * them, and the viewer closes with the editor.
+     */
+    resume?: KeptEdit | null;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
      * listing lets go of the file (moved or deleted elsewhere): the save then says so.
      */
-    const [editing, setEditing] = useState<Editing | null>(null);
+    const [editing, setEditing] = useState<Editing | null>(() =>
+        resume
+            ? {
+                  session: ++sessions,
+                  start: resume.target.file,
+                  target: resume.target.file,
+                  read: { row: resume.target.file, versionId: resume.target.startedFrom },
+                  kind: 'image',
+              }
+            : null,
+    );
     /* Whether the editor has changes, as it said last: read when a close asks (after any wait, afresh). */
     const dirtyNow = useRef(false);
     const [asking, setAsking] = useState<((discard: boolean) => void) | null>(null);
@@ -359,6 +376,9 @@ export function Preview({
         onChange(null);
     };
     const over = editing === null;
+    useEffect(() => {
+        if (resume && over) onChange(null);
+    }, [resume, over, onChange]);
     // Saved to the person's own files meanwhile: what the editor is on now didn't end.
     const openedIn = editing?.start.workspaceId;
     const mine = editing !== null && editing.target.workspaceId !== openedIn;
@@ -675,6 +695,7 @@ export function Preview({
                                         actions={actions}
                                         guard={guard}
                                         ended={editingEnded}
+                                        resume={resume}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
