@@ -464,7 +464,8 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     val first = items.first()
     val excluded = items.map { it.id }.toSet()
     val source = first.node.workspaceId
-    val own = state.rootId?.let { model.item(it) }?.node?.workspaceId
+    // From the state, which keeps it when the server refuses the drive: the rows are gone then.
+    val own = state.ownWorkspace
     // One's own files or a family folder: the places a move may cross between (the vault decides again when the own drive
     // isn't known yet).
     fun ownPlace(workspaceId: String) = own == null || workspaceId.equals(own, ignoreCase = true) || model.families.isFamilyWorkspace(workspaceId)
@@ -484,7 +485,8 @@ private fun MovePickerSheet(model: DriveViewModel, state: DriveState, items: Lis
     LaunchedEffect(Unit) { if (state.shares == null) model.refreshShares() }
     // The shares loaded after the sheet opened: a share's items start in their share, not in Files they can't move to.
     LaunchedEffect(shareTop?.id) { if (shareTop != null && trail == listOf(files)) trail = listOf(Place(shareTop.id, shareTop.name, shareTop.node.workspaceId)) }
-    LaunchedEffect(folderId) { folderId?.let { if (!state.folders.containsKey(it)) model.refresh(it) } }
+    // Again when the drive is refused with the picker open, and when it is served again.
+    LaunchedEffect(folderId, state.unloaded) { folderId?.let { if (!state.folders.containsKey(it)) model.refresh(it) } }
     // A place takes the items when its capabilities let them in: files where it takes uploads, folders where it takes new
     // folders (a family folder waiting on a key change takes no new folder).
     fun takes(place: FolderPlace) = FolderCapabilities.of(place).let { if (items.any { it.isFolder }) it.newFolder else it.add }

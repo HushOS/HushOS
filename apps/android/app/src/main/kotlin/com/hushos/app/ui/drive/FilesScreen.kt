@@ -527,13 +527,14 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                     Button(onClick = { model.families.reopen(folderId!!) }) { Text("Try again") }
                                 }
                             }
-                            words.isNotEmpty() && items.isEmpty() -> item(key = "none") {
-                                EmptyState("No results for “${query.trim()}”", modifier = Modifier.padding(top = 48.dp))
-                            }
-                            // The drive itself, which this folder waits for, or whose top folder was never read here.
+                            // The drive itself, which this folder waits for, or whose top folder was never read here; and no search
+                            // of it finds nothing while it can't be read.
                             !loaded && !state.unreachable && if (folderId == null) (state.unloaded || state.recentsRead == false) && "recents" !in state.loading
                                 else state.unloaded && folderId in state.failedFolders && (current == null || current.node.workspaceId.equals(state.ownWorkspace, ignoreCase = true)) -> item(key = "unloaded") {
                                 UnloadedState(Modifier.padding(top = 96.dp), again = model::loadAgain)
+                            }
+                            words.isNotEmpty() && items.isEmpty() -> item(key = "none") {
+                                EmptyState("No results for “${query.trim()}”", modifier = Modifier.padding(top = 48.dp))
                             }
                             folderId != null && folderId in state.failedFolders && !loaded -> item(key = "failed") {
                                 EmptyState("This folder couldn’t be opened", modifier = Modifier.padding(top = 96.dp)) {

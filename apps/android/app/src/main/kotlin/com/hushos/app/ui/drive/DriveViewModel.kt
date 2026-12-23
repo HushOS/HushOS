@@ -1671,7 +1671,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         android.util.Log.w("HushOS", "request failed", error)
         lastFailure = error
         if (failure != null) failure(com.hushos.app.data.platform.Problems.say(error, "This didn’t finish. Try again."))
-        else _state.update { it.copy(error = if (error is DriveRefused && refused != null) com.hushos.app.data.platform.Problems.refused(refused) else com.hushos.app.data.platform.Problems.of(error)) }
+        else _state.update { it.copy(error = if (refused != null && com.hushos.app.data.platform.Problems.refusedDrive(error)) com.hushos.app.data.platform.Problems.refused(refused) else com.hushos.app.data.platform.Problems.of(error)) }
     }
 
     /*
@@ -2776,7 +2776,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         loadingAgain = viewModelScope.launch {
             val folders = state.value.failedFolders.filterNot(families::isFamilyFolder)
             val trash = if (state.value.trashes[TrashPlace.Mine]?.loaded == true) null else refreshTrash()
-            (listOfNotNull(refreshRecents(), refreshTags(), trash) + folders.map { refresh(it) }).joinAll()
+            listOfNotNull(refreshRecents(), refreshTags(), trash).joinAll()
+            // The drive's changes are in by now: a folder put in the Trash or deleted meanwhile keeps saying it couldn't be
+            // opened, though the device's tree still lists what it holds.
+            val own = state.value.ownWorkspace
+            folders.filterNot { own != null && (removed(own, it) || (holds(it, own) && liveItem(it, own) == null)) }.map { refresh(it) }.joinAll()
         }
     }
 
@@ -4918,8 +4922,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * a verified one from a checked contact stays clean, anything else is re-sealed.
      */
     fun saveCopy(items: List<Opened>) = viewModelScope.launch {
-        val root = state.value.rootId ?: io { it.rootId } ?: return@launch
-        val taken = (io { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toMutableSet()
+        val root = copyRoot() ?: return@launch
+        // What stops this stops the copy too, which says so.
+        val taken = (quietly { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toMutableSet()
         for (item in items) {
             val name = freeName(item.name, taken).also { taken.add(it.lowercase()) }
             val ticket = begin("copy", item.name)
@@ -4930,10 +4935,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (items.size == 1) notify("Saving a copy of “${items[0].name}”")
     }
 
+    /* The top folder a copy goes into; null, and said, when it can't be had. */
+    private suspend fun copyRoot(): String? =
+        state.value.rootId ?: vault?.let { v -> ioOn(v, refused = "Couldn’t save a copy. Try again.") { it.rootId } }
+
     /* The same, from a link someone opened here: read through the link, uploaded under this account's keys. */
     fun saveLinkCopy(link: com.hushos.app.data.drive.LinkVault, item: Opened) = viewModelScope.launch {
-        val root = state.value.rootId ?: io { it.rootId } ?: return@launch
-        val taken = (io { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toSet()
+        val root = copyRoot() ?: return@launch
+        val taken = (quietly { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toSet()
         val ticket = begin("copy", item.name)
         var reason: String? = null
         notify("Saving a copy of “${item.name}”")

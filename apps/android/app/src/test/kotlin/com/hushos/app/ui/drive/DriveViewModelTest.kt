@@ -128,12 +128,8 @@ class DriveViewModelTest {
         val redraw = begin("redraw", listOf(server.root, trips))
         assertTrue(listed.await(30, java.util.concurrent.TimeUnit.SECONDS))
         model.redrawListed = null
-        server.extraRoutes = { _, segments, _, _ ->
-            if (segments.lastOrNull() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else null
-        }
-        val vault = model.currentVault!!
-        assertTrue(kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.refreshWorkspace() } }.isFailure)
-        settle()
+        refuseDrive()
+        hearRefusal()
         refused.countDown()
         eventually("the listing is over") { redraw.isCompleted }
         val after = model.state.value
@@ -146,6 +142,51 @@ class DriveViewModelTest {
         server.extraRoutes = null
         model.refresh(server.root)
         eventually("open again") { model.state.value.folders[server.root]?.map { it.name } == listOf("Trips") }
+    }
+
+    /* The server has no drive for this account until `extraRoutes` goes. */
+    private fun refuseDrive() {
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.lastOrNull() in listOf("workspace", "changes", "children")) 404 to org.json.JSONObject().put("message", "No").put("code", "not-found") else null
+        }
+    }
+
+    private fun hearRefusal() {
+        val vault = model.currentVault!!
+        assertTrue(kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { vault.refreshWorkspace() } }.isFailure)
+        settle()
+    }
+
+    /*
+     * Files and Trips can't be opened while the server refuses the drive, and Trips is trashed on another device meanwhile. Try
+     * again, once the drive is served: Files comes back, and Trips still says it couldn't be opened. Fails if what the device's
+     * tree lists of a folder in the Trash is put on screen.
+     */
+    @Test
+    fun aFolderTrashedWhileTheDriveWasRefusedStaysAway() {
+        refuseDrive()
+        hearRefusal()
+        listOf(server.root, trips).forEach { model.refresh(it) }
+        eventually("both say so") { model.state.value.failedFolders.containsAll(listOf(server.root, trips)) }
+        server.trash(trips)
+        server.extraRoutes = null
+        model.loadAgain()
+        eventually("Files is back") { model.state.value.let { it.folders.containsKey(server.root) && it.loading.isEmpty() && !it.unloaded } }
+        settle()
+        assertEquals(null to true, model.state.value.let { it.folders[trips]?.map { row -> row.name } to (trips in it.failedFolders) })
+    }
+
+    /*
+     * The first write on the workspace saved here has to read the server's first, which refuses the drive. Fails if the alert
+     * says HushOS is catching up, or anything but that the folder wasn't made.
+     */
+    @Test
+    fun aFirstWriteARefusedDriveStoppedSaysWhatWasNotDone() {
+        refuseDrive()
+        model.currentVault!!.workspaceConfirmed = false
+        model.createFolder("Letters", server.root)
+        eventually("the alert") { model.state.value.error != null }
+        assertEquals("Couldn’t create the folder. Try again.", model.state.value.error?.body)
     }
 
     /*
