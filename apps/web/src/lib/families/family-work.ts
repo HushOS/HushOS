@@ -3,7 +3,13 @@ import { keptFirst } from '@/lib/drive/kept-items';
 import { familyContext } from '@/lib/families/families';
 import { continueRemovals, replaceKeys, runDue } from '@/lib/groups/removal';
 import type { SyncResult } from '@/lib/groups/sync';
-import { openArea, seeFamilyShares, walkArea, walkPending } from '@/lib/families/spaces';
+import {
+    openArea,
+    seeFamilyShares,
+    walkArea,
+    walkLeftForUpdate,
+    walkPending,
+} from '@/lib/families/spaces';
 import { itemRunToWalk } from '@/lib/groups/walks';
 import { readPending } from '@/lib/families/family-sharing';
 import { setFamilyWork } from '@/lib/families/family-work-state';
@@ -98,6 +104,8 @@ export function startFamilyWork(
                 // first (joining the walk walkPending started), then the rest that is due.
                 // A member list's own key change is the roster's to finish.
                 if (rotation && !itemRunToWalk(area, { userId, manager: true })) continue;
+                // Nor is one that only an update finishes walked again at every check.
+                if (walkLeftForUpdate(area)) continue;
                 try {
                     if (rotation)
                         await walkArea(userId, groupId, {

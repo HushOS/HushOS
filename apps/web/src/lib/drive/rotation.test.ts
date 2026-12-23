@@ -1,4 +1,9 @@
-import { RotationRefusedError, RotationUnopenedError, type DriveNode } from '@hushos/drive/client';
+import {
+    RotationOutdatedError,
+    RotationRefusedError,
+    RotationUnopenedError,
+    type DriveNode,
+} from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -187,6 +192,32 @@ describe('a key change queued behind one resumed on opening Drive', () => {
         }
         await opensAgain(queryClient);
     });
+});
+
+/*
+ * What is left takes a newer version of the page: an old tab said so once, and doesn't walk the whole
+ * change again and again meanwhile, nor promise that it will.
+ */
+test('a key change only an update can finish is said once, and not tried again from this page', async () => {
+    vi.useFakeTimers();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let tries = 0;
+    described.length = 0;
+    clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+        onStarted!();
+        tries++;
+        throw new RotationOutdatedError();
+    };
+    try {
+        void rotateAfterRevoke(queryClient, stale);
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+        expect(tries).toBe(1);
+        expect(described).toEqual([
+            'Some keys haven’t changed yet. Reload the page to update HushOS.',
+        ]);
+    } finally {
+        vi.useRealTimers();
+    }
 });
 
 describe('a key change that stopped, with a lock and an unlock before it is tried again', () => {

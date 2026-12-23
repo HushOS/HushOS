@@ -136,6 +136,7 @@ extension FamilySync {
                     for target in view.areas.compactMap(\.walkTarget) {
                         try checkStop()
                         guard current() else { return .signedOut }
+                        if leftForUpdate(target) { continue }
                         do {
                             _ = try await walk(summary.id, target, checkStop: stopOrEnded)
                         } catch let error as FamilyWalkStopped {
@@ -148,6 +149,8 @@ extension FamilySync {
                         } catch let error as WalkStopped where error.waiting {
                             // The shared items wait for the folder's list to be written again: no failure, and nothing a pass a
                             // minute from now would find changed. The hourly check asks again; the app, while it is open, sooner.
+                        } catch let error as WalkStopped where error == .outdated {
+                            // Only an update finishes it.
                         } catch {
                             again = true
                         }

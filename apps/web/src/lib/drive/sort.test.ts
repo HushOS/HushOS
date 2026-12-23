@@ -51,6 +51,16 @@ describe('sortNodesBy', () => {
         ]);
     });
 
+    test('by time, a file saved since its details were sealed goes by the save', () => {
+        const saved = {
+            ...node('old.txt', 'file', '2025-01-01T10:00:00Z', 10),
+            updatedAt: '2026-12-23T10:00:00Z',
+            content: { plaintextSize: 11, thumbnailBytes: 0 },
+        } as DriveNode;
+        const sorted = sortNodesBy([...nodes, saved], { key: 'modified', ascending: false });
+        expect(names(sorted)[2]).toBe('old.txt');
+    });
+
     test('by size, equal sizes fall back to the name', () => {
         expect(names(sortNodesBy(nodes, { key: 'size', ascending: true }))).toEqual([
             'Alpha',
