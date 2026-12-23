@@ -1,0 +1,27 @@
+apps/web/src/components/drive/add-page/add-page.tsx
+  s_4677cab5ae2f49::t_968f42f02bc228 28,131,304
+apps/web/src/components/site/site-header.tsx
+  s_4677cab5ae2f49::t_2ae6f4f00f875b 288-308
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_420a592c90171d 18,156
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_af996d9204f9bb 418
+e2e/links.spec.ts
+  s_4677cab5ae2f49::t_e064328b976e96 349-350
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f536ef63a40da6747813c89dade8c49433542618",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
