@@ -309,7 +309,7 @@ export function ImageEditor({
     node: DriveNode;
     actions: HTMLElement | null;
     guard: GuardRef;
-    /* The file's share ended, or its folder went: Save makes a new file in the person's own files. */
+    /* The file can't be changed any more (its share ended, or only shows it): Save makes a new file in the person's own files. */
     ended: boolean;
     askDiscard: () => Promise<boolean>;
     onTarget: (file: DriveNode) => void;

@@ -592,10 +592,10 @@ struct TextEditorScreen: View {
     private var access: EditAccess { heldWork().map { store.editAccess($0) } ?? .allowed }
     private var savable: Bool { access == .allowed || toMine }
     /*
-     * Save makes a new file at the top of the person's own files: the share ended, or the server said the folder is gone
-     * when a save asked for it. The editor goes on in that file.
+     * Save makes a new file at the top of the person's own files: this one can't be changed any more (its share ended or only
+     * shows it now, a family folder this device may only read), or the server said the folder is gone when a save asked for it. The editor goes on in that file.
      */
-    private var toMine: Bool { refused || access == .ended }
+    private var toMine: Bool { refused || access == .ended || access == .viewOnly }
 
     /* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). */
     private var accessNote: some View {

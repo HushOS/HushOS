@@ -239,7 +239,7 @@ final class DriveStore {
     /*
      * Whether the editor's held work may stay, and be saved (EditAccess), asked of the file being written, never of a
      * viewer's page. A family folder's file: its family removed is a loss; otherwise the folder's write verdict now,
-     * the one that offers Edit (not writable here right now: the text stays, saves stop). A file in another's
+     * the one that offers Edit (one this device may only read is like a viewer's share). A file in another's
      * workspace: the share that let this person edit it, as the last listing that answered has it; once that ended,
      * what is unsaved stays and saves stop. Only a loss empties the text; a refresh that couldn't tell keeps it.
      */
@@ -254,7 +254,7 @@ final class DriveStore {
     }
 
     private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
-        if isFamily(file) { return .family(removed: familyRemoved(file), writable: familyWritable(file)) }
+        if isFamily(file) { return .family(removed: familyRemoved(file), write: familyWrite(workspace: file.node.workspaceId)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
         let listing = sharesListed ? mounts.map { EditAccess.Grant(id: $0.share.id, role: $0.share.role, opened: $0.root != nil) } : nil

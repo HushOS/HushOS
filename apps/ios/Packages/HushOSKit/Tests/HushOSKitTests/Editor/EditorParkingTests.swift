@@ -230,7 +230,7 @@ import Testing
             #expect(parking.isEmpty)
         }
         parking.hold(work, key: shared.ref, owner: session)
-        #expect(parking.check { _, _ in .family(removed: true, writable: true) }?.value === work)
+        #expect(parking.check { _, _ in .family(removed: true, write: .writable) }?.value === work)
     }
 
     /* What counts as a confirmed loss of a share, and what only couldn't be checked. */
@@ -250,8 +250,10 @@ import Testing
 
     /* A family folder: removal is a loss; a folder not writable here right now only stops saves (never offered Save back). */
     @Test func aFamilyFileIsLostOnlyWhenTheFamilyIsRemoved() {
-        #expect(EditAccess.family(removed: true, writable: true) == .lost)
-        #expect(EditAccess.family(removed: false, writable: true) == .allowed)
-        #expect(EditAccess.family(removed: false, writable: false) == .uncertain)
+        #expect(EditAccess.family(removed: true, write: .writable) == .lost)
+        #expect(EditAccess.family(removed: false, write: .writable) == .allowed)
+        #expect(EditAccess.family(removed: false, write: nil) == .uncertain)
+        #expect(EditAccess.family(removed: false, write: .keysChanged) == .uncertain)
+        #expect(EditAccess.family(removed: false, write: .readOnly) == .viewOnly)
     }
 }

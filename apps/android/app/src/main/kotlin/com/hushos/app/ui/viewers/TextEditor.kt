@@ -244,11 +244,15 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     /* The workspace and folder the file was opened in (TextEditing.Destination): every save and copy lists and writes there. */
     private var destination = TextEditing.Destination.of(item)
     /*
-     * Save makes a new file at the top of the person's own files: the share that held this one ended, or the server said its
-     * folder is gone when a save asked for it. The editor goes on in that file.
+     * Save makes a new file at the top of the person's own files: this one can't be changed any more (its share ended or only
+     * shows it now, a family folder this device may only read), or the server said its folder is gone when a save asked for
+     * it. The editor goes on in that file.
      */
-    var toMine by mutableStateOf(false); private set
-    fun shareEnded() { toMine = true }
+    val toMine: Boolean get() = refused || closed
+    private var refused by mutableStateOf(false)
+    private var closed by mutableStateOf(false)
+    /* Whether the file may be changed where it is, by what the server listed last; null leaves it as it was (it can't be told now). */
+    fun mayChange(may: Boolean?) { if (may != null) closed = !may }
     /* The text, edited in place by the EditText: never copied per keystroke, never put in a Bundle. */
     val buffer = SpannableStringBuilder()
     var edited by mutableStateOf(false); private set
@@ -694,13 +698,13 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         status = null
         saveJob?.cancel()
         saveJob = scope.launch {
-            var refused = false
+            var gone = false
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // In the file's encoding, byte order mark and line breaks (a table's, each row's and cell's); unchanged, the bytes it had.
                     val bytes = state.bytes(text, dialect)
                     val writer = writer(vault)
-                    val found = writer.editTargetIfThere(file, destination).also { refused = it == null }
+                    val found = writer.editTargetIfThere(file, destination).also { gone = it == null }
                     val listed = found?.second
                     bytes to (if (listed == null) TextSaved.Stale(null)
                     else TextSave.version(bytes, listed, found.first, from, TextSave.runs(writer, SaveRunJournal.of(context)),
@@ -712,7 +716,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 return@launch
             }
             if (!session.live(token)) return@launch
-            if (refused) toMine = true
+            if (gone) refused = true
             result.onSuccess { (bytes, done) ->
                 when (done) {
                     is TextSaved.Stale -> stale = Stale(done.currentVersionId)
@@ -782,7 +786,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 if (TextEditing.same(buffer, text)) removeDraft(file)
                 if (mine) {
                     destination = into?.let(TextEditing.Destination::into)
-                    toMine = false
+                    refused = false
+                    closed = false
                 }
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null

@@ -297,7 +297,7 @@ struct ImageEditorScreen: View {
                 Button { save() } label: {
                     if busy { ProgressView() } else { HeaderWord(text: toMine ? EditorWords.toMine : EditorWords.save) }
                 }
-                .disabled(!edited || busy || cropping || (accessEnded != nil && !toMine))
+                .disabled(!edited || busy || cropping)
                 .accessibilityLabel(busy ? EditorWords.saving : toMine ? EditorWords.toMine : EditorWords.save)
             }
             ToolbarItemGroup(placement: .bottomBar) {
@@ -600,7 +600,6 @@ struct ImageEditorScreen: View {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
         failure = nil
         if toMine { return begin { await saveNewFile(mark: .none) } }
-        guard accessEnded == nil else { return }
         decisions.save(over: startedFrom, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
@@ -637,7 +636,7 @@ struct ImageEditorScreen: View {
     private var accessEnded: String? { EditorWords.ended(access, name: shown.name) }
 
     /* Save makes a new file at the top of the person's own files, as the text editor's does then. */
-    private var toMine: Bool { refused || access == .ended }
+    private var toMine: Bool { refused || accessEnded != nil }
 
     private func stillOn(_ token: EditSession<Vault>.Token) -> Bool { session.live(token, current: store.vault) }
 

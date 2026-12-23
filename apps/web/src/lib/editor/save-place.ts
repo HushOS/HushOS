@@ -22,9 +22,10 @@ async function besideFile(queryClient: QueryClient, file: DriveNode) {
 
 /*
  * Where an editor saves: into the file's own folder, or (`toMine`) as a new file at the top of the
- * person's own files, once that folder is no longer theirs to open. Its share ended (`ended`), or
- * the server said so when a save asked for it; a lost connection never says it. Nor does a family's
- * folder: what was written in a family isn't carried out of it once its person was let go.
+ * person's own files, once they can't change it there: its share ended or only shows it now, or a
+ * family's folder may only be read (`ended`), or the server said the folder is gone when a save asked
+ * for it. A lost connection never says it. Nor does a family that let its person go: what was written
+ * in it isn't carried out.
  */
 export function useSavePlace(rootId: string, ended: boolean) {
     const queryClient = useQueryClient();

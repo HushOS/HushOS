@@ -2337,9 +2337,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val showing = open.viewing?.let(::onScreen)
         val left = open.viewing?.pages.orEmpty().filter { sharePlace(it) in ended }.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
         val page = open.viewing?.pages?.firstOrNull { com.hushos.app.ui.viewers.ViewerPages.key(it) == showing && showing in left }
-        // An editor over one of them keeps its text, and saves it to the person's own files from here.
-        textEdit?.takeIf { sharePlace(it.target) in ended }?.shareEnded()
-        imageEdit?.takeIf { sharePlace(it.target) in ended }?.shareEnded()
         if (archive != null) closeArchive()
         if (reading != null) closeReading()
         if (page != null) closeViewer()

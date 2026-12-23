@@ -147,7 +147,7 @@ import Foundation
 public enum EditAccess: Sendable, Equatable {
     case allowed
     case uncertain
-    /* The share is gone from a listing that answered, or is a viewer's, and there is something unsaved. */
+    /* The share is gone from a listing that answered, or is a viewer's, and there is something unsaved; or a family folder may only be read. */
     case ended
     case viewOnly
     case lost
@@ -178,10 +178,15 @@ public enum EditAccess: Sendable, Equatable {
 
     /*
      * A family folder's file: its family removed (the server said so, or the member list forked or refused it) is a
-     * loss; otherwise the folder's write verdict now, the same one that offers Edit.
+     * loss; otherwise the folder's write verdict now, the same one that offers Edit (nil without an accepted check). One
+     * waiting for its new keys can't tell yet.
      */
-    public static func family(removed: Bool, writable: Bool) -> EditAccess {
+    public static func family(removed: Bool, write: AreaWrite?) -> EditAccess {
         if removed { return .lost }
-        return writable ? .allowed : .uncertain
+        switch write {
+        case .writable?: return .allowed
+        case .readOnly?: return .viewOnly
+        case .keysChanged?, nil: return .uncertain
+        }
     }
 }

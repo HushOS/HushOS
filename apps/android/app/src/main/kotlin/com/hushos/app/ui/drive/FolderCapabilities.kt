@@ -173,6 +173,21 @@ fun placeOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Bool
 }
 
 /*
+ * Whether a file open in an editor may be changed where it is, by what the server listed last: what an editor's Save goes by
+ * (TextEdit.toMine). Null where that can't be told now: no list yet, a share of its drive that didn't open, a family without
+ * an accepted check or waiting for its new keys.
+ */
+fun mayChangeNow(model: DriveViewModel, state: DriveState, item: Opened): Boolean? {
+    if (model.families.isFamilyItem(item)) return model.families.mayWriteNow(item.node.workspaceId)
+    val own = model.currentVault?.ownWorkspaceId ?: return null
+    if (item.node.workspaceId.equals(own, ignoreCase = true)) return true
+    val here = state.shares?.filter { it.share.workspaceId.equals(item.node.workspaceId, ignoreCase = true) } ?: return null
+    val mounts = here.mapNotNull { mount -> mount.root?.let { it to mount.share.role } }
+    val may = EditRights.mayEdit(item, own, mounts) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
+    return may.takeIf { it || mounts.size == here.size }
+}
+
+/*
  * Whether Move may put items into the folder `place` is: where files may be added, and, for folders from another drive (made
  * anew there, under its key), where a new folder may be. Asked of the very folder chosen, which may wait for a key change or
  * be a viewer's where its top folder doesn't or isn't.

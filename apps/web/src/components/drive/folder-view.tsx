@@ -2177,6 +2177,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 // An owner, a family folder this device may write, or in someone else's folder the
                 // grant nearest the file (its own, then each folder up) when that is an editor's.
                 editable={(node) => capsOf([node]).edit}
+                viewOnly={(node) => (area ? area.write === 'read-only' : !capsOf([node]).change)}
                 access={
                     !ownAccess
                         ? undefined

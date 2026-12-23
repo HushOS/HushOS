@@ -181,6 +181,7 @@ export function Preview({
     access,
     version,
     editable,
+    viewOnly,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
@@ -209,6 +210,8 @@ export function Preview({
      * folder this device may write): its text files then offer Edit. Absent: nothing is edited.
      */
     editable?: (node: DriveNode) => boolean;
+    /* Whether they may only look at it now: what an open editor holds is then saved to their own files. */
+    viewOnly?: (node: DriveNode) => boolean;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -653,7 +656,10 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
-                                        ended={onEnded !== undefined}
+                                        ended={
+                                            onEnded !== undefined ||
+                                            viewOnly?.(editing.start) === true
+                                        }
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
@@ -668,7 +674,10 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
-                                        ended={onEnded !== undefined}
+                                        ended={
+                                            onEnded !== undefined ||
+                                            viewOnly?.(editing.start) === true
+                                        }
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
