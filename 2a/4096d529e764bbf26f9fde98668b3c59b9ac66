@@ -1,0 +1,87 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_6d6062925344f9 551
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyPlan.kt
+  s_4677cab5ae2f49::t_bafa5d7618576d 5,11-13,24-26,33-48,58,60-70,78,85,91-92,94-97
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_c0a6c6e5b0adc0 234,236
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_0afa98c19d5e62 928
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_63c753ad550767 101-102
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_72cfc0299f3501 146,149-155,184
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Components.kt
+  s_4677cab5ae2f49::t_ec0931197836dc 405-418
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_643c6b51c08150 110,164,181,228-229,232-234,268
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_cd6a936660af7c 129-130,144-146
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/TagsScreen.kt
+  s_4677cab5ae2f49::t_b6b7ed9deb5bea 69,136
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_ad50b7ccb0f9a4 4-14,101-102,106,108-110,112,116,124,169,200-201,204-208,212,223-225,238-239,251,274-291,313-314,316-323,325-328,331-336,339-340,350,354,359-364,366-394,396,398-402,415-445,453,463,467,471,473-476,491-493,540,545-556,558-563,565-578,580,586,595-611,617,620-621,734-738,740-741,745-748,751-760,762,766-773,776,786,788,791,1104,1106-1122
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_260ba33c269447 290-291,867,1194,1198,1228,1262,2094-2100,2189,2278
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilyPlan.kt
+  s_4677cab5ae2f49::t_f5a8f0c14c4831 3-7,9,11,16-17,20,24-26,32-36,38-39,43,45-50,52-65,67-77,79,85,87-96,99-101
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamilySharing.kt
+  s_4677cab5ae2f49::t_6ce4f088c0f7e1 3-5,7,12-16,19-22,28-32,36,43-46,48-49,53-54,56-57,60,67,72-92,96,107,116-140
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyManageTest.kt
+  s_4677cab5ae2f49::t_7228ab44d74093 902,934
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharesListTest.kt
+  s_4677cab5ae2f49::t_196b9cbfaf7764 376
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyPlanTest.kt
+  s_4677cab5ae2f49::t_b69021c2956255 3-4,25,27,29-30,33-35,38-44,49-50,53-63,67-69,72-106,108-110,116-118,122-123,125-126,136
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_322a081f7cfd04 39,112
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_e11bb5a88cdde7 532-533
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_c89553b7a98a80 124,610,735-738,742,753,758,899,1040,1049,1217-1220,1223-1234,1239-1246,1248,1268-1270,1291-1300,1308-1312,1314,1318-1319,1321-1322,1324-1325,1329-1331,1338-1347,1349,1364-1379,1392,1396,1463,1488,1506,1512-1514,1516-1538,1555,1557-1558,1560-1567,1569,1579,1689,1693-1697,1765,1768-1772,1774-1776,1779,1787-1802,1806-1821,1824-1874,1876
+apps/ios/App/Families/FamilyManaging.swift
+  s_4677cab5ae2f49::t_df44d9209be72a 751,755,853-859,861-862,867-868,870,873-876,884-893,905-911,913-928,931-932,947,953,955,1146-1147,1150,1154,1162,1170,1177
+apps/ios/App/Families/FamilySharing.swift
+  s_4677cab5ae2f49::t_c766bbbde6d4bf 5-8,12,50-53,57,68,87,90,96,108,111-113,128-144,146-148,150,191-192,196
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_4daea28cdf4235 120-124,131-134
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyLeave.swift
+  s_4677cab5ae2f49::t_2a4e597e87b031 87-89
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_325d445196a0b5 73
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyShares.swift
+  s_4677cab5ae2f49::t_04938c2672762a 29-30,50-51,89
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLeaveTests.swift
+  s_4677cab5ae2f49::t_5701aa67668e7c 141
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageTests.swift
+  s_4677cab5ae2f49::t_97757b2316af77 1110
+apps/ios/App/Families/FamilyPlanPart.swift
+  s_f39e005de394a4::t_e11f6266e86b1f 1-67
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPlan.swift
+  s_f39e005de394a4::t_bd2c51f926a3a6 1-154
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyPlanTests.swift
+  s_f39e005de394a4::t_9bda9e3e1497fb 1-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2a4096d529e764bbf26f9fde98668b3c59b9ac66",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_f39e005de394a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a47a9fdd59ac76dc5",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
