@@ -174,6 +174,12 @@ const asServed = (rows: NodeView[]) => {
     return rows;
 };
 
+/*
+ * What `confirmed` asks of a record, for all that a family's folder may be drawn from before the server
+ * answered. One without `purged` was written by an older version of the app since (`clearOld`).
+ */
+const isConfirmed = (record: CursorRecord | undefined) =>
+    Boolean(record?.confirmed && record.purged);
 /* The folders of `purged` that some row is in. */
 function stillHolding(purged: Iterable<string>, rows: NodeView[]) {
     const parents = new Set(rows.map((row) => row.parentId));
@@ -280,10 +286,9 @@ export function createIndexedDbMirror(
             if (!db) return null;
             const tx = db.transaction(['nodes', 'cursors']);
             const record = await tx.objectStore('cursors').get(workspaceId);
-            const rows =
-                record?.confirmed && record.purged
-                    ? asServed(await tx.objectStore('nodes').index('workspace').getAll(workspaceId))
-                    : null;
+            const rows = isConfirmed(record)
+                ? asServed(await tx.objectStore('nodes').index('workspace').getAll(workspaceId))
+                : null;
             await tx.done;
             return rows;
         },
@@ -357,7 +362,7 @@ export function createIndexedDbMirror(
                 store.get(workspaceId),
                 store.get(PHOTO_INDEX + workspaceId),
             ]);
-            if (!record || (confirmedOnly && !record.confirmed)) return null;
+            if (!record || (confirmedOnly && !isConfirmed(record))) return null;
             return kept?.photos ?? null;
         },
         async keepPhotoIndex(workspaceId, sealed, database) {

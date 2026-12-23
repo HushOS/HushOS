@@ -7457,6 +7457,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return catalogueState;
         },
         /* Whether the server refused this account the workspace: nothing of it may stay on screen. */
+        /* Whether the catalogue, once it has begun, is this workspace's: the client may go on to another account. */
+        catalogues: (workspaceId: string) => catalogueWorkspace === workspaceId,
         get withdrawn() {
             return withdrawn;
         },

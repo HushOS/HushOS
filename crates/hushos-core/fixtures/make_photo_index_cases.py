@@ -149,8 +149,10 @@ UNDATED = {"state": "none", "at": 1734000000000}
 
 
 # name, type, taken, kind, pair, folder, below a backup folder, whether it is in the timeline
-def stands(name, mime, shown, taken=UNDATED, kind="picture", pair=None, folder="c", backed=False):
+# `later`: byte 38 as a later app would write it, a state nobody here knows
+def stands(name, mime, shown, taken=UNDATED, kind="picture", pair=None, folder="c", backed=False, later=None):
     return {
+        **({"laterTime": later} if later else {}),
         "standing": {"name": name, "mime": mime, "folderId": f"c0000000-0000-4000-8000-{ord(folder):012d}", "backedUp": backed},
         "entry": {"kind": kind, "taken": taken, "pair": pair or {"state": "none"}},
         "shown": shown,
@@ -176,6 +178,30 @@ shown = [
             stands("screenshot.png", "image/png", True, taken=DATED),
             stands("in utc.webp", None, True, taken={"state": "utc", "at": JUNE}),
             stands("backed up.png", "image/png", True, backed=True),
+        ],
+    },
+    {
+        "name": "only the formats a camera writes go without a date; one nobody has heard of doesn't",
+        "photos": [
+            stands("one.jfif", None, True),
+            stands("two.hif", None, True),
+            stands("three.CR3", None, True),
+            stands("no name of a type", "image/x-nikon-nef", True),
+            stands("no name of a type either", "IMAGE/JPEG", True),
+            stands("diagram.xbm", "image/x-xbitmap", False),
+            stands("next.jxl", "image/jxl", False),
+            stands("later.xyz", "image/x-something-new", False),
+            stands("nothing known", "image/", False),
+            stands("dated.xyz", "image/x-something-new", True, taken=DATED),
+        ],
+    },
+    {
+        "name": "a time in a state of a later app is none",
+        "photos": [
+            stands("next.png", None, False, taken=DATED, later=5),
+            stands("last.png", None, False, taken=DATED, later=255),
+            stands("next.jpg", None, True, taken=DATED, later=5),
+            stands("backed up.png", None, True, taken=DATED, later=5, backed=True),
         ],
     },
     {

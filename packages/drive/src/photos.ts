@@ -38,6 +38,8 @@ const TURN_MS = 8;
  */
 const TELL_MS = 250;
 const KEEP_MS = 10_000;
+/* Where it couldn't be kept: as often again, twice as long after each time. */
+const KEEP_AGAIN = 4;
 /* While the tree opens it says so with every few rows: walked no oftener than this. */
 const WALK_MS = 1_000;
 
@@ -48,6 +50,7 @@ export type PhotoIndexSource = Pick<
     | 'ancestorsOf'
     | 'subscribeCatalogue'
     | 'catalogueState'
+    | 'catalogues'
     | 'withdrawn'
     | 'openPhotos'
     | 'keptPhotoIndex'
@@ -67,7 +70,11 @@ export type PhotoIndexOptions = {
 export type PhotoIndexState = {
     /* Grows with every change to the table: what was drawn from it is drawn again. */
     revision: number;
-    /* The tree is open, and the table says what it says; until then nothing drawn can be acted on. */
+    /*
+     * The tree is open, and every entry says what the tree does now. It isn't settled from the moment the
+     * tree changes until it was walked again, nor while a photo that changed waits to be read. Until then
+     * nothing drawn can be acted on.
+     */
     settled: boolean;
     /* Photos still to be read. */
     reading: number;
@@ -91,68 +98,129 @@ function changedAt({ metadata, currentVersion, createdAt }: Photo) {
     return Date.parse(createdAt) || 0;
 }
 
-export function createPhotoIndex({
-    client,
-    rpc,
-    userId,
-    workspaceId,
-    kindOf,
-    backupFolders = () => new Set(),
-    keepMs = KEEP_MS,
-}: PhotoIndexOptions) {
-    let table = emptyPhotoTable();
-    let state: PhotoIndexState = { revision: 0, settled: false, reading: 0 };
+export function createPhotoIndex(options: PhotoIndexOptions) {
+    const { client, workspaceId } = options;
     const listeners = new Set<() => void>();
+    const nothing = emptyPhotoTable();
+    let state: PhotoIndexState = { revision: 0, settled: false, reading: 0 };
+    let run: Run | null = null;
+    let stop: (() => void) | null = null;
+
+    function set(next: PhotoIndexState) {
+        state = next;
+        for (const listener of listeners) listener();
+    }
+    const tell = (patch: Partial<PhotoIndexState>) =>
+        set({ ...state, ...patch, revision: state.revision + 1 });
+    const begin = () => {
+        run = createRun(options, tell);
+        return run.load();
+    };
+    function end() {
+        if (!run) return;
+        run.end();
+        run = null;
+        tell({ settled: false, reading: 0 });
+    }
+
+    function heard() {
+        const { phase } = client.catalogueState;
+        // Locked, the server refused the space, or the client went on to another account's.
+        if (phase === 'idle' || client.withdrawn || !client.catalogues(workspaceId)) end();
+        // Locked before, and open again.
+        else if (!run) void begin();
+        else again();
+    }
+    /* Something changed, and maybe a photo: until the tree was walked again, nobody knows. */
+    function again() {
+        run?.heard();
+        if (state.settled) set({ ...state, settled: false });
+    }
+
+    return {
+        get table(): PhotoTable {
+            return run?.table ?? nothing;
+        },
+        get state() {
+            return state;
+        },
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => void listeners.delete(listener);
+        },
+        /* What this device kept is drawn first; the tree's word replaces it as it opens. */
+        async start() {
+            if (stop) return;
+            stop = client.subscribeCatalogue(heard);
+            await begin();
+        },
+        /* The backup's folders changed: which photos are shown is worked out again. */
+        refresh: again,
+        stop() {
+            stop?.();
+            stop = null;
+            end();
+        },
+    };
+}
+export type PhotoIndex = ReturnType<typeof createPhotoIndex>;
+
+/*
+ * One run of the index, from a start, or an unlock, to the next stop, lock or refusal. The table and all
+ * that is scheduled or awaited are the run's own, so whatever comes back after its end changes nothing of
+ * the next one's.
+ */
+type Run = ReturnType<typeof createRun>;
+function createRun(
+    {
+        client,
+        rpc,
+        userId,
+        workspaceId,
+        kindOf,
+        backupFolders = () => new Set(),
+        keepMs = KEEP_MS,
+    }: PhotoIndexOptions,
+    told: (patch: Partial<PhotoIndexState>) => void,
+) {
+    let table = emptyPhotoTable();
     /* By file, what is in the table; and beside the table, where each stands in the tree as last seen. */
     const made = new Map<string, Made>();
     let standing: (PhotoStanding | null)[] = [];
     /* The photos to read, the newest last. */
     let due: Photo[] = [];
-    /* Moved by a stop, a lock and a refusal: work begun before writes nothing after. */
-    let session = 0;
+    /* Those in the table as they were before their file changed, until they're read again. */
+    const behind = new Set<string>();
+    let over = false;
     let running = false;
     /* What this device kept is in the table, or there is none: nothing is worked out before that. */
     let loaded = false;
-    let loadingIn = -1;
     /* The tree changed since the last walk began. */
     let stale = true;
-    /* Changes to the table since it was last kept. */
+    /* The last walk was of the whole tree. */
+    let whole = false;
+    /* Changes to the table since it was last kept, and how often keeping it failed since. */
     let unkept = 0;
+    let failures = 0;
     let walkedAt = -Infinity;
     let toldAt = 0;
     let keptAt = -Infinity;
     let keepLater: ReturnType<typeof setTimeout> | undefined;
-    let stop: (() => void) | null = null;
 
-    function tell(patch: Partial<PhotoIndexState> = {}) {
+    function tell() {
         toldAt = performance.now();
-        state = { ...state, ...patch, revision: state.revision + 1 };
-        for (const listener of listeners) listener();
-    }
-    function forget() {
-        session++;
-        table = emptyPhotoTable();
-        made.clear();
-        standing = [];
-        due = [];
-        stale = true;
-        unkept = 0;
-        running = false;
-        loaded = false;
-        walkedAt = -Infinity;
-        clearTimeout(keepLater);
-        keepLater = undefined;
-        tell({ settled: false, reading: 0 });
+        // Every entry is what the tree has now: a photo that isn't there yet is `reading`.
+        told({ settled: whole && !stale && !behind.size, reading: due.length });
     }
 
-    /* A turn for the page once this has held it for a while; false when it was stopped meanwhile. */
-    function pacer(startedIn: number) {
+    /* A turn for the page once this has held it for a while; false when the run ended meanwhile. */
+    function pacer() {
         let since = performance.now();
         return async () => {
             if (performance.now() - since < TURN_MS) return true;
             await turn();
             since = performance.now();
-            return session === startedIn;
+            return !over;
         };
     }
 
@@ -171,6 +239,7 @@ export function createPhotoIndex({
         const slot = made.get(id)?.slot ?? table.count;
         putPhoto(table, slot, entry);
         made.set(id, { slot, versionId: currentVersion.id, detailsVersion: metadataVersion });
+        behind.delete(id);
         unkept++;
     }
     function drop(id: string) {
@@ -180,6 +249,7 @@ export function createPhotoIndex({
         standing[slot] = standing[last]!;
         standing.length = last;
         made.delete(id);
+        behind.delete(id);
         if (slot < last) made.get(photoAt(table, slot).id)!.slot = slot;
         unkept++;
     }
@@ -197,11 +267,11 @@ export function createPhotoIndex({
     }
 
     /*
-     * One walk of the tree: what left it leaves the table, what is new or changed is to be read. `whole`:
-     * every row is open, so one that isn't there is gone.
+     * One walk of the tree: what left it leaves the table, what is new or changed is to be read. `all`:
+     * every row is open, so one that isn't there is gone. False once the run is over.
      */
-    async function walk(startedIn: number, whole: boolean) {
-        const onward = pacer(startedIn);
+    async function walk(all: boolean) {
+        const onward = pacer();
         const folders = backupFolders();
         const backed = new Map<string, boolean>();
         const isBacked = (node: DriveNode) => {
@@ -232,6 +302,7 @@ export function createPhotoIndex({
             ) {
                 if (node.metadata?.attributes?.[PHOTO_ATTRIBUTE]) {
                     // Drawn as it was until it's read; one never seen comes then.
+                    if (held) behind.add(node.id);
                     reads.push({ node, at: changedAt(node) });
                     continue;
                 }
@@ -248,10 +319,10 @@ export function createPhotoIndex({
         for (const id of made.keys()) {
             if (!(await onward())) return false;
             if (here.has(id)) continue;
-            const node = whole ? null : client.catalogued(id);
+            const node = all ? null : client.catalogued(id);
             // While the tree opens, a row not there yet may still come; one in the Trash won't.
             const left =
-                whole ||
+                all ||
                 (node !== null &&
                     (node.trashedAt !== null ||
                         client.ancestorsOf(id).some(({ trashedAt }) => trashedAt !== null)));
@@ -262,163 +333,163 @@ export function createPhotoIndex({
         // In one go, and told at once: taking a photo out gives another its slot.
         for (const id of gone) drop(id);
         judge();
+        whole = all;
         walkedAt = performance.now();
-        tell({ settled: whole, reading: due.length });
+        tell();
         return true;
     }
 
     /* The next few photos' values, the newest first. */
-    async function read(startedIn: number) {
+    async function read() {
         const batch = due.splice(-OPEN_BATCH).reverse();
         const said = await client.openPhotos(batch);
-        if (session !== startedIn) return;
+        if (over) return;
         const folders = backupFolders();
         for (const [index, node] of batch.entries()) {
-            // Gone while it was read. One that changed is due again: the walk goes by what it was made from.
+            // What the tree has now. Gone meanwhile, or changed: said of what it was, so it's dropped, and
+            // the walk that news brings has the photo read as it is.
             const now = client.catalogued(node.id);
             const above = client.ancestorsOf(node.id);
-            if (!now || now.trashedAt !== null || above.some(({ trashedAt }) => trashedAt !== null))
+            if (
+                !now ||
+                now.currentVersion?.id !== node.currentVersion.id ||
+                now.metadataVersion !== node.metadataVersion ||
+                now.trashedAt !== null ||
+                above.some(({ trashedAt }) => trashedAt !== null)
+            )
                 continue;
             put(node, said[index]!, true);
             standing[made.get(node.id)!.slot] = {
-                name: node.name,
-                mime: node.metadata?.mime ?? null,
-                folderId: node.parentId!,
+                name: now.name,
+                mime: now.metadata?.mime ?? null,
+                folderId: now.parentId!,
                 backedUp: above.some(({ id }) => folders.has(id)),
             };
         }
     }
 
-    async function keep(startedIn: number) {
-        unkept = 0;
+    /*
+     * The sealed copy for the next time. It's a help and no more: where it can't be kept (a full disk, a
+     * browser that keeps nothing) the index goes on without, and tries again a few times, later each time.
+     */
+    async function keep() {
+        const changes = unkept;
         keptAt = performance.now();
-        const { sealed } = await rpc('drivePhotoIndexSeal', {
-            userId,
-            workspaceId,
-            body: packPhotoIndex(table),
-        });
-        if (session === startedIn) await client.keepPhotoIndex(workspaceId, sealed);
+        try {
+            const { sealed } = await rpc('drivePhotoIndexSeal', {
+                userId,
+                workspaceId,
+                body: packPhotoIndex(table),
+            });
+            if (over) return;
+            await client.keepPhotoIndex(workspaceId, sealed);
+            unkept -= changes;
+            failures = 0;
+        } catch (error) {
+            failures++;
+            if (!over) console.warn('The photo index could not be kept.', error);
+        }
     }
 
-    async function run() {
-        if (running || !stop) return;
-        const startedIn = session;
+    async function work() {
+        if (running || over || !loaded) return;
         running = true;
         try {
             for (;;) {
                 const { phase } = client.catalogueState;
                 if (phase !== 'opening' && phase !== 'ready') break;
-                const whole = phase === 'ready';
+                // The client opened another account's meanwhile.
+                if (!client.catalogues(workspaceId)) break;
+                const all = phase === 'ready';
                 const since = performance.now() - walkedAt;
                 // The first look at the whole tree waits for nothing.
-                if (stale && ((whole && !state.settled) || since >= (whole ? TELL_MS : WALK_MS))) {
+                if (stale && ((all && !whole) || since >= (all ? TELL_MS : WALK_MS))) {
                     stale = false;
-                    if (!(await walk(startedIn, whole))) return;
+                    if (!(await walk(all))) return;
                 } else if (due.length) {
-                    await read(startedIn);
-                    if (session !== startedIn) return;
+                    await read();
+                    if (over) return;
                     if (!due.length || performance.now() - toldAt >= TELL_MS) {
                         judge();
-                        tell({ reading: due.length });
+                        tell();
                     }
                     await turn();
                 } else if (stale) await after(TELL_MS);
-                if (session !== startedIn) return;
+                if (over) return;
                 const done = !stale && !due.length;
-                if (whole && unkept) {
-                    const wait = keptAt + keepMs - performance.now();
+                if (whole && unkept && failures <= KEEP_AGAIN) {
+                    const wait = keptAt + keepMs * 2 ** failures - performance.now();
                     // At the end of a long reading at once: a page may be left at any time.
-                    if (wait <= 0 || (done && unkept >= OPEN_BATCH)) {
+                    if (wait <= 0 || (done && !failures && unkept >= OPEN_BATCH)) {
                         judge();
-                        await keep(startedIn);
-                    } else if (done)
+                        await keep();
+                        continue;
+                    }
+                    if (done)
                         keepLater ??= setTimeout(() => {
                             keepLater = undefined;
                             go();
                         }, wait);
                 }
-                if (session !== startedIn) return;
-                if (done && !stale) break;
+                if (done) break;
             }
         } finally {
-            if (session === startedIn) running = false;
+            running = false;
         }
     }
     // The worker was locked or replaced under it: what is drawn stays, and the next change tries again.
-    const failed = (error: unknown) =>
-        console.error('The photo index could not be kept in step.', error);
-    const go = () => void run().catch(failed);
+    const go = () =>
+        void work().catch((error: unknown) => {
+            if (!over) console.error('The photo index could not be kept in step.', error);
+        });
 
-    /* What this device kept, drawn at once: the tree's word replaces it as it opens. */
-    async function load() {
-        const startedIn = session;
-        if (loadingIn === startedIn) return;
-        loadingIn = startedIn;
+    /* What this device kept, or null: also where it can't be read, since the tree has it all. */
+    async function kept() {
         try {
             const sealed = await client.keptPhotoIndex(workspaceId);
-            const opened =
-                sealed && (await rpc('drivePhotoIndexOpen', { userId, workspaceId, sealed }));
-            if (session !== startedIn || client.withdrawn) return;
-            const kept = opened?.body ? unpackPhotoIndex(opened.body) : null;
+            if (!sealed || over) return null;
+            const { body } = await rpc('drivePhotoIndexOpen', { userId, workspaceId, sealed });
+            const index = body && unpackPhotoIndex(body);
             // The web knows no earlier account keys: an index made with some isn't one it wrote.
-            if (kept && !kept.earlierKeys) {
-                table = kept;
-                standing = Array.from({ length: kept.count }, () => null);
+            return index && !index.earlierKeys ? index : null;
+        } catch (error) {
+            if (!over) console.warn('The kept photo index could not be read.', error);
+            return null;
+        }
+    }
+    function heard() {
+        stale = true;
+        // Not in the task that opened the last rows.
+        if (loaded) void turn().then(go);
+    }
+
+    return {
+        get table() {
+            return table;
+        },
+        /* What this device kept, drawn at once: the tree's word replaces it as it opens. */
+        async load() {
+            const index = await kept();
+            if (over) return;
+            if (index && !client.withdrawn) {
+                table = index;
+                standing = Array.from({ length: index.count }, () => null);
                 tell();
-                const onward = pacer(startedIn);
-                for (let slot = 0; slot < kept.count; slot++) {
-                    const { id, versionId, detailsVersion } = photoAt(kept, slot);
+                const onward = pacer();
+                for (let slot = 0; slot < index.count; slot++) {
+                    const { id, versionId, detailsVersion } = photoAt(index, slot);
                     made.set(id, { slot, versionId, detailsVersion });
                     if (!(await onward())) return;
                 }
             }
             loaded = true;
-        } finally {
-            if (loadingIn === startedIn) loadingIn = -1;
-        }
-        // Not begun yet: the tree says so when it is.
-        if (client.catalogueState.phase !== 'idle') heard();
-    }
-
-    function heard() {
-        if (!stop) return;
-        const { phase } = client.catalogueState;
-        // Locked, or the server refused the space: nothing of it stays.
-        if (phase === 'idle' || client.withdrawn) {
-            if (loaded || loadingIn === session) forget();
-            return;
-        }
-        stale = true;
-        // Not in the task that opened the last rows.
-        if (loaded) void turn().then(go);
-        // Locked before, and open again.
-        else load().catch(failed);
-    }
-
-    return {
-        get table(): PhotoTable {
-            return table;
+            // Not begun yet: the tree says so when it is.
+            if (client.catalogueState.phase !== 'idle') heard();
         },
-        get state() {
-            return state;
-        },
-        subscribe(listener: () => void) {
-            listeners.add(listener);
-            return () => void listeners.delete(listener);
-        },
-        /* What this device kept is drawn first; the tree's word replaces it as it opens. */
-        async start() {
-            if (stop) return;
-            stop = client.subscribeCatalogue(heard);
-            await load().catch(failed);
-        },
-        /* The backup's folders changed: which photos are shown is worked out again. */
-        refresh: heard,
-        stop() {
-            stop?.();
-            stop = null;
-            forget();
+        heard,
+        end() {
+            over = true;
+            clearTimeout(keepLater);
         },
     };
 }
-export type PhotoIndex = ReturnType<typeof createPhotoIndex>;

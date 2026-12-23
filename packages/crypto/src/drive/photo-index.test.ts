@@ -8,6 +8,7 @@ import {
     dropPhoto,
     emptyPhotoTable,
     packPhotoIndex,
+    PHOTO_ENTRY_BYTES,
     photoAt,
     photoEntryOf,
     photoIdAt,
@@ -210,6 +211,8 @@ describe('which photos are in the timeline', () => {
         const table = tableOf(
             photos.map(({ entry }, index) => ({ ...FULL[index % 5]!, ...entry })),
         );
+        for (const [slot, { laterTime }] of (photos as { laterTime?: number }[]).entries())
+            if (laterTime) table.bytes[slot * PHOTO_ENTRY_BYTES + 38] = laterTime;
         const shown = photosShown(
             table,
             photos.map(({ standing }) => standing),

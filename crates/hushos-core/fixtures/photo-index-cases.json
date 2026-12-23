@@ -918,6 +918,286 @@
             ]
         },
         {
+            "name": "only the formats a camera writes go without a date; one nobody has heard of doesn't",
+            "photos": [
+                {
+                    "standing": {
+                        "name": "one.jfif",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "two.hif",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "three.CR3",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "no name of a type",
+                        "mime": "image/x-nikon-nef",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "no name of a type either",
+                        "mime": "IMAGE/JPEG",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "diagram.xbm",
+                        "mime": "image/x-xbitmap",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "next.jxl",
+                        "mime": "image/jxl",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "later.xyz",
+                        "mime": "image/x-something-new",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "nothing known",
+                        "mime": "image/",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "dated.xyz",
+                        "mime": "image/x-something-new",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        },
+        {
+            "name": "a time in a state of a later app is none",
+            "photos": [
+                {
+                    "laterTime": 5,
+                    "standing": {
+                        "name": "next.png",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "laterTime": 255,
+                    "standing": {
+                        "name": "last.png",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "laterTime": 5,
+                    "standing": {
+                        "name": "next.jpg",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "laterTime": 5,
+                    "standing": {
+                        "name": "backed up.png",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": true
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        },
+        {
             "name": "one picture stands for a pair, in one folder",
             "photos": [
                 {

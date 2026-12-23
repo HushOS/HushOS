@@ -18,6 +18,8 @@ export const PHOTO_INDEX_STEP = 64 * 1024;
 const KINDS = ['unknown', 'other', 'picture', 'video'] as const;
 const TIMES = ['unknown', 'none', 'local', 'local-no-offset', 'utc'] as const;
 const PLACES = ['unknown', 'none', 'at'] as const;
+/* Those that say when: a state added later isn't one until this app knows it. */
+const DATED = new Set<string | undefined>(['local', 'local-no-offset', 'utc']);
 const PAIRS = ['unknown', 'none', 'live-still', 'live-video', 'raw', 'raw-jpeg'] as const;
 /* Shown in the timeline, as last worked out from the tree: it hangs on more than the file (the rules). */
 export const PHOTO_SHOWN = 1;
@@ -198,20 +200,22 @@ export function unpackPhotoIndex(body: Uint8Array): (PhotoTable & { earlierKeys:
 }
 
 /*
- * Whether a picture is in the timeline only once it says when it was taken: drawings, screenshots and
- * scans, by name or by type. A JPEG, a HEIC and a RAW always are.
+ * What a camera writes, by name or by type: JPEG, HEIC and RAW. Those are in the timeline as they are; any
+ * other picture, also of a format nobody here has heard of, only once it says when it was taken.
  */
-const DRAWN = new Set('png apng gif webp avif bmp ico svg tif tiff jxl psd'.split(' '));
-const DRAWN_TYPES = new Set(
-    'png apng gif webp avif bmp x-ms-bmp x-icon vnd.microsoft.icon svg+xml tiff jxl vnd.adobe.photoshop'
-        .split(' ')
-        .map((type) => `image/${type}`),
+const words = (list: string) => new Set(list.split(' '));
+const CAMERA = words(
+    'jpg jpeg jpe jfif heic heif hif dng cr2 cr3 crw nef nrw arw srf sr2 raf orf rw2 pef srw x3f raw rwl iiq 3fr erf',
+);
+const CAMERA_TYPES = words(
+    'jpeg jpg pjpeg heic heif heic-sequence heif-sequence dng x-adobe-dng x-canon-cr2 x-canon-cr3 x-canon-crw x-nikon-nef x-nikon-nrw x-sony-arw x-sony-srf x-sony-sr2 x-fuji-raf x-olympus-orf x-panasonic-rw2 x-panasonic-raw x-pentax-pef x-samsung-srw x-sigma-x3f x-leica-rwl x-phaseone-iiq x-hasselblad-3fr x-epson-erf',
 );
 function needsDate(name: string, mime: string | null) {
     const dot = name.lastIndexOf('.');
-    return (
-        (dot > 0 && DRAWN.has(name.slice(dot + 1).toLowerCase())) ||
-        DRAWN_TYPES.has((mime ?? '').toLowerCase())
+    const [family, type = ''] = (mime ?? '').toLowerCase().split('/');
+    return !(
+        (dot > 0 && CAMERA.has(name.slice(dot + 1).toLowerCase())) ||
+        (family === 'image' && CAMERA_TYPES.has(type))
     );
 }
 
@@ -277,7 +281,7 @@ export function photosShown(table: PhotoTable, standing: readonly (PhotoStanding
         if (pair === 'live-video' && halves.has(key(slot, 'live-still'))) return false;
         if (pair === 'raw' && halves.has(key(slot, 'raw-jpeg'))) return false;
         const at = slot * PHOTO_ENTRY_BYTES;
-        const dated = bytes[at + 38]! >= TIMES.indexOf('local');
+        const dated = DATED.has(TIMES[bytes[at + 38]!]);
         return (
             bytes[at + 36] === KINDS.indexOf('video') || dated || backedUp || !needsDate(name, mime)
         );

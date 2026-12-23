@@ -242,6 +242,22 @@ describe.each([
     });
 });
 
+test('a family’s photo index is no more to be drawn than its rows, after an older app wrote there', async () => {
+    const name = `mirror-${Math.random()}`;
+    const mirror = createIndexedDbMirror(name);
+    const database = await mirror.database();
+    await mirror.apply(WS, 0, [put('root', null, 1, 'folder')], 1, database, true);
+    await mirror.keepPhotoIndex!(WS, Uint8Array.of(1), database);
+    // A tab still running the version before `purged`: it writes the record without what it doesn't know.
+    const older = await openDB(name);
+    await older.put('cursors', { workspaceId: WS, cursor: 1 });
+    older.close();
+    await mirror.apply(WS, 1, [put('a', 'root', 2)], 2, database, true);
+    expect(await mirror.confirmed(WS)).toBeNull();
+    expect(await mirror.photoIndex!(WS, true)).toBeNull();
+    expect(await mirror.photoIndex!(WS)).not.toBeNull();
+});
+
 test('a photo index sealed before a sign-out makes no database after it, and is in no other', async () => {
     const name = `mirror-${Math.random()}`;
     const mirror = createIndexedDbMirror(name);

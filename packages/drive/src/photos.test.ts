@@ -10,8 +10,8 @@ import {
     type PhotoTable,
 } from '@hushos/crypto/photo-index';
 import { UNKNOWN_PHOTO, type PhotoDetails } from '@hushos/crypto/photo-details';
-import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
-import { openPhotoIndex, sealPhotoIndex } from '../../crypto/src/drive/photo-index-seal';
+import { openPhotoIndex, sealPhotoIndex } from '@hushos/crypto/testing';
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { DriveApiError, type ChangeFeed, type DriveApi, type NodeView } from './api';
 import { createDriveClient, type Rpc } from './client';
 import { createIndexedDbMirror, createMemoryMirror, type TreeMirror } from './mirror';
@@ -49,7 +49,7 @@ beforeAll(async () => {
 
 type Said = { name: string; mime?: string; modified?: string; photo?: Partial<PhotoDetails> };
 /* The feed as the server serves it: state, not a log. */
-function drive() {
+function drive(workspaceId = WS) {
     let seq = 0;
     const rows = new Map<string, { node: NodeView; purged: boolean }>();
     const page: { refused: boolean; held: Promise<void> | null } = { refused: false, held: null };
@@ -86,7 +86,7 @@ function drive() {
             purged,
             node: {
                 id: nodeId,
-                workspaceId: WS,
+                workspaceId,
                 parentId: ROOT,
                 kind: 'file',
                 keyEpoch: 1,
@@ -164,7 +164,7 @@ function drive() {
 }
 
 /* The worker, but for the seal: a row's details are its envelope, a `photo` value its own text. */
-function worker(server: { api: DriveApi }, mirror: TreeMirror, family = false) {
+function worker(server: { api: DriveApi }, mirror: TreeMirror, family = false, workspaceId = WS) {
     const asked: string[][] = [];
     /* What the next values asked about wait for; and files whose value can't be asked about. */
     const on: { read: (() => Promise<void> | void) | null; open: (() => Promise<void>) | null } = {
@@ -201,7 +201,7 @@ function worker(server: { api: DriveApi }, mirror: TreeMirror, family = false) {
         }
         return sealing.handle({ id: ++messages, operation, input } as never);
     }) as unknown as Rpc;
-    const view = async () => ({ workspaceId: WS }) as never;
+    const view = async () => ({ workspaceId }) as never;
     const client = createDriveClient(rpc, server.api, {
         mirror,
         ...(family && { view, confirms: () => true }),
@@ -224,6 +224,7 @@ afterEach(() => {
 function indexOf(
     { client, rpc }: Pick<ReturnType<typeof worker>, 'client' | 'rpc'>,
     folders: ReadonlySet<string> = new Set(),
+    keepMs?: number,
 ) {
     const index = createPhotoIndex({
         client,
@@ -233,6 +234,7 @@ function indexOf(
         kindOf: (name) =>
             /\.(jpg|png|heic)$/.test(name) ? 'picture' : name.endsWith('.mov') ? 'video' : null,
         backupFolders: () => folders,
+        keepMs,
     });
     open.push(index);
     return index;
@@ -648,10 +650,198 @@ describe('what is read again', () => {
         await index.start();
         await done(index);
         expect(said(index)[0]!.taken).toEqual({ state: 'unknown', at: JUNE });
+        const { revision } = index.state;
         server.move(1, id(50));
         await now.client.catchUp();
         await done(index);
+        // The walk that took the move in, and not the last one before it.
+        expect(index.state.revision).toBeGreaterThan(revision);
+        expect(now.client.catalogued(id(1))?.parentId).toBe(id(50));
         expect(said(index)[0]!.taken).toEqual({ state: 'unknown', at: JUNE });
+    });
+});
+
+describe('a run is its own', () => {
+    test('a walk left over from before a stop does nothing to the run after it', async () => {
+        const server = drive();
+        for (const n of [1, 2]) server.file(n, photo(n));
+        const mirror = await seenBefore(server);
+        server.file(3, photo(3));
+        const now = worker(server, mirror);
+        await now.client.buildCatalogue(WS);
+        const index = indexOf(now);
+        // What was kept comes late the second time: the walk due since the first start is first.
+        let late: Promise<void> = Promise.resolve();
+        const slow = createPhotoIndex({
+            client: Object.create(now.client, {
+                keptPhotoIndex: {
+                    value: async (space: string) => {
+                        const kept = await now.client.keptPhotoIndex(space);
+                        await late;
+                        return kept;
+                    },
+                },
+            }) as typeof now.client,
+            rpc: now.rpc,
+            userId: USER,
+            workspaceId: WS,
+            kindOf: () => 'picture',
+        });
+        open.push(slow);
+        await slow.start();
+        slow.refresh();
+        slow.stop();
+        late = new Promise((resolve) => setTimeout(resolve, 60));
+        await slow.start();
+        await done(slow);
+        await index.start();
+        await done(index);
+        expect(numbers(slow.table)).toEqual([1, 2, 3]);
+        expect(said(slow)).toEqual(said(index));
+    });
+
+    test.each(['after a lock', 'at once'])(
+        'another account’s drive on the same client shows nothing here, %s',
+        async (when) => {
+            const OTHER = '33333333-3333-4333-8333-333333333333';
+            const mine = drive();
+            mine.file(1, photo(1));
+            const theirs = drive(OTHER);
+            theirs.file(2, photo(2));
+            let current = mine;
+            const api = {
+                changes: (...asked: Parameters<DriveApi['changes']>) =>
+                    current.api.changes(...asked),
+            } as unknown as DriveApi;
+            const now = worker({ api }, createMemoryMirror());
+            const index = indexOf(now);
+            await now.client.buildCatalogue(WS);
+            await index.start();
+            await done(index);
+            if (when === 'after a lock') now.client.close();
+            current = theirs;
+            const seen = new Set<number>();
+            index.subscribe(() => numbers(index.table).forEach((n) => seen.add(n)));
+            await now.client.buildCatalogue(OTHER);
+            expect(now.client.catalogued(id(2))).not.toBeNull();
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(index.table.count).toBe(0);
+            expect(index.state).toMatchObject({ settled: false, reading: 0 });
+            // Nor on a page opened now, or asked to look again.
+            const later = indexOf(now);
+            await later.start();
+            later.refresh();
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(later.table.count).toBe(0);
+            // And back: from the tree, with only one's own.
+            now.client.close();
+            current = mine;
+            await now.client.buildCatalogue(WS);
+            await done(index);
+            expect(numbers(index.table)).toEqual([1]);
+            expect([...seen]).toEqual([1]);
+        },
+    );
+
+    test('a changed photo isn’t settled until it’s read, and what was asked of its old version is dropped', async () => {
+        const server = drive();
+        for (const n of [1, 2]) server.file(n, photo(n));
+        const now = worker(server, createMemoryMirror());
+        const index = indexOf(now);
+        await now.client.buildCatalogue(WS);
+        await index.start();
+        await done(index);
+        const told: { settled: boolean; days: number[] }[] = [];
+        index.subscribe(() =>
+            told.push({
+                settled: index.state.settled,
+                days: said(index).map(({ taken }) => (taken.at - JUNE) / DAY),
+            }),
+        );
+        const answers: (() => void)[] = [];
+        now.on.read = () => new Promise<void>((resolve) => void answers.push(resolve));
+        server.details(1, photo(10));
+        await now.client.catchUp();
+        expect(index.state.settled).toBe(false);
+        await vi.waitFor(() => expect(answers).toHaveLength(1));
+        expect(index.state).toMatchObject({ settled: false, reading: 1 });
+        // Changed again before the first answer: that says what the photo no longer is.
+        server.details(1, photo(20));
+        await now.client.catchUp();
+        answers[0]!();
+        await vi.waitFor(() => expect(answers).toHaveLength(2));
+        expect(index.state.settled).toBe(false);
+        answers[1]!();
+        await done(index);
+        expect(told.at(-1)).toEqual({ settled: true, days: [20, 2] });
+        expect(told.flatMap(({ days }) => days)).not.toContain(10);
+        expect(told.filter(({ settled, days }) => settled && days[0] !== 20)).toEqual([]);
+    });
+});
+
+describe('the kept copy is a help, never a condition', () => {
+    beforeEach(() => void vi.spyOn(console, 'warn').mockImplementation(() => {}));
+    afterEach(() => void vi.restoreAllMocks());
+
+    test('one that can’t be kept holds up nothing, and is tried again until it is', async () => {
+        const server = drive();
+        // One with no value of its own is in the table, and to be kept, before the others are read.
+        server.file(1, { name: 'old.jpg', modified: new Date(JUNE).toISOString() });
+        for (let n = 2; n <= 150; n++) server.file(n, photo(n));
+        const mirror = createMemoryMirror();
+        let full = 3;
+        const keepPhotoIndex = vi.fn<NonNullable<TreeMirror['keepPhotoIndex']>>(async (...kept) => {
+            if (full-- > 0) throw new DOMException('No room.', 'QuotaExceededError');
+            await mirror.keepPhotoIndex!(...kept);
+        });
+        const now = worker(server, { ...mirror, keepPhotoIndex });
+        const index = indexOf(now, new Set(), 20);
+        await now.client.buildCatalogue(WS);
+        await index.start();
+        await done(index);
+        expect(index.table.count).toBe(150);
+        // Nothing changes any more: what is unsaved is saved all the same.
+        await vi.waitFor(async () => expect(await mirror.photoIndex!(WS)).not.toBeNull());
+        expect(keepPhotoIndex).toHaveBeenCalledTimes(4);
+        const later = indexOf(worker(server, mirror));
+        await later.start();
+        expect(later.table.count).toBe(150);
+    });
+
+    test('one that never can isn’t tried for ever', async () => {
+        const server = drive();
+        server.file(1, photo(1));
+        const keepPhotoIndex = vi.fn<NonNullable<TreeMirror['keepPhotoIndex']>>(async () => {
+            throw new DOMException('No room.', 'QuotaExceededError');
+        });
+        const now = worker(server, { ...createMemoryMirror(), keepPhotoIndex });
+        const index = indexOf(now, new Set(), 2);
+        await now.client.buildCatalogue(WS);
+        await index.start();
+        await done(index);
+        await vi.waitFor(() => expect(keepPhotoIndex).toHaveBeenCalledTimes(5));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(keepPhotoIndex).toHaveBeenCalledTimes(5);
+        server.file(2, photo(2));
+        await now.client.catchUp();
+        await vi.waitFor(() => expect(numbers(index.table)).toEqual([1, 2]));
+    });
+
+    test('one that can’t be read costs the reading, and no photo', async () => {
+        const server = drive();
+        for (const n of [1, 2]) server.file(n, photo(n));
+        const mirror = createMemoryMirror();
+        const now = worker(server, {
+            ...mirror,
+            photoIndex: async () => {
+                throw new DOMException('The connection was lost.', 'UnknownError');
+            },
+        });
+        const index = indexOf(now);
+        await now.client.buildCatalogue(WS);
+        await index.start();
+        await done(index);
+        expect(numbers(index.table)).toEqual([1, 2]);
     });
 });
 
@@ -713,17 +903,18 @@ test('a drawing is shown while its folder is one a phone backs up to, and nothin
     expect(now.asked.flat().sort()).toEqual([id(2), id(3), id(4)]);
 });
 
+/* The same throws every time, for each use its own: how far one has got hangs on nothing else. */
+const dice = (seed: number) => (below: number) => {
+    seed = (seed * 48_271) % 0x7fffffff;
+    return seed % below;
+};
+
 test('whatever happens in the drive, and however it is heard, the index says what a new one would', async () => {
     const server = drive();
-    let seed = 7;
-    const random = (below: number) => {
-        seed = (seed * 48_271) % 0x7fffffff;
-        return seed % below;
-    };
     for (const n of [90, 91, 92]) server.folder(n, n === 92 ? id(91) : ROOT);
     const folders = [ROOT, id(90), id(91), id(92)];
     const pair = (n: number) => String(n).padStart(32, '1');
-    const some = (n: number): Said => {
+    const some = (n: number, random: ReturnType<typeof dice>): Said => {
         const kind = random(5);
         const state = (['live-still', 'live-video', 'raw', 'raw-jpeg'] as const)[random(4)]!;
         const details = {
@@ -740,33 +931,74 @@ test('whatever happens in the drive, and however it is heard, the index says wha
                 };
     };
     const there = new Set<number>();
-    const mirror = createIndexedDbMirror(`photos-${crypto.randomUUID()}`);
-    let now = worker(server, mirror);
-    let index = indexOf(now);
-    await now.client.buildCatalogue(WS);
-    await index.start();
-    for (let round = 0; round < 40; round++) {
+    function change(seed: number) {
+        const random = dice(seed);
         for (let step = random(6); step >= 0; step--) {
             const n = 1 + random(40);
             const what = there.has(n) ? 1 + random(8) : 0;
             if (what === 0) {
-                server.file(n, some(n), folders[random(4)]);
+                server.file(n, some(n, random), folders[random(4)]);
                 there.add(n);
-            } else if (what === 1) server.details(n, some(n));
-            else if (what === 2) server.content(n, some(n), 2 + round);
+            } else if (what === 1) server.details(n, some(n, random));
+            else if (what === 2) server.content(n, some(n, random), seed);
             else if (what === 3) server.trash(n);
             else if (what === 4) server.restore(n);
             else if (what === 5) server.move(n, folders[random(4)]!);
             else if (what === 6) server.trash(90 + random(2));
             else server.restore(90 + random(2));
         }
-        if (random(4)) await now.client.catchUp();
-        else {
-            // The page is opened again, on whatever was kept.
+    }
+    // A device that can keep the index only now and then, and now and then can't read it.
+    const device = createIndexedDbMirror(`photos-${crypto.randomUUID()}`);
+    const luck = dice(11);
+    const fails = (one: number) => {
+        if (!luck(one)) throw new DOMException('No room.', 'QuotaExceededError');
+    };
+    const mirror: TreeMirror = {
+        ...device,
+        keepPhotoIndex: async (...kept) => {
+            fails(2);
+            await device.keepPhotoIndex!(...kept);
+        },
+        photoIndex: async (...asked) => {
+            fails(4);
+            return device.photoIndex!(...asked);
+        },
+    };
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let now = worker(server, mirror);
+    let index = indexOf(now, new Set(), 5);
+    await now.client.buildCatalogue(WS);
+    await index.start();
+    const random = dice(7);
+    const happened = { meanwhile: 0, restarted: 0, opened: 0 };
+    for (let round = 0; round < 40; round++) {
+        change(100 + round);
+        // In every other round more happens while the first values of it are read.
+        const { client, on } = now;
+        on.read = random(2)
+            ? null
+            : async () => {
+                  on.read = null;
+                  happened.meanwhile++;
+                  change(200 + round);
+                  await client.catchUp();
+              };
+        const how = random(4);
+        if (how > 1) await client.catchUp();
+        else if (how === 1) {
+            // Left and come back to, with whatever was under way.
+            happened.restarted++;
+            await client.catchUp();
             index.stop();
-            now.client.close();
+            await index.start();
+        } else {
+            // The app is opened again, on whatever was kept.
+            happened.opened++;
+            index.stop();
+            client.close();
             now = worker(server, mirror);
-            index = indexOf(now);
+            index = indexOf(now, new Set(), 5);
             void now.client.buildCatalogue(WS);
             await index.start();
         }
@@ -776,9 +1008,13 @@ test('whatever happens in the drive, and however it is heard, the index says wha
         await fresh.client.buildCatalogue(WS);
         await anew.start();
         await done(anew);
+        // A change made as the app was closed may not have been pulled yet.
         await vi.waitFor(() => expect(said(index), `round ${round}`).toEqual(said(anew)), {
             interval: 5,
         });
         anew.stop();
     }
-}, 30_000);
+    expect(Math.min(...Object.values(happened))).toBeGreaterThan(3);
+    expect(warned).toHaveBeenCalled();
+    warned.mockRestore();
+}, 60_000);
