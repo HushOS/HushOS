@@ -1149,7 +1149,7 @@ impl AreaLedger {
         let before = chain.roster.entry(&me_id);
         let older = if entry_names(before, &served) {
             None
-        } else if folded.contains(&me_id) {
+        } else if folded.contains(&me_id) && entry_names(roster.entry(&me_id), &served) {
             Some(self.earlier_keys(before, &earlier)?)
         } else {
             return Err(input(STALE_ENTRY));

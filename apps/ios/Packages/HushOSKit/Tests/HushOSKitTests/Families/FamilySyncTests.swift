@@ -1705,6 +1705,8 @@ final class FamilyServer: @unchecked Sendable {
                           "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
                           "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }, "foldIn": lock.withLock { dueFoldIn },
                                   "holds": lock.withLock { manage.holds }]])
+        case ("GET", "/api/auth/identity"):
+            return (200, ["identity": Auth.json((lock.withLock { manage.renewed } ?? f.member).envelope)])
         // The account's identities before the one it has (replaceOwnKeys), as the history route serves them.
         case ("GET", "/api/auth/identity/history"):
             return (200, ["identities": lock.withLock { manage.renewed } == nil ? [] : [Auth.json(f.member.envelope)]])
@@ -1715,7 +1717,9 @@ final class FamilyServer: @unchecked Sendable {
                 keys["mlDsaPublicKey"] = "not base64url!"
                 creator["identity"] = keys
             }
-            let others = lock.withLock { manage.people.values.map { identity($0.person) } }
+            // Each asks for the lock itself.
+            let people = lock.withLock { manage.people.values.map(\.person) }
+            let others = people.map { identity($0) }
             return (200, ["identities": ([creator, identity(lock.withLock { manage.renewed } ?? f.member)] + others).sorted { ($0["userId"] as! String) < ($1["userId"] as! String) }, "next": NSNull()])
         case ("PUT", "/api/groups/\(f.groupId)/areas/\(f.workspaceId)/self-grant"):
             return lock.withLock {

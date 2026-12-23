@@ -52,6 +52,8 @@ final class ManageStub: @unchecked Sendable {
     var renewed: FamilyPerson?
     /* Route 9: the seals of the family's key each call carried. */
     var keySealPuts: [[[String: Any]]] = []
+    /* What it answers instead. */
+    var keySealAnswer: (Int, Any)?
     /* Links made (POST /nodes/:id/links), their bodies. */
     var linkPosts: [[String: Any]] = []
     /* Shares and links ended: "DELETE <path>" and the workspace the body named. */
@@ -346,7 +348,7 @@ extension FamilyServer {
         case ("PUT", ["key-seals"]):
             return lock.withLock {
                 manage.keySealPuts.append(sent["seals"] as? [[String: Any]] ?? [])
-                return (200, ["ok": true])
+                return manage.keySealAnswer ?? (200, ["ok": true])
             }
         case ("POST", ["rosters"]):
             let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in

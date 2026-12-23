@@ -507,7 +507,7 @@ extension FamilySync {
         switch refusals[groupId] {
         case .notYet?: return true
         case .answered(let answer)?: return Self.removalGoesOn(answer.code)
-        case nil: return false
+        case .continueFirst?, nil: return false
         }
     }
 
@@ -552,7 +552,13 @@ extension FamilySync {
         } catch let error as GroupsAPIError {
             if error.isNotMember { throw error }
             switch error.code {
-            case "held": return .held(by: try await whoHolds(summary.id), targetManages: manages(turn, turn.removal.userId))
+            case "held":
+                // Not offered to be stopped managing first where that can't land either: someone else left, and marking them
+                // left needs the folders this manager is kept from meanwhile.
+                let person = turn.removal.userId
+                var stops = manages(turn, person)
+                if stops { stops = try await !others(summary.id, than: person).together }
+                return .held(by: try await whoHolds(summary.id), targetManages: stops)
             case "members-changed": return await membersChanged(summary, turn.removal.userId)
             default:
                 if Self.transient(error) { return .pending(RemovalWords.keptForLater(summary.name)) }
@@ -598,16 +604,12 @@ extension FamilySync {
      * Beside a removal: who left and isn't marked left yet, and the others whose keys are other ones than the list names. A
      * list that keeps the one being removed gives them the folders' new keys, so theirs would have to be judged; nobody
      * accepts someone's keys to remove them. With new keys of theirs, one list therefore marks the departed and removes them
-     * (`together`). As route 3 says; nobody when it doesn't answer (the server refuses the removal then).
+     * (`together`). As route 3 says: no answer throws, and the removal waits.
      */
     private func others(_ groupId: String, than person: String) async throws -> (departed: [String], changed: [String], together: Bool) {
-        do {
-            let due = try await api.group(groupId).due
-            let departed = Self.gone(due)
-            let changed = Self.changedKeys(due).filter { !departed.contains($0) }
-            return (departed, changed.filter { $0 != person }, !departed.isEmpty && changed.contains(person))
-        } catch let error as GroupsAPIError where !error.isNotMember {
-            return ([], [], false)
-        }
+        let due = try await api.group(groupId).due
+        let departed = Self.gone(due)
+        let changed = Self.changedKeys(due).filter { !departed.contains($0) }
+        return (departed, changed.filter { $0 != person }, !departed.isEmpty && changed.contains(person))
     }
 }

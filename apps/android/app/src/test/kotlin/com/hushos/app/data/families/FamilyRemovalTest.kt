@@ -342,6 +342,20 @@ class FamilyRemovalTest {
     }
 
     /*
+     * Maya's keys were replaced on another device while this phone stayed unlocked with the earlier ones: it opens the new
+     * ones and takes them into the member list. Fails if it signs with what it had open, or needs unlocking again.
+     */
+    @Test
+    fun anOpenPhoneTakesTheAccountsOwnNewKeys() {
+        val phone = phone()
+        family.mayaReplacedHerKeys()
+        assertTrue(phone.sync.runDue(summary).tookKeys)
+        assertEquals(server.me.keys.signingPublicKey, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.signingPublicKey)
+        assertTrue(view(phone).areas.single().opened)
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+    }
+
+    /*
      * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
      * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
      */
@@ -354,7 +368,8 @@ class FamilyRemovalTest {
 
     /*
      * Grace started her account over: no link leads to her keys, so the phone never puts them on the list, and doesn't try at
-     * every check. A departure beside it says why it waits. Fails if the server's word alone changes an entry.
+     * every check. A departure beside it says why it waits, and nothing else is sent before it: not Maya's own new keys
+     * either. Fails if the server's word alone changes an entry, or a list goes out that doesn't mark who left.
      */
     @Test
     fun keysNoLinkLeadsToAreNeverTaken() {
@@ -367,6 +382,7 @@ class FamilyRemovalTest {
         val due = phone.sync.members(summary.id).due!!
         assertEquals(listOf(graceId), due.foldIn)
         assertEquals(emptyList<String>(), phone.sync.newKeysDue(summary.id, due))
+        family.mayaReplacedHerKeys()
         family.dueMarkLeft = listOf(ada.id.lowercase())
         val done = phone.sync.runDue(summary) { if (it.equals(graceId, ignoreCase = true)) "Grace" else null }
         assertEquals(listOf("Grace’s account changed. Open the family on the web to let them back in."), done.said)
@@ -395,6 +411,80 @@ class FamilyRemovalTest {
         val stay = view(phone).members.map { it.userId.lowercase() }
         assertEquals(setOf(samId, mayaId), stay.toSet())
         assertTrue(family.dueMarkLeft.isEmpty())
+    }
+
+    /* Ada in the family, with Grace managing it. */
+    private fun adaBesideGrace(): FakeDrive.Person {
+        val ada = server.another("ada@example.org", "Ada Lovelace")
+        family.samLetsIn(ada)
+        family.samContinuesWith(server.grace, listOf(GroupRole.MEMBERS))
+        return ada
+    }
+
+    /*
+     * The removal landed, and the family's key can't be sealed to a manager under her new keys: it stays done. A session that
+     * ended is still one. Fails if a removal that happened is said to have failed.
+     */
+    @Test
+    fun aRemovalStaysDoneWithoutTheKeySealedAgain() {
+        val phone = phone()
+        val ada = adaBesideGrace()
+        family.graceReplacesHerKeys()
+        val served = server.extraRoutes
+        var answer = 503
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "PUT" && segments.last() == "key-seals") answer to JSONObject().put("message", "No.") else served?.invoke(method, segments, query, body)
+        }
+        val removed = { who: String -> phone.sync.removeMember(summary, who, "Them", view(phone).members.single { it.userId.equals(who, ignoreCase = true) }) }
+        assertEquals(RemovalEnd.Removed, removed(ada.id))
+        val ben = server.another("ben@example.org", "Ben Okri").also(family::samLetsIn)
+        family.graceReplacesHerKeys()
+        answer = 401
+        val ended = runCatching { removed(ben.id) }.exceptionOrNull()
+        assertTrue("$ended", ended is com.hushos.app.data.drive.NotAuthenticated)
+        assertEquals(2, bodies("remove").size)
+    }
+
+    /*
+     * Ada left, and who left isn't answered as Grace is removed: nothing is sent and the removal waits, then both go. Fails if
+     * no answer passes for nobody having left.
+     */
+    @Test
+    fun noAnswerAboutWhoLeftKeepsTheRemoval() {
+        val first = phone()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            // From the first pause to the second.
+            if (method == "GET" && segments == listOf("groups", family.groupId) && family.holdsAsked.size == 1) 503 to JSONObject().put("message", "Unavailable.")
+            else served?.invoke(method, segments, query, body)
+        }
+        val end = remove(first)
+        assertTrue("$end", end is RemovalEnd.Pending)
+        assertTrue(family.rotatingCalls.isEmpty())
+        assertEquals(listOf(graceId), intents(first).map { it.userId })
+        server.extraRoutes = served
+        val (next, ended) = reopened(first)
+        assertEquals(listOf<RemovalEnd>(RemovalEnd.Removed), ended)
+        assertEquals(setOf(samId, mayaId), view(next).members.map { it.userId.lowercase() }.toSet())
+    }
+
+    /*
+     * Grace manages the family, paused Maya and started her account over, and Ada left: taking managing from Grace can't land
+     * while Ada's leaving waits, so it isn't offered. Fails if a step is offered that leads back to itself.
+     */
+    @Test
+    fun nothingIsOfferedThatCannotLandWhilePaused() {
+        val phone = phone()
+        val ada = adaBesideGrace()
+        family.holdAnswer = refuse("held")
+        family.holdRows.add(JSONObject().put("userId", mayaId).put("heldBy", graceId).put("expiresAt", "2026-11-03T12:00:00.000Z"))
+        assertEquals(RemovalEnd.Held(graceId, targetManages = true), remove(phone))
+        family.graceStartsOver()
+        family.dueMarkLeft = listOf(ada.id.lowercase())
+        assertEquals(RemovalEnd.Held(graceId, targetManages = false), remove(phone))
+        assertTrue(family.rotatingCalls.isEmpty())
     }
 
     /*

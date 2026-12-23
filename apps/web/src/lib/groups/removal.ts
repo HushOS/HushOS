@@ -473,7 +473,12 @@ async function removeInTurn(
             return {
                 status: 'held',
                 heldBy: await whoHolds(ctx, groupId),
-                targetManages: synced.status === 'accepted' && manages(synced.view, userId),
+                // Not offered to be stopped managing first where that can't land either: someone
+                // else left, and marking them left needs the folders this manager is kept from.
+                targetManages:
+                    synced.status === 'accepted' &&
+                    manages(synced.view, userId) &&
+                    !(await others()).together,
             };
         if (refused.code === 'members-changed') return changed();
         if (transient(refused)) return later;
@@ -605,8 +610,7 @@ async function removeInTurn(
             if (staged.status === 'nothing' && staged.needsCheck.length > 0)
                 return continueFirst(turn.removal);
             const stopped = await failure(staged, turn, changed);
-            // Best effort: a manager it doesn't reach opens the seal they had with their earlier keys.
-            if (!stopped) await resealFolded(ctx, staged, members).catch(() => {});
+            if (!stopped) await resealFolded(ctx, staged, members);
             return stopped ?? { status: 'removed' };
         }
         const ended = await resynced();

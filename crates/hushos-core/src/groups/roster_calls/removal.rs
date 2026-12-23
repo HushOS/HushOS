@@ -737,9 +737,10 @@ impl AreaLedger {
     /// The family's current key sealed again to managers under the keys the
     /// committed list names for them (route 9's JSON body, the worker's
     /// `groupReseal`), after [`AreaLedger::new_keys_body`] landed. `kems` are
-    /// their ML-KEM keys as served, each checked against its entry. None when
-    /// nobody of `user_ids` manages the family, this account left out: its own
-    /// device holds the key.
+    /// their ML-KEM keys as served, each checked against its entry: whoever's
+    /// entry names other ones is left out, since the call that landed didn't
+    /// take theirs. None when nobody of `user_ids` is left to seal it to; this
+    /// account is left out too: its own device holds the key.
     ///
     /// ```
     /// use hushos_core::*;
@@ -775,12 +776,15 @@ impl AreaLedger {
                 && entry.user_id != me_id
                 && ids.contains(&entry.user_id)
         }) {
-            let kem = kems.get(&holder.user_id).ok_or_else(|| input(KEYS_MISSING))?;
+            let kem = decode("kemPublicKey", kems.get(&holder.user_id).ok_or_else(|| input(KEYS_MISSING))?, None)?;
+            if member_recipient(holder, &kem).is_err() {
+                continue;
+            }
             seals.push(key_seal_wire(
                 &chain,
                 &seed,
                 holder,
-                decode("kemPublicKey", kem, None)?,
+                kem,
                 &me_id,
                 &keys,
             )?);

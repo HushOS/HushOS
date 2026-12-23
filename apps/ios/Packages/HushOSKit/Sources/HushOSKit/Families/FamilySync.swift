@@ -263,7 +263,7 @@ public actor FamilySync: FamilyJudge {
     /* Families whose departures this device is marking left now (finishDepartures), in their turn. */
     var finishing: Set<String> = []
     /* Why the call or the staging that just came to `refused` did (set and read in the family's turn). */
-    enum Refusal { case answered(CallAnswer), notYet }
+    enum Refusal { case answered(CallAnswer), notYet, continueFirst }
     var refusals: [String: Refusal] = [:]
     /* When a family's due work last landed something here or was refused (dueNow). */
     var dueSettled: [String: Date] = [:]

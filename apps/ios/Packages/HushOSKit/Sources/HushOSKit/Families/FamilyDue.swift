@@ -91,6 +91,8 @@ extension FamilySync {
                 // A change kept here that the leaving held up is already told to be made again: one notice, not two. The
                 // refusal is said at a later check, if it stands.
                 if try !records.unsaidList(userId: userId).contains(where: { overtaken.contains($0.end.outboxId) }) { done.said.append(words) }
+                // Someone's Continue goes before it, on the web: until then the server takes no other member list.
+                if case .continueFirst? = refusals[groupId] { return done }
             case .wiped?: return DueDone(wiped: true)
             default: return done
             }
@@ -138,11 +140,16 @@ extension FamilySync {
             if gone.isEmpty { return nil }
             let changed = Self.changedKeys(detail.due).filter { !gone.contains($0) }
             var managers: [String: String] = [:]
+            var waitsForContinue = false
             let staged = try await stageCall(summary, check: check) { view, revision, kems in
                 guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
                 if !changed.isEmpty {
                     let (call, sealAgain) = try await self.newKeysCall(groupId, view, revision, kems, changed: changed, left: gone)
-                    if case .needsCheck(let people) = call { throw StageRefused(words: ManageWords.accountChanged(try await self.firstName(groupId, people))) }
+                    if case .needsCheck(let people) = call {
+                        let words = ManageWords.accountChanged(try await self.firstName(groupId, people))
+                        waitsForContinue = true
+                        throw StageRefused(words: words)
+                    }
                     managers = sealAgain
                     return call
                 }
@@ -156,7 +163,10 @@ extension FamilySync {
             case .waiting: return .pending(ManageWords.earlierWaiting(summary.name))
             case .refused(let words):
                 // Refused because someone else marked them left since: done, and nothing to say.
-                if Self.gone(try await api.group(groupId).due) == gone { return .refused(words) }
+                if Self.gone(try await api.group(groupId).due) == gone {
+                    if waitsForContinue { refusals[groupId] = .continueFirst }
+                    return .refused(words)
+                }
             case .call(let call):
                 switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
                 case .landed: try await sealAgain(groupId, managers)
@@ -249,20 +259,30 @@ extension FamilySync {
                     build: ([MemberKeys], [IdentityEnvelope]) async throws -> RosterCall) async throws -> (RosterCall, [String: String]) {
         let wanted = Set(changed).intersection(view.members.map { $0.userId.lowercased() })
         let members = wanted.isEmpty ? [] : try await fetchIdentities(groupId).filter { wanted.contains($0.key) }.values.compactMap(\.memberKeys)
-        // This account's own: the list names its earlier keys, which sign the one that takes the new ones.
-        let history = wanted.contains(userId.lowercased()) ? try await Auth.identityHistory(as: vault.session) : []
+        // This account's own: the list names its earlier keys, which sign the one that takes the new ones. Replaced on
+        // another device, they are opened here first, and the ledger with them: this phone may still hold the earlier ones.
+        var history: [IdentityEnvelope] = []
+        if wanted.contains(userId.lowercased()) {
+            _ = try await vault.servedIdentityKeys()
+            try await vault.prepareLedger()
+            history = try await Auth.identityHistory(as: vault.session)
+        }
         let call = try await build(members, history)
         return (call, Dictionary(members.map { ($0.userId, $0.identity.kemPublicKey) }, uniquingKeysWith: { a, _ in a }))
     }
 
-    /* Best effort: a manager it didn't reach still opens the seal they had with their earlier keys. */
+    /*
+     * Best effort, after a call that landed: a manager it didn't reach still opens the seal they had with their earlier
+     * keys. Whatever stops it leaves that call landed; only a session that ended and a cancelled turn go on as they would.
+     */
     func sealAgain(_ groupId: String, _ kems: [String: String]) async throws {
         guard !kems.isEmpty else { return }
         do {
             guard let seals = try ledger.keySealsBody(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
                                                       groupId: groupId, userIds: Array(kems.keys), kems: kems) else { return }
             _ = try await api.putKeySeals(groupId, body: seals)
-        } catch let error as CoreError {
+        } catch {
+            if endsSession(error) || ErrorWords.isCancellation(error) { throw error }
             dueLog.error("The family's key wasn't sealed again: \(String(describing: error), privacy: .private)")
         }
     }

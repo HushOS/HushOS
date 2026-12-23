@@ -425,6 +425,8 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - `left-due` marks the departed left (`markDepartedLeft`, route 7) and removes again.
 - Whoever is removed gets no key, so nobody is asked about their new ones (`others`). When a departure waits as well, `removal_body` marks it on the removal's own list: steps 2 and the marking are left out, and the folders' lists of shares don't count as seen.
 - Another member's keys no link leads to stop it: `RosterCall.NeedsCheck`.
+- No answer about who left or has new keys (`others`) leaves the removal pending, its intent kept.
+- A pause by the person being removed offers "Stop managing, then remove", except when a departure and new keys of theirs wait: marking somebody left needs the folders the pause covers.
 - `stale` is built over.
 - `members-changed` is said as changed.
 - Steps (`RemovalStep`) and outcomes (`RemovalEnd`) are the web's.
@@ -435,8 +437,8 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - `createFolder`: [New family folder](../../../docs/families-clients.md#new-family-folder), its ML-KEM keys from `stageCall`.
 - `replaceKeys` (route 24) and `markDepartedLeft`, for route 3's due. Route 3's `due` is `GroupDetail.Due`.
 - `runDue` runs on a manager's open, after `resumeOutbox`, and after every family check in the foreground that finds `due.markLeft`, `due.rotations` or `due.foldIn` (`newKeysDue`) (`FamiliesModel.finishDue`: a refusal said once a session, and not again within 30 seconds of a landing or a refusal):
-    1. `due.markLeft`, and with it the new keys of anyone in `due.foldIn` (`new_keys_body` instead of `mark_left_body`);
-    2. `due.foldIn` (`takeNewKeys`): the members whose own signed link leads from the keys the list names to the ones they have, five a call, this account's own first (signed with the keys the list names, from the identity history). The family's key is then sealed again to the managers among them (route 9, `key_seals_body`). Keys no link leads to are never taken: whoever has them is let back in with Continue on the web, and isn't tried again meanwhile (`unlinkedKeys`);
+    1. `due.markLeft`, and with it the new keys of anyone in `due.foldIn` (`new_keys_body` instead of `mark_left_body`). When that waits for Continue, the pass ends there: the server takes no other member list before it;
+    2. `due.foldIn` (`takeNewKeys`): the members whose own signed link leads from the keys the list names to the ones they have, five a call, this account's own first (signed with the keys the list names, from the identity history; what the server serves is opened before it, so a phone that was open when they were replaced takes them too). The family's key is then sealed again to the managers among them (route 9, `key_seals_body`); whatever stops that leaves the landed call done. Keys no link leads to are never taken: whoever has them is let back in with Continue on the web, and isn't tried again meanwhile (`unlinkedKeys`);
     3. `due.rotations`;
     4. `repairPreviousRoots` (route 28, `previous_root_repair`, from route 25's root).
 - Nothing of due work is staged while the outbox still holds an entry (`DueDone.deferred`).

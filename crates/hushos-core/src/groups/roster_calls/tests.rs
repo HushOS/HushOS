@@ -2882,6 +2882,73 @@ fn someone_no_link_reaches_is_asked_about_and_holds_up_only_what_needs_their_key
     assert!(entry_names(entry(2), &both.now.p[2].served_keys()));
 }
 
+/* Persons 2 and 3 manage the family beside person 1. */
+fn three_managers() -> Family {
+    family_with(
+        &[GroupRole::Members],
+        &[|p| {
+            vec![
+                p[0].entry(&[GroupRole::Billing, GroupRole::Members], 1, MemberStatus::Active),
+                p[1].entry(&[GroupRole::Members], 1, MemberStatus::Active),
+                p[2].entry(&[GroupRole::Members], 1, MemberStatus::Active),
+            ]
+        }],
+    )
+}
+
+#[test]
+fn a_manager_whose_new_keys_did_not_go_in_keeps_nobody_else_from_the_family_s_key() {
+    // A link leads to person 2's new keys, none to person 3's: only person 2's go into the list.
+    let m = moved(three_managers(), &[2, 3], &[3]);
+    let ledger = m.ledger();
+    let body = body_of(&staged(m.call(&ledger, vec![], &[])).unwrap());
+    let after = m.after(&body);
+    m.accept(&ledger, Some(&body));
+    let ids: Vec<String> = m.now.p[1..3].iter().map(|p| p.user_id.clone()).collect();
+    let seals = |ids: &[String]| {
+        ledger
+            .key_seals_body(
+                m.me(),
+                m.now.p[0].envelope.clone(),
+                GROUP.into(),
+                ids.to_vec(),
+                m.now.kems(),
+            )
+            .unwrap()
+            .map(|body| serde_json::from_str::<Value>(&body).unwrap()["seals"].clone())
+    };
+    let sealed = seals(&ids).unwrap();
+    assert_eq!(sealed.as_array().unwrap().len(), 1);
+    assert_eq!(sealed[0]["holderUserId"], json!(ids[0]));
+    assert_eq!(open_seal(&m.now, &after, &sealed[0], 2).unwrap(), group_seed_at(1));
+    assert!(seals(&ids[1..]).is_none());
+}
+
+#[test]
+fn a_list_that_would_name_other_keys_of_one_s_own_than_the_open_ones_is_never_signed() {
+    // Replaced twice: this device opened the newest, and the server still serves the ones between.
+    let m = moved(family(), &[1], &[]);
+    let ledger = m.ledger();
+    let (newest, _) = m.now.p[0].succeed();
+    let me = OwnIdentities {
+        user_id: newest.user_id.clone(),
+        identities: vec![m.f.p[0].served_keys(), m.now.p[0].served_keys(), newest.served_keys()],
+    };
+    let call = ledger.new_keys_body(
+        me,
+        newest.envelope.clone(),
+        vec![m.f.p[0].envelope.clone(), m.now.p[0].envelope.clone()],
+        GROUP.into(),
+        7,
+        m.members.clone(),
+        vec![],
+        vec![],
+        ACCOUNT_KEY,
+        HashMap::new(),
+    );
+    assert_eq!(message(call), STALE_ENTRY);
+}
+
 #[test]
 fn nothing_is_signed_when_the_list_names_everyone_s_keys() {
     let m = moved(family(), &[], &[]);

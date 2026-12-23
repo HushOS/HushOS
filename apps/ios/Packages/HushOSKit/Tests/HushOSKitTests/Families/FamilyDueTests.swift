@@ -149,6 +149,21 @@ extension OnFakeDrive {
         }
 
         /*
+         * The account's keys were replaced on another device while this phone stayed unlocked with the earlier ones: it opens
+         * the new ones and takes them into the member list. Fails if it signs with what it had open, or needs unlocking again.
+         */
+        @Test func anOpenPhoneTakesTheAccountsOwnNewKeys() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            let own = try m.server.replaceOwnKeys()
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == own.userId.lowercased() })
+            #expect(entry.signingPublicKey == own.keys.signingPublicKey)
+            #expect(try await Self.view(m).areas.first?.opened == true)
+        }
+
+        /*
          * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
          * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
          */
@@ -160,7 +175,8 @@ extension OnFakeDrive {
 
         /*
          * Grace started her account over: no link leads to her keys, so they never go on the list, and aren't tried at every
-         * check. A departure beside it says why it waits. Fails if the server's word alone changes an entry.
+         * check. A departure beside it says why it waits, and nothing else is sent before it: not this account's own new keys
+         * either. Fails if the server's word alone changes an entry, or a list goes out that doesn't mark who left.
          */
         @Test func keysNoLinkLeadsToAreNeverTaken() async throws {
             let m = try await FamilyManageTests.managed()
@@ -174,6 +190,7 @@ extension OnFakeDrive {
             #expect(try await Self.due(m) == FamilySync.DueDone())
             let view = try await Self.view(m)
             #expect(await m.phone.sync.hasDue(view, try await m.phone.sync.members(m.family.groupId)) == false)
+            _ = try m.server.replaceOwnKeys()
             m.server.lock.withLock { m.server.dueMarkLeft = [m.family.creator.userId.lowercased()] }
             #expect(try await Self.due(m).said == ["Grace’s account changed. Open the family on the web to let them back in."])
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)

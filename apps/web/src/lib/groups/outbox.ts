@@ -1170,7 +1170,9 @@ export async function historyFor(ctx: GroupContext, members: readonly FoldInMemb
  * `members` who still manage the family on the roster it made, under their
  * new keys. A manager let back in on a Continue over keys nobody checked has
  * lost the role on that roster (the worker's foldIn), so is sealed nothing.
- * Nor is anyone after a succession: the call itself carried its key's seals.
+ * Nor is anyone after a succession: the call itself carried its key's seals. Whose new keys
+ * nobody vouched for (`needsCheck`) kept their entry, so is left out. Best effort: the fold-in
+ * landed whatever stops this, and a manager it doesn't reach opens the seal they had.
  */
 export async function resealFolded(
     ctx: GroupContext,
@@ -1185,6 +1187,7 @@ export async function resealFolded(
     const holders = members.filter(
         (member) =>
             member.userId !== ctx.userId &&
+            !staged.needsCheck.includes(member.userId) &&
             sync.view.members.some(
                 (entry) =>
                     entry.userId === member.userId &&
@@ -1193,12 +1196,16 @@ export async function resealFolded(
             ),
     );
     if (holders.length === 0) return;
-    const { seals } = await ctx.rpc('groupReseal', {
-        groupId,
-        holders: holders.map(({ userId, served }) => ({
-            userId,
-            kemPublicKey: served.kemPublicKey,
-        })),
-    });
-    await ctx.api.putKeySeals(groupId, seals);
+    try {
+        const { seals } = await ctx.rpc('groupReseal', {
+            groupId,
+            holders: holders.map(({ userId, served }) => ({
+                userId,
+                kemPublicKey: served.kemPublicKey,
+            })),
+        });
+        await ctx.api.putKeySeals(groupId, seals);
+    } catch {
+        // It stays landed.
+    }
 }

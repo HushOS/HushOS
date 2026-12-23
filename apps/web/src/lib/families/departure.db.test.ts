@@ -131,6 +131,57 @@ describe('a departure and members’ new keys, on one member list', () => {
         ).toMatchObject({ status: 'sent', outcome: { status: 'landed' } });
     });
 
+    test('a manager whose new keys nobody vouched for keeps nobody else from the family’s key', async () => {
+        const f = await family();
+        for (const { userId } of [f.bob, f.mallory])
+            await stageChange(f.a.ctx, f.groupId, { kind: 'roles', userId, roles: ['members'] });
+        await f.bob.startOver();
+        await f.mallory.replaceKeys(f.m);
+        await work(f.a, f.groupId);
+        expect(await groups.getKeySeal(f.mallory.userId, f.groupId)).toMatchObject({
+            holderKeyVersion: 2,
+        });
+    });
+
+    test('a departure marked stays marked when the family’s key can’t be sealed after it', async () => {
+        const f = await family();
+        await stageChange(f.a.ctx, f.groupId, {
+            kind: 'roles',
+            userId: f.bob.userId,
+            roles: ['members'],
+        });
+        await groups.leave(f.mallory.userId, f.groupId);
+        await f.bob.replaceKeys(f.b);
+        const put = vi.spyOn(f.a.ctx.api, 'putKeySeals').mockRejectedValue(new Error('offline'));
+        expect(await markDepartedLeft(f.a.ctx, f.groupId, [f.mallory.userId])).toMatchObject({
+            status: 'sent',
+            outcome: { status: 'landed' },
+        });
+        expect(put).toHaveBeenCalledOnce();
+    });
+
+    test('a pause by the manager being removed offers no first step that can’t land', async () => {
+        const f = await family();
+        for (const { userId } of [f.bob, f.mallory])
+            await stageChange(f.a.ctx, f.groupId, { kind: 'roles', userId, roles: ['members'] });
+        const { synced } = await f.a.open(f.groupId);
+        const removal = { confirmed: entryOf(synced.view, f.bob), first: 'Bob' };
+        await f.b.ctx.api.hold(f.groupId, f.alice.userId);
+        // Bob can be stopped managing first, until somebody else has left and he has other keys.
+        expect(await removeMember(f.a.ctx, f.groupId, removal)).toEqual({
+            status: 'held',
+            heldBy: f.bob.userId,
+            targetManages: true,
+        });
+        await groups.leave(f.mallory.userId, f.groupId);
+        await f.bob.startOver();
+        const sent = sending(f.a);
+        expect(
+            await removeMember(f.a.ctx, f.groupId, { ...removal, demoteFirst: true }),
+        ).toMatchObject({ status: 'held', targetManages: false });
+        expect(sent()).toEqual([]);
+    });
+
     test('somebody who left is not asked about, whatever their keys are now', async () => {
         const f = await family();
         await f.a.open(f.groupId);

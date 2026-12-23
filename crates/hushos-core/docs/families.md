@@ -836,9 +836,9 @@ Twin of the worker's `groupStage` (admission, role changes), `groupOpenSeal`, `g
     - With `left` (route 3's `due.markLeft`) the same roster marks them left and rotates every live folder, and the new keys go to everyone under the keys the new list names. An app uses it for a departure whenever route 3's `due.foldIn` names anyone, and `mark_left_body` otherwise.
     - `removal_body` takes the same beside a removal (`AlsoOnList`). The new keys of whoever goes are never judged, since nobody makes them any: with new keys of theirs, an app marks a departure in the removal itself.
     - `NeedsCheck`: someone else's keys no link reaches, when nothing can be signed without them.
-    - This account's own new keys: the roster is signed with the identity its entry names, opened from `history` in the ledger; the succession and the seals with the open one.
+    - This account's own new keys: the roster is signed with the identity its entry names, opened from `history` in the ledger, and only when the new list names the open one; the succession and the seals with the open one.
     - Nothing to do: `KEYS_UNCHANGED`.
-- `key_seals_body(me, identity, group, user_ids, kems)`: route 9, the family key to managers under the keys the committed list names; the worker's `groupReseal`. Sent after the fold-in landed, unless that carried a succession.
+- `key_seals_body(me, identity, group, user_ids, kems)`: route 9, the family key to managers under the keys the committed list names; the worker's `groupReseal`. Sent after the fold-in landed, unless that carried a succession. A manager whose entry names other keys than the ones given is left out.
 
 ### Grants, outbox and join codes
 

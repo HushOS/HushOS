@@ -501,6 +501,69 @@ extension OnFakeDrive {
         }
 
         /*
+         * The removal landed, and the family's key can't be sealed to a manager under her new keys: it stays done. A session
+         * that ended is still one. Fails if a removal that happened is said to have failed.
+         */
+        @Test(arguments: [503, 401]) func aRemovalStaysDoneWithoutTheKeySealedAgain(status: Int) async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.keySealAnswer = (status, ["message": "No."]) }
+            let entry = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ada })
+            let remove = { try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, entry, first: "Ada") { _ in } } }
+            if status == 401 {
+                await #expect(throws: (any Error).self) { try await remove() }
+            } else {
+                #expect(try await remove() == .removed)
+            }
+            #expect(m.server.lock.withLock { m.server.manage.keySealPuts }.count == 1)
+        }
+
+        /*
+         * Ada left, and who left isn't answered as Grace is removed: nothing is sent and the removal waits, then both go.
+         * Fails if no answer passes for nobody having left.
+         */
+        @Test func noAnswerAboutWhoLeftKeepsTheRemoval() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            let server = m.server
+            server.lock.withLock {
+                server.departed = [ada]
+                server.dueMarkLeft = [ada]
+                // From the first pause to the second.
+                server.beforeDetail = { _ in server.lock.withLock { server.detailFails = server.manage.paused.count == 1 } }
+            }
+            #expect(Self.isPending(try await Self.remove(m)))
+            #expect(Self.raw(m).isEmpty)
+            #expect(try Self.intents(m).count == 1)
+            server.lock.withLock { server.beforeDetail = nil; server.detailFails = false }
+            _ = try await Self.relaunched(m)
+            #expect(try await Self.stillIn(m, [Self.grace(m), ada]).isEmpty)
+        }
+
+        /*
+         * Grace manages the family, paused Maya and started her account over, and Ada left: taking managing from Grace can't
+         * land while Ada's leaving waits, so it isn't offered. Fails if a step is offered that leads back to itself.
+         */
+        @Test func nothingIsOfferedThatCannotLandWhilePaused() async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            let ada = try await Self.letAdaIn(m)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            let (me, grace) = (m.me.lowercased(), Self.grace(m))
+            m.server.lock.withLock {
+                m.server.manage.links = [:]
+                m.server.departed = [ada]
+                m.server.dueMarkLeft = [ada]
+                m.server.manage.pauseAnswer = (409, ["code": "held", "message": "Your changes are paused."])
+                m.server.manage.holds = [["userId": me, "heldBy": grace]]
+            }
+            #expect(try await Self.remove(m) == .held(by: grace, targetManages: false))
+        }
+
+        /*
          * Stopped while someone else's leaving is finished: the next process finishes it, then removes Grace. Fails if her
          * removal lives only in the process that began it.
          */
