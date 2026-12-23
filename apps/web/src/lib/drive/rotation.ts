@@ -48,7 +48,6 @@ export async function changeKeysInTurn<T>(work: () => Promise<T>): Promise<T> {
     await enqueue(async () => {
         outcome = await work();
     });
-    if (outcome === 'rekeyed') countFinishedRotation();
     return outcome;
 }
 
@@ -67,7 +66,7 @@ const waiting = new Set<KeyChange>();
  * after both. One found running may have begun before a stop, and answers for none.
  */
 const covers = (newer: KeyChange, older: KeyChange) =>
-    newer === older || (newer.nodeId === older.nodeId && (!!newer.stop || !older.stop));
+    newer === older || (newer.nodeId === older.nodeId && !!newer.stop);
 /* Whether nothing was started for it yet, as far as this tab knows: it is this tab's to remember. */
 const unstarted = (change: KeyChange) => change.stop?.started === false;
 
@@ -87,14 +86,18 @@ function untilShownAndOnline() {
     });
 }
 
+/* Whether a try may go now: the first ones do by themselves, any after the last pause while the tab is shown and online. */
+const mayGo = (attempt: number) => attempt <= RETRY_DELAYS_MS.length || shownAndOnline();
+
 /*
  * One tab at a time walks this drive's keys, and the others wait: a share or a link made here meanwhile
  * goes out once this tab's own change is through, under the new key.
  */
-function walk(change: KeyChange) {
+function walk(change: KeyChange, attempt: number) {
     return folderWalkLock(change.workspaceId, async () => {
         // The wait may have been long: locked by then, nothing of it goes to the server.
         if (!change.stands()) throw new Error('Unlock your account first.');
+        if (!mayGo(attempt)) return 'later' as const;
         return change.work();
     });
 }
@@ -147,7 +150,12 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
     for (const left of [unsent, waiting])
         for (const older of left) if (covers(change, older)) left.delete(older);
     try {
-        if (await walk(change)) countFinishedRotation();
+        const result = await walk(change, attempt);
+        if (result === 'later') {
+            // The same try, once the tab is shown and online again.
+            if (unstarted(change)) unsent.add(change);
+            queueTry(queryClient, change, attempt);
+        } else if (result) countFinishedRotation();
     } catch (error) {
         if (signedOut()) return;
         if (unstarted(change)) {
@@ -187,7 +195,8 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
                 description: `${driveError(error)}${outdated ? '' : ' HushOS tries again shortly.'}`,
             });
         }
-        if (!outdated) tryLater(queryClient, change, attempt);
+        const pause = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
+        if (!outdated) queueTry(queryClient, change, attempt + 1, pause);
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
         await queryClient.invalidateQueries({ queryKey: driveKeys.all });
@@ -195,24 +204,19 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
 }
 
 /*
- * Queues the change once more after the pause that `attempt` earned. Whether it is still wanted, and may
- * go now, is asked as its turn comes: another walk may have been ahead of it for minutes.
+ * Queues the change's next try, after `pause`. Whether it is still wanted, and may go now, is asked as
+ * its turn comes: another walk may have been ahead of it for minutes.
  */
-function tryLater(queryClient: QueryClient, change: KeyChange, attempt: number) {
-    const longest = RETRY_DELAYS_MS.length - 1;
-    const ready = () => attempt <= longest || shownAndOnline();
+function queueTry(queryClient: QueryClient, change: KeyChange, attempt: number, pause = 0) {
     const { stands } = change;
     waiting.add(change);
     const queue = () =>
         void enqueue(async () => {
             if (!stands() || !waiting.has(change)) return;
-            if (ready()) await quietly(queryClient, change, attempt + 1);
+            if (mayGo(attempt)) await quietly(queryClient, change, attempt);
             else void untilShownAndOnline().then(queue);
         });
-    setTimeout(
-        () => (ready() ? queue() : void untilShownAndOnline().then(queue)),
-        RETRY_DELAYS_MS[Math.min(attempt, longest)],
-    );
+    setTimeout(() => (mayGo(attempt) ? queue() : void untilShownAndOnline().then(queue)), pause);
 }
 
 /* One more key change walked to its end on this page (a family folder's too), for tests to wait on. */
@@ -276,7 +280,11 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
  * On opening Drive: a rotation left unfinished, by this tab or another device, then the stops of this
  * account's that this tab knows no change was started for. Each of those finishes whatever runs
  * itself, before its own.
+ *
+ * What runs here as Drive opens may end without taking it up: it may belong to a session that is over.
+ * So it is looked at once more when that is through.
  */
+let looking = false;
 export function resumePendingRotation(queryClient: QueryClient) {
     const account = here();
     if (!account || !driveClient.workspace) return;
@@ -292,7 +300,19 @@ export function resumePendingRotation(queryClient: QueryClient) {
         (change) => change.account === account && !(change.stands() && waiting.has(change)),
     );
     for (const change of left) unsent.delete(change);
-    const resumed = pending && !running ? pending.nodeId : null;
+    if (pending && running && !looking) {
+        looking = true;
+        void rotationSettled().then(() => {
+            looking = false;
+            resumePendingRotation(queryClient);
+        });
+    }
+    // One that waits for its next try in this session takes it up then: of the same item, or a stop
+    // that first finishes whatever runs.
+    const waits = [...waiting].some(
+        (change) => change.stands() && (unstarted(change) || change.nodeId === pending?.nodeId),
+    );
+    const resumed = pending && !running && !waits ? pending.nodeId : null;
     if (resumed && !left.length) {
         const { workspaceId } = driveClient.workspace;
         const change = keyChange(

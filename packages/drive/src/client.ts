@@ -4036,10 +4036,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * New keys for an item a pass put right (`settleKept`): `rotate`, after finishing the key change
      * this drive already had running, which the very item may have held up. `busy` when that one
      * can't finish, and `unopened` when this one can't: either holds up every other. In a family
-     * folder a running change is the family's to walk (lib/families/family-work.ts).
+     * folder a running change is the family's to walk (lib/families/family-work.ts). `waited`: another
+     * walk of one's own drive came first, and may have been of something the item is in.
      */
     async function changeKeptKeys(
         node: NodeView,
+        waited = false,
     ): Promise<'rekeyed' | 'busy' | 'unopened' | 'outdated' | 'refused'> {
         const ws = node.workspaceId;
         /* What a walk that stopped says of it: that it can't finish, unless something passing stopped it. */
@@ -4060,6 +4062,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }).catch(stopped);
             return result === 'top' ? 'refused' : result;
         }
+        const done = async () => !(await api.kept(ws, { item: node.id })).items.length;
+        if (waited && (await done())) return 'rekeyed';
         try {
             await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
@@ -4072,7 +4076,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const { rotation } = await api.workspace();
             if (rotation) await walkRotation(rotation);
             // It may have been in that one.
-            if (!(await api.kept(ws, { item: node.id })).items.length) return 'rekeyed';
+            if (await done()) return 'rekeyed';
             await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
         } catch (error) {
@@ -4186,7 +4190,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         await ready(ws);
         const now = await lookAtOne(node);
         if (!now?.opens) return now?.shut ? 'shut' : 'unsure';
-        const outcome = await changeKeptKeys(now.row);
+        // Not frozen any more: another tab or device came first, and may have given it its new keys.
+        const outcome = await changeKeptKeys(now.row, !now.row.frozen);
         if (outcome === 'rekeyed') return 'opened';
         return outcome === 'busy' || outcome === 'outdated' ? outcome : 'unsure';
     }

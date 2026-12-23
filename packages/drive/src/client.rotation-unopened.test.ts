@@ -1308,6 +1308,31 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         expect(inner.id).toBe(inside[0]!.id);
     });
 
+    /* Else what another tab has just finished is walked, and everybody's keys below it replaced, once more. */
+    test('one given its new keys while this device waited isn’t given them again', async () => {
+        const item = await folder(shared, 'Item');
+        await server.moveNode(editor.userId, owner.workspaceId, item.id, {
+            parentId: shared.id,
+            parentKeyEpoch: shared.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+        });
+        await frozenInPassing(item);
+        const { client: waiting } = await browser(await unlocked(), { look: true });
+        const { children } = await waiting.listFolder(shared.id);
+        const row = children.find((node) => node.id === item.id)!;
+        // Still to be done: the wait alone doesn't answer for it.
+        const { client: first } = await browser(await unlocked(), { look: true });
+        const before = await lastTarget();
+        expect(await first.changeKeptKeys(row, true)).toBe('rekeyed');
+        const given = await lastTarget();
+        expect(given).toBeGreaterThan(before);
+
+        expect(await waiting.changeKeptKeys(row, true)).toBe('rekeyed');
+        expect(await waiting.tryAgain(row)).toBe('opened');
+        expect(await lastTarget()).toBe(given);
+        expect(await running()).toBeNull();
+    });
+
     test('a frozen item whose key and name are both kept gets both back, with new keys', async () => {
         const item = await folder(shared, 'Item');
         const inner = await folder(item, 'Inner');

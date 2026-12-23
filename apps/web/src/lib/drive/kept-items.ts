@@ -1,5 +1,5 @@
 import type { NodeView } from '@hushos/drive/api';
-import type { DriveClient, KeptPass, ReplacedPass } from '@hushos/drive/client';
+import type { DriveClient, DriveNode, KeptPass, ReplacedPass } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
@@ -227,16 +227,23 @@ async function look(workspaceId: string, drive: Drive) {
 }
 /* New keys for one item, behind whatever this browser is walking in that drive already. */
 async function changeKeys(client: DriveClient, node: NodeView, stands: () => boolean) {
-    const walk = () =>
-        folderWalkLock(node.workspaceId, async () => {
-            // The wait may have been long: locked by then, nothing of it goes to the server.
-            if (!stands()) throw new Error('Unlock your account first.');
-            return client.changeKeptKeys(node);
-        });
-    if (groupOfSpace(node.workspaceId) === null) return changeKeysInTurn(walk);
-    const outcome = await walk();
+    const outcome = await inTurn(node.workspaceId, stands, () => client.changeKeptKeys(node, true));
     if (outcome === 'rekeyed') countFinishedRotation();
     return outcome;
+}
+function inTurn<T>(workspaceId: string, stands: () => boolean, work: () => Promise<T>) {
+    const walk = () =>
+        folderWalkLock(workspaceId, async () => {
+            // The wait may have been long: locked by then, nothing of it goes to the server.
+            if (!stands()) throw new Error('Unlock your account first.');
+            return work();
+        });
+    return groupOfSpace(workspaceId) === null ? changeKeysInTurn(walk) : walk();
+}
+/* Try again, by hand, on an item no key change could open: a look, and new keys if it opens now. */
+export function tryAgain(node: DriveNode) {
+    const { workspaceId } = node;
+    return inTurn(workspaceId, sessionNow(), () => clientFor(workspaceId).tryAgain(node));
 }
 function start(workspaceId: string, drive: Drive) {
     const running = inOneTab(workspaceId, () => look(workspaceId, drive)).finally(() => {

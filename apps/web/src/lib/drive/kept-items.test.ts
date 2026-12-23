@@ -19,6 +19,10 @@ const world = vi.hoisted(() => ({
     user: 'maya',
     passes: [] as KeptOptions[],
     walk: (async () => 'rekeyed') as () => Promise<string>,
+    /* Whether each was said to have waited, so what another tab gave new keys isn't given them again. */
+    waited: [] as unknown[],
+    /* What this tab walks of its own drive: the queue of lib/drive/rotation.ts. */
+    turn: Promise.resolve() as Promise<unknown>,
     answer: (async () => ({})) as (options: KeptOptions) => Promise<Partial<KeptPass>>,
     comparisons: [] as ReplacedOptions[],
     reach: '1.1',
@@ -37,7 +41,7 @@ vi.mock('@/lib/drive/restored', () => ({
     forgetRestoredIn: (ws: string) => void world.marksOf.push(ws),
 }));
 vi.mock('@/lib/drive/rotation', () => ({
-    changeKeysInTurn: (work: () => unknown) => work(),
+    changeKeysInTurn: (work: () => Promise<unknown>) => (world.turn = world.turn.then(work, work)),
     countFinishedRotation: () => {},
 }));
 vi.mock('@/lib/drive/drive', () => ({
@@ -52,7 +56,11 @@ vi.mock('@/lib/drive/drive', () => ({
     },
     groupOfSpace: () => world.family,
     clientFor: () => ({
-        changeKeptKeys: () => world.walk(),
+        changeKeptKeys: (_node: unknown, waited: unknown) => {
+            world.waited.push(waited);
+            return world.walk();
+        },
+        tryAgain: () => world.walk(),
         get catalogueState() {
             return { phase: world.phase };
         },
@@ -102,7 +110,7 @@ beforeEach(async () => {
     held = new Set();
     queues = new Map();
     Object.assign(world, { open: true, phase: 'ready', passes: [], marksOf: [], family: null });
-    Object.assign(world, { comparisons: [], reach: '1.1' });
+    Object.assign(world, { comparisons: [], reach: '1.1', waited: [], turn: Promise.resolve() });
     world.answer = async () => ({});
     world.compares = async () => ({});
     invalidated.mockClear();
@@ -313,8 +321,53 @@ test.each([
         }
         expect(said).toEqual(['rekeyed', 'Unlock your account first.']);
         expect(walk).toHaveBeenCalledTimes(1);
+        expect(world.waited).toEqual([true]);
     },
 );
+
+/* Two walks at once each stop at what the other has begun. */
+test.each([
+    ['one’s own drive', null],
+    ['a family folder', 'holm'],
+])(
+    'in %s, Try again by hand waits for another tab’s walk too, and asks nothing once locked',
+    async (_where, family) => {
+        world.family = family;
+        const walk = vi.fn(async () => 'opened');
+        world.walk = walk;
+        const { folderWalkLock } = await import('./folder-walk-lock');
+        const { tryAgain } = await import('./kept-items');
+        const outcomes: string[] = [];
+        for (const locked of [false, true]) {
+            let walked!: () => void;
+            const ahead = folderWalkLock(ws, () => new Promise<void>((done) => (walked = done)));
+            const tried = tryAgain({ id: 'a', workspaceId: ws } as never).then(
+                (outcome) => outcomes.push(outcome),
+                (error: Error) => outcomes.push(error.message),
+            );
+            await settle(60_000);
+            expect(walk).toHaveBeenCalledTimes(locked ? 1 : 0);
+            world.open = !locked;
+            walked();
+            await ahead;
+            await tried;
+        }
+        expect(outcomes).toEqual(['opened', 'Unlock your account first.']);
+        expect(walk).toHaveBeenCalledTimes(1);
+    },
+);
+test('Try again by hand waits for what this tab itself walks in one’s own drive', async () => {
+    let through!: () => void;
+    world.turn = new Promise<void>((done) => (through = done));
+    const walk = vi.fn(async () => 'opened');
+    world.walk = walk;
+    const { tryAgain } = await import('./kept-items');
+    const tried = tryAgain({ id: 'a', workspaceId: ws } as never);
+    await settle(60_000);
+    expect(walk).not.toHaveBeenCalled();
+    through();
+    expect(await tried).toBe('opened');
+});
 
 test('a pass that moved something is followed by another, whatever it left', async () => {
     world.answer = async () => ({ left: 1, confirmed: world.passes.length === 1 ? 3 : 0 });

@@ -119,6 +119,8 @@ const {
     rotateAfterRevoke,
     rotationSettled,
 } = await import('./rotation');
+const { folderWalkLock } = await import('./folder-walk-lock');
+const { sessionNow } = await import('@/lib/account/device-session');
 
 describe('the item as it is now', () => {
     test('is read from its own family folder’s listing, at its current key', async () => {
@@ -764,6 +766,128 @@ describe('a key change that goes on failing on a page left open', () => {
         expect(server.rekeyed).toBe(1);
     });
 
+    /*
+     * An item put right in the session before still waits for the other tab as Drive opens again, and
+     * comes to nothing. Fails if the change that tab leaves half way then waits for the next opening.
+     */
+    test.each([
+        ['is finished in the session it was found in', false],
+        ['is left alone once that session is over too', true],
+    ])('what another tab left behind while this one waited %s', async (_what, lockedAgain) => {
+        const server = refusing();
+        server.running = server.served = true;
+        const client = queryClient();
+        const tab = otherTab();
+        const stands = sessionNow();
+        const ahead = changeKeysInTurn(() =>
+            folderWalkLock('mine', async () => {
+                if (!stands()) throw new Error('Unlock your account first.');
+            }),
+        );
+        const refused = expect(ahead).rejects.toThrow('Unlock your account first.');
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        lock();
+        account.session++;
+        account.unlocked = 'me';
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server.asked).toBe(0);
+        if (lockedAgain) lock();
+        tab.free();
+        await refused;
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server).toMatchObject({ asked: lockedAgain ? 0 : 1, rekeyed: lockedAgain ? 0 : 1 });
+    });
+
+    /* Else every opening of Drive asks once more, and says once more what was said already. */
+    test('is left to the try that waits for it, when Drive opens again in the same session', async () => {
+        const server = refusing();
+        const client = queryClient();
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        for (let opened = 0; opened < 5; opened++) {
+            resumePendingRotation(client);
+            await vi.advanceTimersByTimeAsync(5_000);
+        }
+        expect(server.asked).toBe(1);
+        // While something else is under way too.
+        void changeKeysInTurn(() => new Promise<void>((done) => setTimeout(done, 1_000)));
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(server.asked).toBe(1);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(server.asked).toBe(2);
+        expect(said).toHaveLength(1);
+    });
+
+    test('of another item, it is left to the stop that waits here, which finishes it first', async () => {
+        const server = refusing();
+        const client = queryClient();
+        const ahead = { nodeId: 'another', asked: 0, over: false };
+        clients.personal.pendingRotation = () => (ahead.over ? null : ahead);
+        clients.personal.resumeRotation = async () => {
+            if (++ahead.asked < 2) throw new Error('Failed to fetch');
+            ahead.over = true;
+            return { rotated: 1 };
+        };
+        server.served = true;
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(1_000);
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(ahead.asked).toBe(1);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect([ahead.asked, server.started]).toEqual([2, 1]);
+        expect(said).toHaveLength(1);
+    });
+
+    test('one that never reached the server outlives a lock that came while the page was hidden', async () => {
+        const server = refusing();
+        const { rotate } = clients.personal;
+        const client = queryClient();
+        clients.personal.rotate = async () => Promise.reject(new Error('Failed to fetch'));
+        await pausesUsedUp(client);
+        const tab = otherTab();
+        await vi.advanceTimersByTimeAsync(11 * MINUTE);
+        page.shown = false;
+        tab.free();
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        lock();
+        clients.personal.rotate = rotate;
+        server.served = page.shown = true;
+        account.session++;
+        account.unlocked = 'me';
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server).toMatchObject({ started: 1, rekeyed: 1 });
+    });
+
+    test.each([
+        ['hidden', 'shown', () => document.dispatchEvent(new Event('visibilitychange'))],
+        ['offline', 'online', () => window.dispatchEvent(new Event('online'))],
+    ] as const)(
+        'asks nothing if the page is %s when another tab lets it go, and goes on as it isn’t',
+        async (_is, on, tell) => {
+            const server = refusing();
+            await pausesUsedUp(queryClient());
+            const tab = otherTab();
+            await vi.advanceTimersByTimeAsync(11 * MINUTE);
+            expect(tab.asked).toBe(1);
+            const asked = server.asked;
+            said.length = 0;
+            server.served = true;
+            page[on] = false;
+            tab.free();
+            await vi.advanceTimersByTimeAsync(60 * MINUTE);
+            expect(server.asked).toBe(asked);
+            page[on] = true;
+            tell();
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(server.rekeyed).toBe(1);
+            expect(said).toEqual([]);
+        },
+    );
+
     /* A share made here meanwhile would be sealed under the key that goes, and end with it. */
     test('a stop made while another tab is walking waits for it, starts its own at once then, and a share after that', async () => {
         const server = refusing();
@@ -998,8 +1122,6 @@ describe('a key change that goes on failing on a page left open', () => {
         clients.personal.rotate = rotate;
         server.served = server.running = true;
         resumePendingRotation(client);
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(server.rekeyed).toBe(1);
         await vi.advanceTimersByTimeAsync(MINUTE);
         expect(server).toMatchObject({ started: 1, rekeyed: 2 });
     });
