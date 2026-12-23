@@ -733,29 +733,29 @@ class FamilyRemovalTest {
      * That call goes unanswered, pressed once or twice, and the no comes when it is sent again at the next open: Grace's
      * removal is over and said once. Fails if it goes on over that no, since nothing says the call was the removal's.
      */
-    @Test
-    fun aNoToOnesOwnNewKeysHeardLaterEndsTheRemoval() {
-        for (presses in 1..2) {
-            family = FamilyFixture(server)
-            val phone = phone()
-            family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
-            assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
-            family.mayaReplacedHerKeys()
-            repeat(8) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
-            repeat(presses) { assertTrue(phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true) is RemovalEnd.Pending) }
-            family.rotatingAnswers.clear()
-            assertEquals(1, kept(phone).size)
-            family.rotatingAnswers.add { _, _ -> 403 to JSONObject().put("code", "forbidden").put("message", "Managers only.") }
-            val (next, ended) = reopened(phone)
-            assertEquals("$presses", emptyList<RemovalEnd>(), ended)
-            assertEquals(listOf("Grace wasn’t removed from ${summary.name}."), said(next))
-            assertTrue(intents(next).isEmpty() && kept(next).isEmpty())
-            val (after, again) = reopened(next)
-            assertEquals(emptyList<RemovalEnd>(), again)
-            assertEquals(emptyList<String>(), said(after))
-            assertTrue(view(after).members.any { it.userId.equals(graceId, ignoreCase = true) })
-        }
+    private fun ownNewKeysRefusedLater(presses: Int) {
+        val phone = phone()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.mayaReplacedHerKeys()
+        repeat(8) { family.rotatingAnswers.add { _, _ -> 503 to JSONObject().put("message", "Unavailable.") } }
+        repeat(presses) { assertTrue(phone.sync.removeMember(summary, graceId, "Grace", graceEntry(phone), demoteFirst = true) is RemovalEnd.Pending) }
+        family.rotatingAnswers.clear()
+        assertEquals(1, kept(phone).size)
+        family.rotatingAnswers.add { _, _ -> 403 to JSONObject().put("code", "forbidden").put("message", "Managers only.") }
+        val (next, ended) = reopened(phone)
+        assertEquals(emptyList<RemovalEnd>(), ended)
+        assertEquals(listOf("Grace wasn’t removed from ${summary.name}."), said(next))
+        assertTrue(intents(next).isEmpty() && kept(next).isEmpty())
+        val (after, again) = reopened(next)
+        assertEquals(emptyList<RemovalEnd>(), again)
+        assertEquals(emptyList<String>(), said(after))
+        assertTrue(view(after).members.any { it.userId.equals(graceId, ignoreCase = true) })
     }
+
+    @Test fun aNoToOnesOwnNewKeysHeardLaterEndsTheRemoval() = ownNewKeysRefusedLater(presses = 1)
+
+    @Test fun aNoToOnesOwnNewKeysHeardLaterEndsARemovalPressedTwice() = ownNewKeysRefusedLater(presses = 2)
 
     /*
      * That call lands with nobody waiting, and the family can't be read right after: it is a step of the removal, which goes
