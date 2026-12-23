@@ -20,11 +20,14 @@ import { digestOf, lineOf, listOf, listedBytes, opensUnder, type UnnamedVersion 
  * 1. A past key confirmed before: where a batch replaced its entry, the kept one says what the entry holds. One
  *    nobody replaced is as it was. One that opens with nothing now is made again of the file's own kept key.
  * 2. A past key closed since then: its list has to be signed by whoever may, and have every version under the key on
- *    it. Otherwise it is signed again. An older list never is: it reads "HushOS couldn't confirm this version".
+ *    it. Otherwise it is signed again, unless nothing is under it any more. An older list never is: it reads
+ *    "HushOS couldn't confirm this version".
  * 3. A version whose key was named since then has to open under it. If it doesn't, the key that opens it is
  *    named, or none; and with none the file waits.
  * 4. What nothing here opens, with no key on the way to it missing, stands in nobody's way. With one missing the
  *    file waits, and nothing is written from half a view.
+ * 5. An entry left without an envelope is of a key the device that closed it didn't have. Where the key is here, the
+ *    change closes it again (ring.ts): the server serves it as one that has no list yet.
  */
 
 export type ServedPast = {
@@ -38,6 +41,10 @@ export type ServedPast = {
         /* Closed since the file was last confirmed. */
         waits: boolean;
         listed: string;
+        /* Null for one whose account is gone. */
+        signerId: string | null;
+        signerKeyVersion: number;
+        signature: string;
         /* Of one that waits: the lines of the versions under it that aren't in `versions`. */
         rest: string | null;
     }[];
@@ -127,10 +134,10 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             const { keyId } = entry;
             const own = await open(entry, present);
             const before = past.kept.find((each) => each.keyId === keyId);
-            const first = await open(
-                before,
-                had.map(({ key }) => key),
-            );
+            const earlier = had.map(({ key }) => key);
+            // One that went along as it was is still under a key the file had.
+            const first =
+                (await open(before, earlier)) ?? (own ? null : await open(entry, earlier));
             // The first may be the one that is right, or its key the only one there is.
             if (missing && !first && (before || (!own && !kept.has(keyId)))) wait ??= 'key';
             read.set(keyId, { own, first });
@@ -162,11 +169,18 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
                 });
         }
 
+        /* The keys of entries that had none: with them the change closes each again. */
+        const again = new Map<string, { key: Uint8Array; epoch: number }>();
         for (const entry of past.entries) {
             const { keyId } = entry;
             const { own, first } = read.get(keyId)!;
             const key = known.get(keyId)?.key;
             if (!key) continue;
+            if (!entry.keyEnvelope) {
+                const epoch = kept.get(keyId)?.epoch ?? entry.ofEpoch;
+                if (epoch !== null) again.set(keyId, { key, epoch });
+                continue;
+            }
             if (!entry.waits) {
                 if (!first && own) continue;
                 const list = first ? first.list : await input.checked(entry);
@@ -194,7 +208,9 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             let whole = list !== null;
             for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
                 whole = isListed(listed, right.subarray(line, line + LISTED_BYTES));
-            if (!whole)
+            // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
+            if (!whole && !right.length && own) continue;
+            if (!whole && right.length)
                 repair.sign.set(keyId, {
                     count: right.length / LISTED_BYTES,
                     digest: await digestOf(right),
@@ -212,9 +228,10 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             letGo(repair);
             return { repair: null, wait };
         }
-        if (!repair.entries.size && !repair.sign.size && !repair.names.size)
+        if (!repair.entries.size && !repair.sign.size && !repair.names.size && !again.size)
             return { repair: null, wait };
-        for (const [id, { key, epoch }] of kept) repair.keys.set(id, { key: key.slice(), epoch });
+        for (const [id, { key, epoch }] of [...kept, ...again])
+            if (!repair.keys.has(id)) repair.keys.set(id, { key: key.slice(), epoch });
         return { repair, wait };
     } finally {
         for (const { key } of opened) key.fill(0);

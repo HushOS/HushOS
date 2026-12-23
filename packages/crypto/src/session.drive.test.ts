@@ -1,6 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
-import { createCryptoSession, PART_HEARTBEAT_MS, PART_SILENCE_MS } from './session';
+import { historyKeyId } from './drive/history';
+import {
+    createCryptoSession,
+    PART_HEARTBEAT_MS,
+    PART_SILENCE_MS,
+    type CryptoResults,
+} from './session';
 import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
 import { BACKUP_DOCUMENT } from './drive/backup-record';
 import { createIdentity } from './account/identity';
@@ -359,7 +365,7 @@ describe('drive session operations', () => {
             versionId: sourceVersion,
             objectId,
             plaintextSize: 100,
-        })) as { contentKeyEnvelope: string; versionSignature: string };
+        })) as CryptoResults['driveUploadPrepare'];
 
         // The source as served: its own records, signed by this account, so they verify.
         const source = {
@@ -388,13 +394,7 @@ describe('drive session operations', () => {
                 metadata: meta('file (copy)'),
             },
             versionId: copyVersion,
-        })) as {
-            keyEnvelope: string;
-            metadataEnvelope: string;
-            metadataSignature: string;
-            contentKeyEnvelope: string;
-            versionSignature: string;
-        };
+        })) as CryptoResults['driveCopyFile'];
 
         // Checked with the raw primitives, so the session cannot agree with itself by accident.
         const { openWorkspaceKey } = await import('./drive/workspace');
@@ -453,6 +453,11 @@ describe('drive session operations', () => {
         expect(Buffer.from(rewrapped.contentKey).equals(Buffer.from(original.contentKey))).toBe(
             true,
         );
+        // Each names the key of the file its record is in: a later key change goes by the name.
+        expect([prepared.keyId, copied.keyId]).toEqual([
+            encode(await historyKeyId(cKey)),
+            encode(await historyKeyId(copyKey)),
+        ]);
         // The copy is signed as a new file and a new version of the shared object, by its copier.
         const signer = decode(identity.signingPublicKey, 32);
         expect(
@@ -2074,7 +2079,7 @@ describe('writer signatures', () => {
             versionId: C,
             objectId: D,
             plaintextSize: 10,
-        })) as { contentKeyEnvelope: string; versionSignature: string };
+        })) as CryptoResults['driveUploadPrepare'];
         const versionCtx = {
             workspaceId: WS,
             nodeId: B,
@@ -2094,7 +2099,8 @@ describe('writer signatures', () => {
             nodeId: B,
             keyEpoch: 2,
             versionId: E,
-        })) as { contentKeyEnvelope: string; versionSignature: string };
+        })) as CryptoResults['driveUploadRewrap'];
+        expect(rewrapped.keyId).toBe(prepared.keyId);
         expect(
             await holds(
                 await versionStatement(

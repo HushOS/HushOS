@@ -16,6 +16,13 @@ import {
     type KeptInput,
     type KeptItem,
 } from './kept';
+import {
+    judgePast,
+    letGo,
+    type PastInput,
+    type PastRepair,
+    type ServedPast,
+} from './replaced-history';
 
 /*
  * What a manager's device makes of what a key change's batch replaced in a family folder, sent by
@@ -38,6 +45,7 @@ import {
  *    being here, the one before it goes back as a new name.
  * 5. What is kept opens under nothing, and no key on the way to it is missing here: there is nothing to
  *    put back, and it stands in nobody's way. With one missing the item waits, however long.
+ * 6. A file's past keys, and the names a batch gave its earlier versions' keys: replaced-history.ts.
  */
 type Envelope = string;
 export type ReplacedPart = {
@@ -66,6 +74,8 @@ export type ReplacedItem = KeptItem & {
         }[];
         parts: readonly ReplacedPart[];
     };
+    /* A file's past keys, where it has any. */
+    past?: ServedPast | null;
 };
 export type ReplacedInput = Omit<KeptInput, 'page' | 'known'> & {
     page: Omit<KeptInput['page'], 'items'> & {
@@ -74,6 +84,11 @@ export type ReplacedInput = Omit<KeptInput, 'page' | 'known'> & {
     };
     /* In a key change that is under way, which gives what is in the Trash new keys as well. */
     changing?: boolean;
+    /* The digest of a past key's list, by whoever may sign it (PastInput). Asked only where an item has a past. */
+    checked?: (
+        nodeId: string,
+        ...entry: Parameters<PastInput['checked']>
+    ) => ReturnType<PastInput['checked']>;
 };
 /*
  * A kept part that opened, whose batch replaced it, and what of the present one: whether a key of the
@@ -89,8 +104,10 @@ export type ReplacedAsk = {
     name: (Kept & { version: number; current: boolean }) | null;
     /* The versions whose records aren't the same: the stored file is asked. */
     versions: (Kept & { id: string })[];
+    /* Something of its past keys goes back, by one of those who replaced anything of it. */
+    past?: { by: readonly string[] };
     /* Something else is kept that nothing can be said of yet. */
-    unsettled: 'key' | 'name' | null;
+    unsettled: 'key' | 'name' | 'list' | 'unnamed' | null;
     /* The highest folder above it that has no key here now: it is put right first. */
     within: string | null;
 };
@@ -114,6 +131,8 @@ export type ReplacedVerdict = { id: string; changeSeq: number } & (
           /* The kept name of that version: re-keyed at the item's present one, else as a new name. */
           name: number | null;
           versions: string[];
+          /* What its key change puts right of its past keys. */
+          past?: true;
           within: string | null;
           /* The one person whose batch replaced what goes back; null when it was several, or nobody. */
           by: string | null;
@@ -121,7 +140,8 @@ export type ReplacedVerdict = { id: string; changeSeq: number } & (
     /*
      * `file`: neither record opens the stored file. `fetch`: it couldn't be asked just now. `alone`:
      * the page was too much, and the item has to be asked for by itself. `name`: a name given since
-     * doesn't open, and the one before it is kept.
+     * doesn't open, and the one before it is kept. `list`: who signed a past key's list can't be told now.
+     * `unnamed`: no key here opens an earlier version whose key a batch named, or couldn't.
      */
     | {
           do: 'wait';
@@ -134,7 +154,9 @@ export type ReplacedVerdict = { id: string; changeSeq: number } & (
               | 'name'
               | 'signature'
               | 'file'
-              | 'fetch';
+              | 'fetch'
+              | 'list'
+              | 'unnamed';
       }
 );
 /* What opened of an item: the caller's copies, to let go of. */
@@ -145,6 +167,7 @@ export type ReplacedHeld = {
     present: Uint8Array[];
     name: { part: ReplacedPart; key: Uint8Array } | null;
     versions: Map<string, { part: ReplacedPart; key: Uint8Array }>;
+    past: PastRepair | null;
 };
 export type ReplacedOpened = {
     verdicts: ReplacedVerdict[];
@@ -270,7 +293,13 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
         };
         // Nothing is certain of an item some of whose page was left out.
         let unsettled: ReplacedAsk['unsettled'] = opened.whole ? null : 'key';
-        const mine: ReplacedHeld = { key: null, present, name: null, versions: new Map() };
+        const mine: ReplacedHeld = {
+            key: null,
+            present,
+            name: null,
+            versions: new Map(),
+            past: null,
+        };
 
         /* Which of `keys` opens a name, if it is one. */
         async function nameKey(envelope: Envelope, metadataVersion: number, keys: Uint8Array[]) {
@@ -350,25 +379,47 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
             mine.versions.set(version.id, { part, key: kept.key });
         }
 
+        if (item.past) {
+            const { repair, wait } = await judgePast({
+                workspaceId,
+                nodeId: node.id,
+                past: item.past,
+                present,
+                had: [...new Set(replaced.keys.map(({ keyEpoch }) => keyEpoch))].flatMap((epoch) =>
+                    keysAt(epoch).map((key) => ({ key, epoch })),
+                ),
+                missing: !all || replaced.keys.some(({ keyEpoch }) => missing(keyEpoch)),
+                checked: async (entry) =>
+                    input.checked ? input.checked(node.id, entry) : 'unchecked',
+            });
+            mine.past = repair;
+            unsettled ??= wait;
+        }
+
         // With a key a move left waiting, that is what puts it right (kept.ts), and this look comes after.
         if (now === null && present.length) unsettled ??= 'key';
         const key = now === null && !present.length && mine.key !== null;
         if (!key) mine.key = null;
-        if (!key && !name && !versions.length) {
+        if (!key && !name && !versions.length && !mine.past) {
             // While a folder above it has no key, nothing was compared.
             if (chain.slice(1).some((folder) => !opened.present.has(folder.id)))
                 return { ...id, do: 'wait', for: 'folder' };
             return unsettled ? { ...id, do: 'wait', for: unsettled } : { ...id, do: 'confirm' };
         }
-        if (!input.changing && chain.some(({ trashedAt }) => trashedAt))
+        if (!input.changing && chain.some(({ trashedAt }) => trashedAt)) {
+            letGo(mine.past);
             return { ...id, do: 'wait', for: 'trash' };
+        }
         held.set(node.id, mine);
         const within =
             chain
                 .slice(1)
                 .filter((folder) => !opened.present.has(folder.id))
                 .at(-1)?.id ?? null;
-        return { ...id, key, name, versions, unsettled, within };
+        const past = mine.past
+            ? { past: { by: replaced.parts.flatMap(({ replacedBy }) => replacedBy) } }
+            : {};
+        return { ...id, key, name, versions, ...past, unsettled, within };
     }
     const verdicts: ReplacedVerdict[] = [];
     const asks: ReplacedAsk[] = [];
@@ -413,7 +464,7 @@ export function settleReplaced(ask: ReplacedAsk, answers: ReplacedAnswers): Repl
     if (ask.versions.some((version) => file(version) === 'unreachable'))
         return { ...id, do: 'wait', for: 'fetch' };
     const back: Kept[] = [];
-    let unsettled: 'key' | 'name' | 'signature' | 'file' | null = ask.unsettled;
+    let unsettled: ReplacedAsk['unsettled'] | 'signature' | 'file' = ask.unsettled;
     let name = false;
     if (ask.name && !answers.name?.attested) {
         // One before a name given since is asked about only where nothing opens that, for certain.
@@ -424,15 +475,16 @@ export function settleReplaced(ask: ReplacedAsk, answers: ReplacedAnswers): Repl
     const versions = ask.versions.filter((version) => file(version) === 'kept');
     back.push(...versions);
     if (ask.versions.some((version) => file(version) === 'neither')) unsettled ??= 'file';
-    if (!ask.key && !back.length)
+    if (!ask.key && !back.length && !ask.past)
         return unsettled ? { ...id, do: 'wait', for: unsettled } : { ...id, do: 'confirm' };
-    const people = new Set(back.flatMap((part) => part.by));
+    const people = new Set([...back, ...(ask.past ? [ask.past] : [])].flatMap((part) => part.by));
     return {
         ...id,
         do: 'put-back',
         key: ask.key,
         name: name ? ask.name!.version : null,
         versions: versions.map((version) => version.id),
+        ...(ask.past ? { past: true as const } : {}),
         within: ask.within,
         by: people.size === 1 ? [...people][0]! : null,
     };

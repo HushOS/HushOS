@@ -20,6 +20,8 @@ import {
 } from '../drive/drive';
 import { readName } from '../drive/kept';
 import type { ListSigner } from '../drive/history';
+import { openPastKey } from '../drive/past-versions';
+import type { PastRepair } from '../drive/replaced-history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
@@ -258,6 +260,8 @@ export type PutBackRecords = {
     /* At the item's own metadata version, or an earlier one, which goes back as a new name. */
     name: (PutBackRecord & { metadataVersion: number; signAs: SignatureForm }) | null;
     versions: ReadonlyMap<string, PutBackRecord>;
+    /* Of its past keys (drive/replaced-history.ts), in a change that carries them. */
+    past?: PastRepair | null;
 };
 export type RotatedNode =
     | {
@@ -329,9 +333,10 @@ async function signVersion(
 }
 
 /*
- * Opens a version's envelope under an open node key: the content key, the
- * plaintext size (from the envelope under suite 2, from the row under suite 1)
- * and the trailer's length. The caller owns the key it gets back.
+ * Opens a version's envelope under an open node key, or the past key it is
+ * served with (past-versions.ts): the content key, the plaintext size (from
+ * the envelope under suite 2, from the row under suite 1) and the trailer's
+ * length. The caller owns the key it gets back.
  */
 export async function openVersionUnder(
     nodeKey: Uint8Array,
@@ -343,14 +348,21 @@ export async function openVersionUnder(
     // A key change found that no key opened it: none is tried, whatever the file's is by now.
     if (version.unopened)
         throw new UnopenedError('This item could not be opened. It may be damaged.', version.id);
-    const opened = await openVersion(
-        decode(
-            version.contentKeyEnvelope,
-            suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
-        ),
-        nodeKey,
-        { workspaceId, nodeId, versionId: version.id, objectId: version.objectId, suite },
-    );
+    const open = (key: Uint8Array) =>
+        openVersion(
+            decode(
+                version.contentKeyEnvelope,
+                suite === LEGACY_CONTENT_SUITE ? KEY_ENVELOPE_BYTES : VERSION_ENVELOPE_BYTES,
+            ),
+            key,
+            { workspaceId, nodeId, versionId: version.id, objectId: version.objectId, suite },
+        );
+    const opened = await open(nodeKey).catch(async (error: unknown) => {
+        if (!version.pastKey || !(error instanceof CryptoError)) throw error;
+        const past = await openPastKey({ workspaceId, nodeId }, nodeKey, version.pastKey);
+        if (!past) throw error;
+        return open(past.key).finally(() => past.key.fill(0));
+    });
     const plaintextSize = opened.plaintextSize ?? version.plaintextSize;
     if (plaintextSize === null || !Number.isSafeInteger(plaintextSize) || plaintextSize < 0) {
         opened.contentKey.fill(0);
@@ -959,6 +971,7 @@ export async function rekeyNode(input: {
                   keyEpoch: hadEpoch,
                   fresh,
                   targetEpoch,
+                  back: input.replaced?.past,
                   signer: by(),
                   closer: input.closer,
                   goesBack: input.goesBack,

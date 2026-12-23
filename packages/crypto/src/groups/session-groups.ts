@@ -37,6 +37,7 @@ import {
     wrapPreviousRootKey,
     type NodeMetadata,
 } from '../drive/drive';
+import { underPastKey, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
 import {
@@ -1083,6 +1084,8 @@ export type GroupResults = {
                 integrity: GroupIntegrity;
                 via: string | null;
                 rekey?: GroupRekeyCheck | null;
+                /* Of one under a past key: whether it is on the list that closed the key. */
+                listed?: Listed;
             }[];
         }[];
     };
@@ -4494,22 +4497,35 @@ export function createGroupSession(host: GroupHost) {
                     objectId: version.objectId,
                     contentSuite: version.contentSuite,
                 };
+                // Under a past key, as in a drive of one's own (driveVerify), closed by anybody of the family.
+                const past =
+                    key && version.pastKey
+                        ? await underPastKey(
+                              { workspaceId, nodeId: node.id },
+                              key,
+                              { ...version, pastKey: version.pastKey },
+                              verdict.listSigner,
+                          )
+                        : null;
+                const under = past ? { listed: past.listed } : {};
                 if (version.rekey) {
                     const checked = await verdict.rekeyed(
                         servedRekeyedRecord(
                             'version',
                             statement,
-                            node.keyEpoch ?? 0,
+                            past?.epoch ?? node.keyEpoch ?? 0,
                             version.contentKeyEnvelope,
                             version.rekey,
                         ),
-                        key,
+                        past ? past.key : key,
                         version.signer,
                     );
+                    past?.key?.fill(0);
                     versions.push({
                         id: version.id,
                         ...checked.origin,
                         rekey: rekeyCheckOf(checked),
+                        ...under,
                     });
                     continue;
                 }
@@ -4518,7 +4534,8 @@ export function createGroupSession(host: GroupHost) {
                     version.signer,
                     version.signature,
                 );
-                versions.push({ id: version.id, ...result });
+                past?.key?.fill(0);
+                versions.push({ id: version.id, ...result, ...under });
             }
             nodes.push({
                 id: node.id,

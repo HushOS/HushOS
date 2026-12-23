@@ -1,3 +1,6 @@
+import { historyListBy } from '../drive/history';
+import { letGo as letGoPast, type ServedPast } from '../drive/replaced-history';
+import { listedBytes } from '../drive/ring';
 import {
     judgeReplaced,
     settleReplaced,
@@ -130,6 +133,7 @@ export function createReplacedSession(host: {
             ...[...held.versions.values()].map((version) => version.key),
         ])
             key?.fill(0);
+        letGoPast(held.past);
     };
     function letGo(at: string) {
         const asked = asking.get(at);
@@ -142,6 +146,7 @@ export function createReplacedSession(host: {
             ...[...(due?.versions ?? [])].map(([, v]) => v.key),
         ])
             key?.fill(0);
+        letGoPast(due?.past ?? null);
         back.delete(at);
     }
     function forget(workspaceId?: string) {
@@ -255,6 +260,26 @@ export function createReplacedSession(host: {
         return { answers: { ...(name ? { name } : {}), versions }, signAs };
     }
 
+    /* The digest of a past key's list, by anybody who may sign one here (group-trust.ts, pastKeySigner). */
+    async function listBy(
+        verdicts: RecordVerdicts,
+        workspaceId: string,
+        nodeId: string,
+        entry: ServedPast['entries'][number],
+    ) {
+        const { signerId: userId, signerKeyVersion: keyVersion } = entry;
+        if (!userId) return null;
+        const list = {
+            version: 1,
+            workspaceId,
+            nodeId,
+            closes: { key: decode(entry.keyId) },
+            signer: { userId, keyVersion },
+        };
+        const signer = await verdicts.listSigner(userId);
+        return historyListBy(list, listedBytes(entry.listed), decode(entry.signature), signer);
+    }
+
     /* The verdict; what is to go back stays for the key change, and every other key is let go of. */
     function settle(asked: Asking): ReplacedVerdict {
         const { workspaceId, ask, held, item, answers, signAs } = asked;
@@ -284,13 +309,14 @@ export function createReplacedSession(host: {
                     ? null
                     : { ...from(held.name!), metadataVersion: verdict.name, signAs },
             versions: new Map(verdict.versions.map((id) => [id, from(held.versions.get(id)!)])),
+            past: held.past,
             unsettled:
                 ask.unsettled !== null ||
                 verdict.versions.length < ask.versions.length ||
                 // What a move left of it is that look's to settle (drive/kept.ts).
                 item.keys.length + item.names.length > 0,
         });
-        wipeHeld(held);
+        wipeHeld({ ...held, past: null });
         return verdict;
     }
 
@@ -304,12 +330,17 @@ export function createReplacedSession(host: {
             group,
             grants.filter(({ workspaceKeyVersion }) => !here.has(workspaceKeyVersion)),
         );
+        let writers: RecordVerdicts | undefined;
         const judged = await judgeReplaced({
             workspaceId,
             ...keys,
             workspaceKeys: [...keys.workspaceKeys, ...earlier],
             page,
             changing: input.changing,
+            checked: (nodeId, entry) => {
+                writers ??= host.writers(workspaceId, group).verdicts;
+                return listBy(writers, workspaceId, nodeId, entry);
+            },
         }).finally(() => {
             for (const { key } of earlier) key.fill(0);
         });
