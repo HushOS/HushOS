@@ -99,7 +99,7 @@ export function createMakersLinks(drive: {
      * from the first moment, the sealing still to come, so that two batches at once ask for a file in
      * one way, a batch's in one entry. `lost`: those sent of which it isn't known what came.
      */
-    type Asked = { sealed: Promise<Sealed>; lost: Set<string> };
+    type Asked = { folderId: string; sealed: Promise<Sealed>; lost: Set<string> };
     let asked = new Map<string, Asked>();
 
     async function createAddLink(
@@ -296,7 +296,8 @@ export function createMakersLinks(drive: {
      * `name` is theirs, or another where that one is taken. `audience` says who can open the folder,
      * as the person knows it (AudienceDigest): where somebody else can, that file is refused with the list.
      * One whose object the drive has is left alone, whatever the server lists. One whose answer was
-     * lost goes again as it was, whatever folder and name are asked for now: `node` says where it is.
+     * lost goes again as it was, whatever name is asked for now, unless another folder is: then it is asked
+     * for anew once the drive shows that nothing came of it, and the server makes one file of the two.
      * Answers in the order given.
      */
     async function takeIn(
@@ -314,7 +315,10 @@ export function createMakersLinks(drive: {
         // A lock begins another one: what comes of these then is nobody's any more.
         const held = asked;
         const filing = drive.filed(workspaceId);
-        const fresh = files.filter(({ file }) => !held.has(file.objectId));
+        const fresh = files.filter(({ file: { objectId } }) => {
+            const before = held.get(objectId);
+            return !before || (before.lost.has(objectId) && before.folderId !== folder.id);
+        });
         const sealed = filing.then((filed) =>
             sealTakeIn(
                 folder,
@@ -324,7 +328,7 @@ export function createMakersLinks(drive: {
         );
         // Heard below, unless something before it failed.
         sealed.catch(() => {});
-        const mine: Asked = { sealed, lost: new Set() };
+        const mine: Asked = { folderId: folder.id, sealed, lost: new Set() };
         for (const { file } of fresh) held.set(file.objectId, mine);
         const batch = files.map(({ file }) => ({ file, entry: held.get(file.objectId)! }));
         const forget = (some: typeof batch) => {
