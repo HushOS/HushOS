@@ -414,7 +414,7 @@ The web's page the same day, on the built app: 50,000 photos in the real databas
 
 The last two were measured together, from the first request for the list. Without asking for the newest beside it, the first photos came after 2 to 2.5 s at 5,000 and 10,000, and after 5.5 to 7 s at 50,000 (14 to 33 s on a busy computer).
 
-The 17 seconds are the whole list, before anything else can be done with it: 5 s to fetch 114 MB in 101 requests one after the other, 9 s to open and check 50,000 files, and 3 s to read what their records say of the photos. My files' search and Home's Recent wait for the first two as well.
+The 17 seconds are the whole list, before anything else can be done with it: 5 s to fetch 114 MB in 101 requests one after the other, 9 s to open and check 50,000 files (5 s since their batches overlap, `docs/fast-open-design.md` rule 6), and 3 s to read what their records say of the photos. My files' search and Home's Recent wait for the first two as well.
 
 ### 4.3 Albums are folders
 

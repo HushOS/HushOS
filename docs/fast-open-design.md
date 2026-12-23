@@ -102,7 +102,11 @@ Traced through the code on 2026-12-14, and timed on an iPhone. No client draws f
     - Measured on the 10,021-item drive (local production builds, Chromium on a 12-core Mac, 8 reloads of Home and of Files each, interleaved with main at #615). `open:catalogue-ready` after `open:drive-opened`, median: Home 3.18 s on main and 2.07 s with the pool, Files 2.99 s and 1.56 s.
     - `open:first-rows` after `open:drive-opened`, median: Home 185 ms on main and 223 ms with the pool, Files 163 ms and 188 ms, within each other's ranges (Home 173–224 against 165–317 ms). The first rows' batch is small and isn't pooled; the helpers starting as Drive opens may account for the few tens of milliseconds.
     - An earlier run against #614 gave the same picture: catalogue-ready 3.6–3.7 s on main against 1.8–2.2 s with the pool.
-    - Not done: opening and checking still run one after the other within a batch, and batch after batch. Overlapping them belongs with step 3's change to when checks run.
+    - **While the tree is built, its batches overlap** (2026-12-23). One after the other, each batch's check waited for its open and the next open for that check, so the keyed worker and the helpers stood still in turn, more than half of the time.
+        - The tree's own opens and checks, and what its photos say, now run beside one another, as one unit. Everything else asked meanwhile waits behind them, and what is asked after that waits behind it, as before. A check of re-keyed records is not one of them: it reads the keys an open may replace.
+        - Two checks are with the workers at a time. The rest wait on the page and go in the feed's order, each by the people trusted when it goes. A lock drops them.
+        - What is checked, and what a row may do before its check is in, didn't change.
+        - Measured on a new device (production build, Chromium, a busy 12-core Mac, medians of four and three rounds), from the first row opened to the last one checked: 50,113 rows 9.2 s before and 5.4 s after, 5,023 rows 0.82 s and 0.54 s. 19 of 20 frames came within 17 ms in both, the longest after 33.
 
 7. **A row shown from the device can disappear.** An item deleted elsewhere may show for the moment until the feed arrives, then go. Every sync app does this.
 

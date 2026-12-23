@@ -136,6 +136,8 @@ export type RpcOptions = {
     idleTimeoutMs?: number;
     /* Buffers moved to the worker rather than copied (an in-memory upload's bytes). */
     transfer?: Transferable[];
+    /* The tree's own opens and checks, batch after batch: they needn't wait for one another. */
+    build?: boolean;
 };
 export type Rpc = <K extends keyof CryptoRequests>(
     operation: K,
@@ -1316,25 +1318,29 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         inFlight.push(...sent);
         const { nodes: opened } = await (
             known.length
-                ? rpc('driveOpenNodes', {
-                      workspaceId: nodes[0]!.workspaceId,
-                      nodes: known.map((node) => ({
-                          id: node.id,
-                          parentId: parentRef(node),
-                          parentKeyEpoch: node.parentKeyEpoch,
-                          keyEpoch: node.keyEpoch,
-                          keyEnvelope: node.keyEnvelope,
-                          metadataVersion: node.metadataVersion,
-                          metadataEnvelope: node.metadataEnvelope,
-                          ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
-                          prevKeyEnvelope: node.prevKeyEnvelope,
-                          prevKeyEpoch: node.prevKeyEpoch,
-                          prevParentKeyEpoch: node.prevParentKeyEpoch,
-                          version: node.currentVersion
-                              ? versionEnvelopeOf(node.currentVersion)
-                              : null,
-                      })),
-                  })
+                ? rpc(
+                      'driveOpenNodes',
+                      {
+                          workspaceId: nodes[0]!.workspaceId,
+                          nodes: known.map((node) => ({
+                              id: node.id,
+                              parentId: parentRef(node),
+                              parentKeyEpoch: node.parentKeyEpoch,
+                              keyEpoch: node.keyEpoch,
+                              keyEnvelope: node.keyEnvelope,
+                              metadataVersion: node.metadataVersion,
+                              metadataEnvelope: node.metadataEnvelope,
+                              ...(node.metadataUnopened ? { metadataUnopened: true } : {}),
+                              prevKeyEnvelope: node.prevKeyEnvelope,
+                              prevKeyEpoch: node.prevKeyEpoch,
+                              prevParentKeyEpoch: node.prevParentKeyEpoch,
+                              version: node.currentVersion
+                                  ? versionEnvelopeOf(node.currentVersion)
+                                  : null,
+                          })),
+                      },
+                      { build: defer },
+                  )
                 : Promise.resolve({ nodes: [] })
         ).finally(() => {
             for (const entry of sent) inFlight.splice(inFlight.indexOf(entry), 1);
@@ -1381,7 +1387,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!due.length) return;
         let checked: Map<string, NodeIntegrity>;
         try {
-            checked = await verify(due);
+            checked = await verify(due, { build: true });
         } catch {
             // Refused with the drive (`ready`): the rows stay pending, so they take no action, until
             // the drive is confirmed and they are checked again (`settleStranded`).
@@ -1408,7 +1414,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * record out, for one signed again by what it says. `unchecked` is then
      * what the check itself found, and would find again.
      */
-    async function verify(nodes: NodeView[], sure = false) {
+    async function verify(nodes: NodeView[], { sure = false, build = false } = {}) {
         const out = new Map<string, NodeIntegrity>();
         if (!nodes.length) return out;
         try {
@@ -1417,7 +1423,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 nodes.map((node) =>
                     signedNodeOf(node, node.currentVersion ? [node.currentVersion] : []),
                 ),
-                sure,
+                { sure, build },
             );
             for (const [index, node] of nodes.entries()) {
                 // Matched by id as well as place: a verifier that answers out of order checks nothing.
@@ -1478,19 +1484,45 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (let index = 0; index < due.length; index += OPEN_BATCH)
             void settleVerdicts(due.slice(index, index + OPEN_BATCH), startedIn);
     }
+    /*
+     * The checks of the tree being built that are with the workers: one under way and one to follow it,
+     * so that they never stand still, a lock drops little, and what is asked meanwhile waits for little.
+     * The people trusted are read as each goes, never before its wait.
+     */
+    const BUILD_CHECKS = 2;
+    let buildChecks = 0;
+    const waitingChecks: (() => void)[] = [];
+    async function inBuild<T>(check: () => Promise<T>) {
+        const startedIn = generation;
+        if (buildChecks >= BUILD_CHECKS)
+            await new Promise<void>((resolve) => waitingChecks.push(resolve));
+        else buildChecks++;
+        try {
+            // Locked meanwhile: the next session checks its own.
+            if (generation !== startedIn) throw new Error('Your account was locked.');
+            return await check();
+        } finally {
+            // The place goes on to the next that waits.
+            const next = waitingChecks.shift();
+            if (next) next();
+            else buildChecks--;
+        }
+    }
     /* Records checked by the client's verifier: the family's member list, or the personal trust set. */
-    async function checkRecords(workspaceId: string, nodes: DriveSignedNode[], sure = false) {
+    async function checkRecords(
+        workspaceId: string,
+        nodes: DriveSignedNode[],
+        { sure = false, build = false } = {},
+    ) {
         if (options.verify) return options.verify(workspaceId, nodes, sure);
         // Whom this person trusts: a failure is said at once, whatever the drive waits for, and they
         // are asked for again once nothing is left to wait for. Someone removed while the drive was
         // still being confirmed would otherwise vouch for what they wrote.
         await trustedSigners();
         await ready(workspaceId);
-        const { nodes: verified } = await rpc('driveVerify', {
-            workspaceId,
-            signers: await trustedSigners(),
-            nodes,
-        });
+        const check = async () =>
+            rpc('driveVerify', { workspaceId, signers: await trustedSigners(), nodes }, { build });
+        const { nodes: verified } = await (build ? inBuild(check) : check());
         return verified.map((node) => ({
             id: node.id,
             metadata: node.metadata,
@@ -3897,7 +3929,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         (await checkAllToSign([node])).get(node.id) ?? null;
     async function checkAllToSign(nodes: NodeView[]) {
         try {
-            return await verify(nodes, true);
+            return await verify(nodes, { sure: true });
         } catch (error) {
             // A lock and a refusal worded already are said as they are.
             const plain =
@@ -4412,10 +4444,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 : [];
         });
         if (!asked.length) return nodes.map(() => null);
-        const { photos } = await rpc('driveOpenPhotos', {
-            workspaceId: nodes[0]!.workspaceId,
-            files: asked,
-        });
+        // Photos asks batch by batch as the tree opens, which would otherwise wait at each.
+        const { photos } = await rpc(
+            'driveOpenPhotos',
+            { workspaceId: nodes[0]!.workspaceId, files: asked },
+            { build: true },
+        );
         const opened = new Map(asked.map(({ nodeId }, index) => [nodeId, photos[index] ?? null]));
         return nodes.map(({ id }) => opened.get(id) ?? null);
     }

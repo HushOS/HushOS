@@ -2167,6 +2167,99 @@ describe('rows filed before their check', () => {
     });
 });
 
+/* A tree of five batches, whose checks wait in the workers. */
+describe('a tree’s checks, batch after batch', () => {
+    function large() {
+        const s = server();
+        s.folder('root', null);
+        for (let index = 0; index < 1_900; index++) s.file(`f${index}`, 'root');
+        const answers = gated<void>();
+        const checks: { signers: unknown; rows: number }[] = [];
+        let trusted = 'as it was';
+        const client = createDriveClient(
+            (async (operation: string, input: { signers?: unknown; nodes: { id: string }[] }) => {
+                if (operation !== 'driveVerify') return rpc(operation as never, input as never);
+                checks.push({ signers: input.signers, rows: input.nodes.length });
+                await answers.held;
+                return {
+                    nodes: input.nodes.map(({ id }) => ({
+                        id,
+                        metadata: 'verified',
+                        versions: [],
+                    })),
+                };
+            }) as unknown as Rpc,
+            s.api,
+            { mirror: createMemoryMirror(), signers: async () => trusted as never },
+        );
+        const count = () => client.localListing('root')?.children.length ?? 0;
+        return { client, checks, answers, count, trust: (now: string) => (trusted = now) };
+    }
+
+    test('two are with the workers at a time, and the rows open meanwhile; each goes by who is trusted then', async () => {
+        const { client, checks, answers, count, trust } = large();
+        const building = client.buildCatalogue(WS);
+        await expect.poll(count).toBe(1_900);
+        expect(checks).toHaveLength(2);
+        expect(client.rowSettled('f1899')).toBe(false);
+        expect(client.catalogueState.phase).toBe('opening');
+
+        // Somebody removed while the rest wait vouches for none of them.
+        trust('one less');
+        answers.release();
+        await building;
+        expect(checks.map(({ signers }) => signers)).toEqual([
+            'as it was',
+            'as it was',
+            ...checks.slice(2).map(() => 'one less'),
+        ]);
+        expect(checks.reduce((sum, { rows }) => sum + rows, 0)).toBe(1_901);
+        expect(client.localListing('root')!.children.every(({ id }) => client.rowSettled(id))).toBe(
+            true,
+        );
+    });
+
+    test('what the rows and their photos say is asked as part of it, so neither waits for the checks', async () => {
+        const s = server();
+        s.folder('root', null);
+        s.file('f', 'root');
+        const asked: [string, unknown][] = [];
+        const client = createDriveClient(
+            (async (operation: string, input: unknown, options?: { build?: boolean }) => {
+                asked.push([operation, options?.build]);
+                if (operation === 'driveOpenPhotos') return { photos: [null] };
+                return rpc(operation as never, input as never);
+            }) as unknown as Rpc,
+            s.api,
+            { mirror: createMemoryMirror(), signers: async () => ({}) as never },
+        );
+        await client.buildCatalogue(WS);
+        const [row] = client.localListing('root')!.children;
+        await client.openPhotos([
+            {
+                ...row!,
+                metadata: { name: 'f', attributes: { photo: 'sealed' } } as never,
+                currentVersion: { id: 'v' } as never,
+            },
+        ]);
+        for (const operation of ['driveOpenNodes', 'driveVerify', 'driveOpenPhotos'])
+            expect(asked.filter(([asks]) => asks === operation).at(-1)).toEqual([operation, true]);
+    });
+
+    test('a lock drops those that wait: none goes to the next session', async () => {
+        const { client, checks, answers, count } = large();
+        void client.buildCatalogue(WS).catch(() => {});
+        await expect.poll(count).toBe(1_900);
+        client.close();
+        answers.release();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(checks).toHaveLength(2);
+        // Nor do they leave the next one's own without a place.
+        await client.buildCatalogue(WS);
+        expect(client.rowSettled('f1899')).toBe(true);
+    });
+});
+
 /*
  * Rule 9's write gate (docs/fast-open-design.md, write-gate.ts): once a client has drawn rows from
  * the device's copy or built its catalogue, every write to its workspace that goes through the
