@@ -375,6 +375,11 @@ export const driveHistoryKeys = pgTable(
         // As a file's own, while a key change runs. The epoch alone where it had no envelope before.
         prevKeyEnvelope: bytea('prev_key_envelope'),
         prevKeyEpoch: integer('prev_key_epoch'),
+        // And the list, where the change signed another in its place.
+        prevListed: bytea('prev_listed'),
+        prevSignerId: uuid('prev_signer'),
+        prevSignerKeyVersion: integer('prev_signer_key_version'),
+        prevSignature: bytea('prev_signature'),
         listed: bytea().notNull(),
         // Plain ids: a list outlives its signer's account.
         signerId: uuid('signer').notNull(),
@@ -389,6 +394,10 @@ export const driveHistoryKeys = pgTable(
         check(
             'drive_history_keys_valid',
             sql`octet_length(${table.keyId}) = 16 and octet_length(${table.listed}) % 32 = 0 and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.signerKeyVersion} >= 1 and ${table.keyEpoch} >= 1 and (${table.keyEnvelope} is null or octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)}) and (${table.prevKeyEpoch} is null or ${table.prevKeyEpoch} >= 1) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.prevKeyEpoch} is not null))`,
+        ),
+        check(
+            'drive_history_keys_prev_list_valid',
+            sql`num_nulls(${table.prevListed}, ${table.prevSignerId}, ${table.prevSignerKeyVersion}, ${table.prevSignature}) in (0, 4) and (${table.prevSignature} is null or octet_length(${table.prevSignature}) = ${bytes(SIZES.writerSignature[1])})`,
         ),
     ],
 );

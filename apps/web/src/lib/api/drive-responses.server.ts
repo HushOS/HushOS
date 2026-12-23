@@ -626,6 +626,33 @@ export const shareChangesResponse = t.Object({
     resync: t.Boolean(),
 });
 
+/* A file's past keys in a key change, and those that no list closes yet. */
+const pastWork = {
+    entries: t.Array(
+        t.Object({
+            keyId: t.String(),
+            keyEnvelope: t.Nullable(t.String()),
+            keyEpoch: t.Integer(),
+            ofEpoch: t.Nullable(t.Integer()),
+            closed: t.Nullable(
+                t.Object({
+                    listed: t.String(),
+                    signerId: t.String(),
+                    signerKeyVersion: t.Integer(),
+                    signature: t.String(),
+                }),
+            ),
+        }),
+    ),
+    open: t.Array(
+        t.Object({
+            keyId: t.String(),
+            count: t.Integer(),
+            digest: t.String(),
+            listed: t.Nullable(t.String()),
+        }),
+    ),
+};
 /*
  * A node of a rotation's work (rotationWorkView): the node, its versions, its live shares with
  * their grantees' identities and its live links. Also what a family folder's root is served as
@@ -651,24 +678,9 @@ export const rotationWorkNode = t.Object({
     // A file's past keys, in a change that carries them.
     history: t.Optional(
         t.Object({
-            entries: t.Array(
-                t.Object({
-                    keyId: t.String(),
-                    keyEnvelope: t.Nullable(t.String()),
-                    keyEpoch: t.Integer(),
-                    ofEpoch: t.Nullable(t.Integer()),
-                    statement: t.Nullable(t.String()),
-                }),
-            ),
-            open: t.Array(
-                t.Object({
-                    keyId: t.String(),
-                    count: t.Integer(),
-                    digest: t.String(),
-                    listed: t.Nullable(t.String()),
-                }),
-            ),
+            ...pastWork,
             unnamed: t.Array(t.String()),
+            before: t.Optional(t.Object({ ...pastWork, keyEpoch: t.Integer() })),
         }),
     ),
     // In a family folder each carries the record its maker signed, null for none.

@@ -652,8 +652,15 @@ export function createAreaLedger() {
     ) {
         const at = slot(workspaceId, nodeId);
         const all = keptEarlier.get(at) ?? [];
+        // At each epoch by itself: a change may have given an item the key it had, and an entry opens with a key of
+        // its own epoch only.
         for (const key of keys)
-            if (all.some((each) => each.key.every((byte, n) => byte === key[n]))) key.fill(0);
+            if (
+                all.some(
+                    (each) => each.epoch === epoch && each.key.every((byte, n) => byte === key[n]),
+                )
+            )
+                key.fill(0);
             else all.push({ key, epoch });
         if (all.length) keptEarlier.set(at, all);
     }

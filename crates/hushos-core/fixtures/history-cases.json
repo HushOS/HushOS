@@ -129,6 +129,20 @@
             }
         },
         {
+            "listVersion": 2,
+            "refused": true,
+            "name": "nobody signed it, for a list of version 2",
+            "version": {
+                "versionId": "cf398f3e-b39f-4239-8714-ac41c6ed47f8",
+                "objectId": "dcc9b7d2-1490-4281-8004-de851f570b1a",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "4Ey1UGXzLuYzeHcOAyK0ytuckQUbWIYDnO2du22x-fEAlxhk02oedJCphEW3-ohN2choXBxRmmf5uaJU68VTu52ttLulfjiAQcdA7rQsEPdVNLav",
+                "writer": ["account", "efb26421-cf52-409f-8dba-e16d1cc0e8e7", 1],
+                "signature": null,
+                "rekeySignature": null
+            }
+        },
+        {
             "listVersion": 1,
             "refused": true,
             "name": "an id in capitals",

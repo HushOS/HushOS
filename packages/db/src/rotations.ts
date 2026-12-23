@@ -355,7 +355,15 @@ async function workNodes(
                   ),
               )
         : [];
-    const history = await historyWork(tx, [...carries]);
+    const history = await historyWork(
+        tx,
+        [...carries],
+        new Map(
+            nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
+                prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
+            ),
+        ),
+    );
     const shares = ids.length
         ? await tx
               .select({
@@ -1362,6 +1370,7 @@ export async function rotateNodeIn(
               ring,
               signer: { userId: input.userId, key },
               holder,
+              since: again === null ? null : node.prevKeyEpoch,
           })
         : null;
     if (typeof plan === 'string') return plan;

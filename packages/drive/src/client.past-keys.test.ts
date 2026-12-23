@@ -14,6 +14,7 @@ import {
 } from '../../db/test/helpers';
 import {
     buffer,
+    change,
     entriesOf,
     older,
     readsPast,
@@ -25,7 +26,7 @@ import { SAVED } from '../../db/test/signed';
 import { family } from '../test/family';
 import { minted, share, type Account } from '../test/fixtures';
 import type * as StorageEnv from '@hushos/env/storage';
-import type { DriveApi, NodeView, RotateNodeWire } from './api';
+import { DriveApiError, type DriveApi, type NodeView, type RotateNodeWire } from './api';
 import { createDriveClient, type Rpc } from './client';
 import * as server from './server';
 
@@ -209,6 +210,8 @@ describe('new keys for a folder with a file that has earlier versions', () => {
         const unnamed = await older(theirs, file, editor.userId, { unnamed: true });
         const second = await (async () => {
             await changeKeys();
+            for (const past of [first, unnamed])
+                expect((await reads(file.id, past)).listed).toBe(true);
             return older(theirs, await now(file.id), editor.userId);
         })();
         const records = await versionsOf(file.id);
@@ -275,6 +278,26 @@ describe('new keys for a folder with a file that has earlier versions', () => {
         for (const version of past) await reads(file.id, version);
         expect(await entriesOf(file.id)).toHaveLength(past.length);
         for (const entry of await entriesOf(file.id)) expect(entry.keyEnvelope).not.toBeNull();
+    });
+
+    test('give a past key that was closed without it to its entry once it is there, with the list of then', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        const other = { ...file, key: generateKey() };
+        const elsewhere = await theirs.folder(await now(shared.id));
+        const moved = await theirs.move(file, elsewhere, editor.userId, { key: other.key });
+        expect(moved.status).toBe('ok');
+        const renamed = await theirs.rename(other, editor.userId, 'plan', undefined, SAVED);
+        expect(renamed.status).toBe('ok');
+        await sealedUnder(theirs, file, other.key);
+        await changeKeys(undefined, true);
+        const [left] = await entriesOf(file.id);
+        expect(left!.keyEnvelope).toBeNull();
+        call = await unlocked();
+        await changeKeys();
+        expect((await reads(file.id, past)).listed).toBe(true);
+        const [entry] = await entriesOf(file.id);
+        expect([entry!.listed, entry!.signature]).toEqual([left!.listed, left!.signature]);
     });
 
     test('take a file that has past keys along with them after they were turned off, and seal another whole', async () => {
@@ -359,6 +382,48 @@ test('a manager’s app from before past keys lets go of nothing a member’s ke
         integrity: { metadata: 'verified', version: 'verified' },
     });
 });
+
+test.each([
+    ['with what its batch replaced', true],
+    ['by the look alone', false],
+])(
+    'a file that a member’s app gave a dead key comes back with its past keys, %s',
+    async (_, compares) => {
+        const f = await family();
+        const plans = await f.folder(f.top, 'Plans');
+        const { id } = await f.file(plans, 'Will');
+        const drives = driveOf(f.ws, f.manager.userId);
+        const at = async (nodeId: string): Promise<Item> => ({
+            id: nodeId,
+            key: await f.keyOf(nodeId),
+            epoch: (await rowOf(nodeId)).keyEpoch,
+        });
+        const first = await older(drives, await at(id), f.member.userId);
+        await server.startRotation(f.manager.userId, f.ws, plans.id);
+        const before = await f.browser(await f.device(), { pastKeys: true });
+        await before.client.walkRotation((await f.running())!);
+        const file = await at(id);
+        const second = await older(drives, file, f.member.userId);
+
+        const run = await change(drives, await at(plans.id), f.manager.userId);
+        const by = f.member.userId;
+        const above = await run.send(await at(plans.id), await at(f.top.id), { by });
+        const dead = await run.send(file, above.now, { by, dead: true });
+        expect([above.status, dead.status]).toEqual(['ok', 'ok']);
+        const { client, hooks } = await f.browser(await f.device(), { pastKeys: true });
+        if (!compares)
+            hooks.beforeReplaced = async () => {
+                throw new DriveApiError('Not here.', 'not-found', 404);
+            };
+        await client.walkRotation((await f.running())!);
+        expect(await f.running()).toBeNull();
+        for (const past of [first, second]) {
+            const read = await readsPast(drives, await at(id), past, f.publicKey);
+            expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+            expect(read.listed).toBe(true);
+        }
+    },
+);
 
 test('a member’s app leaves a file whose past key it can’t open to a manager’s, which finishes the change', async () => {
     const f = await family();

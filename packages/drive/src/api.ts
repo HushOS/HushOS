@@ -507,18 +507,10 @@ export type RotationWorkNode = NodeView & {
      * A file's past, in a change that leaves its earlier versions as they are and carries its past keys: of every
      * file then, and `versions` has the present one and the ones whose key isn't named. Absent, all are sealed again.
      */
-    history?: {
-        /* `keyEpoch`: of the key it is sealed under; `ofEpoch`: the past key's own, where a version says it. */
-        entries: {
-            keyId: string;
-            keyEnvelope: string | null;
-            keyEpoch: number;
-            ofEpoch: number | null;
-            /* Without an envelope: the digest of the statement that closes it, which the key is sealed with. */
-            statement: string | null;
-        }[];
-        open: { keyId: string; count: number; digest: string; listed: string | null }[];
+    history?: PastWork & {
         unnamed: string[];
+        /* Of a file this change gave a key already: what it had before, and the epoch its key had. */
+        before?: PastWork & { keyEpoch: number };
     };
     /*
      * Each live share with the grantee's served identity, for the owner's pin check before
@@ -538,6 +530,24 @@ export type RotationWorkNode = NodeView & {
         kdfVersion: number;
         record?: ShareRecordView | null;
     }[];
+};
+/* A file's past keys in a key change (`history`), and those that no list closes yet. */
+type PastWork = {
+    /* `keyEpoch`: of the key it is sealed under; `ofEpoch`: the past key's own, where a version says it. */
+    entries: {
+        keyId: string;
+        keyEnvelope: string | null;
+        keyEpoch: number;
+        ofEpoch: number | null;
+        /* Without an envelope: the list that closes it, which the key is sealed with. */
+        closed: {
+            listed: string;
+            signerId: string;
+            signerKeyVersion: number;
+            signature: string;
+        } | null;
+    }[];
+    open: { keyId: string; count: number; digest: string; listed: string | null }[];
 };
 /* A family share's or link's record as stored beside it: the statement, its signature and the maker's ML-DSA key, Base64url. */
 /* Who can open each item of a workspace beyond its members (GET /drive/workspaces/:id/grants). */

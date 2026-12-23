@@ -207,6 +207,7 @@ import {
     sealDocument,
     openDocument,
 } from './drive/drive';
+import type { ListSigner } from './drive/history';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
@@ -2336,6 +2337,25 @@ export function createCryptoSession() {
             );
     }
     /*
+     * Whose signature is taken for the list of a past key that comes without its entry (ring.ts): of somebody who is
+     * on the family's member list now, in a drive of one's own nobody's but the owner's.
+     */
+    type Closer = (userId: string) => ListSigner | Promise<ListSigner>;
+    function personalCloser(trusted: Map<string, TrustedSigner>): Closer {
+        const me = identityKey!.userId.toLowerCase();
+        const own = trusted.get(me)!;
+        return (userId) =>
+            userId.toLowerCase() === me
+                ? { keys: [own.current, ...own.retired], linksLoaded: true }
+                : null;
+    }
+    function familyCloser(workspaceId: string, group: GroupRotationTrust): Closer {
+        return (userId) => {
+            const { verdicts, active } = groups.writersOf(workspaceId, group);
+            return active(userId) ? verdicts.listSigner(userId) : null;
+        };
+    }
+    /*
      * One node re-keyed from `old` to `fresh` (rotation-records.ts), signed by
      * the open identity, in the form its workspace's owner calls for (rekeyedFor).
      */
@@ -2353,6 +2373,8 @@ export function createCryptoSession() {
         fresh: Uint8Array;
         parentKey: Uint8Array;
         carried?: ReadonlySet<string>;
+        closer: Closer;
+        goesBack?: boolean;
     }) {
         return rekeyNodeRecords({
             ...input,
@@ -2570,6 +2592,7 @@ export function createCryptoSession() {
         granterUserId: string | null,
         node: RotateNodeInput,
         judge: RecordJudge,
+        closer: Closer,
         keyed: { opened: boolean },
         carried?: ReadonlySet<string>,
         /* A holder's walk: a child is tried with its folder's present key as well (ledger.rotateKey). */
@@ -2595,6 +2618,7 @@ export function createCryptoSession() {
                         granterUserId,
                         node,
                         judge,
+                        closer,
                         old,
                         others: [],
                         parts: null,
@@ -2617,7 +2641,9 @@ export function createCryptoSession() {
                     granterUserId,
                     node,
                     judge,
+                    closer,
                     old,
+                    goesBack: !!due?.key,
                     others,
                     earlier,
                     parts: due ? rest : looks,
@@ -3599,6 +3625,10 @@ export function createCryptoSession() {
                 const judge = message.input.group
                     ? await groups.rotationJudge(workspaceId, message.input.group)
                     : personalJudge(trusted);
+                const { group } = message.input;
+                const closer: Closer = group
+                    ? familyCloser(workspaceId, group)
+                    : personalCloser(trusted);
                 // A family folder's shares and links: carried only when the record verifies and
                 // the folder's list names it (docs/family-sharing-design.md 3); the rest are left
                 // out, and end when the node moves to its new key.
@@ -3685,6 +3715,7 @@ export function createCryptoSession() {
                                 granterUserId,
                                 sent,
                                 judge,
+                                closer,
                                 keyed,
                                 carried,
                                 message.input.relabel === true,

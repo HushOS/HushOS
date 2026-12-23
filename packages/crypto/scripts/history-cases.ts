@@ -106,6 +106,12 @@ const versions = [
     },
     { name: 'a list of version 2', listVersion: 2, version: first, refused: true },
     {
+        name: 'nobody signed it, for a list of version 2',
+        listVersion: 2,
+        version: { ...first, signature: null },
+        refused: true,
+    },
+    {
         name: 'an id in capitals',
         version: { ...first, versionId: first.versionId.toUpperCase() },
         refused: true,

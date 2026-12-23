@@ -6193,6 +6193,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         ...(againAt.has(n.id)
                             ? {
                                   againAt: epochOf(n.id),
+                                  ...(againAt.get(n.id)!.before ? { fromBefore: true } : {}),
                                   ...(n.nameBefore && againAt.get(n.id)!.before
                                       ? {
                                             nameBefore: {

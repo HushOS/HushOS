@@ -4,7 +4,7 @@ import { historyKeyId, historyListBy, openHistoryEntry } from '@hushos/crypto/hi
 import { rekeyRing } from '@hushos/crypto/ring';
 import { eq } from 'drizzle-orm';
 import { signerFor } from './helpers';
-import { rowOf, type driveOf, type Item } from './kept-device';
+import { garbage, rowOf, type driveOf, type Item } from './kept-device';
 import * as signed from './signed';
 import { db } from '../src/client';
 import * as drive from '../src/drive';
@@ -86,6 +86,7 @@ export async function older(
         ...(how.unnamed
             ? {}
             : { keyId: buffer(await historyKeyId(item.key)), keyEpoch: item.epoch }),
+        writtenBy: how.left ? null : by,
         status: 'ready',
         readyAt: new Date(),
         supersededAt: new Date(),
@@ -138,6 +139,11 @@ export async function ringOf(
                       ...entry,
                       keyId: text(entry.keyId),
                       keyEnvelope: entry.keyEnvelope && text(entry.keyEnvelope),
+                      closed: entry.closed && {
+                          ...entry.closed,
+                          listed: text(entry.closed.listed),
+                          signature: text(entry.closed.signature),
+                      },
                   })),
                   open: history.open.map((open) => ({
                       ...open,
@@ -164,6 +170,7 @@ export async function ringOf(
         fresh: next.key,
         targetEpoch: next.epoch,
         signer: { userId: by, keyVersion: 1, signingKey: signerFor(by).secretKey },
+        closer: (userId) => ({ keys: [signerFor(userId).publicKey], linksLoaded: true }),
     });
     return {
         keyId: bytes(made.keyId),
@@ -212,10 +219,19 @@ export async function change(
                 /* The app knows no past keys. */
                 old?: boolean;
                 key?: Uint8Array;
+                /* Its new key is wrapped for nobody. */
+                dead?: boolean;
+                /* A second key in this change, for a file it gave one that doesn't open: its epoch. */
+                again?: number;
+                /* That one from the key it had before this change: `item` is the file as it was then. */
+                before?: boolean;
             } = {},
         ) {
             const from = sending.by ?? by;
-            const next = { key: sending.key ?? generateKey(), epoch: targetEpoch };
+            const next = {
+                key: sending.key ?? generateKey(),
+                epoch: sending.again ?? targetEpoch,
+            };
             const row = await rowOf(item.id);
             const name = await drives.name(
                 row.metadataEnvelope!,
@@ -224,16 +240,9 @@ export async function change(
                 item.key,
             );
             const file = row.kind === 'file';
-            const made = file
-                ? await ringOf(
-                      drives,
-                      item,
-                      from,
-                      next,
-                      (await work(item.id)).history,
-                      sending.held,
-                  )
-                : null;
+            const { history } = await work(item.id);
+            const had = sending.before ? { ...history!, ...history!.before! } : history;
+            const made = file ? await ringOf(drives, item, from, next, had, sending.held) : null;
             const ring = sending.ring ? await sending.ring(made!) : made;
             const [done] = await signed.rotateNodes({
                 ...run,
@@ -245,8 +254,11 @@ export async function change(
                         id: item.id,
                         changeSeq: row.changeSeq!,
                         parentKeyEpoch: parent.epoch,
-                        keyEnvelope: await drives.wrapped(item.id, next.key, targetEpoch, parent),
+                        keyEnvelope: sending.dead
+                            ? garbage()
+                            : await drives.wrapped(item.id, next.key, next.epoch, parent),
                         rotated: {
+                            ...(sending.again ? { againAt: sending.again } : {}),
                             metadataEnvelope: await drives.named(
                                 item.id,
                                 next.key,

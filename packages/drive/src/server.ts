@@ -3905,13 +3905,25 @@ export function rotationWorkView(row: RotationWorkRow) {
     };
 }
 /* A file's past keys, and the lists its key change closes (packages/db history.ts). */
-const historyWorkView = (history: NonNullable<RotationWorkRow['history']>) => ({
+type HistoryWork = NonNullable<RotationWorkRow['history']>;
+const historyWorkView = (history: HistoryWork) => ({
+    ...pastWorkView(history),
+    unnamed: history.unnamed,
+    ...(history.before
+        ? { before: { ...pastWorkView(history.before), keyEpoch: history.before.keyEpoch } }
+        : {}),
+});
+const pastWorkView = (history: Pick<HistoryWork, 'entries' | 'open'>) => ({
     entries: history.entries.map((entry) => ({
         keyId: b64(entry.keyId),
         keyEnvelope: entry.keyEnvelope ? b64(entry.keyEnvelope) : null,
         keyEpoch: entry.keyEpoch,
         ofEpoch: entry.ofEpoch,
-        statement: entry.statement,
+        closed: entry.closed && {
+            ...entry.closed,
+            listed: b64(entry.closed.listed),
+            signature: b64(entry.closed.signature),
+        },
     })),
     open: history.open.map((key) => ({
         keyId: b64(key.keyId),
@@ -3919,7 +3931,6 @@ const historyWorkView = (history: NonNullable<RotationWorkRow['history']>) => ({
         digest: key.digest,
         listed: key.listed ? b64(key.listed) : null,
     })),
-    unnamed: history.unnamed,
 });
 /*
  * Which files' past keys a key change here carries, for an app that says it knows them. One that

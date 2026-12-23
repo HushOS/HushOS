@@ -85,12 +85,13 @@ export type ListedVersion = {
 
 /* A version's 32 bytes on a list; null for one nobody signed, which is on none. */
 export async function listedVersion(listVersion: number, version: ListedVersion) {
+    known(listVersion);
     const signature = version.rekeySignature ?? version.signature;
     if (signature === null) return null;
     return sha256(
         encodeStatement([
             'hushos/drive/listed',
-            known(listVersion),
+            listVersion,
             uuid(version.versionId, 'version id'),
             uuid(version.objectId, 'object id'),
             suite(version.contentSuite),

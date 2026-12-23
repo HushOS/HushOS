@@ -121,7 +121,8 @@ describe('a version restored', () => {
     test('is a new one of the same bytes, takes no space, and what it replaced can be restored', async () => {
         const past = await older(own, file, owner.userId);
         const before = await used();
-        const was = (await rowOf(file.id)).currentVersionId!;
+        const original = await present(own, file);
+        const was = original.row.id;
         const done = await restoreAsNew(await restoring(own, file, past));
         expect(done.status).toBe('ok');
         const now = await present(own, file);
@@ -143,6 +144,9 @@ describe('a version restored', () => {
             .from(driveObjects)
             .where(eq(driveObjects.id, now.row.objectId!));
         expect(stored).toBeDefined();
+        const replaced = { id: was, contentKey: Buffer.from(original.contentKey, 'hex') };
+        expect((await restoreAsNew(await restoring(own, file, replaced))).status).toBe('ok');
+        expect((await present(own, file)).contentKey).toBe(original.contentKey);
     });
 
     test('from under a past key opens with the file’s own, through the next key change too', async () => {
@@ -220,16 +224,20 @@ describe('a version restored', () => {
         const family = driveOf(made.areaIds[0]!, manager.userId);
         const theirs = await family.file(await family.root());
         const past = await older(family, theirs, manager.userId);
-        await db
-            .update(fileVersions)
-            .set({ writtenBy: manager.userId })
-            .where(eq(fileVersions.id, past.id));
         const done = await restoreAsNew(
             await restoring(family, theirs, past, { by: carol.userId }),
         );
         expect(done.status).toBe('ok');
         const { row } = await present(family, theirs);
         expect([row.signerId, row.writtenBy]).toEqual([carol.userId, manager.userId]);
+        // Once it is an earlier one again, she may not delete it, and he may.
+        await (await family.upload({ onto: theirs })).finish();
+        const discard = async (by: string) =>
+            (await drive.discardVersion(family.workspaceId, row.id, by)).status;
+        expect([await discard(carol.userId), await discard(manager.userId)]).toEqual([
+            'forbidden',
+            'ok',
+        ]);
     });
 });
 

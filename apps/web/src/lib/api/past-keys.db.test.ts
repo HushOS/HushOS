@@ -157,6 +157,11 @@ describe('one that knows them', () => {
                     ...entry,
                     keyId: raw(entry.keyId),
                     keyEnvelope: entry.keyEnvelope && raw(entry.keyEnvelope),
+                    closed: entry.closed && {
+                        ...entry.closed,
+                        listed: raw(entry.closed.listed),
+                        signature: raw(entry.closed.signature),
+                    },
                 })),
                 open: node.history.open.map((key: any) => ({
                     ...key,

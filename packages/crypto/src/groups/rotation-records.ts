@@ -19,6 +19,7 @@ import {
     wrapOriginKey,
 } from '../drive/drive';
 import { readName } from '../drive/kept';
+import type { ListSigner } from '../drive/history';
 import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
@@ -121,6 +122,8 @@ export type RotateNodeInput = {
      * `versions` is then the present one alone. Absent in any other change, and of a folder.
      */
     history?: ServedHistory | null;
+    /* With `againAt`: its envelope, epoch and parent's epoch above are those from before the change. */
+    fromBefore?: boolean;
     shares: {
         id: string;
         granteeUserId: string;
@@ -685,6 +688,10 @@ export async function rekeyNode(input: {
     parentKey: Uint8Array;
     ownerKind: 'group' | 'personal';
     signer: RotationSigner;
+    /* Whose signature may close a past key here (ring.ts). */
+    closer: (userId: string) => ListSigner | Promise<ListSigner>;
+    /* `old` is a key it had before the one it has now, going back in this change. */
+    goesBack?: boolean;
     /*
      * In a family folder, the shares and links a key change carries
      * (family-shares.ts, carryShares): each one's record verified and its
@@ -934,21 +941,27 @@ export async function rekeyNode(input: {
             ...(kept ? { fromReplaced: true as const } : {}),
         });
     }
+    // A key from before the running change goes with what the file had then: whatever a batch made since was undone.
+    const undone = node.fromBefore || input.goesBack ? node.history?.before : undefined;
+    const hadEpoch = undone?.keyEpoch ?? node.keyEpoch;
     const ring =
         node.history === undefined
             ? null
             : await rekeyRing({
                   workspaceId,
                   nodeId,
-                  history: node.history,
+                  history: node.history && { ...node.history, ...undone },
                   keys: [
-                      ...keys.map((key) => ({ key, epoch: node.keyEpoch })),
+                      { key: old, epoch: hadEpoch },
+                      ...(input.others ?? []).map((key) => ({ key, epoch: node.keyEpoch })),
                       ...(input.earlier ?? []),
                   ],
-                  keyEpoch: node.keyEpoch,
+                  keyEpoch: hadEpoch,
                   fresh,
                   targetEpoch,
                   signer: by(),
+                  closer: input.closer,
+                  goesBack: input.goesBack,
               });
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {

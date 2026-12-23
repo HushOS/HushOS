@@ -75,6 +75,7 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_history_keys.key_envelope': [SIZES.historyEntry],
     'drive_history_keys.prev_key_envelope': [SIZES.historyEntry],
     'drive_history_keys.signature': writer,
+    'drive_history_keys.prev_signature': writer,
     'drive_kept_keys.key_envelope': key,
     'drive_kept_steps.key_envelope': key,
     'drive_links.link_envelope': key,

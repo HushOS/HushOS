@@ -34,7 +34,6 @@ type Earlier = {
 };
 type EntryRow = {
     node_id: string;
-    workspace_id: string;
     key_id: Buffer;
     key_envelope: Buffer | null;
     key_epoch: number;
@@ -43,7 +42,17 @@ type EntryRow = {
     listed: Buffer | null;
     signer: string;
     signer_key_version: number;
+    signature: Buffer;
+    /* The entry, and where another took its place the list, from before the running change. */
+    prev_key_envelope: Buffer | null;
+    prev_key_epoch: number | null;
+    prev_listed: Buffer | null;
+    prev_signer: string | null;
+    prev_signer_key_version: number | null;
+    prev_signature: Buffer | null;
 };
+/* The epoch of the key a past one was sealed under before the running change, or since, where that made its entry. */
+const sealedBefore = (row: EntryRow) => row.prev_key_epoch ?? row.key_epoch;
 
 const named = (keyId: Uint8Array) => Buffer.from(keyId).toString('base64url');
 
@@ -58,8 +67,10 @@ async function earlierOf(tx: Tx, nodeIds: readonly string[]) {
 }
 async function entriesOf(tx: Tx, nodeIds: readonly string[]) {
     const { rows } = await tx.execute<EntryRow>(sql`
-        select node_id, workspace_id, key_id, key_envelope, key_epoch, waits, signer, signer_key_version,
-               case when key_envelope is null then listed end as listed
+        select node_id, key_id, key_envelope, key_epoch, waits, signer, signer_key_version, signature,
+               prev_key_envelope, prev_key_epoch, prev_listed, prev_signer, prev_signer_key_version, prev_signature,
+               case when key_envelope is null or (prev_key_epoch is not null and prev_key_envelope is null)
+                    then listed end as listed
         from drive_history_keys
         where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
     return rows;
@@ -102,69 +113,119 @@ export type HistoryWork = {
         /* The past key's own, as a version under it names it: for another version found under it. */
         ofEpoch: number | null;
         /*
-         * Of one closed by a device that didn't have the key: the digest of that list's statement, which one that
-         * has it seals the key with. A list is made once.
+         * Of one closed by a device that didn't have the key: that list, which one that has it seals the key with.
+         * A list is made once.
          */
-        statement: string | null;
+        closed: {
+            listed: Buffer;
+            signerId: string;
+            signerKeyVersion: number;
+            signature: Buffer;
+        } | null;
     }[];
     open: OpenKey[];
     /* The earlier versions nobody has named the key of: with the present one, those the work has whole. */
     unnamed: string[];
+    /*
+     * Of a file the running change gave a key already: the entries it had before, the keys ended since among the
+     * open ones, and the epoch its key had. For one given a key again from the one before (`againAt`).
+     */
+    before?: Pick<HistoryWork, 'entries' | 'open'> & { keyEpoch: number };
 };
+/* One entry of the work, as it is or as it was before the running change. */
+function entryOf(row: EntryRow, before = false): HistoryWork['entries'][number] {
+    const earlier = before && row.prev_key_epoch !== null;
+    const keyEnvelope = earlier ? row.prev_key_envelope : row.key_envelope;
+    const listed = before && row.prev_listed ? row.prev_listed : row.listed;
+    const list = before && row.prev_listed ? 'before' : 'now';
+    return {
+        keyId: row.key_id,
+        keyEnvelope,
+        keyEpoch: earlier ? row.prev_key_epoch! : row.key_epoch,
+        ofEpoch: null,
+        closed:
+            keyEnvelope || !listed
+                ? null
+                : list === 'before'
+                  ? {
+                        listed,
+                        signerId: row.prev_signer!,
+                        signerKeyVersion: row.prev_signer_key_version!,
+                        signature: row.prev_signature!,
+                    }
+                  : {
+                        listed,
+                        signerId: row.signer,
+                        signerKeyVersion: row.signer_key_version,
+                        signature: row.signature,
+                    },
+    };
+}
 /* What a key change needs of these files besides their present versions, by file; nothing for one without a past. */
-export async function historyWork(tx: Tx, nodeIds: readonly string[]) {
+export async function historyWork(
+    tx: Tx,
+    nodeIds: readonly string[],
+    /* Those the running change gave a key already, with the epoch the one before it had. */
+    changed: ReadonlyMap<string, number> = new Map(),
+) {
     const out = new Map<string, HistoryWork>();
     if (!nodeIds.length) return out;
-    const of = (nodeId: string) => {
-        let work = out.get(nodeId);
-        if (!work) out.set(nodeId, (work = { entries: [], open: [], unnamed: [] }));
-        return work;
-    };
-    const entries = await entriesOf(tx, nodeIds);
-    const closed = new Set(entries.map((entry) => `${entry.node_id}:${named(entry.key_id)}`));
-    for (const entry of entries)
-        of(entry.node_id).entries.push({
-            keyId: entry.key_id,
-            keyEnvelope: entry.key_envelope,
-            keyEpoch: entry.key_epoch,
-            ofEpoch: null,
-            statement: entry.key_envelope
-                ? null
-                : digest(
-                      historyListStatement({
-                          workspaceId: entry.workspace_id,
-                          nodeId: entry.node_id,
-                          keyId: entry.key_id,
-                          signerId: entry.signer,
-                          signerKeyVersion: entry.signer_key_version,
-                          listed: entry.listed!,
-                      }),
-                  ),
-        });
-    const under = new Map<string, Earlier[]>();
-    for (const version of await earlierOf(tx, nodeIds)) {
-        const work = of(version.node_id);
-        if (version.key_id === null) {
-            work.unnamed.push(version.id);
-            continue;
-        }
-        const key = `${version.node_id}:${named(version.key_id)}`;
-        if (!closed.has(key)) under.set(key, [...(under.get(key) ?? []), version]);
-        else
-            for (const entry of work.entries)
-                if (entry.keyId.equals(version.key_id)) entry.ofEpoch ??= version.key_epoch;
-    }
-    for (const versions of under.values()) {
-        const work = of(versions[0]!.node_id);
-        const listed = listOf(versions);
-        work.open.push({
-            keyId: versions[0]!.key_id!,
-            count: listed.length / LISTED_BYTES,
-            digest: digest(listed),
-            listed: work.unnamed.length ? listed : null,
+    const rows = grouped(await entriesOf(tx, nodeIds));
+    const versions = grouped(await earlierOf(tx, nodeIds));
+    for (const nodeId of new Set([...rows.keys(), ...versions.keys()])) {
+        const [own, earlier] = [rows.get(nodeId) ?? [], versions.get(nodeId) ?? []];
+        const unnamed = earlier.filter((version) => !version.key_id).map((version) => version.id);
+        const now = pastOf(
+            own.map((row) => entryOf(row)),
+            earlier,
+        );
+        const keyEpoch = changed.get(nodeId);
+        const had = own.filter((row) => sealedBefore(row) <= (keyEpoch ?? 0));
+        out.set(nodeId, {
+            ...now,
+            unnamed,
+            ...(keyEpoch !== undefined
+                ? {
+                      before: {
+                          keyEpoch,
+                          ...pastOf(
+                              had.map((row) => entryOf(row, true)),
+                              earlier,
+                          ),
+                      },
+                  }
+                : {}),
         });
     }
     return out;
+}
+function grouped<Row extends { node_id: string }>(rows: readonly Row[]) {
+    const out = new Map<string, Row[]>();
+    for (const row of rows) out.set(row.node_id, [...(out.get(row.node_id) ?? []), row]);
+    return out;
+}
+/* These entries with the epoch their versions name, and the keys of the others, which no list closes. */
+function pastOf(entries: HistoryWork['entries'], versions: readonly Earlier[]) {
+    const byId = new Map(entries.map((entry) => [named(entry.keyId), entry]));
+    const under = new Map<string, Earlier[]>();
+    for (const version of versions) {
+        if (version.key_id === null) continue;
+        const key = named(version.key_id);
+        const entry = byId.get(key);
+        if (entry) entry.ofEpoch ??= version.key_epoch;
+        else under.set(key, [...(under.get(key) ?? []), version]);
+    }
+    const whole = versions.some((version) => version.key_id === null);
+    const open = [...under.values()].map((each): OpenKey => {
+        const listed = listOf(each);
+        return {
+            keyId: each[0]!.key_id!,
+            count: listed.length / LISTED_BYTES,
+            digest: digest(listed),
+            listed: whole ? listed : null,
+        };
+    });
+    return { entries, open };
 }
 
 /* What a batch says of a file's past, beside its present version. */
@@ -207,6 +268,11 @@ export async function planRing(
         signer: { userId: string; key: Uint8Array };
         /* The owner of the drive, or someone who manages the family: what waits may be put right. */
         holder: boolean;
+        /*
+         * Of a file given a key again in the change that gave it one that opens for nobody: the epoch of the key it
+         * had before. A list that was made since is of that batch, and the key ends anew.
+         */
+        since: number | null;
     },
 ): Promise<RingPlan | RingRefusal> {
     const { workspaceId, nodeId, ring, signer, holder } = input;
@@ -256,7 +322,8 @@ export async function planRing(
         if (!there) return 'stale';
         const row = had.get(key);
         // A list is made once, but for one that nobody who may has compared yet.
-        if (row && !row.waits) return 'stale';
+        const anew = row && input.since !== null && sealedBefore(row) > input.since;
+        if (row && !row.waits && !anew) return 'stale';
         if (row && !holder) return 'unsupported';
         const listed = listOf(there);
         const statement = historyListStatement({
@@ -358,7 +425,7 @@ export async function isPastKey(tx: Tx, nodeId: string, keyId: Buffer | null | u
 
 /*
  * Said in the transaction before a file with past keys gets another key: the database takes that only from a release
- * that says so (the triggers in the migration 20261223032616_past_keys).
+ * that says so (the triggers in the migration 20261223050822_past_keys).
  */
 export async function carriesPastKeys(tx: Tx) {
     await tx.execute(sql`select set_config('drive.carries_past_keys', 'yes', true)`);
@@ -414,7 +481,7 @@ export async function writeRing(
                               keyEpoch: input.epoch,
                           }
                         : {}),
-                    ...list,
+                    ...(list && { ...firstList, ...list }),
                     ...(list && waits ? { waits } : {}),
                 })
                 .where(at);
@@ -432,6 +499,15 @@ export async function writeRing(
             .where(and(eq(fileVersions.id, versionId), eq(fileVersions.nodeId, nodeId)));
     await dropUnusedKeys(tx, [nodeId]);
 }
+
+/* The list a batch signs another in place of stays beside it while the change runs, as the envelope does. */
+const firstList = {
+    prevListed: sql`coalesce(${driveHistoryKeys.prevListed}, ${driveHistoryKeys.listed})`,
+    prevSignerId: sql`coalesce(${driveHistoryKeys.prevSignerId}, ${driveHistoryKeys.signerId})`,
+    prevSignerKeyVersion: sql`coalesce(${driveHistoryKeys.prevSignerKeyVersion}, ${driveHistoryKeys.signerKeyVersion})`,
+    prevSignature: sql`coalesce(${driveHistoryKeys.prevSignature}, ${driveHistoryKeys.signature})`,
+};
+const NO_LIST_BEFORE = sql`prev_listed = null, prev_signer = null, prev_signer_key_version = null, prev_signature = null`;
 
 /*
  * The past keys nothing is under any more: their last version was deleted, or was given another key's name. They
@@ -452,23 +528,30 @@ export async function dropUnusedKeys(tx: Tx, nodeIds: readonly string[]) {
 /* As a key change finishes, with the files' own previous envelopes. */
 export async function dropPreviousEntries(tx: Tx, nodeIds: readonly string[]) {
     await tx.execute(sql`
-        update drive_history_keys set prev_key_envelope = null, prev_key_epoch = null
-        where node_id = any(${uuids(nodeIds)}) and prev_key_epoch is not null`);
+        update drive_history_keys set prev_key_envelope = null, prev_key_epoch = null, ${NO_LIST_BEFORE}
+        where node_id = any(${uuids(nodeIds)}) and (prev_key_epoch is not null or prev_listed is not null)`);
 }
 
 /*
  * A file whose key goes back to the one from before the running change (freezeNodeIn): its entries go back with it.
- * Those this change made are for keys it needs none for now; the next change makes them again.
+ * Those this change made are for keys it needs none for now, also where it gave the file a second key since; the
+ * next change makes them again.
  */
 export async function previousEntriesBack(tx: Tx, nodeId: string, epoch: number) {
     await tx.execute(sql`
         delete from drive_history_keys
-        where node_id = ${nodeId} and prev_key_epoch is null and key_epoch > ${epoch}`);
+        where node_id = ${nodeId} and coalesce(prev_key_epoch, key_epoch) > ${epoch}`);
     await tx.execute(sql`
         update drive_history_keys
         set key_envelope = prev_key_envelope, key_epoch = prev_key_epoch, prev_key_envelope = null,
             prev_key_epoch = null
         where node_id = ${nodeId} and prev_key_epoch is not null`);
+    // The entry names its list by the digest, so they go back together.
+    await tx.execute(sql`
+        update drive_history_keys
+        set listed = prev_listed, signer = prev_signer, signer_key_version = prev_signer_key_version,
+            signature = prev_signature, ${NO_LIST_BEFORE}
+        where node_id = ${nodeId} and prev_listed is not null`);
 }
 
 /* Whether anything of the past of the file `node` waits for a manager's device. */

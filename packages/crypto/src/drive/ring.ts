@@ -10,6 +10,7 @@ import {
 } from './drive';
 import {
     historyKeyId,
+    historyListBy,
     KEY_ID_BYTES,
     LISTED_BYTES,
     listedVersion,
@@ -18,13 +19,14 @@ import {
     signHistoryList,
     type HistoryEntry,
     type HistoryList,
+    type ListSigner,
 } from './history';
 
 /*
  * A file's past keys in the key change that gives it a new one (docs/version-history-design.md 4): the entries
  * sealed again, one made for each key that ends with a version under it, that key's list signed once, and the
  * versions nobody named the key of given the name of the one that opens them. Nothing of an earlier version is
- * sealed again. The hushos-core crate has the twin (src/drive/ring.rs).
+ * sealed again. The hushos-core crate gets its twin with the phones' part of this.
  *
  * A key this device can't open the entry of goes along as it is: said to be missing, never left out.
  */
@@ -44,10 +46,21 @@ export type ServedHistory = {
         keyEnvelope: string | null;
         keyEpoch: number;
         ofEpoch: number | null;
-        statement: string | null;
+        /* Where it was closed without the key: that list. */
+        closed: {
+            listed: string;
+            signerId: string;
+            signerKeyVersion: number;
+            signature: string;
+        } | null;
     }[];
     open: { keyId: string; count: number; digest: string; listed: string | null }[];
     unnamed: UnnamedVersion[];
+    /*
+     * Of a file the running change gave a key already: what it had before that, at the epoch its key had. For
+     * one whose key from before goes back, since a batch that sealed the entries for nobody is undone with it.
+     */
+    before?: Pick<ServedHistory, 'entries' | 'open'> & { keyEpoch: number };
 };
 export type Ring = {
     keyId: string;
@@ -87,15 +100,31 @@ export async function rekeyRing(input: {
     fresh: Uint8Array;
     targetEpoch: number;
     signer: { userId: string; keyVersion: number; signingKey: Uint8Array };
+    /* Whose signature is taken for a past key that comes without its entry: of those who are here now (session.ts). */
+    closer: (userId: string) => ListSigner | Promise<ListSigner>;
+    /* The key that ends here was put in the place of a later one: a change before this may have ended it too. */
+    goesBack?: boolean;
 }): Promise<Ring> {
     const { workspaceId, nodeId, keys, keyEpoch, fresh, targetEpoch, signer } = input;
     const at = { workspaceId, nodeId };
     const history = input.history ?? { entries: [], open: [], unnamed: [] };
+    // A key is ended once. Said twice, the second word would stand in for what its entry holds.
+    const said = [...history.entries, ...history.open].map(({ keyId }) => keyId);
+    const ends = encode(await historyKeyId(keys[0]!.key));
+    if (
+        new Set(said).size !== said.length ||
+        (!input.goesBack && history.entries.some(({ keyId }) => keyId === ends))
+    )
+        throw new CryptoError('Invalid list.');
     const past = new Map<string, HistoryEntry>();
     /* Every key the file has or had, by its name, at the epoch it had it. */
     const held = new Map<string, { key: Uint8Array; epoch: number }>();
     try {
-        for (const each of keys) held.set(encode(await historyKeyId(each.key)), each);
+        for (const each of keys) {
+            const id = encode(await historyKeyId(each.key));
+            // Its own comes first, and the epoch that one has.
+            if (!held.has(id)) held.set(id, each);
+        }
         for (const { keyId, keyEnvelope, keyEpoch: sealedAt, ofEpoch } of history.entries) {
             const context = { ...at, keyId: decode(keyId, KEY_ID_BYTES), keyEpoch: sealedAt };
             for (const { key, epoch } of keyEnvelope ? keys : []) {
@@ -112,15 +141,26 @@ export async function rekeyRing(input: {
             }
         }
 
-        // Closed by a device that didn't have the key: with it here, sealed with the list there is.
-        for (const { keyId, keyEnvelope, statement } of history.entries) {
-            const own = keyEnvelope || !statement ? undefined : held.get(keyId);
-            if (own)
-                past.set(keyId, {
-                    key: own.key.slice(),
-                    list: decode(statement!, LISTED_BYTES),
-                    upgrade: null,
-                });
+        // Closed by a device that didn't have the key: with it here, from a look, sealed with the list there is, if
+        // somebody made it who is here now. Who has left knew the key too, and the entry may have named another list.
+        for (const { keyId, keyEnvelope, closed } of history.entries) {
+            const own = held.get(keyId);
+            if (keyEnvelope || !closed || !own) continue;
+            const list = await historyListBy(
+                {
+                    version: LIST_VERSION,
+                    ...at,
+                    closes: { key: decode(keyId, KEY_ID_BYTES) },
+                    signer: { userId: closed.signerId, keyVersion: closed.signerKeyVersion },
+                },
+                decodeList(closed.listed),
+                decode(closed.signature),
+                await input.closer(closed.signerId),
+            );
+            // Who signed it can't be told now: it stays as it is, for a device that can.
+            if (list === 'unchecked') continue;
+            // With a list that doesn't hold, the versions under it open and none is confirmed.
+            past.set(keyId, { key: own.key.slice(), list, upgrade: null });
         }
 
         const named: Ring['named'] = [];
