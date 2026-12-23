@@ -1,0 +1,25 @@
+apps/web/src/lib/drive/add-page/words.ts
+  s_4677cab5ae2f49::t_3077ee2602dd92 6,14,19-20,22,31
+apps/web/src/components/drive/add-page/add-page.tsx
+  s_4677cab5ae2f49::t_fc8c069594fb6e 17,251,336,339
+apps/web/src/components/drive/add-page/send-list.tsx
+  s_4677cab5ae2f49::t_597b3f7a3301f8 3,15,20,25,31-33,38,44,77,99,101-102,126-128,135,150
+apps/web/src/components/drive/add-page/use-offline.ts
+  s_4677cab5ae2f49::t_d5d8f1c6424e92 1-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "80f5d82e0794617e7900ff51f2f61de70aa0ca76",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
