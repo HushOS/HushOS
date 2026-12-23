@@ -6,7 +6,7 @@ import { restoreVersionsResponse } from '@/lib/api/drive-responses.server';
 import { guards, restoredVersionSchema, uuidSchema } from '@/lib/api/shared.server';
 
 /* Earlier versions as new ones on top, of the same stored bytes: per-file results, in order. */
-const routes = new Elysia({ name: 'hushos-api-restore-versions' })
+const routes = new Elysia()
     .use(guards)
     .guard({ mutation: true, client: true, session: 'drive' }, (app) =>
         app.post(
