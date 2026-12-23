@@ -1,0 +1,82 @@
+apps/web/src/lib/images/photo-info.test.ts
+  s_4677cab5ae2f49::t_cf957524782602 11,144
+apps/web/src/lib/images/blank-location.test.ts
+  s_4677cab5ae2f49::t_2e288cee41dc1a 1-167,179-287,319-343,345-413
+  s_4677cab5ae2f49::t_d809fa19705547 288-318,344
+  s_4677cab5ae2f49::t_fe660ab9ccd4e7 168-178
+e2e/fixtures/images/edit/edit.json
+  s_4677cab5ae2f49::t_059290e2f3fd3b 7258-7261,7274-7285
+  s_4677cab5ae2f49::t_ba36273586bee7 7262-7273
+crates/hushos-core/src/tools/photo_info/tests.rs
+  s_4677cab5ae2f49::t_8eb9eb9b51d6de 84,144
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_1a27924c2518d1 2545-2546
+apps/web/src/lib/images/differential.ts
+  s_4677cab5ae2f49::t_1c2186317b3f69 10,83
+apps/web/src/lib/drive/add-page/location.ts
+  s_4677cab5ae2f49::t_a5e8a183c1bac5 3,9-11,13,30-32,35-37
+e2e/fixtures/images/info/info.json
+  s_4677cab5ae2f49::t_ab3fe79f09a88c 507-508,513-591,1215-1309,1407-1423,2216-2240,4977-4983
+apps/web/src/lib/images/details.ts
+  s_4677cab5ae2f49::t_b4ada931ab8957 2,53,154-171,304-309,317-345,371,393,454-489,527-544
+apps/web/src/lib/images/images.tool-worker.ts
+  s_4677cab5ae2f49::t_b8a3df0f048225 21-22,167,179,208-216
+crates/hushos-core/src/tools/image_details.rs
+  s_4677cab5ae2f49::t_aa055c1c859254 457,469-472,490-528
+  s_4677cab5ae2f49::t_c6ba7f7761bdf0 236-237,252,550
+apps/web/src/lib/images/location.test.ts
+  s_4677cab5ae2f49::t_cfe95b9e941cc2 5-6,24-25
+e2e/fixtures/images/info/make_info.py
+  s_4677cab5ae2f49::t_774b88354f9d1d 120-140,489-501,586-597,604-605,730-732,934-935
+crates/hushos-core/src/tools/photo_info.rs
+  s_4677cab5ae2f49::t_101dc97b3bed3d 226,230-231,236-241,249-250,263,281,299-308,315,322,430-432,1027-1029,1047,1086-1087,1090
+  s_4677cab5ae2f49::t_7c842fe28a2de4 91,101,146,148,157-159,253-254,278,359-360,365-366,425-426,600-605,697-736,1082-1085,1088-1089,1091-1093,1095
+apps/web/src/lib/images/blank-location.ts
+  s_4677cab5ae2f49::t_1f0a8fa73cabe1 1-209,211-250,255-335,340-362
+  s_2f247e5499645a::t_30d5efe828e101 210,251-254,336-339
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_ff3a3e01f149b7 597
+crates/hushos-core/src/tools/image_edit.rs
+  s_4677cab5ae2f49::t_8af81a0278339c 381-382,387,400
+apps/web/src/lib/images/location.ts
+  s_4677cab5ae2f49::t_b4a7bd308c7a1f 4-6,10,276
+apps/web/src/lib/images/heif.ts
+  s_4677cab5ae2f49::t_9c78de7096198b 33
+docs/editing-design.md
+  s_4677cab5ae2f49::t_18b176c23a7cfe 379-380,382
+  s_4677cab5ae2f49::t_d3a16f297ed21c 266
+apps/web/src/lib/drive/add-page/location.test.ts
+  s_4677cab5ae2f49::t_b6df8abfb2f965 4,26-28,31,34,40-41,91,93,128,130-131
+e2e/fixtures/images/edit/make.py
+  s_4677cab5ae2f49::t_b070894d2aaa23 307-314,331-336,410-411,416-422
+  s_4677cab5ae2f49::t_91dad442f42781 315-330,412-415
+apps/web/src/lib/drive/add-page/ready-file.ts
+  s_4677cab5ae2f49::t_804e2a96480bd5 2,31-36,38-41,49-50,60,65-66
+apps/web/src/lib/images/photo-info.ts
+  s_4677cab5ae2f49::t_fa685f3b0b236c 98-101
+  s_4677cab5ae2f49::t_7a43828425d56e 12,96-97,103-104,106,358-359,362-365,418-419,556-559,671-679,682-718,870,895-896,911-912,921-925,929,933,936,948,954-959,962-967,969-971,973
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "24894a2548edb4dabf3b8ca65765961523b22ac6",
+  "prompts": {},
+  "sessions": {
+    "s_2f247e5499645a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a168-2bb4-7792-a69b-31425f1c301a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
