@@ -683,6 +683,29 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.dueFoldIn }.allSatisfy { $0 != m.me.lowercased() })
         }
 
+        /* The server's no to that call ends it, pressed or going on by itself. Fails if it is said to go on for ever. */
+        @Test(arguments: [true, false]) func aNoToOnesOwnNewKeysEndsTheRemoval(pressed: Bool) async throws {
+            let m = try await Self.family(managing: true)
+            defer { m.phone.done() }
+            _ = try m.server.replaceOwnKeys()
+            m.server.lock.withLock {
+                m.server.manage.previewAnswer = pressed ? nil : (503, ["message": "No."])
+                m.server.manage.rosterAnswers = [{ (403, ["code": "forbidden", "message": "Managers only."]) }]
+            }
+            let end = try await Self.remove(m, demote: true)
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            if pressed {
+                #expect(end == .failed("Only someone who manages the family can do that."))
+            } else {
+                #expect(Self.isPending(end), "\(end)")
+                let next = try await Self.relaunched(m)
+                #expect(next.said == ["Grace wasn’t removed from \(m.summary.name)."])
+                #expect(try await Self.isIn(m, on: next.phone))
+                next.phone.done()
+            }
+            #expect(try Self.intents(m).isEmpty)
+        }
+
         /*
          * Both have new keys, and Ada's entry isn't the one her removal was confirmed over any more: hers is let go of first,
          * and Grace is removed in the same opening. Fails if Grace waits for one that isn't made any more.
@@ -729,6 +752,31 @@ extension OnFakeDrive {
             }
             let said = try await Self.relaunched(m).said
             #expect(said == ["Grace is no longer in Lindqvist family."], "\(said)")
+            #expect(try Self.intents(m).isEmpty)
+        }
+
+        /*
+         * The list marking her left lands with its answer lost, and the next opening hears of it: she is said to be out, once.
+         * Fails if the removal is let go of with nobody told.
+         */
+        @Test func aLeavingThatLandedUnheardIsSaidOnce() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let (server, grace) = (m.server, Self.grace(m))
+            server.lock.withLock { server.manage.previewAnswer = (503, ["message": "No."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            server.lock.withLock {
+                server.manage.previewAnswer = nil
+                (server.departed, server.dueMarkLeft) = ([grace], [grace])
+                server.manage.rosterAnswers = Array(repeating: { (503, ["message": "No."]) }, count: 3)
+            }
+            let looked = try await Self.relaunched(m)
+            looked.phone.done()
+            #expect(looked.said.isEmpty, "\(looked.said)")
+            #expect(try m.kept.count == 1)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in Lindqvist family."], "\(next.said)")
             #expect(try Self.intents(m).isEmpty)
         }
 
@@ -971,6 +1019,78 @@ extension OnFakeDrive {
             #expect(try Self.intents(m).count == 1)
             m.server.lock.withLock { m.server.manage.previewAnswer = nil }
             Self.answers(m, [])
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."])
+            #expect(try await !Self.isIn(m, on: next.phone))
+        }
+
+        /*
+         * This phone refuses to sign it (the server drew an epoch the folder is past), which is no answer about her: nothing is
+         * said, and the next opening removes her. Fails if the removal ends there.
+         */
+        @Test func whatThisPhoneWontSignIsNoAnswer() async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "HushOS is temporarily unavailable."]) }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            try m.server.replaceKeys(target: 100)
+            let looked = try await Self.relaunched(m)
+            looked.phone.done()
+            #expect(looked.said.isEmpty && Self.raw(m).isEmpty, "\(looked.said)")
+            #expect(try Self.intents(m).count == 1)
+            m.server.epochsPast(100)
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace is no longer in \(m.summary.name)."])
+        }
+
+        /*
+         * She pays for a plan, and the server says what to do about it: at the first question, at the call, or to the kept call.
+         * Fails if the manager is only told to remove her again.
+         */
+        @Test(arguments: ["first question", "call", "kept call"]) func aPayersReasonIsSaidWithHerName(at place: String) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            let words = "They paid for the family’s Plus plan this period. Contact support."
+            let no: (Int, [String: Any]) = (409, ["code": "payer", "message": words])
+            if place == "kept call" {
+                Self.answers(m, Array(repeating: Self.noAnswer, count: 3) + [answering(no.0, no.1)])
+            } else {
+                m.server.lock.withLock { m.server.manage.previewAnswer = (503, ["message": "HushOS is temporarily unavailable."]) }
+            }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.previewAnswer = place == "first question" ? no : nil }
+            if place == "call" { Self.answers(m, [answering(no.0, no.1)]) }
+            let next = try await Self.relaunched(m)
+            defer { next.phone.done() }
+            #expect(next.said == ["Grace wasn’t removed from \(m.summary.name). \(words)"])
+        }
+
+        /*
+         * A folder's key change has to end before her removal, and only a newer HushOS finishes it: pressed or going on by itself,
+         * the removal waits with nothing said, and once the key change can end she is removed. Fails if it is let go of there.
+         */
+        @Test(arguments: [true, false]) func aRemovalWaitsForAKeyChangeOnlyAnUpdateFinishes(pressed: Bool) async throws {
+            let m = try await Self.family()
+            defer { m.phone.done() }
+            try m.server.replaceKeys(target: 100)
+            m.server.epochsPast(100)
+            m.server.lock.withLock {
+                m.server.rotations.untaken = [m.family.fileId]
+                m.server.manage.previewAnswer = pressed ? nil : (503, ["message": "HushOS is temporarily unavailable."])
+            }
+            #expect(Self.isPending(try await Self.remove(m)))
+            m.server.lock.withLock { m.server.manage.previewAnswer = nil }
+            if !pressed {
+                let looked = try await Self.relaunched(m)
+                looked.phone.done()
+                #expect(looked.said.isEmpty, "\(looked.said)")
+            }
+            #expect(try Self.intents(m).count == 1)
+            #expect(m.server.running(m.family.rootId) && Self.raw(m).isEmpty)
+            m.server.lock.withLock { m.server.rotations.untaken = [] }
             let next = try await Self.relaunched(m)
             defer { next.phone.done() }
             #expect(next.said == ["Grace is no longer in \(m.summary.name)."])

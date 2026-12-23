@@ -161,22 +161,26 @@ public enum RemovalWords {
         return "\(who) is the family’s only organizer. They need to make someone else one first."
     }
 
-    /* A removal nobody was waiting on that stopped for good: no sheet is open that says whom it was about, so the words do. */
-    static func stopped(_ who: String, from family: String, _ words: String) -> String {
-        words.hasPrefix(notRemoved(who, from: family, again: false)) ? words : notRemoved(who, from: family, again: true)
-    }
-    static func stopped(_ who: String, from family: String, code: String?) -> String {
+    /*
+     * A removal nobody was waiting on that stopped for good: no sheet is open that says whom it was about, so the words do.
+     * `said`: the server's own sentence, which for a plan they pay for is what to do about it.
+     */
+    static func stopped(_ who: String, from family: String, code: String?, said: String? = nil) -> String {
         switch code {
+        case "payer" where said != nil: notRemoved(who, from: family, again: false) + " " + said!
         case "ends-lapsed": "\(who) wasn’t removed: that would end a plan they pay for. Remove them again to confirm."
         default: notRemoved(who, from: family, again: code != "forbidden")
         }
     }
 
-    /* How one that went on by itself ended, said until read; nil while it goes on, and for someone found gone already. */
-    static func continued(_ end: RemovalEnd, of removal: KeptRemoval, family: String, names: [String: String]) -> String? {
+    /*
+     * How one that went on by itself ended, said until read; nil while it goes on, and for someone found gone already.
+     * `code`: why it failed, where the server or this device has one.
+     */
+    static func continued(_ end: RemovalEnd, code: String?, of removal: KeptRemoval, family: String, names: [String: String]) -> String? {
         switch end {
         case .removed: return removed(removal.first, from: family)
-        case .failed(let words): return stopped(removal.first, from: family, words)
+        case .failed(let words): return stopped(removal.first, from: family, code: code, said: words)
         case .held(let by, _):
             let holder = by.flatMap { $0.lowercased() == removal.userId ? nil : names[$0.lowercased()] }
             return held(by: holder, who: removal.first, family: family)
@@ -214,12 +218,19 @@ private final class RemovalTurn {
     var finishing = false
     /* It failed with nothing said for good: the family couldn't be checked, or kept changing. */
     var undecided = false
+    /* Why it failed for good, for what is said without its sheet (`RemovalWords.stopped`). */
+    var code: String?
     /* Asked for just now, not one going on by itself. */
     let pressed: Bool
     init(_ removal: KeptRemoval, pressed: Bool) { (self.removal, self.pressed) = (removal, pressed) }
 
     func unsure(_ words: String) -> RemovalEnd {
         undecided = true
+        return .failed(words)
+    }
+
+    func no(_ code: String?, _ words: String) -> RemovalEnd {
+        self.code = code
         return .failed(words)
     }
 }
@@ -274,7 +285,7 @@ extension FamilySync {
         }
         let turn = { (removal: KeptRemoval) in over(removal) ? 0 : changed.contains(removal.userId) ? 1 : 2 }
         for removal in (0 ... 2).flatMap({ place in kept.filter { turn($0) == place } }) {
-            let end = try await removeKept(summary, removal, pressed: false, saying: { RemovalWords.continued($0, of: removal, family: summary.name, names: names) })
+            let end = try await removeKept(summary, removal, pressed: false, saying: { RemovalWords.continued($0, code: $1, of: removal, family: summary.name, names: names) })
             switch end {
             case .pending: return out
             case .wiped:
@@ -295,7 +306,7 @@ extension FamilySync {
      * stops it, or a session that ended, leaves it for the next opening, but never for ever (`lapsed`). It is then said that
      * they weren't removed.
      */
-    private func removeKept(_ summary: GroupSummary, _ asked: KeptRemoval, pressed: Bool, saying: (RemovalEnd) -> String? = { _ in nil },
+    private func removeKept(_ summary: GroupSummary, _ asked: KeptRemoval, pressed: Bool, saying: (RemovalEnd, String?) -> String? = { _, _ in nil },
                             onStep: (RemovalStep) -> Void = { _ in }) async throws -> RemovalEnd {
         let groupId = summary.id
         let turn = RemovalTurn(asked, pressed: pressed)
@@ -322,7 +333,7 @@ extension FamilySync {
                 throw error
             }
             let waits = unresolved || Self.transient(error) || Self.waitsForUpdate(error) || !pressed && !Self.saidNo(error)
-            end = waits ? .pending(RemovalWords.keptForLater(summary.name)) : .failed(FamilyWords.error(error))
+            end = waits ? .pending(RemovalWords.keptForLater(summary.name)) : turn.no((error as? GroupsAPIError)?.code, FamilyWords.error(error))
         }
         if turn.undecided, !pressed { end = .pending(RemovalWords.keptForLater(summary.name)) }
         if case .pending = end {
@@ -330,7 +341,7 @@ extension FamilySync {
             try records.keepRemoval(userId: userId, groupId: groupId, turn.removal)
             return end
         }
-        if let words = saying(end) {
+        if let words = saying(end, turn.code) {
             try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: UUID().uuidString, said: words))
         }
         try records.dropRemoval(userId: userId, groupId: groupId, of: asked.userId)
@@ -340,11 +351,11 @@ extension FamilySync {
 
     /*
      * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't manage the family
-     * any more, or confirmed it too long ago. Nil while it may.
+     * any more, or confirmed it too long ago; as a code for `RemovalWords.stopped`. Nil while it may.
      */
-    private func lapsed(_ removal: KeptRemoval, _ view: FamilyView, family: String) -> String? {
-        guard manages(view) else { return RemovalWords.notRemoved(removal.first, from: family, again: false) }
-        return Self.tooLongAgo(removal) ? RemovalWords.notRemoved(removal.first, from: family, again: true) : nil
+    private func lapsed(_ removal: KeptRemoval, _ view: FamilyView) -> String? {
+        guard manages(view) else { return "forbidden" }
+        return Self.tooLongAgo(removal) ? "too-long" : nil
     }
 
     private static func tooLongAgo(_ removal: KeptRemoval) -> Bool {
@@ -365,7 +376,8 @@ extension FamilySync {
         let groupId = summary.id
         guard case .accepted(let view) = await revisedInTurn(summary).state, !manages(view) else { return }
         for removal in try records.removals(userId: userId, groupId: groupId) where try !unresolved(groupId, removal) {
-            if view.members.contains(where: { $0.userId.lowercased() == removal.userId }), let words = lapsed(removal, view, family: summary.name) {
+            if view.members.contains(where: { $0.userId.lowercased() == removal.userId }), let code = lapsed(removal, view) {
+                let words = RemovalWords.stopped(removal.first, from: summary.name, code: code)
                 try records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: UUID().uuidString, said: words))
             }
             try records.dropRemoval(userId: userId, groupId: groupId, of: removal.userId)
@@ -428,14 +440,14 @@ extension FamilySync {
         do {
             plans = try await api.removalPreview(groupId, userId: person)
         } catch let error as GroupsAPIError where error.code == "payer" {
-            return .failed(error.message)
+            return turn.no(error.code, error.message)
         }
         if plans.contains(where: { !turn.removal.endsLapsed.contains($0.id) }) { return .endsLapsed(plans, turn.removal) }
 
         // With a departure waiting on a list that would keep them, the removal takes the role as well.
         if turn.removal.demote, manages(turn, person), try await !others(groupId, than: person).together {
             onStep(.demote)
-            if let stop = try await takeOwnKeys(summary) { return stop }
+            if let stop = try await takeOwnKeys(summary, turn) { return stop }
             let end = try await callFor(summary, person: person, first: turn.removal.first, operation: .take, unchangedIsDone: true, before: { view in
                 try self.confirmed(turn, view)
                 // The entry this leaves if it lands, kept before it is signed: at the member list's next version, never the
@@ -496,6 +508,7 @@ extension FamilySync {
                 continue
             }
             var managers: [String: String] = [:]
+            var waitsForContinue = false
             let left = together ? departed : []
             let staged: Staged
             do {
@@ -510,13 +523,18 @@ extension FamilySync {
                                                     also: AlsoOnList(left: left, members: members, history: history),
                                                     accountKeyVersion: try await self.vault.accountKeyVersion(), kems: Self.kems(identities))
                     }
-                    if case .needsCheck(let people) = call { throw StageRefused(words: ManageWords.accountChanged(try await self.firstName(groupId, people))) }
+                    if case .needsCheck(let people) = call {
+                        let words = ManageWords.accountChanged(try await self.firstName(groupId, people))
+                        waitsForContinue = true
+                        throw StageRefused(words: words)
+                    }
                     managers = sealAgain
                     return call
                 }
             } catch is RemovalFirst {
                 return later
             }
+            if waitsForContinue { refusals[groupId] = .continueFirst }
             switch staged {
             case .wiped: return .wiped
             case .waiting: return later
@@ -550,14 +568,15 @@ extension FamilySync {
 
     /*
      * This account's own new keys on the member list, before a call that takes nobody's in: whoever signs one signs with the
-     * keys the list names. Nil once it names them; until then the removal waits.
+     * keys the list names. Nil once it names them; until then the removal waits, but for the server's no to that call.
      */
-    private func takeOwnKeys(_ summary: GroupSummary) async throws -> RemovalEnd? {
+    private func takeOwnKeys(_ summary: GroupSummary, _ turn: RemovalTurn) async throws -> RemovalEnd? {
         guard Self.changedKeys(try await api.group(summary.id).due).contains(userId.lowercased()) else { return nil }
         var done = DueDone()
         if try await takeNewKeys(summary, [userId.lowercased()], &done)?.wiped == true { return .wiped }
         // Another manager's phone may have taken them.
         guard !done.changed, Self.changedKeys(try await api.group(summary.id).due).contains(userId.lowercased()) else { return nil }
+        if done.refused, let words = done.said.last { return refused(summary, turn, words) }
         return .pending(RemovalWords.keptForLater(summary.name))
     }
 
@@ -585,7 +604,11 @@ extension FamilySync {
         case .notYet?: return .pending(RemovalWords.keptForLater(summary.name))
         case .answered(let answer)? where Self.removalGoesOn(answer.code): return .pending(RemovalWords.keptForLater(summary.name))
         case .answered(let answer)? where Self.removalWaits(answer.code): return turn.unsure(words)
-        default: return .failed(words)
+        case .answered(let answer)?: return turn.no(answer.code, answer.code == "payer" ? answer.message ?? words : words)
+        // Someone else's account changed, which only Continue takes in: nothing here can go on by itself.
+        case .continueFirst?: return .failed(words)
+        // Refused on this device: no answer of the server's.
+        case nil: return turn.unsure(words)
         }
     }
 
@@ -615,7 +638,8 @@ extension FamilySync {
     private static func waitsForUpdate(_ error: Error) -> Bool {
         if (error as? GroupsAPIError)?.status == 426 { return true }
         if case DriveAPIError.server(426, _) = error { return true }
-        return (error as? WalkStopped)?.waiting == true
+        guard let stopped = error as? WalkStopped else { return false }
+        return stopped == .outdated || stopped.waiting
     }
 
     /* The family read again: nil with them in it as confirmed, otherwise what the removal says. */
@@ -626,7 +650,9 @@ extension FamilySync {
             turn.view = view
             guard view.members.contains(where: { $0.userId.lowercased() == turn.removal.userId }) else { return .changed }
             // Going on by itself begins only once no call is left unresolved (`resumeOutbox`): nothing of it may still land.
-            if !turn.pressed, let words = lapsed(turn.removal, view, family: summary.name) { return .failed(words) }
+            if !turn.pressed, let code = lapsed(turn.removal, view) {
+                return turn.no(code, RemovalWords.stopped(turn.removal.first, from: summary.name, code: code))
+            }
             try confirmed(turn, view)
             return nil
         case .wiped: return .wiped
@@ -667,7 +693,7 @@ extension FamilySync {
             default:
                 if Self.transient(error) || Self.waitsForUpdate(error) { return .pending(RemovalWords.keptForLater(summary.name)) }
                 turn.undecided = !Self.saidNo(error)
-                return .failed(ManageWords.call(CallAnswer(status: error.status, code: error.code), family: summary.name, first: turn.removal.first))
+                return turn.no(error.code, ManageWords.call(CallAnswer(status: error.status, code: error.code), family: summary.name, first: turn.removal.first))
             }
         }
     }

@@ -489,7 +489,8 @@ sealed interface CallEnd {
      * Refused, in the families' words; the entry is gone. `code` and `data` are the server's, for a caller that acts on one
      * (a removal meeting `left-due`, `members-changed` or `ends-lapsed`); none for a refusal made here.
      */
-    data class Refused(val words: String, val code: String? = null, val data: JSONObject? = null) : CallEnd
+    /* `said`: the server's own sentence. */
+    data class Refused(val words: String, val code: String? = null, val data: JSONObject? = null, val said: String? = null) : CallEnd
     /* Another roster won at that version: dropped; build it again over the winner. */
     data object Stale : CallEnd
     /* Kept, never sent: an admission sealed to other keys than this account's pin of the person holds now. */
@@ -602,7 +603,7 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         val said = when {
             removal == null || route == null || end == CallEnd.Landed -> end
             !over -> null
-            end is CallEnd.Refused -> end.copy(words = stoppedWords(removal.first, summary.name, end.code))
+            end is CallEnd.Refused -> end.copy(words = stoppedWords(removal.first, summary.name, end.code, end.said))
             else -> end
         }
         // One whose end is kept already (a crash after it was written, before the entry was deleted) is said from there.
@@ -632,14 +633,20 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
     /*
      * A kept removal that went through with nobody waiting on it (its own turn, `goesOn`, says it itself): kept to be said,
      * once, if the member list read since no longer has them. Its call may have landed long ago, and they were let in again.
+     * Not only its own call ends it: a list marking them left does, where they left by themselves.
      */
     fun landed(): CallEnd {
-        val about = (on as? ChainRoute.Remove)?.takeIf { !goesOn }?.userId
-        val removal = about?.let { person -> outbox.removals(userId, groupId).firstOrNull { it.userId.equals(person, ignoreCase = true) } }
+        val about = (on as? ChainRoute.Remove)?.userId
+        val removal = if (goesOn) null else outbox.removals(userId, groupId).firstOrNull {
+            it.userId.equals(about, ignoreCase = true) || it.outboxId.equals(current.outboxId, ignoreCase = true)
+        }
         finish(CallEnd.Landed)
         val now = syncRevised(summary).state
         if (removal != null && now is FamilyState.Accepted && !inFamily(now.view, removal.userId))
-            try { outbox.keepEnd(userId, groupId, KeptEnd(current.outboxId.lowercase(), KeptEnd.SAID, removedWords(removal.first, summary.name))) } catch (_: OutboxUnsaved) {}
+            try {
+                outbox.keepEnd(userId, groupId, KeptEnd(current.outboxId.lowercase(), KeptEnd.SAID, removedWords(removal.first, summary.name)))
+                outbox.dropRemoval(userId, groupId, removal.userId)
+            } catch (_: OutboxUnsaved) {}
         return CallEnd.Landed
     }
     while (true) {
@@ -737,12 +744,12 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
                 return CallEnd.Stale
             }
             OutboxStep.MEMBERSHIP_MOVED -> {
-                val end = finish(CallEnd.Refused(callWords(answer, first, summary.name), answer.code, answer.data))
+                val end = finish(CallEnd.Refused(callWords(answer, first, summary.name), answer.code, answer.data, answer.message))
                 syncRevised(summary)
                 return end
             }
             OutboxStep.REFUSED -> {
-                val end = finish(CallEnd.Refused(callWords(answer, first, summary.name), answer.code, answer.data))
+                val end = finish(CallEnd.Refused(callWords(answer, first, summary.name), answer.code, answer.data, answer.message))
                 if (answer.code == "forbidden") syncRevised(summary)
                 return end
             }
@@ -1112,7 +1119,7 @@ internal sealed interface Staged {
     /* `replaced`: workspace documents a rotation couldn't open and carried on empty (the core says which). */
     class Call(val kept: FamilyOutbox.Kept, val replaced: List<com.hushos.core.ReplacedDocument> = emptyList()) : Staged
     /* `retry`: nothing definite was said (the family couldn't be checked, its key isn't open yet, it kept changing): a promise waits. */
-    class Refused(val words: String, val retry: Boolean = false) : Staged
+    class Refused(val words: String, val retry: Boolean = false, val continueFirst: Boolean = false) : Staged
     /* Nothing to change: they already have, or don't have, the role. */
     data object Unchanged : Staged
     data object Wiped : Staged
@@ -1129,7 +1136,10 @@ internal const val UNCHANGED = "That doesn’t change their roles."
 private const val KEYS_UNCHANGED = "Everyone’s keys are up to date."
 
 /* A refusal staging met before anything was signed, in its words. */
-internal class StageRefused(val words: String) : Exception(words)
+internal open class StageRefused(val words: String) : Exception(words)
+
+/* The same where someone's account changed and no signed link leads to their new keys: only a manager's Continue goes on. */
+internal class ContinueFirst(words: String) : StageRefused(words)
 
 /*
  * A roster call built by the core (the web's stageLocked): the family synced first in this turn, so the call builds on
@@ -1181,7 +1191,7 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         val call = try {
             build(view, revision.toULong(), identities)
         } catch (refused: StageRefused) {
-            return Staged.Refused(refused.words)
+            return Staged.Refused(refused.words, continueFirst = refused is ContinueFirst)
         } catch (refused: CoreException) {
             return when (refused.message) {
                 UNCHANGED, KEYS_UNCHANGED -> Staged.Unchanged

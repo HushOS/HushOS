@@ -460,8 +460,8 @@ extension FamilySync {
         // first, then its entry goes: a crash in between says it once (one per outbox id), and a relaunch loses nothing.
         // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalWaits, or another change
         // landing first), which makes it again and says how it ended itself.
-        // The removal that ended with a call that landed, for `sayRemoved` once the family was read.
-        @discardableResult func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false, code: String? = nil) async throws -> KeptRemoval? {
+        // The removal a call that landed belongs to, for `sayRemoved` once the family was read.
+        @discardableResult func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false, answer: CallAnswer? = nil) async throws -> KeptRemoval? {
             // A call that landed changed the family: a pass's folder listing from before it is asked for again.
             if end == .landed {
                 landings &+= 1
@@ -479,7 +479,7 @@ extension FamilySync {
                 }
                 if over { ended = removal } else { unsaid = nil }
                 if over, route != nil, case .refused = end {
-                    unsaid = .init(outboxId: outboxId, said: RemovalWords.stopped(removal.first, from: familyName(groupId), code: code))
+                    unsaid = .init(outboxId: outboxId, said: RemovalWords.stopped(removal.first, from: familyName(groupId), code: answer?.code, said: answer?.message))
                 }
             }
             if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
@@ -487,7 +487,7 @@ extension FamilySync {
             if let ended { try records.dropRemoval(userId: userId, groupId: groupId, of: ended.userId) }
             try handoverHears(end, groupId: groupId, outboxId: outboxId, route: route)
             try records.outboxDelete(userId: userId, groupId: groupId, outboxId: outboxId)
-            return end == .landed && saysLater ? ended : nil
+            return end == .landed && saysLater ? removal : nil
         }
         refusals[groupId] = nil
         while true {
@@ -618,7 +618,7 @@ extension FamilySync {
                     return end
                 case .refused:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
-                    try await drop(end, route, goesOn: Self.removalWaits(answer.code), code: answer.code)
+                    try await drop(end, route, goesOn: Self.removalWaits(answer.code), answer: answer)
                     if answer.code == "forbidden" { await syncInTurn(groupId) }
                     refusals[groupId] = .answered(answer)
                     return end
@@ -650,6 +650,8 @@ extension FamilySync {
         guard let removal, case .accepted(let view)? = now, !view.members.contains(where: { $0.userId.lowercased() == removal.userId }) else { return }
         let words = RemovalWords.removed(removal.first, from: familyName(groupId))
         try? records.keepUnsaid(userId: userId, groupId: groupId, FamilyRecords.UnsaidEnd(outboxId: outboxId, said: words))
+        // Not only its own call ends it: a list marking them left does, where they left by themselves.
+        try? records.dropRemoval(userId: userId, groupId: groupId, of: removal.userId)
     }
 
     /* The family synced from inside its turn (`run`, not `sync`, which would wait for this turn), its letting go published. */

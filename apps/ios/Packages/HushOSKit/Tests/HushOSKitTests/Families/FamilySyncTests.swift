@@ -1411,6 +1411,8 @@ final class FamilyServer: @unchecked Sendable {
     /* Uploads completed: a second completion answers `completed` with the node as it is, as the server's startCompleting. */
     private var completed: Set<String> = []
     private var nextEpoch: UInt64 = 10
+    /* Every epoch drawn from now on is past `epoch`, as past a running key change's. */
+    func epochsPast(_ epoch: UInt64) { lock.withLock { nextEpoch = max(nextEpoch, epoch + 1) } }
     private var requests: [(method: String, path: String)] = []
     private let settingsKey: Data
     private let settingsKeyEnvelope: SettingsKeyEnvelope

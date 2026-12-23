@@ -216,7 +216,7 @@ sealed interface Rotated {
     /* `retry`: nothing definite was said (Staged.Refused's). */
     /* An earlier change kept here is unresolved: nothing was staged (the outbox's gate). */
     data object Waiting : Rotated
-    data class Refused(val words: String, val retry: Boolean = false) : Rotated
+    data class Refused(val words: String, val retry: Boolean = false, val continueFirst: Boolean = false) : Rotated
     data object Wiped : Rotated
 }
 
@@ -230,7 +230,7 @@ private fun FamilySync.rotatingCall(summary: GroupSummary, names: (String) -> St
     when (val staged = stageOver(summary, beforeKept, build = build)) {
         // sendKept settles the entry's recheck (its documents read again) before it is first sent.
         is Staged.Call -> Rotated.Sent(sendKept(summary, staged.kept, names = names, goesOn = goesOn))
-        is Staged.Refused -> Rotated.Refused(staged.words, staged.retry)
+        is Staged.Refused -> Rotated.Refused(staged.words, staged.retry, staged.continueFirst)
         Staged.Wiped -> Rotated.Wiped
         Staged.Unchanged -> Rotated.Refused(UNCHANGED)
         Staged.Waiting -> Rotated.Waiting
@@ -307,7 +307,7 @@ private class NotConfirmed(val present: Boolean) : Exception("not the membership
  * drops it: removed, changed, refused, plans to confirm, wiped, and a failure said as it is, after which only a new press
  * removes anyone (`pressed`). One that went on by itself was said to be kept, so only the server's no (`saidNo`), or another
  * membership than the one confirmed, ends it; whatever else stops it, or a lost session, leaves it, but never for ever
- * (`lapsedWords`). It is then said that they weren't removed.
+ * (`lapsedFor`). It is then said that they weren't removed.
  */
 private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.Removal, names: (String) -> String?, pressed: Boolean, onStep: (RemovalStep) -> Unit): RemovalEnd {
     // Counted from the press; one kept without a time from now, as one a clock set back since put ahead.
@@ -329,12 +329,12 @@ private fun FamilySync.removeKept(summary: GroupSummary, removal: FamilyOutbox.R
             throw error
         }
         val waits = unresolved || FamilySync.transient(error) || waitsForUpdate(error) || !pressed && !saidNo(error)
-        if (waits) RemovalEnd.Pending(keptForLater(summary.name)) else RemovalEnd.Failed(FamilyWords.error(error))
+        if (waits) RemovalEnd.Pending(keptForLater(summary.name)) else turn.no((error as? GroupsApiError)?.code, FamilyWords.error(error))
     }
     if (turn.undecided && !pressed) end = RemovalEnd.Pending(keptForLater(summary.name))
     // No sheet is open that says whom it was about, so the words do.
-    val named = (end as? RemovalEnd.Failed)?.words?.startsWith(notRemovedWords(removal.first, summary.name, again = false))
-    if (!pressed && (end == RemovalEnd.Moved || named == false)) end = RemovalEnd.Failed(notRemovedWords(removal.first, summary.name, again = true))
+    val failed = (end as? RemovalEnd.Failed)?.words
+    if (!pressed && (end == RemovalEnd.Moved || failed != null)) end = RemovalEnd.Failed(stoppedWords(removal.first, summary.name, turn.code, failed))
     // A pending end keeps the turn's intent (written again: an entry this turn went on from may have retired it).
     if (end is RemovalEnd.Pending) outbox.keepRemoval(userId, summary.id, turn.removal)
     else outbox.dropRemoval(userId, summary.id, removal.userId)
@@ -401,11 +401,11 @@ private fun tooLongAgo(removal: FamilyOutbox.Removal): Boolean = System.currentT
 
 /*
  * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't manage the family any
- * more, or confirmed it too long ago. Null while it may.
+ * more, or confirmed it too long ago; as a code for stoppedWords. Null while it may.
  */
-private fun lapsedWords(removal: FamilyOutbox.Removal, view: FamilyView, me: String, family: String): String? = when {
-    !manages(view, me) -> notRemovedWords(removal.first, family, again = false)
-    tooLongAgo(removal) -> notRemovedWords(removal.first, family, again = true)
+private fun lapsedFor(removal: FamilyOutbox.Removal, view: FamilyView, me: String): String? = when {
+    !manages(view, me) -> "forbidden"
+    tooLongAgo(removal) -> "too-long"
     else -> null
 }
 
@@ -413,9 +413,15 @@ private fun lapsedWords(removal: FamilyOutbox.Removal, view: FamilyView, me: Str
 internal fun notRemovedWords(who: String, family: String, again: Boolean) =
     "$who wasn’t removed from $family." + if (again) " Remove them again if you still want to." else ""
 
-/* A removal's kept call refused with nobody waiting on it: whoever reads it has no sheet open, so it names whom it was about. */
-internal fun stoppedWords(who: String, family: String, code: String?) =
-    if (code == "ends-lapsed") endsLapsedWords(who) else notRemovedWords(who, family, again = code != "forbidden")
+/*
+ * A removal nobody was waiting on that stopped for good: whoever reads it has no sheet open, so it names whom it was about.
+ * `said`: the server's own sentence, which for a plan they pay for is what to do about it.
+ */
+internal fun stoppedWords(who: String, family: String, code: String?, said: String? = null) = when {
+    code == "ends-lapsed" -> endsLapsedWords(who)
+    code == "payer" && said != null -> "${notRemovedWords(who, family, again = false)} $said"
+    else -> notRemovedWords(who, family, again = code != "forbidden")
+}
 fun endsLapsedWords(who: String) = "$who wasn’t removed: that would end a plan they pay for. Remove them again to confirm."
 
 /* The server's answer that a removal can't be made; a failure of anything else on the way isn't one. */
@@ -424,7 +430,7 @@ private fun saidNo(error: Throwable): Boolean =
 
 /* A server or a folder's key change that wants a newer HushOS, or a key change that waits for the folder's list of shares. */
 private fun waitsForUpdate(error: Throwable): Boolean =
-    (error is GroupsApiError && error.status == 426) || (error is ApiError && error.status == 426) || error is WalkWaits
+    (error is GroupsApiError && error.status == 426) || (error is com.hushos.app.data.drive.ApiError && error.status == 426) || error is WalkOutdated || error is WalkWaits
 
 /*
  * The family's page on a phone whose account doesn't manage it now: removals confirmed before that are let go of, or they
@@ -436,8 +442,9 @@ fun FamilySync.letGoOfRemovals(summary: GroupSummary) {
         val view = (syncRevised(summary).state as? FamilyState.Accepted)?.view ?: return@exclusive
         if (manages(view, userId)) return@exclusive
         for (removal in outbox.removals(userId, summary.id).filter { !unresolved(summary.id, it) }) {
-            if (inFamily(view, removal.userId)) lapsedWords(removal, view, userId, summary.name)?.let {
-                outbox.keepEnd(userId, summary.id, KeptEnd(java.util.UUID.randomUUID().toString(), KeptEnd.SAID, it))
+            if (inFamily(view, removal.userId)) lapsedFor(removal, view, userId)?.let { code ->
+                val words = stoppedWords(removal.first, summary.name, code)
+                outbox.keepEnd(userId, summary.id, KeptEnd(java.util.UUID.randomUUID().toString(), KeptEnd.SAID, words))
             }
             outbox.dropRemoval(userId, summary.id, removal.userId)
         }
@@ -456,15 +463,38 @@ private fun keptForLater(family: String) =
 private class RemovalTurn(var removal: FamilyOutbox.Removal, val pressed: Boolean) {
     /* It failed with nothing said for good: the family couldn't be checked, or kept changing. */
     var undecided = false
+    /* Why it failed for good, for what is said without its sheet (stoppedWords). */
+    var code: String? = null
 
     fun unsure(words: String): RemovalEnd {
         undecided = true
         return RemovalEnd.Failed(words)
     }
 
-    /* A refusal of one of its calls: it waits where the server said "not yet", and one nobody waits on for longer (removalWaits). */
-    fun refused(words: String, code: String?, family: String): RemovalEnd =
-        if (removalGoesOn(code)) RemovalEnd.Pending(keptForLater(family)) else if (removalWaits(code)) unsure(words) else RemovalEnd.Failed(words)
+    fun no(code: String?, words: String): RemovalEnd {
+        this.code = code
+        return RemovalEnd.Failed(words)
+    }
+
+    /*
+     * Refused on this device, which is no answer of the server's. Someone else's account that changed is taken in only by
+     * Continue, on the web: nothing here can go on by itself then.
+     */
+    fun refusedHere(refused: Rotated.Refused, family: String): RemovalEnd = when {
+        refused.retry -> RemovalEnd.Pending(keptForLater(family))
+        refused.continueFirst -> RemovalEnd.Failed(refused.words)
+        else -> unsure(refused.words)
+    }
+
+    /*
+     * A refusal of one of its calls: it waits where the server said "not yet", and one nobody waits on for longer
+     * (removalWaits), or where no code says that the server refused it at all.
+     */
+    fun refused(words: String, code: String?, family: String, said: String? = null): RemovalEnd = when {
+        removalGoesOn(code) -> RemovalEnd.Pending(keptForLater(family))
+        code == null || removalWaits(code) -> unsure(words)
+        else -> no(code, if (code == "payer") said ?: words else words)
+    }
 }
 
 private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?, onStep: (RemovalStep) -> Unit): RemovalEnd {
@@ -504,7 +534,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
                 "left-due" -> {}
                 "members-changed" -> return membersChanged(summary, turn)
                 "ends-lapsed" -> return RemovalEnd.EndsLapsed(FamilyLapsedPlan.listIn(end.data))
-                else -> return turn.refused(end.words, end.code, family)
+                else -> return turn.refused(end.words, end.code, family, end.said)
             }
             CallEnd.OtherKeys -> return turn.unsure("Nothing was changed.")
             CallEnd.Wiped -> return RemovalEnd.Wiped
@@ -514,7 +544,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     if (view == null) return stop!!
     if (!inFamily(view, userId)) return RemovalEnd.Changed
     // Going on by itself begins only once no call is left unresolved (resumeOutbox): nothing of it may still land.
-    if (!turn.pressed) lapsedWords(removal, view!!, this.userId, family)?.let { return RemovalEnd.Failed(it) }
+    if (!turn.pressed) lapsedFor(removal, view!!, this.userId)?.let { return turn.no(it, stoppedWords(first, family, it)) }
     requireBound(view!!)
     /*
      * The departed marked left first (every folder rotated), then the removal; null when it goes on. If they are who is being
@@ -522,16 +552,16 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
      * removal is pending, its intent kept, and goes on at the next open.
      */
     fun markFirst(departed: List<String>): RemovalEnd? {
-        when (val marked = takeNewKeys(summary, null, departed, named, ::link).sent) {
+        when (val marked = takeNewKeys(summary, null, departed, named, ::link, goesOn = true).sent) {
             is Rotated.Sent -> if (marked.end != CallEnd.Landed) return when (val m = marked.end) {
                 is CallEnd.Pending -> RemovalEnd.Pending(keptForLater(family))
                 // Another departure to mark first, or a plan busy for a moment: goes on at the next open.
-                is CallEnd.Refused -> turn.refused(m.words, m.code, family)
+                is CallEnd.Refused -> turn.refused(m.words, m.code, family, m.said)
                 CallEnd.Wiped -> RemovalEnd.Wiped
                 // Overtaken, or held: nothing definite about the removal; it goes on at the next open.
                 else -> RemovalEnd.Pending(keptForLater(family))
             }
-            is Rotated.Refused -> return if (marked.retry) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(marked.words)
+            is Rotated.Refused -> return turn.refusedHere(marked, family)
             Rotated.Wiped -> return RemovalEnd.Wiped
             Rotated.Waiting -> return RemovalEnd.Pending(keptForLater(family))
         }
@@ -551,7 +581,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     val plans = try {
         api.removalPreview(groupId, userId)
     } catch (error: GroupsApiError) {
-        if (error.code == "payer") return RemovalEnd.Failed(error.message ?: error.words)
+        if (error.code == "payer") return turn.no(error.code, error.message ?: error.words)
         throw error
     }
     if (plans.any { it.id !in endsLapsed }) return RemovalEnd.EndsLapsed(plans)
@@ -559,7 +589,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
     // With a departure waiting on a list that would keep them, the removal takes the role as well.
     if (demoteFirst && manages(view, userId) && !others(groupId, userId).together) {
         onStep(RemovalStep.DEMOTE)
-        takeOwnKeys(summary, named)?.let { return it }
+        takeOwnKeys(summary, turn, named)?.let { return it }
         // The member list the demotion is staged over (callFor hands it to `before` right before the build).
         var stagedOver: FamilyView? = null
         when (val demoted = callFor(summary, userId, first, RoleOperation.TAKE, unchangedIsDone = true, before = { over -> requireBound(over); stagedOver = over },
@@ -657,7 +687,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
                     ledger.removalBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, revision, userId, gatherLive(groupId), endsLapsed,
                         AlsoOnList(left, members, history), vault.accountKeyVersion(), identities.kems())
                 }
-                if (taken.call is RosterCall.NeedsCheck) throw StageRefused(accountChanged(taken.call.userIds.singleOrNull()?.let(named)))
+                if (taken.call is RosterCall.NeedsCheck) throw ContinueFirst(accountChanged(taken.call.userIds.singleOrNull()?.let(named)))
                 sealAgain = taken.sealAgain
                 taken.call
             }
@@ -665,7 +695,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
             return RemovalEnd.Pending(keptForLater(family))
         }
         val end = when (sent) {
-            is Rotated.Refused -> return if (sent.retry) RemovalEnd.Pending(keptForLater(family)) else RemovalEnd.Failed(sent.words)
+            is Rotated.Refused -> return turn.refusedHere(sent, family)
             Rotated.Wiped -> return RemovalEnd.Wiped
             Rotated.Waiting -> return RemovalEnd.Pending(keptForLater(family))
             is Rotated.Sent -> sent
@@ -685,7 +715,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
                 "left-due" -> {}
                 "members-changed" -> return membersChanged(summary, turn)
                 "ends-lapsed" -> return RemovalEnd.EndsLapsed(FamilyLapsedPlan.listIn(call.data))
-                else -> return turn.refused(call.words, call.code, family)
+                else -> return turn.refused(call.words, call.code, family, call.said)
             }
         }
         syncedView(summary, turn).let { (now, stopped) -> view = now ?: return stopped!! }
@@ -731,7 +761,7 @@ private fun FamilySync.placeHold(summary: GroupSummary, turn: RemovalTurn, view:
             FamilySync.transient(error) || waitsForUpdate(error) -> RemovalEnd.Pending(keptForLater(summary.name))
             else -> {
                 turn.undecided = !saidNo(error)
-                RemovalEnd.Failed(callWords(CallAnswer(error.status, error.code, null, error.message), null, summary.name))
+                turn.no(error.code, callWords(CallAnswer(error.status, error.code, null, error.message), null, summary.name))
             }
         }
     }
@@ -795,11 +825,11 @@ internal fun newKeysCalls(due: List<String>, me: String): List<List<String>> =
  * the new keys of everyone who stays on that list, so each gets the folders' new keys under the keys they have.
  */
 private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, userIds: List<String> = emptyList(), names: (String) -> String? = { null },
-    beforeKept: (String) -> Unit = {}): NewKeys {
+    beforeKept: (String) -> Unit = {}, goesOn: Boolean = false): NewKeys {
     val left = userIds.map { it.lowercase() }
     var unlinked = emptyMap<String, String?>()
     var sealAgain = emptyMap<String, String>()
-    val sent = rotatingCall(summary, names, beforeKept) { view, revision, identities ->
+    val sent = rotatingCall(summary, names, beforeKept, goesOn) { view, revision, identities ->
         val taken = takingKeys(summary.id, view, identities, left, some) { members, history ->
             if (members.isEmpty() && some == null) ledger.markLeftBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision, left,
                 gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
@@ -808,7 +838,7 @@ private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, u
         }
         if (taken.call is RosterCall.NeedsCheck) {
             unlinked = taken.call.userIds.associateWith { id -> view.members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.commitment }
-            throw StageRefused(accountChanged(taken.call.userIds.singleOrNull()?.let(names)))
+            throw ContinueFirst(accountChanged(taken.call.userIds.singleOrNull()?.let(names)))
         }
         sealAgain = taken.sealAgain
         taken.call
@@ -819,16 +849,18 @@ private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, u
 
 /*
  * This account's own new keys on the member list, before a call that takes nobody's in: whoever signs one signs with the keys
- * the list names. Null once it names them; until then the removal waits.
+ * the list names. Null once it names them; until then the removal waits, but for the server's no to that call.
  */
-private fun FamilySync.takeOwnKeys(summary: GroupSummary, names: (String) -> String?): RemovalEnd? {
+private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?): RemovalEnd? {
     fun due() = api.group(summary.id).due?.foldIn.orEmpty().any { it.equals(userId, ignoreCase = true) }
     if (!due()) return null
     val sent = takeNewKeys(summary, listOf(userId), names = names).sent
     return when {
         sent is Rotated.Sent && sent.end == CallEnd.Landed -> null
         sent == Rotated.Wiped || sent is Rotated.Sent && sent.end == CallEnd.Wiped -> RemovalEnd.Wiped
-        else -> if (due()) RemovalEnd.Pending(keptForLater(summary.name)) else null
+        !due() -> null
+        sent is Rotated.Sent && sent.end is CallEnd.Refused -> turn.refused(sent.end.words, sent.end.code, summary.name, sent.end.said)
+        else -> RemovalEnd.Pending(keptForLater(summary.name))
     }
 }
 

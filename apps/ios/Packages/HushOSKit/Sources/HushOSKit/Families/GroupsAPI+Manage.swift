@@ -89,11 +89,14 @@ public struct CallAnswer: Sendable, Equatable {
     public let code: String?
     /* The refusal's `data`, as JSON. */
     let data: Data?
+    /* The server's own sentence. */
+    let message: String?
 
-    init(status: Int, code: String?, data: Data? = nil) {
+    init(status: Int, code: String?, data: Data? = nil, message: String? = nil) {
         self.status = status
         self.code = code
         self.data = data
+        self.message = message
     }
 
     var detail: [String: Any] { data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:] }
@@ -305,7 +308,7 @@ extension GroupsAPI {
         let (status, data) = try await exchange(method, path, body: body)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let detail = (json?["data"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
-        return CallAnswer(status: status, code: json?["code"] as? String, data: detail)
+        return CallAnswer(status: status, code: json?["code"] as? String, data: detail, message: json?["message"] as? String)
     }
 }
 
