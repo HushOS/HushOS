@@ -776,7 +776,7 @@ class FakeDrive : AutoCloseable {
         val query = (exchange.requestURI.rawQuery ?: "").split("&").filter { it.contains("=") }
             .associate { it.substringBefore("=") to URLDecoder.decode(it.substringAfter("="), "UTF-8") }
         val raw = exchange.requestBody.readBytes()
-        requests.add("$method $path")
+        synchronized(requests) { requests.add("$method $path") }
         clients.add("$method $path" to exchange.requestHeaders.getFirst("HushOS-Client"))
         groupWrites.add("$method $path" to exchange.requestHeaders.getFirst("HushOS-Group-Write"))
         try {
