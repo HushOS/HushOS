@@ -262,13 +262,6 @@ class FamilyOutbox(private val folder: File, private val open: () -> Boolean = {
         writeRemovals(userId, groupId, removals(userId, groupId).filter { !it.userId.equals(removal.userId, ignoreCase = true) } + removal)
     }
 
-    /* The removal whose entry this is retired: the entry ended for good (see sendKept's finish). */
-    fun dropRemovalOf(userId: String, groupId: String, outboxId: String) = synchronized(FamilyCopies.LOCK) {
-        val now = removals(userId, groupId)
-        if (now.none { it.outboxId.equals(outboxId, ignoreCase = true) }) return@synchronized
-        writeRemovals(userId, groupId, now.filter { !it.outboxId.equals(outboxId, ignoreCase = true) })
-    }
-
     fun dropRemoval(userId: String, groupId: String, target: String) = synchronized(FamilyCopies.LOCK) {
         val now = removals(userId, groupId)
         if (now.none { it.userId.equals(target, ignoreCase = true) }) return@synchronized
@@ -597,23 +590,33 @@ internal fun FamilySync.sendKept(summary: GroupSummary, kept: FamilyOutbox.Kept,
         if (end == CallEnd.Landed) chainLanded()
         // A landed rotation's lists of shares are this device's to judge by from now on; any other end drops their marks.
         carriesEnded(current.outboxId, end == CallEnd.Landed)
+        val route = on
+        val removal = outbox.removals(userId, groupId).firstOrNull {
+            it.outboxId.equals(current.outboxId, ignoreCase = true) || route is ChainRoute.Remove && it.userId.equals(route.userId, ignoreCase = true)
+        }
+        // A refusal that only means "not yet" (removalWaits), or another change that landed first, ends the call, never the
+        // removal: its intent stays, and goes on held to the membership confirmed.
+        val keeps = end == CallEnd.Stale || end is CallEnd.Refused && removalWaits(end.code)
+        val over = removal != null && (route == null || !keeps && (route is ChainRoute.Remove || end is CallEnd.Refused))
+        // What is said of it: nothing of a removal that goes on, and of one that ended that they weren't removed.
+        val said = when {
+            removal == null || route == null || end == CallEnd.Landed -> end
+            !over -> null
+            end is CallEnd.Refused -> end.copy(words = stoppedWords(removal.first, summary.name, end.code))
+            else -> end
+        }
         // One whose end is kept already (a crash after it was written, before the entry was deleted) is said from there.
-        if (!outbox.hasEnd(userId, groupId, current.outboxId)) told(on, end)
+        if (said != null && !outbox.hasEnd(userId, groupId, current.outboxId)) told(route, said)
         // A call nobody waits on for its own answer (the staging gate's) keeps what it came to, to be said (takeKeptEnds),
         // before its entry goes: a process killed in between loses nothing, and a crash before the delete says it once.
-        if (saysLater) KeptEnd.of(current.outboxId, on, end)?.let { outbox.keepEnd(userId, groupId, it) }
+        if (saysLater && said != null) KeptEnd.of(current.outboxId, route, said)?.let { outbox.keepEnd(userId, groupId, it) }
         // Documents a landed rotation carried on empty: kept to be said (FamilySync.takeCleared) before its notes go with the entry.
         if (end == CallEnd.Landed) outbox.keepUnsaid(userId, groupId, outbox.cleared(userId, groupId, current.outboxId).map(::clearedWords))
         // Every finish is the entry's end for good. The removal it belongs to (by the link written before the entry was) goes
-        // first, durably, when that end is the removal's own: its removal call landed, refused or overtaken (said as the
-        // family having changed), or any entry of it lost unopened or refused (said as lost or refused). Nothing then continues
-        // it over what the person was told, or over whatever the family became since. A step that landed or was overtaken (its
-        // demotion, a departure marked left) keeps it: the removal goes on, bound to the membership confirmed. So does its call
-        // overtaken in the removal's own turn (`goesOn`), which makes it again.
-        // A refusal that only means "not yet" (removalGoesOn: someone else's departure to mark left first, a plan busy for
-        // a moment) ends the call, never the removal: its intent stays for the continuation.
-        val keeps = (end is CallEnd.Refused && removalGoesOn(end.code)) || (goesOn && end == CallEnd.Stale)
-        if (on == null || (!keeps && (on is ChainRoute.Remove || end is CallEnd.Refused))) outbox.dropRemovalOf(userId, groupId, current.outboxId)
+        // first, durably, when that end is the removal's own: its removal call landed or refused, or any entry of it lost
+        // unopened or refused. Nothing then continues it over what the person was told. A step that landed (its demotion, a
+        // departure marked left) keeps it: the removal goes on, bound to the membership confirmed.
+        if (over) outbox.dropRemoval(userId, groupId, removal!!.userId)
         // Billing's call of the handover kept here ends: the handover is staged from now on, whatever its marker said (one that
         // couldn't be written after the entry was kept), before the entry goes, so finishHandover never signs billing again.
         val handover = outbox.handover(userId, groupId)
@@ -794,12 +797,20 @@ private fun FamilySync.retireOrphan(summary: GroupSummary, route: ChainRoute): C
 
 /*
  * The refusals of a removal's calls that end the call but not the removal (the outcome table's "goes on"): `left-due`
- * (someone else left and is marked left first, then the removal is made again) and `busy` (a plan's lock, for a moment).
- * Every other refusal is the removal's end. The rest of the server's answers never reach a refusal: no answer, 5xx, 408,
+ * (someone else left and is marked left first, then the removal is made again), `busy` (a plan's lock, for a moment) and
+ * `unsupported` (HushOS has to be updated first). Every other refusal is the removal's end. The rest of the server's answers never reach a refusal: no answer, 5xx, 408,
  * 429, `signed-out` and `rate-limited` resend; `grants-due` posts grants; `rotating`, `epoch-stale`, `root-moved` and
  * `document-stale` rebuild; `stale` is overtaken; `not-member` is the account's removal.
  */
-internal fun removalGoesOn(code: String?): Boolean = code == "left-due" || code == "busy"
+internal fun removalGoesOn(code: String?): Boolean = code == "left-due" || code == "busy" || code == "unsupported"
+
+/*
+ * The same for a removal nobody waits on: the family or a folder of it moved meanwhile, or somebody else has something to
+ * finish first. What its sheet would answer with "Try again" is tried again at the next open, for as long as it may go on
+ * (tooLongAgo), and held to the membership confirmed.
+ */
+internal fun removalWaits(code: String?): Boolean = removalGoesOn(code) || code in setOf("stale", "members-changed", "succession-due", "no-seal",
+    "grants-due", "rotating", "not-rotating", "epoch-stale", "root-moved", "document-stale", "area-moved")
 
 /* A settings read that may pass next time: no answer, or the server's for now (a timeout, throttling, a server error). */
 private fun settingsUnavailable(error: Exception): Boolean = FamilySync.transient(error) ||
@@ -1268,8 +1279,8 @@ sealed interface RoleEnd {
     data object Landed : RoleEnd
     /* No definite answer yet: kept on this phone, sent again at the next open. */
     data class Pending(val reason: String) : RoleEnd
-    /* `retry`: nothing definite was said (Staged.Refused's, or the family kept changing): a removal keeps its intent. */
-    data class Refused(val words: String, val retry: Boolean = false) : RoleEnd
+    /* `retry`: nothing definite was said (Staged.Refused's, or the family kept changing): a removal keeps its intent. `code`: the server's. */
+    data class Refused(val words: String, val retry: Boolean = false, val code: String? = null) : RoleEnd
     data object Wiped : RoleEnd
     /* An earlier change kept here is unresolved: nothing was staged (the outbox's gate), nothing kept for this one. */
     data class Waiting(val words: String) : RoleEnd
@@ -1446,7 +1457,7 @@ internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: St
             CallEnd.Other, CallEnd.Withheld -> {}
             CallEnd.Landed, CallEnd.Stale -> moved = true
             is CallEnd.Pending -> return RoleEnd.Pending(end.reason)
-            is CallEnd.Refused -> return RoleEnd.Refused(end.words, retry = removalGoesOn(end.code))
+            is CallEnd.Refused -> return RoleEnd.Refused(end.words, retry = removalGoesOn(end.code), code = end.code)
             CallEnd.OtherKeys -> return RoleEnd.Refused(UNCHANGED)
             CallEnd.Wiped -> return RoleEnd.Wiped
         }
@@ -1465,7 +1476,7 @@ internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: St
                 CallEnd.Landed -> return RoleEnd.Landed
                 is CallEnd.Pending -> return RoleEnd.Pending(end.reason)
                 // Someone's leaving goes first, or a plan is busy for a moment: nothing definite (a removal's first step waits).
-                is CallEnd.Refused -> return RoleEnd.Refused(end.words, retry = removalGoesOn(end.code))
+                is CallEnd.Refused -> return RoleEnd.Refused(end.words, retry = removalGoesOn(end.code), code = end.code)
                 CallEnd.Wiped -> return RoleEnd.Wiped
                 CallEnd.OtherKeys, CallEnd.Other, CallEnd.Withheld -> return RoleEnd.Refused(UNCHANGED)
                 // Dropped and synced by the outbox: signed again over the new head.

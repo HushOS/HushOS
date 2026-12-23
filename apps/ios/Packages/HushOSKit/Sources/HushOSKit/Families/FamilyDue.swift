@@ -66,16 +66,24 @@ extension FamilySync {
     }
 
     private func dueInTurn(_ summary: GroupSummary) async throws -> DueDone {
-        let done = try await dueSteps(summary)
+        var landed = DueDone()
+        let done: DueDone
+        do {
+            done = try await dueSteps(summary, &landed)
+        } catch {
+            // What landed before it shows all the same; the rest goes on at the next check.
+            guard landed.changed, !endsSession(error), !ErrorWords.isCancellation(error), (error as? GroupsAPIError)?.isNotMember != true else { throw error }
+            done = landed
+        }
         if done.changed || done.refused { dueSettled[summary.id] = Self.clock() }
         return done
     }
 
-    private func dueSteps(_ summary: GroupSummary) async throws -> DueDone {
+    /* `done` as it goes: what landed is known also where a later step throws. */
+    private func dueSteps(_ summary: GroupSummary, _ done: inout DueDone) async throws -> DueDone {
         let groupId = summary.id
         summaries[groupId] = summary
         families[groupId] = summary.name
-        var done = DueDone()
         var overtaken: Set<String> = []
         for kept in try records.outboxList(userId: userId, groupId: groupId) {
             switch try await sendKept(groupId, outboxId: kept.outboxId, entry: kept.entry, only: nil, saysLater: true) {
@@ -110,7 +118,7 @@ extension FamilySync {
             default: return done
             }
         }
-        if let stop = try await takeNewKeys(summary, &done) { return stop }
+        if let stop = try await takeNewKeys(summary, newKeysDue(groupId, try await api.group(groupId).due), &done) { return stop }
         for workspaceId in try await api.group(groupId).due?.keyChanges ?? [] where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
@@ -193,13 +201,13 @@ extension FamilySync {
     }
 
     /*
-     * The new keys route 3 says are due (route 7, the web's foldIn), each taken only where the member's own signed link leads
+     * The new keys of whoever is `due` (route 7, the web's foldIn), each taken only where the member's own signed link leads
      * from the keys the member list names, and the family's key then sealed again to the managers among them (route 9). A
      * call that didn't land ends them. What the due work stops at, else nil.
      */
-    private func takeNewKeys(_ summary: GroupSummary, _ done: inout DueDone) async throws -> DueDone? {
+    func takeNewKeys(_ summary: GroupSummary, _ due: [String], _ done: inout DueDone) async throws -> DueDone? {
         let groupId = summary.id
-        for some in Self.newKeysCalls(newKeysDue(groupId, try await api.group(groupId).due), me: userId.lowercased()) {
+        for some in Self.newKeysCalls(due, me: userId.lowercased()) {
             var unlinked: [String: String?] = [:]
             var managers: [String: String] = [:]
             let staged = try await stageOver(summary) { view, revision, identities in

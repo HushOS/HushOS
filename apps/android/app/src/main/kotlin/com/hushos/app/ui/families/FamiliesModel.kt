@@ -402,9 +402,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         is com.hushos.app.data.families.RemovalEnd.Held -> end.heldBy?.takeIf { !it.equals(targetId, ignoreCase = true) }?.let(::memberName)
             ?.let { "$it paused your changes in $family, so $who wasn’t removed. Ask $it, or try later." }
             ?: "Your changes in $family are paused, so $who wasn’t removed. Ask another manager, or try later."
-        is com.hushos.app.data.families.RemovalEnd.EndsLapsed -> "$who wasn’t removed: that would end a plan they pay for. Remove them again to confirm."
-        // Still in the family, not as confirmed: nothing was done, and the manager looks again.
-        com.hushos.app.data.families.RemovalEnd.Moved -> "$family changed while you were working on it. Try again."
+        is com.hushos.app.data.families.RemovalEnd.EndsLapsed -> com.hushos.app.data.families.endsLapsedWords(who)
         else -> null
     }
 

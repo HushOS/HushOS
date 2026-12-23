@@ -458,10 +458,10 @@ extension FamilySync {
         var entry = kept
         // `saysLater`: a call nobody waits on for its own answer (the resume, the gate) keeps what it came to to be said,
         // first, then its entry goes: a crash in between says it once (one per outbox id), and a relaunch loses nothing.
-        // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalGoesOn, or another change
-        // landing first while the removal's own turn waits on it), which makes it again and says how it ended itself.
+        // `goesOn`: an end of this call but not of the removal it belongs to (a refusal of removalWaits, or another change
+        // landing first), which makes it again and says how it ended itself.
         // The removal that ended with a call that landed, for `sayRemoved` once the family was read.
-        @discardableResult func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false) async throws -> KeptRemoval? {
+        @discardableResult func drop(_ end: CallEnd, _ route: ChainRoute?, goesOn: Bool = false, code: String? = nil) async throws -> KeptRemoval? {
             // A call that landed changed the family: a pass's folder listing from before it is asked for again.
             if end == .landed {
                 landings &+= 1
@@ -478,6 +478,9 @@ extension FamilySync {
                 default: false
                 }
                 if over { ended = removal } else { unsaid = nil }
+                if over, route != nil, case .refused = end {
+                    unsaid = .init(outboxId: outboxId, said: RemovalWords.stopped(removal.first, from: familyName(groupId), code: code))
+                }
             }
             if saysLater, let unsaid { try records.keepUnsaid(userId: userId, groupId: groupId, unsaid) }
             // Before the entry goes, so nothing removes them again behind that word.
@@ -535,7 +538,7 @@ extension FamilySync {
                 // Landed before (an answer lost): whatever it left owed goes now, as after a send.
                 return try await fillDueGrants(groupId) ?? .landed
             case .superseded:
-                try await drop(.stale, route, goesOn: !saysLater)
+                try await drop(.stale, route, goesOn: true)
                 return .stale
             case .send(_, _, let body):
                 if case .admit(let person) = route, let confirmed = try records.confirmedRoles(userId: userId, groupId: groupId, person: person),
@@ -582,7 +585,7 @@ extension FamilySync {
                     if fixes > Self.fixesPerCall { return .pending(ManageWords.grantsDue) }
                     if let end = try await sendGrants(groupId, answer) { return end }
                 case .stale:
-                    try await drop(.stale, route, goesOn: !saysLater)
+                    try await drop(.stale, route, goesOn: true)
                     await syncInTurn(groupId)
                     return .stale
                 case .membershipMoved where answer.code == "left-due":
@@ -609,13 +612,13 @@ extension FamilySync {
                     }
                 case .membershipMoved:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
-                    try await drop(end, route)
+                    try await drop(end, route, goesOn: true)
                     await syncInTurn(groupId)
                     refusals[groupId] = .answered(answer)
                     return end
                 case .refused:
                     let end = CallEnd.refused(ManageWords.call(answer, family: familyName(groupId)))
-                    try await drop(end, route, goesOn: Self.removalGoesOn(answer.code))
+                    try await drop(end, route, goesOn: Self.removalWaits(answer.code), code: answer.code)
                     if answer.code == "forbidden" { await syncInTurn(groupId) }
                     refusals[groupId] = .answered(answer)
                     return end
