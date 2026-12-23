@@ -103,9 +103,13 @@ function CreateFolderForm({
         onOpenChange(false);
         void createFolderRows(queryClient, parent, segments, {
             stands,
-            make: async (into, names) =>
+            make: async (into, names) => {
+                // News from another device is on its way in: the folder shows as pending meanwhile.
+                await clientFor(into.workspaceId).awaitFeed(into.workspaceId);
                 // In someone else's drive, the share and the folder's key as they are now.
-                makeFolders(inShare(into) ? await untilWritable(queryClient, into) : into, names),
+                const place = inShare(into) ? await untilWritable(queryClient, into) : into;
+                return makeFolders(place, names);
+            },
             put: putListed,
             settle: (client) => settleAfterWrite(client, { storage: false }),
             done: (nodes) => {
