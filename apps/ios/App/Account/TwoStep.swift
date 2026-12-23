@@ -1,4 +1,5 @@
 import HushOSKit
+import LinkPresentation
 import SwiftUI
 import UIKit
 
@@ -735,14 +736,27 @@ private struct BackupCodesList: View {
 enum CodesShare {
     /* What the sheet may not do with them. */
     static let excluded: [UIActivity.ActivityType] = [.copyToPasteboard]
+    private static let title = "HushOS backup codes"
+
+    private static func about(_ key: UIActivityItemsConfigurationMetadataKey) -> Any? {
+        if key == .title { return title }
+        guard key == .linkPresentationMetadata else { return nil }
+        let shown = LPLinkMetadata()
+        shown.title = title
+        return shown
+    }
 
     /* `saved`: something took them; closed without a choice, or put into HushOS itself, nothing did (`RecoveryKit.kept`). */
     static func present(_ note: String, saved: @escaping () -> Void) {
         let item = NSItemProvider(object: note as NSString)
-        item.suggestedName = "HushOS backup codes.txt"
+        item.suggestedName = title + ".txt"
         // Marked as a recovery kit is, so Save to HushOS isn't offered for them either.
         item.registerDataRepresentation(forTypeIdentifier: RecoveryKit.mark, visibility: .all) { done in done(Data(), nil); return nil }
-        let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+        // Named by hand, for the sheet's own heading and as a mail's subject: an item provider brings neither.
+        let named = UIActivityItemsConfiguration(itemProviders: [item])
+        named.metadataProvider = { about($0) }
+        named.perItemMetadataProvider = { _, key in about(key) }
+        let sheet = UIActivityViewController(activityItemsConfiguration: named)
         sheet.excludedActivityTypes = excluded
         sheet.completionWithItemsHandler = { activity, completed, _, _ in
             if completed, RecoveryKit.kept(by: activity?.rawValue, app: Bundle.main.bundleIdentifier ?? "com.hushos.app") { saved() }
