@@ -166,31 +166,38 @@ const judge = (of: File, said: Partial<PastInput> = {}) =>
         had: [{ key: of.old.key, epoch: of.old.epoch }],
         missing: false,
         checked,
+        here: () => true,
         ...said,
     });
 
+/* The digest of what an entry's list signs, as the server says it (history.ts, historyWork, in packages/db). */
+async function statementOf({ keyId, listed, signerId }: Row) {
+    const bytes = listedBytes(listed);
+    const { statementDigest } = await signHistoryList(
+        listFor(keyId, signerId),
+        bytes.length / 32,
+        await digestOf(bytes),
+        signing[signerId]!.privateKey,
+    );
+    return encode(statementDigest);
+}
+
 /* The manager's key change with what goes back in it, and what is there for a reader then. */
-async function after(
-    of: File,
-    back: Awaited<ReturnType<typeof judge>>,
-    /* The versions of entries without an envelope, which the server serves as keys no list closes yet. */
-    under: Record<string, UnnamedVersion[]> = {},
-) {
+async function after(of: File, back: Awaited<ReturnType<typeof judge>>) {
     const fresh = await keyAt(4);
     const ring = await rekeyRing({
         ...at,
         history: {
-            entries: of.past.entries.filter(({ keyEnvelope }) => keyEnvelope),
-            open: await Promise.all(
-                Object.entries(under).map(async ([keyId, versions]) => {
-                    const listed = decode((await closed(keyId, versions, MEMBER)).listed);
-                    const digest = encode(await digestOf(listed));
-                    return { keyId, count: versions.length, digest, listed: null };
-                }),
+            entries: await Promise.all(
+                of.past.entries.map(async (each) => ({
+                    ...each,
+                    statement: each.keyEnvelope ? null : await statementOf(each as Row),
+                })),
             ),
+            open: [],
             unnamed: of.past.versions.filter(({ keyId }) => keyId === null),
         },
-        keys: [of.present.key],
+        keys: [of.present],
         keyEpoch: of.present.epoch,
         fresh: fresh.key,
         targetEpoch: fresh.epoch,
@@ -330,6 +337,34 @@ test.each([
     },
 );
 
+test('a list by a member who has left stays with the entry that names it, and is signed again for one that doesn’t', async () => {
+    const gone = { here: (userId: string) => userId !== MEMBER };
+    expect(await judge((await ended()).of, gone)).toEqual({ repair: null, wait: null });
+    for (const holds of [undefined, null]) {
+        const { of, third } = await ended();
+        of.past.entries[2]!.keyEnvelope =
+            holds === null ? await entry(of.old, of.present, null) : encode(random(136));
+        const { confirms, ring } = await after(of, await judge(of, gone));
+        expect(ring.closes).toHaveLength(1);
+        expect(await confirms(third, of.old, [third])).toBe('confirmed');
+    }
+});
+
+test('one from before the last confirmation, by somebody who has left, is lost with its entry', async () => {
+    const lost = async (said: Partial<PastInput>) => {
+        const of = await file();
+        of.past.kept = [];
+        of.past.entries[0]!.keyEnvelope = encode(random(136));
+        const had = [of.old, of.first].map(({ key, epoch }) => ({ key, epoch }));
+        const { confirms, ring } = await after(of, await judge(of, { had, ...said }));
+        expect(ring.closes).toEqual([]);
+        return confirms(of.versions[0]!, of.first, []);
+    };
+    expect(await lost({})).toBe('confirmed');
+    // It opens, and "HushOS couldn't confirm this version".
+    expect(await lost({ here: () => false })).toBe('unconfirmed');
+});
+
 test('a list nobody may have signed, with no version under its key any more, is left alone', async () => {
     const { of } = await ended({ by: STRANGER });
     of.past.entries[2]!.rest = '';
@@ -404,23 +439,35 @@ test('with a key missing here nothing is written, and nothing let go of', async 
     expect(await judge(unnamed, { missing: true })).toEqual({ repair: null, wait: 'key' });
 });
 
-test.each([
-    ['confirmed', {}, { waits: false, rest: null }],
-    ['on a list that doesn’t hold', { by: STRANGER }, {}],
-] as const)(
-    'a past key left without an envelope, %s, is closed again once its key is here',
-    async (_, said, row) => {
-        const { of, third } = await ended(said);
-        Object.assign(of.past.entries[2]!, { keyEnvelope: null, ...row });
-        const verdict = await judge(of);
-        const { confirms, ring } = await after(of, verdict, { [of.old.id]: [third] });
-        expect(ring.closes).toHaveLength(1);
-        expect(await confirms(third, of.old, [third])).toBe('confirmed');
-        // Without the key there is nothing to do, and with one missing here it isn’t settled.
-        expect(await judge(of, { had: [] })).toEqual({ repair: null, wait: null });
-        expect(await judge(of, { had: [], missing: true })).toEqual({ repair: null, wait: 'key' });
-    },
-);
+test('a past key left without an envelope gets its key once that is here, and keeps its list', async () => {
+    const { of, third } = await ended({ by: MANAGER });
+    Object.assign(of.past.entries[2]!, { keyEnvelope: null, waits: false, rest: null });
+    const { confirms, ring } = await after(of, await judge(of));
+    expect(ring.closes).toEqual([]);
+    expect(await confirms(third, of.old, [])).toBe('confirmed');
+    // One that turned up since opens, and isn't on it.
+    const late = await version(4, of.old.key);
+    expect(await confirms(late, of.old, [])).toBe('unconfirmed');
+    // Without the key there is nothing to do, and with one missing here it isn't settled.
+    expect(await judge(of, { had: [] })).toEqual({ repair: null, wait: null });
+    expect(await judge(of, { had: [], missing: true })).toEqual({ repair: null, wait: 'key' });
+    // Nor while the list's signer can't be told: a key change for it would do nothing, and be asked for again.
+    expect(await judge(of, { checked: async () => 'unchecked' })).toEqual({
+        repair: null,
+        wait: 'list',
+    });
+});
+
+test('a version without a name is named by a past key that no version says the epoch of', async () => {
+    const of = await file();
+    of.past.entries[1]!.ofEpoch = null;
+    of.past.versions = [{ ...of.versions[1]!, keyId: null }];
+    const { ring, confirms } = await after(of, await judge(of));
+    expect(ring.named).toEqual([
+        { versionId: of.versions[1]!.id, key: { id: of.second.id, epoch: of.present.epoch } },
+    ]);
+    expect(await confirms(of.versions[1]!, of.second, [])).toBe('confirmed');
+});
 
 test('a past key that stayed under the file’s key before goes under the present one, with its list', async () => {
     const of = await file();

@@ -89,6 +89,7 @@ export type ReplacedInput = Omit<KeptInput, 'page' | 'known'> & {
         nodeId: string,
         ...entry: Parameters<PastInput['checked']>
     ) => ReturnType<PastInput['checked']>;
+    here?: PastInput['here'];
 };
 /*
  * A kept part that opened, whose batch replaced it, and what of the present one: whether a key of the
@@ -391,6 +392,7 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
                 missing: !all || replaced.keys.some(({ keyEpoch }) => missing(keyEpoch)),
                 checked: async (entry) =>
                     input.checked ? input.checked(node.id, entry) : 'unchecked',
+                here: (userId) => input.here?.(userId) ?? false,
             });
             mine.past = repair;
             unsettled ??= wait;

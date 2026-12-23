@@ -582,7 +582,7 @@ export const replacedResponse = t.Object({
                             ofEpoch: t.Nullable(t.Integer()),
                             waits: t.Boolean(),
                             listed: t.String(),
-                            signerId: t.Nullable(t.String()),
+                            signerId: t.String(),
                             signerKeyVersion: t.Integer(),
                             signature: t.String(),
                             rest: t.Nullable(t.String()),

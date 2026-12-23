@@ -448,7 +448,7 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
                 ofEpoch: number | null;
                 waits: boolean;
                 listed: string;
-                signerId: string | null;
+                signerId: string;
                 signerKeyVersion: number;
                 signature: string;
                 rest: string | null;

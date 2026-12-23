@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers';
 import { beforeEach, expect, test } from 'vitest';
 import { openVersionUnder } from '../groups/rotation-records';
+import { CryptoError } from '../primitives/errors';
 import { decode, encode } from '../primitives/keys';
 import type { DriveSignedVersion } from '../session';
 import { sealVersion } from './drive';
@@ -130,13 +131,11 @@ test('a version of the list with another writer, signature or record isn’t the
     }
 });
 
-test('a list by somebody who may not close a key here, or by nobody, confirms nothing', async () => {
+test('a list by somebody who may not close a key here, or none, confirms nothing', async () => {
     expect(await listed(() => null)).toBe('unlisted');
     const { row } = await closed([version as never], sodium.crypto_sign_keypair().privateKey);
     const good = version.pastKey;
     version.pastKey = row;
-    expect(await listed()).toBe('unlisted');
-    version.pastKey = { ...good, signerId: null };
     expect(await listed()).toBe('unlisted');
     version.pastKey = { ...good, keyEnvelope: await entry(null) };
     expect(await listed()).toBe('unlisted');
@@ -147,11 +146,16 @@ test('whose signature it is can’t always be told: then nothing is said against
     expect(await listed(() => ({ keys: [random(32)], linksLoaded: false }))).toBe('unchecked');
 });
 
+test('without the file’s key nothing is said of what the version is under', async () => {
+    expect((await underPastKey(at, null, version, () => signers))?.listed).toBe('unchecked');
+});
+
 test('without the past key it doesn’t open, and nothing is confirmed', async () => {
     const good = version.pastKey;
     for (const keyEnvelope of [null, encode(random(136))]) {
         version.pastKey = { ...good, keyEnvelope };
-        await expect(opens()).rejects.toThrow();
+        // As for any item that doesn't open, not as a fault of the app's.
+        await expect(opens()).rejects.toThrow(CryptoError);
         const found = (await underPastKey(at, present, version, () => signers))!;
         expect([found.key, found.listed]).toEqual([null, 'unchecked']);
     }

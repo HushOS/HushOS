@@ -26,8 +26,10 @@ import { digestOf, lineOf, listOf, listedBytes, opensUnder, type UnnamedVersion 
  *    named, or none; and with none the file waits.
  * 4. What nothing here opens, with no key on the way to it missing, stands in nobody's way. With one missing the
  *    file waits, and nothing is written from half a view.
- * 5. An entry left without an envelope is of a key the device that closed it didn't have. Where the key is here, the
- *    change closes it again (ring.ts): the server serves it as one that has no list yet.
+ *    A list that no entry here names counts only if its signer is on the member list now, as in ring.ts: whoever has
+ *    left knew the key, and the entry may have named another. One made since is signed again, one from before is not.
+ * 5. An entry left without an envelope is of a key the device that closed it didn't have. Where the key is here, it is
+ *    as one that opens with nothing: made with the list of then, and a version that isn't on that stays off it.
  */
 
 export type ServedPast = {
@@ -41,8 +43,7 @@ export type ServedPast = {
         /* Closed since the file was last confirmed. */
         waits: boolean;
         listed: string;
-        /* Null for one whose account is gone. */
-        signerId: string | null;
+        signerId: string;
         signerKeyVersion: number;
         signature: string;
         /* Of one that waits: the lines of the versions under it that aren't in `versions`. */
@@ -65,6 +66,8 @@ export type PastInput = {
     missing: boolean;
     /* The digest of an entry's list, if whoever may sign one did; null for one that doesn't hold. */
     checked: (entry: ServedPast['entries'][number]) => Promise<Uint8Array | 'unchecked' | null>;
+    /* Whether that person is on the family's member list now. */
+    here: (userId: string) => boolean;
 };
 /* What the file's next key change puts right (rekeyRing). The keys in it are its own copies: let go of them (letGo). */
 export type PastRepair = {
@@ -118,10 +121,10 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
     };
 
     try {
-        /* The kept keys of the file, and every past one that opened, by name. Without an epoch none can be named. */
+        /* The kept keys of the file, and every past one that opened, by name. */
         const kept = new Map<string, { key: Uint8Array; epoch: number }>();
         for (const each of had) kept.set(encode(await historyKeyId(each.key)), each);
-        const known = new Map<string, { key: Uint8Array; epoch: number | null }>(kept);
+        const known = new Map(kept);
         const repair: PastRepair = {
             keys: new Map(),
             entries: new Map(),
@@ -142,7 +145,10 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             if (missing && !first && (before || (!own && !kept.has(keyId)))) wait ??= 'key';
             read.set(keyId, { own, first });
             const key = own?.key ?? first?.key;
-            if (key && !kept.has(keyId)) known.set(keyId, { key, epoch: entry.ofEpoch });
+            // Where no version left says its epoch, the entry's stands in, and a record re-keyed since reads as
+            // not checked (as in ring.ts).
+            if (key && !kept.has(keyId))
+                known.set(keyId, { key, epoch: entry.ofEpoch ?? entry.keyEpoch });
         }
 
         /* What each version is under, once all of this has gone back. */
@@ -151,8 +157,8 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             const said = version.keyId === null ? undefined : known.get(version.keyId);
             let id = said && (await opensUnder(at, version, said.key)) ? version.keyId : null;
             if (id === null)
-                for (const [name, { key, epoch }] of known) {
-                    if (epoch === null || !(await opensUnder(at, version, key))) continue;
+                for (const [name, { key }] of known) {
+                    if (!(await opensUnder(at, version, key))) continue;
                     id = name;
                     break;
                 }
@@ -165,29 +171,23 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             if (id !== version.keyId)
                 repair.names.set(version.id, {
                     version,
-                    key: id === null ? null : { id, epoch: known.get(id)!.epoch! },
+                    key: id === null ? null : { id, epoch: known.get(id)!.epoch },
                 });
         }
 
-        /* The keys of entries that had none: with them the change closes each again. */
-        const again = new Map<string, { key: Uint8Array; epoch: number }>();
         for (const entry of past.entries) {
             const { keyId } = entry;
             const { own, first } = read.get(keyId)!;
             const key = known.get(keyId)?.key;
             if (!key) continue;
-            if (!entry.keyEnvelope) {
-                const epoch = kept.get(keyId)?.epoch ?? entry.ofEpoch;
-                if (epoch !== null) again.set(keyId, { key, epoch });
-                continue;
-            }
             if (!entry.waits) {
                 if (!first && own) continue;
-                const list = first ? first.list : await input.checked(entry);
-                if (list === 'unchecked') {
+                const said = first ? first.list : await input.checked(entry);
+                if (said === 'unchecked') {
                     wait ??= 'list';
                     continue;
                 }
+                const list = first || input.here(entry.signerId) ? said : null;
                 const upgrade = first?.upgrade ?? null;
                 if (own && equal(own.list, list) && equal(own.upgrade, upgrade)) continue;
                 repair.entries.set(keyId, { key: key.slice(), list, upgrade });
@@ -208,6 +208,8 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             let whole = list !== null;
             for (let line = 0; whole && line < right.length; line += LISTED_BYTES)
                 whole = isListed(listed, right.subarray(line, line + LISTED_BYTES));
+            if (whole && own && equal(own.list, list) && own.upgrade === null) continue;
+            whole &&= input.here(entry.signerId);
             // Nothing is left under it that a list could say: the server drops it once the file is confirmed.
             if (!whole && !right.length && own) continue;
             if (!whole && right.length)
@@ -215,7 +217,6 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
                     count: right.length / LISTED_BYTES,
                     digest: await digestOf(right),
                 });
-            if (whole && own && equal(own.list, list) && own.upgrade === null) continue;
             repair.entries.set(keyId, {
                 key: key.slice(),
                 list: whole ? list : null,
@@ -228,9 +229,9 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             letGo(repair);
             return { repair: null, wait };
         }
-        if (!repair.entries.size && !repair.sign.size && !repair.names.size && !again.size)
+        if (!repair.entries.size && !repair.sign.size && !repair.names.size)
             return { repair: null, wait };
-        for (const [id, { key, epoch }] of [...kept, ...again])
+        for (const [id, { key, epoch }] of kept)
             if (!repair.keys.has(id)) repair.keys.set(id, { key: key.slice(), epoch });
         return { repair, wait };
     } finally {

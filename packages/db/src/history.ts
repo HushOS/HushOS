@@ -236,7 +236,7 @@ function pastOf(entries: HistoryWork['entries'], versions: readonly Earlier[]) {
 export type PastPage = {
     entries: (EntryRow & {
         listed: Buffer;
-        signer_id: string | null;
+        signer_id: string;
         signer_key_version: number;
         signature: Buffer;
         ofEpoch: number | null;

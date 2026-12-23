@@ -4156,15 +4156,14 @@ export function createCryptoSession() {
                         };
                         // Under a past key: the key the record was sealed at is that one, and it has to be on
                         // the list the owner's device closed the key with, by any key they have had.
-                        const past =
-                            key && version.pastKey
-                                ? await underPastKey(
-                                      { workspaceId, nodeId: node.id },
-                                      key,
-                                      { ...version, pastKey: version.pastKey },
-                                      closer,
-                                  )
-                                : null;
+                        const past = version.pastKey
+                            ? await underPastKey(
+                                  { workspaceId, nodeId: node.id },
+                                  key,
+                                  { ...version, pastKey: version.pastKey },
+                                  closer,
+                              )
+                            : null;
                         const under = past ? { listed: past.listed } : {};
                         if (readsOrigins && version.rekey) {
                             const checked = await rekeyed(

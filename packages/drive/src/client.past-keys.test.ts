@@ -569,6 +569,23 @@ describe('versions of a file whose key has changed', () => {
         expect(await shown()).toEqual([10, 'unchecked']);
     });
 
+    test('read no better on a list than the version itself does', async () => {
+        const file = await theirs.file(await now(shared.id));
+        const past = await older(theirs, file, editor.userId);
+        await db.execute(
+            `update file_versions set signature = decode(repeat('5a', 64), 'hex') where id = '${past.id}'`,
+        );
+        const shown = async () => {
+            const { client, row } = await listed(file.id);
+            return (await client.versions(await row())).find(({ id }) => id === past.id)!.integrity;
+        };
+        const before = await shown();
+        expect(before).not.toBe('verified');
+        await changeKeys();
+        expect((await reads(file.id, past)).listed).toBe(true);
+        expect(await shown()).toBe(before);
+    });
+
     test('are restored as a new version of the same bytes, under the file’s present key', async () => {
         const file = await theirs.file(await now(shared.id));
         const past = await older(theirs, file, editor.userId);

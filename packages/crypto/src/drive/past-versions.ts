@@ -27,8 +27,7 @@ export type PastKey = {
     keyEpoch: number;
     ofEpoch: number | null;
     listed: string;
-    /* Null for one whose account is gone. */
-    signerId: string | null;
+    signerId: string;
     signerKeyVersion: number;
     signature: string;
 };
@@ -62,23 +61,26 @@ export async function openPastKey(
  */
 export async function underPastKey(
     at: At,
-    presentKey: Uint8Array,
+    /* Null where this device doesn't have it: nobody can say then what the version is under. */
+    presentKey: Uint8Array | null,
     version: DriveSignedVersion & { pastKey: PastKey },
     signerOf: (userId: string) => Promise<ListSigner> | ListSigner,
 ): Promise<{ key: Uint8Array | null; epoch: number | null; listed: Listed } | null> {
     const envelope = { ...version, plaintextSize: null };
+    const unknown = { key: null, epoch: null, listed: 'unchecked' } as const;
+    if (!presentKey) return unknown;
     if (await opensUnder(at, envelope, presentKey)) return null;
     const { pastKey } = version;
     const entry = await openPastKey(at, presentKey, pastKey);
     if (!entry || !(await opensUnder(at, envelope, entry.key))) {
         entry?.key.fill(0);
-        return { key: null, epoch: null, listed: 'unchecked' };
+        return unknown;
     }
     const found = (listed: Listed) => ({ key: entry.key, epoch: pastKey.ofEpoch, listed });
     try {
         const { signerId: userId, signerKeyVersion: keyVersion } = pastKey;
-        // An entry that names no list, or a list by nobody: whoever sealed it said nothing of its versions.
-        if (!entry.list || !userId) return found('unlisted');
+        // An entry that names no list: whoever sealed it could say nothing of its versions.
+        if (!entry.list) return found('unlisted');
         const listed = listedBytes(pastKey.listed);
         const digest = await historyListBy(
             {

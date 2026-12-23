@@ -4498,15 +4498,14 @@ export function createGroupSession(host: GroupHost) {
                     contentSuite: version.contentSuite,
                 };
                 // Under a past key, as in a drive of one's own (driveVerify), closed by anybody of the family.
-                const past =
-                    key && version.pastKey
-                        ? await underPastKey(
-                              { workspaceId, nodeId: node.id },
-                              key,
-                              { ...version, pastKey: version.pastKey },
-                              verdict.listSigner,
-                          )
-                        : null;
+                const past = version.pastKey
+                    ? await underPastKey(
+                          { workspaceId, nodeId: node.id },
+                          key,
+                          { ...version, pastKey: version.pastKey },
+                          verdict.listSigner,
+                      )
+                    : null;
                 const under = past ? { listed: past.listed } : {};
                 if (version.rekey) {
                     const checked = await verdict.rekeyed(

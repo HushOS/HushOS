@@ -268,7 +268,6 @@ export function createReplacedSession(host: {
         entry: ServedPast['entries'][number],
     ) {
         const { signerId: userId, signerKeyVersion: keyVersion } = entry;
-        if (!userId) return null;
         const list = {
             version: 1,
             workspaceId,
@@ -330,7 +329,7 @@ export function createReplacedSession(host: {
             group,
             grants.filter(({ workspaceKeyVersion }) => !here.has(workspaceKeyVersion)),
         );
-        let writers: RecordVerdicts | undefined;
+        let writers: ReturnType<typeof host.writers> | undefined;
         const judged = await judgeReplaced({
             workspaceId,
             ...keys,
@@ -338,9 +337,10 @@ export function createReplacedSession(host: {
             page,
             changing: input.changing,
             checked: (nodeId, entry) => {
-                writers ??= host.writers(workspaceId, group).verdicts;
-                return listBy(writers, workspaceId, nodeId, entry);
+                writers ??= host.writers(workspaceId, group);
+                return listBy(writers.verdicts, workspaceId, nodeId, entry);
             },
+            here: (userId) => (writers ??= host.writers(workspaceId, group)).active(userId),
         }).finally(() => {
             for (const { key } of earlier) key.fill(0);
         });
