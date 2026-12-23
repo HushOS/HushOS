@@ -1127,7 +1127,7 @@ final class BackgroundTransfers {
         let taken = there + coming
         update(id) {
             $0.folderId = root; $0.family = nil
-            if taken.contains(where: { $0.lowercased() == record.name.lowercased() }) { $0.name = UploadNames.freeName(record.name, among: taken) }
+            $0.name = UploadNames.freeName(record.name, among: taken)
         }
         sendAgain(id)
     }

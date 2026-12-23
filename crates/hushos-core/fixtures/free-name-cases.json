@@ -14,6 +14,39 @@
             "given": ["Lease (copy).pdf"]
         },
         {
+            "name": "in capitals, a letter that is written another way at the end of a word",
+            "names": ["ΤΙΤΛΟΣ.PDF"],
+            "taken": ["ΤΙΤΛΟΣ.PDF"],
+            "given": ["ΤΙΤΛΟΣ (copy).PDF"]
+        },
+        {
+            "name": "one name in two spellings, each kept as it is written",
+            "names": ["cafe\u0301.txt", "caf\u00e9.txt"],
+            "taken": ["CAF\u00c9.txt"],
+            "given": ["cafe\u0301 (copy).txt", "caf\u00e9 (copy 2).txt"]
+        },
+        {
+            "name": "a picture and its video, one of them in small letters",
+            "names": ["IMG_1.HEIC", "img_1.mov"],
+            "taken": ["IMG_1.HEIC"],
+            "given": ["IMG_1 (copy).HEIC", "img_1 (copy).mov"]
+        },
+        {
+            "name": "a picture and its video of a long name are cut alike",
+            "names": [
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.HEIC",
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.MOV"
+            ],
+            "taken": [
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.HEIC",
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.MOV"
+            ],
+            "given": [
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (copy).HEIC",
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (copy).MOV"
+            ]
+        },
+        {
             "name": "the next number that is free",
             "names": ["Lease.pdf"],
             "taken": ["Lease.pdf", "lease (copy).pdf", "Lease (copy 3).pdf"],
@@ -103,6 +136,24 @@
             "given": "Lease (2).pdf"
         },
         {
+            "name": "a letter that is written another way at the end of a word",
+            "one": "ΟΣ.pdf",
+            "taken": ["ΟΣ.pdf"],
+            "given": "ΟΣ (2).pdf"
+        },
+        {
+            "name": "a letter that is one with its mark only when it is small",
+            "one": "J\u030c.txt",
+            "taken": ["\u01f0.txt"],
+            "given": "J\u030c (2).txt"
+        },
+        {
+            "name": "one name in two spellings",
+            "one": "cafe\u0301.txt",
+            "taken": ["caf\u00e9.txt", "Caf\u00c9 (2).txt"],
+            "given": "cafe\u0301 (3).txt"
+        },
+        {
             "name": "the next number that is free",
             "one": "README",
             "taken": ["readme", "README (2)"],
@@ -131,6 +182,21 @@
                 "A.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
             ],
             "given": "a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (2)"
+        }
+    ],
+    "each": [
+        {
+            "name": "one after another, each beside those before it and what came meanwhile",
+            "names": ["scan.pdf", "Scan.pdf", "SCAN.pdf", "Lease.pdf", "scan (3).pdf"],
+            "taken": ["Scan.pdf"],
+            "later": ["scan (3).pdf", "LEASE.pdf"],
+            "given": [
+                "scan (2).pdf",
+                "Scan (4).pdf",
+                "SCAN (5).pdf",
+                "Lease (2).pdf",
+                "scan (3) (2).pdf"
+            ]
         }
     ]
 }

@@ -1861,7 +1861,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         familyTarget(held.node.workspaceId)
         val source = servedNow(held)
         // Under a name free where it lands (the web's nextName): two "Trips" side by side can't be told apart.
-        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name.lowercase() }.toSet()
+        val taken = listedNow(parent.id, parent.node.workspaceId).rows.map { it.name }.toSet()
         moveTree(source, parent.id, UploadNames.freeName(source.name, taken), HashSet(), progress)
     }
 

@@ -15,6 +15,7 @@ import {
     chunkCount,
     ciphertextSize,
     contentLength,
+    nameKey,
     PHOTO_ATTRIBUTE,
     wellFormed,
 } from '@hushos/crypto/drive';
@@ -1760,7 +1761,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const children = await options.childrenNow(parent);
         // The file of its name as it is now: the one it was queued over may be called something else.
         const over = children.find(
-            (child) => child.kind === 'file' && child.name.toLowerCase() === name.toLowerCase(),
+            (child) => child.kind === 'file' && nameKey(child.name) === nameKey(name),
         );
         const answer = over
             ? await options.askReplace({ name, parent, over, children })

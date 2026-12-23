@@ -35,6 +35,23 @@ struct UploadNamesTests {
         #expect(placed == [.free("Day 1")])
     }
 
+    /* A Mac writes "é" as two letters; what is there may have it as one. Compared by their bytes: Swift calls the two equal. */
+    @Test func aNameInAnotherSpellingIsTheSameName() {
+        let (composed, apart) = ("caf\u{e9}.txt", "cafe\u{301}.txt")
+        var taken: [String] = []
+        #expect(UploadNames.place([apart], existingFiles: [composed], taken: &taken) == [.clash])
+        #expect(UploadNames.place([composed, apart], existingFiles: [], taken: &taken) == [.free(composed), .free("cafe\u{301} (2).txt")])
+        guard case let .free(given) = UploadNames.place([apart], existingFiles: [], taken: &taken)[0] else { Issue.record("asked"); return }
+        #expect(Array(given.utf8) == Array(apart.utf8))
+    }
+
+    /* Thousands of picks, half of one name, and ones that take a number themselves. */
+    @Test func manyPicksOfOneNameEachGetTheirOwn() {
+        var taken: [String] = []
+        let placed = UploadNames.place((0 ..< 5_000).map { $0.isMultiple(of: 2) ? "Photo.jpg" : "Photo (\($0)).jpg" }, existingFiles: [], taken: &taken)
+        #expect(placed.count == 5_000 && Set(taken.map { $0.lowercased() }).count == 5_000)
+    }
+
     @Test func freeNamesCountUpAndKeepTheExtension() {
         #expect(UploadNames.freeName("report.pdf", among: []) == "report.pdf")
         #expect(UploadNames.freeName("report.pdf", among: ["Report.PDF", "report (2).pdf"]) == "report (3).pdf")

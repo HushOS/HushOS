@@ -289,7 +289,7 @@ enum Rename {
         let clean = name.trimmingCharacters(in: .whitespaces)
         if clean.isEmpty { return "Enter a name." }
         if clean.contains("/") { return "A name can’t contain “/”." }
-        if taken.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) { return "“\(clean)” is already in this folder. Try another name." }
+        if taken.contains(where: { UploadNames.key($0) == UploadNames.key(clean) }) { return "“\(clean)” is already in this folder. Try another name." }
         return nil
     }
 }

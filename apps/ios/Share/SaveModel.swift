@@ -246,13 +246,13 @@ final class SaveModel {
         } else {
             listed = (try? await targets.open(target)) ?? []
         }
-        var taken = Set(listed.filter { !$0.isFolder }.map { $0.name.lowercased() })
+        let taken = FreeNames(taken: listed.filter { !$0.isFolder }.map(\.name))
         var notes: [ShareHandoff] = []
         var sent: Set<UUID> = []
         let uploads = ShareUploads.shared
         for item in items {
             guard let copy = item.copy else { continue }
-            let name = UploadNames.freeName(item.name, among: Array(taken))
+            let name = taken.next(name: item.name)
             let id = UUID()
             do {
                 Unbacked.folder(ShareHandoff.transfers)
@@ -275,7 +275,6 @@ final class SaveModel {
                     try note.write()
                     return note
                 }
-                taken.insert(name.lowercased())
                 uploads.start(note)
                 notes.append(note)
                 sent.insert(item.id)

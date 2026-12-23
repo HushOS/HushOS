@@ -12,6 +12,7 @@ import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
 import com.hushos.app.ui.AccessText
+import com.hushos.app.data.transfers.UploadNames
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldHeight
@@ -416,7 +417,7 @@ fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val clean = name.trim()
     val siblings = item.node.parentId?.let { state.folders[it] }.orEmpty()
-    val taken = clean != item.name && siblings.any { it.id != item.id && it.name.equals(clean, ignoreCase = true) }
+    val taken = clean != item.name && siblings.any { it.id != item.id && UploadNames.key(it.name) == UploadNames.key(clean) }
     val error = when { clean.isEmpty() -> "Enter a name."; taken -> "“$clean” is already in this folder. Try another name."; else -> null }
     val save = {
         // The dialog goes with the keyboard: left up, it covers the list the new name lands in.

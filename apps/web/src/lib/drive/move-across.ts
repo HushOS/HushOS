@@ -10,8 +10,8 @@ import {
     folderQueryOptions,
     inShare,
     invalidateFolders,
-    nextName,
 } from '@/lib/drive/drive';
+import { freeNames } from '@/lib/drive/free-name';
 import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families-shell';
@@ -110,7 +110,7 @@ export async function moveAcross(
     const listing = await queryClient.fetchQuery(
         folderQueryOptions(destination.id, destination.workspaceId),
     );
-    const taken = new Set(listing.children.map((child) => child.name));
+    const free = freeNames(listing.children.map((child) => child.name));
     let done = 0;
     const tick = () => options.onProgress?.(++done);
 
@@ -193,8 +193,7 @@ export async function moveAcross(
     for (const node of nodes) await refuseLarge(node);
     try {
         for (const node of nodes) {
-            const name = nextName(node.name, taken);
-            taken.add(name);
+            const name = free.next(node.name);
             const folders: { from: DriveNode; to: DriveNode }[] = [];
             const queued = await moveTree(node, destination, name, folders);
             if (node.kind === 'folder')

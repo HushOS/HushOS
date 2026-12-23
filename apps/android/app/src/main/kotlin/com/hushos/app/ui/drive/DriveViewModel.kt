@@ -5022,7 +5022,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val writer = com.hushos.app.data.transfers.VaultSaveWriter(opening, storage = { Auth.storage(context) })
                     val (folder, _) = writer.editTarget(items.first())
-                    val taken = opening.listChildren(folder.id, folder.node.workspaceId).map { it.name.lowercase() }.toSet()
+                    val taken = opening.listChildren(folder.id, folder.node.workspaceId).map { it.name }.toSet()
                     val name = com.hushos.app.data.transfers.UploadNames.freeName(com.hushos.app.data.transfers.Compress.zipName(items, folder), taken)
                     Triple(folder, name, com.hushos.app.data.transfers.Compress.walk(opening, items.map(opening::asSaved)))
                 }
@@ -5339,9 +5339,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun saveCopy(items: List<Opened>) = viewModelScope.launch {
         val root = copyRoot() ?: return@launch
         // What stops this stops the copy too, which says so.
-        val taken = (quietly { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toMutableSet()
+        val taken = com.hushos.core.FreeNames((quietly { it.listChildren(root) } ?: emptyList()).map { it.name })
         for (item in items) {
-            val name = freeName(item.name, taken).also { taken.add(it.lowercase()) }
+            val name = taken.next(item.name)
             val ticket = begin("copy", item.name)
             var reason: String? = null
             val ok = write(root, { reason = it }) { vault -> vault.copyAcross(item.id, root, name) { fraction -> progress(ticket, fraction) } }
@@ -5357,7 +5357,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The same, from a link someone opened here: read through the link, uploaded under this account's keys. */
     fun saveLinkCopy(link: com.hushos.app.data.drive.LinkVault, item: Opened) = viewModelScope.launch {
         val root = copyRoot() ?: return@launch
-        val taken = (quietly { it.listChildren(root) } ?: emptyList()).map { it.name.lowercase() }.toSet()
+        val taken = (quietly { it.listChildren(root) } ?: emptyList()).map { it.name }.toSet()
         val ticket = begin("copy", item.name)
         var reason: String? = null
         notify("Saving a copy of “${item.name}”")
@@ -5795,8 +5795,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun nameNow(name: String, folder: String, others: List<Outgoing>, listed: List<Opened>): String {
         val drawn = state.value.folders[folder] ?: listed
         val coming = pendingUploads.namesInto(folder)
-        if (name.lowercase() !in coming && drawn.none { !it.isFolder && it.name.lowercase() == name.lowercase() }) return name
-        return freeName(name, drawn.mapTo(HashSet(coming)) { it.name.lowercase() }.apply { others.mapTo(this) { it.name.lowercase() } })
+        val key = com.hushos.app.data.transfers.UploadNames::key
+        if (key(name) !in coming && drawn.none { !it.isFolder && key(it.name) == key(name) }) return name
+        return freeName(name, drawn.mapTo(HashSet(coming)) { it.name }.apply { others.mapTo(this) { it.name } })
     }
 
     /* One picked file whose name a file in its destination already has, and that file. Whoever asks about a pick's holds the pick. */
@@ -5805,7 +5806,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * Picked files for one folder, each on its own: the ones whose name a file there has are
      * asked about (each its own question, even two picks of one name), and the rest go under
-     * their own name, or the next free one when an earlier pick took it. `taken` (lower case)
+     * their own name, or the next free one when an earlier pick took it. `taken` (by `UploadNames.key`)
      * gains the free names.
      */
     fun sortPicked(picked: List<Pair<Uri, String>>, folderId: String, folderName: String, children: List<Opened>, taken: MutableSet<String>, pick: Pick): Pair<List<Outgoing>, List<Clash>> {
@@ -5816,7 +5817,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         for ((file, placement) in picked.zip(placements)) when (placement) {
             is com.hushos.app.data.transfers.UploadNames.Placement.Free -> free.add(Outgoing(file.first, placement.name))
             com.hushos.app.data.transfers.UploadNames.Placement.Clash ->
-                clashes.add(Clash(file.first, file.second, folderId, folderName, existing.firstOrNull { it.name.equals(file.second, ignoreCase = true) }, pick))
+                clashes.add(Clash(file.first, file.second, folderId, folderName, existing.firstOrNull { com.hushos.app.data.transfers.UploadNames.key(it.name) == com.hushos.app.data.transfers.UploadNames.key(file.second) }, pick))
         }
         return free to clashes
     }
@@ -5896,7 +5897,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             for ((folder, picked) in groups) {
                 val children = listing(folder) ?: continue
                 val name = places.values.first { it.first == folder }.second
-                val names = children.map { it.name.lowercase() }.toMutableSet()
+                val names = children.map { com.hushos.app.data.transfers.UploadNames.key(it.name) }.toMutableSet()
                 val (free, asked) = sortPicked(picked.map { it.uri to it.name }, folder, name, children, names, pick)
                 taken[folder] = names
                 if (free.isNotEmpty()) sending.add(folder to free)

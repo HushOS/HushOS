@@ -195,3 +195,15 @@ describe('a name already taken by a file this person may only view', () => {
         expect(went()).toEqual([]);
     });
 });
+
+/* A Mac writes "é" as two letters, and what is in a folder may have it as one. */
+test('a name in another spelling is the same name, there already or dropped twice', async () => {
+    const [composed, apart] = ['caf\u00e9.txt', 'cafe\u0301.txt'];
+    world.now.A = [fileNode(composed)];
+    world.answers = [{ action: 'skip', all: false }];
+    await enqueueDropped(new QueryClient(), folderNode('A'), dropped(apart));
+    expect(world.asked).toHaveLength(1);
+    world.now.A = [];
+    await enqueueDropped(new QueryClient(), folderNode('A'), dropped(composed, apart));
+    expect(went()).toEqual([`A/${composed}`, 'A/cafe\u0301 (2).txt']);
+});
