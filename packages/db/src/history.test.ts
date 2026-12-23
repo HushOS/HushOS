@@ -1106,10 +1106,9 @@ describe('in a family, a member’s batch', () => {
                 here: () => true,
             });
             expect(wait).toBeNull();
-            const next = await change(family, top, manager.userId);
-            const over = await next.send(top, area);
+            const next = await change(family, file, manager.userId, 'every', true);
             const key = generateKey();
-            const his = await next.send(file, over.now, {
+            const his = await next.send(file, top, {
                 by: manager.userId,
                 key,
                 ring: async () => {
