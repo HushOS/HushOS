@@ -570,6 +570,7 @@ enum OpenIn {
             // The row the copy is of: a newer version may have come down instead (a replacement can rename or retype it).
             var item = item
             do { file = try await store.fetch(item, adopted: { item = $0 }) } catch {
+                if await store.endedWithShare(item, after: error) { return }
                 if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t open “\(item.name)”. " + words) }
                 return
             }

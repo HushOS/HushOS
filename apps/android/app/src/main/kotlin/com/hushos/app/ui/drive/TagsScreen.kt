@@ -1,7 +1,6 @@
 package com.hushos.app.ui.drive
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,8 +32,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +66,7 @@ import com.hushos.app.data.drive.NameOrder
 import com.hushos.app.data.drive.Tag
 import com.hushos.app.data.drive.TagRegistry
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.ui.AddButton
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.ColourDialog
 import com.hushos.app.ui.DestinationBar
@@ -135,7 +133,7 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     Scaffold(
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         topBar = { DestinationBar("Tags", onBack = onBack) },
-        floatingActionButton = { NewTagButton { creating = true } },
+        floatingActionButton = { AddButton("New tag", Icons.Outlined.Add) { creating = true } },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (state.unreachable) OfflineCapsule()
@@ -172,20 +170,6 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
             // A tag added to a place the filter hides would seem lost, so the filter goes back to All.
             adding = { place -> if (shown.none { it.workspace == place.workspace }) whose = 0 }) { creating = false }
     }
-}
-
-/* The page's one way to add: Files' round button, with its words. */
-@Composable
-private fun NewTagButton(onClick: () -> Unit) {
-    val alpine = Alpine.colors
-    val shape = RoundedCornerShape(16.dp)
-    ExtendedFloatingActionButton(
-        onClick = onClick, shape = shape, containerColor = alpine.tint, contentColor = alpine.onTint,
-        elevation = if (alpine.high) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else FloatingActionButtonDefaults.elevation(),
-        // The name is the icon's: the button hides its text from TalkBack.
-        icon = { Icon(Icons.Outlined.Add, "New tag") }, text = { Text("New tag") },
-        modifier = Modifier.padding(bottom = LocalFootBars.current).then(if (alpine.high) Modifier.border(2.dp, alpine.edge, shape) else Modifier),
-    )
 }
 
 @Composable

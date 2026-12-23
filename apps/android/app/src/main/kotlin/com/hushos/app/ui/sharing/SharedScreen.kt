@@ -188,8 +188,10 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
         return
     }
     openedId?.let { id ->
-        // A shared folder gets the full Files screen: search, select, paste, add, all in the sharer's drive.
-        val root = opened
+        // A shared folder gets the full Files screen: search, select, paste, add, all in the sharer's drive. Its share ended,
+        // it is out of the list at once, and the screen it had closes itself and says so.
+        val last = remember(id) { arrayOfNulls<Opened>(1) }
+        val root = opened?.also { last[0] = it } ?: last[0]
         if (root != null) BrowseScreen(model, state, start = root, onLeave = { openedId = null })
         else {
             // After a restart the shares are listed again before the folder can be found.

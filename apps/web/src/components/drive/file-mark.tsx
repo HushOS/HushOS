@@ -125,7 +125,7 @@ function PageMark({
     );
 }
 
-/* A video frame's play badge. No duration: the app does not store one. */
+/* A video frame's play badge. No duration: only Photos says it. */
 function PlayBadge({ box }: { box: number }) {
     return (
         <span

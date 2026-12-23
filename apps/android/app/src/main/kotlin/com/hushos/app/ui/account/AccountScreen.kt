@@ -107,6 +107,7 @@ import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.formatQuota
 import com.hushos.app.ui.drive.formatSpace
+import com.hushos.app.ui.families.FamilyFolderScreen
 import com.hushos.app.ui.families.FamilyPage
 import com.hushos.app.ui.families.FamilyPart
 import com.hushos.app.ui.families.FamilyRoute
@@ -160,7 +161,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     // What opened the app names a page: it stands on Settings itself, whatever was open there, so Back leads to Settings.
     val land = { to: Page ->
         showingPeople = false
-        (FamilyRoute.of(familyRoute) as? FamilyRoute.Settings)?.let { model.families.dropOpening(it.groupId) }
+        FamilyRoute.of(familyRoute)?.let { model.families.dropOpening(it.groupId) }
         familyRoute = null
         page = to
         model.clearRequest()
@@ -177,7 +178,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
                 families.openLetIn(opening.groupId, opening.waiting)
                 showingPeople = false
                 page = Page.MAIN
-                landing.groupId?.let { group -> familyRoute = FamilyRoute.Settings(group).save() }
+                landing.groupId?.let { group -> familyRoute = FamilyRoute.People(group).save() }
             }
             model.clearRequest()
         }
@@ -224,11 +225,13 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         Page.ABOUT -> { AboutScreen(state, back); return }
         Page.MAIN -> {}
     }
-    // A family's settings; its folders are in Files.
-    (FamilyRoute.of(familyRoute) as? FamilyRoute.Settings)?.let { route ->
+    // A family's page, at its people, and a folder opened from it: Back from the folder is the page at its folders.
+    FamilyRoute.of(familyRoute)?.let { route ->
         // Left before a notice's Let them in could open (its list not read): it doesn't open on a later visit.
         val leave = { model.families.dropOpening(route.groupId); familyRoute = null }
-        FamilyPage(model, route.groupId, FamilyPart.SETTINGS, onLeft = leave, onBack = leave)
+        if (route is FamilyRoute.Folder) FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
+        else FamilyPage(model, route.groupId, if (route is FamilyRoute.Folders) FamilyPart.FOLDERS else FamilyPart.PEOPLE, onLeft = leave,
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }, onBack = leave)
         return
     }
     val scroll = androidx.compose.material3.TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -262,7 +265,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
                 SettingsRow("Trash", if (model.families.trashFamily != null || model.families.served == null) null else state.storage?.let { trashSummary(it.trashItems, it.trashBytes) }, Icons.Outlined.Delete) { page = Page.TRASH }
             }
             SettingsGroup {
-                FamilySettingsRows(model) { familyRoute = FamilyRoute.Settings(it).save() }
+                FamilySettingsRows(model) { familyRoute = FamilyRoute.People(it).save() }
                 SettingsRow("Contacts", count(state.contactCount), Icons.Outlined.Contacts) { showingPeople = true }
             }
             SettingsGroup {

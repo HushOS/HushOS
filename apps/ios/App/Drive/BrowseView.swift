@@ -215,6 +215,51 @@ struct BrowseView: View {
 }
 
 /*
+ * A folder out of what somebody shares with this account closes when that share ends, as the viewer does: its names are no
+ * longer this person's to read. Only the server's list of shares says so, and only of the share that held the folder. A viewer
+ * over it goes first, or stays with an open editor's text. Folders above it close as they come back on screen.
+ */
+private struct ClosesWithShare: ViewModifier {
+    @Environment(DriveStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    /* The very row this place on the stack was opened with; nil for Files' top and a family's own pages. */
+    let folder: Opened?
+    /* The share it is open through, noted as it first comes on screen: `share` is nil in this account's own and in a family's. */
+    @State private var open: SharedHold?
+    @State private var openedAt = ContinuousClock.now
+
+    func body(content: Self.Content) -> some View {
+        content
+            .task(id: "\(store.mountsSeen)-\(store.viewerOpen)-\(store.offlineVersion)-\(store.myWorkspace ?? "")") {
+                guard let folder else { return }
+                if open == nil {
+                    // Whose it is may not be known yet, without the shares and this account's own drive.
+                    guard store.owner(of: folder) != .unknown else { return }
+                    let through = await store.openedThrough(folder)
+                    guard !Task.isCancelled else { return }
+                    open = SharedHold(through: through)
+                }
+                guard var held = open, held.share != nil else { return }
+                store.sharedFoldersOnScreen.insert(folder.ref)
+                // Opened before the shares were listed at all.
+                guard store.mountsSeen > 0 else { Task { await store.askSharesAgain() }; return }
+                // It was kept, and that is how its end was found out.
+                var ended = store.keptGone(folder.ref, since: openedAt)
+                if !ended {
+                    ended = await store.standing(folder, held: &held) == .ended
+                    guard !Task.isCancelled else { return }
+                    open = held
+                }
+                guard ended, !store.viewerOpen else { return }
+                store.sayShareEnded(folder, through: held.share)
+                dismiss()
+            }
+            .onAppear { if open?.share != nil { Task { await store.askSharesAgain() } } }
+            .onDisappear { if let folder { store.sharedFoldersOnScreen.remove(folder.ref) } }
+    }
+}
+
+/*
  * A folder as the board draws it: a large title with Add and More in the bar, the
  * access banner when it is shared, then one card of 56pt rows that say who can open
  * each thing. Selecting swaps the tab bar for a labelled toolbar. Trash lives in
@@ -225,6 +270,8 @@ struct FolderView: View {
     let folderId: String
     let title: String
     var isRoot = false
+    /* The row it was opened with, for a folder on a stack. */
+    var opened: Opened?
     @State private var loaded = false
     @State private var showingImporter = false
     @State private var showingFolder = false
@@ -374,7 +421,7 @@ struct FolderView: View {
         .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
         .navigationDestination(for: Opened.self) { folder in
             // Handed over, not inherited: the header's buttons can be drawn before a pushed folder has its stack's environment.
-            FolderView(folderId: folder.id, title: folder.name).environment(store)
+            FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store)
         }
         .refreshable {
             await store.refresh(folder: folderId)
@@ -446,6 +493,7 @@ struct FolderView: View {
         }
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: children, store: store)
+        .modifier(ClosesWithShare(folder: isRoot ? nil : opened))
         .onChange(of: children.map(\.id)) { _, ids in selection.formIntersection(ids) }
         // Its tag deleted, here or by someone else in the family: the folder again, never an empty list under no tag.
         .onChange(of: tagFilter != nil && tagList.standing(tagFilter) == nil) { _, gone in if gone { tagFilter = nil } }

@@ -391,6 +391,8 @@ public actor Vault {
     var photoNow: @Sendable () -> Date = { Date() }
     /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
     var shareRoles: [String: [String: String]] = [:]
+    /* The newest list of shares answered, taken in or being taken in, by its number (listShares). */
+    var sharesTaken: (number: Int, list: Task<[ShareMount], Error>)?
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
     var sharedByMeRequest: Task<SharedByMeResponse, Error>?
 
@@ -1311,6 +1313,17 @@ public actor Vault {
             }
         }
         return found
+    }
+
+    /* What `item`, being opened, is open through: the one of `listed` that holds it, or the highest folder known here where none is known to. */
+    public func openedThrough(_ item: NodeRef, listed: Set<NodeRef>) -> NodeRef {
+        if let share = holders(listed, of: [item])[item] { return share }
+        var top = item
+        for _ in 0 ..< 256 {
+            guard let above = opened[top]?.node.parentId, case let folder = NodeRef(workspaceId: item.workspaceId, nodeId: above), opened[folder] != nil else { break }
+            top = folder
+        }
+        return top
     }
 
     public func within(_ roots: Set<NodeRef>, _ items: Set<NodeRef>) -> Set<NodeRef> { Set(holders(roots, of: items).keys) }
