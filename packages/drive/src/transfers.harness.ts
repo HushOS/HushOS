@@ -136,6 +136,7 @@ export function harness(
         openNodes?: TransferManagerOptions['openNodes'];
         inShare?: TransferManagerOptions['inShare'];
         readPhoto?: TransferManagerOptions['readPhoto'];
+        thumbnail?: TransferManagerOptions['thumbnail'];
         sealPhotoRecord?: TransferManagerOptions['sealPhotoRecord'];
         takesOut?: TransferManagerOptions['takesOut'];
         owedPhotos?: TransferManagerOptions['owedPhotos'];
@@ -658,6 +659,7 @@ export function harness(
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
         inShare: options.inShare,
         readPhoto: options.readPhoto,
+        thumbnail: options.thumbnail,
         sealPhotoRecord: options.sealPhotoRecord,
         takesOut: options.takesOut,
         owedPhotos: options.owedPhotos,

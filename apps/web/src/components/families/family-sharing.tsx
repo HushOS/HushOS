@@ -242,7 +242,9 @@ function SharedOutside({ userId, groupId }: { userId: string; groupId: string })
                     workspaceId: link.workspaceId,
                     nodeId: link.nodeId,
                     sharedBy: link.sharedBy?.name ?? 'Someone',
-                    to: 'Link',
+                    to: link.hasPassword
+                        ? 'Anyone with the link and its password'
+                        : 'Anyone with the link',
                     granteeUserId: null,
                     record: link.record,
                     recordDigest: link.recordDigest,

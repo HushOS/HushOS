@@ -368,6 +368,11 @@ describe('syncing a family', () => {
         expect([await checks(), await checks()]).toEqual([1, 1]);
         wrong = [6, 7];
         expect(await checks()).toBe(2);
+        // Right again, and then wrong as before: a new question.
+        wrong = [];
+        expect(await checks()).toBe(2);
+        wrong = [6, 7];
+        expect(await checks()).toBe(3);
     });
 
     test('a newer list found wrong while the keys were asked for has them asked for again', async () => {

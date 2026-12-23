@@ -33,6 +33,8 @@ export type KeptRemoval = {
     demoted: FamilyEntry | null;
     /* The outbox entry it staged last: its end may be the removal's too. */
     outboxId: string | null;
+    /* A kept call that took them out landed; said once the member list was read (sayRemoved). */
+    landed?: true;
 };
 
 /* An entry's every field, so nothing of it can have moved unseen. */
@@ -78,7 +80,16 @@ function isKept(value: unknown, id: string): value is KeptRemoval {
     );
 }
 
-export async function keepRemoval(ctx: GroupContext, groupId: string, removal: KeptRemoval) {
+export const hasRemoval = async (ctx: GroupContext, groupId: string, id: string) =>
+    (await ctx.store.removals(ctx.userId, groupId)).some((row) => row.id === id);
+
+/* False, and nothing written, where `still` and this device no longer keeps it: whatever let go of it said so. */
+export async function keepRemoval(
+    ctx: GroupContext,
+    groupId: string,
+    removal: KeptRemoval,
+    still = false,
+) {
     const began = ctx.session?.();
     const { envelope } = await ctx.rpc('groupStoreSeal', {
         userId: ctx.userId,
@@ -86,8 +97,10 @@ export async function keepRemoval(ctx: GroupContext, groupId: string, removal: K
         store: 'removals',
         value: removal,
     });
+    if (still && !(await hasRemoval(ctx, groupId, removal.id))) return false;
     sameSession(ctx, began);
     await ctx.store.putRemoval({ id: removal.id, userId: ctx.userId, groupId, envelope });
+    return true;
 }
 
 /*
@@ -110,23 +123,25 @@ export async function loadRemovals(ctx: GroupContext, groupId: string) {
 }
 
 /*
- * Whom the removals kept on this device are about, with their first name. One that no longer opens
- * can never go on, so is about nobody (loadRemovals lets go of it, and says so); a worker that fails
- * for another reason throws, never read as none.
+ * The removals kept on this device, for whoever only looks. One that no longer opens can never go on,
+ * so isn't one (loadRemovals lets go of it, and says so); a worker that fails for another reason
+ * throws, never read as none.
  */
-export async function beingRemoved(ctx: GroupContext, groupId: string) {
-    const people = new Map<string, string>();
-    for (const row of await ctx.store.removals(ctx.userId, groupId)) {
-        const kept = await open(ctx, row);
-        if (kept) people.set(kept.userId, kept.first);
-    }
-    return people;
+export async function keptRemovals(ctx: GroupContext, groupId: string) {
+    const rows = await ctx.store.removals(ctx.userId, groupId);
+    const kept = await Promise.all(rows.map((row) => open(ctx, row)));
+    return kept.filter((removal) => removal !== null);
 }
+
+/* Whom they are about, with their first name. */
+export const beingRemoved = async (ctx: GroupContext, groupId: string) =>
+    new Map((await keptRemovals(ctx, groupId)).map(({ userId, first }) => [userId, first]));
 
 /*
  * A member list would take in the keys of someone whose removal a manager confirmed here (`people`,
- * by first name): that removal goes first. Thrown before anything is signed, so their entry stays the
- * one it was confirmed over.
+ * by first name), or what is due would be signed beside a call of theirs that has no answer yet: that
+ * removal goes first. Thrown before anything is kept or sent, so their entry stays the one it was
+ * confirmed over.
  */
 export class RemovalFirst extends Error {
     override name = 'RemovalFirst';
@@ -151,28 +166,37 @@ export const removedWords = (first: string, family: string) =>
 
 /*
  * Kept calls that removed someone landed with nobody waiting on them: said once, if the member list
- * read since no longer has them. A call may have landed long ago, and they were let in again.
+ * read since no longer has them. A call may have landed long ago, and they were let in again. Kept
+ * until then: where that list couldn't be read, the next one says it.
  */
-export function sayRemoved(ctx: GroupContext, ended: readonly KeptRemoval[], view: GroupView) {
-    for (const { userId, first, family } of ended)
+export async function sayRemoved(
+    ctx: GroupContext,
+    ended: readonly KeptRemoval[],
+    view: GroupView,
+) {
+    for (const { id, userId, first, family } of ended) {
+        await ctx.store.deleteRemoval(id);
         if (!activeEntry(view, userId)) ctx.removalEnded?.(removedWords(first, family), true);
+    }
 }
 
 /* How long a removal may go on by itself: past this, only the manager asking again removes anyone. */
 const GOES_ON_MS = 3 * 24 * 60 * 60_000;
 
 /* Said once of a removal let go of before it was made; `again` where the manager can still ask for it. */
-const notRemoved = ({ first, family }: KeptRemoval, again: boolean) =>
+export const notRemoved = (
+    { first, family }: Pick<KeptRemoval, 'first' | 'family'>,
+    again: boolean,
+) =>
     `${first} wasn’t removed from ${family}.${again ? ' Remove them again if you still want to.' : ''}`;
 
 /*
  * Why a removal no call of which may still land mustn't go on by itself: whoever confirmed it doesn't
- * manage the family any more, or confirmed it too long ago. Null while it may.
+ * manage the family any more, or confirmed it too long ago; as a code for stoppedWords. Null while it may.
  */
-export function lapsedWords(ctx: GroupContext, removal: KeptRemoval, view: GroupView) {
-    if (!activeEntry(view, ctx.userId)?.roles.includes('members'))
-        return notRemoved(removal, false);
-    return tooLongAgo(ctx, removal) ? notRemoved(removal, true) : null;
+export function lapsedFor(ctx: GroupContext, removal: KeptRemoval, view: GroupView) {
+    if (!activeEntry(view, ctx.userId)?.roles.includes('members')) return 'forbidden';
+    return tooLongAgo(ctx, removal) ? 'too-long' : null;
 }
 
 export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
@@ -180,23 +204,63 @@ export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
     return now - (removal.at ?? now) > GOES_ON_MS;
 }
 
-/* Why a removal nobody was waiting on stopped for good, in the words its sheet would have used. */
+/* What no other press mends before somebody else did something: said with why (refusalCopy). */
+const NEEDS_MORE = ['root-mid-rotation', 'last-holder', 'organizer', 'too-large'];
+
+/* Everyone who stays gets the folders' new keys: another member the page offers Continue for is let back in first. */
+export const continueWords = ({ first }: Pick<KeptRemoval, 'first'>) =>
+    `Someone’s account changed. Press Continue first, then remove ${first}.`;
+
+/*
+ * Why a removal nobody was waiting on stopped for good: whoever reads it no longer has its sheet open,
+ * so it always names them. `said`: the server's own sentence, which for a plan they pay for is what to
+ * do about it.
+ */
 export function stoppedWords(
     { first, family }: Pick<KeptRemoval, 'first' | 'family'>,
     code: string,
     data: unknown,
+    said?: string,
 ) {
     if (code === 'lost') return noticeCopy({ kind: 'changes-lost', groupId: '', count: 1 }, family);
     if (code === 'ends-lapsed')
         return `${first} wasn’t removed: that would end a plan they pay for. Remove them again to confirm.`;
-    return refusalCopy(code, data, { family, person: first });
+    if (code === 'continue') return continueWords({ first });
+    if (code === 'payer')
+        return said
+            ? `${notRemoved({ first, family }, false)} ${said}`
+            : refusalCopy(code, data, { family, person: first });
+    if (NEEDS_MORE.includes(code))
+        return `${notRemoved({ first, family }, false)} ${refusalCopy(code, data, { family })}`;
+    return notRemoved({ first, family }, code !== 'forbidden');
 }
 
 /*
- * A refusal that only means "not yet": someone else's leaving to finish first, or a plan busy for a
- * moment. It ends the call, never the removal.
+ * A refusal that only means "not yet": someone else's leaving to finish first, a plan busy for a
+ * moment, or an update of HushOS. It ends the call, never the removal.
  */
-export const goesOn = (code: string) => code === 'left-due' || code === 'busy';
+export const goesOn = (code: string) => ['left-due', 'busy', 'unsupported'].includes(code);
+
+/* The family or a folder of it moved meanwhile, or somebody else has something to finish in it first. */
+const MEANWHILE = [
+    'stale',
+    'members-changed',
+    'succession-due',
+    'no-seal',
+    'grants-due',
+    'rotating',
+    'not-rotating',
+    'epoch-stale',
+    'root-moved',
+    'document-stale',
+    'area-moved',
+];
+
+/*
+ * The same for a removal nobody waits on: what its sheet would answer with "Try again" is tried again
+ * the next time, for as long as it may go on (tooLongAgo), and held to the membership confirmed.
+ */
+export const waits = (code: string) => goesOn(code) || MEANWHILE.includes(code);
 
 /* A removal whose call can't be read any more was said to be lost: nothing makes it again unasked. */
 export async function dropRemovalOf(ctx: GroupContext, groupId: string, outboxId: string) {

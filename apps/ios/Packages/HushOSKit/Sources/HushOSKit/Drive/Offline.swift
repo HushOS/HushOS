@@ -17,7 +17,7 @@ import HushOSCore
 private let offlineLog = Logger(subsystem: "com.hushos.app", category: "offline")
 
 public enum Offline {
-    public struct Entry: Codable, Sendable, Identifiable, Equatable {
+    public struct Entry: Codable, Sendable, Identifiable, Hashable {
         public let id: String
         public let name: String
         public let versionId: String
@@ -39,7 +39,7 @@ public enum Offline {
     }
 
     /* A folder kept on this phone: every file inside it and its subfolders, now and as they change. */
-    public struct KeptFolder: Codable, Sendable, Identifiable, Equatable {
+    public struct KeptFolder: Codable, Sendable, Identifiable, Hashable {
         public let id: String
         public var name: String
         public let workspaceId: String
@@ -155,29 +155,30 @@ public enum Offline {
     public struct Unshared: Sendable, Equatable {
         public let id: String
         public let name: String
+        public let workspaceId: String
     }
 
     /*
      * Kept copies from shares that are no longer shared with this account: the folder and
      * every file kept from that workspace go. `own` is this account's workspace; `shared`
-     * the workspaces shares still open; `ended` the files kept on their own that no share reaches
-     * any more although their workspace still shares something (Vault.endedShareFiles). A family's
-     * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, from a newer
-     * share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
+     * the workspaces shares still open; `ended` the folders and the files kept on their own that no share
+     * reaches any more although their workspace still shares something (Vault.keptInDoubt). A family's
+     * are no share's and stay. `among`: what was kept when the shares were asked for; anything kept since, kept anew, from a
+     * newer share or by the account that signed in meanwhile, is judged by none of that. Returns what was removed, a folder's
      * files not counted apart. `session`: the one the shares were asked for in; nothing goes once it has ended.
      */
     @discardableResult
-    public static func forgetUnshared(own: String, shared: Set<String>, ended: Set<KeptID> = [], among: Set<KeptID>? = nil, session: CopySession? = nil) -> [Unshared] {
+    public static func forgetUnshared(own: String?, shared: Set<String>, ended: Set<KeptID> = [], among: SharesHere? = nil, session: CopySession? = nil) -> [Unshared] {
         if let session { return session.whileOpen { forgetUnshared(own: own, shared: shared, ended: ended, among: among) } ?? [] }
         return changing { () -> [Unshared] in
-            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && !shared.contains($0.workspaceId) && among?.contains($0.keptID) != false }
+            let folders = keptFolders().filter { $0.groupId == nil && $0.workspaceId != own && (!shared.contains($0.workspaceId) || ended.contains($0.keptID)) && among?.folders.contains($0) != false }
             for folder in folders { forget(folder: folder) }
             let files = entries().filter { entry in
-                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own, among?.contains(entry.keptID) != false else { return false }
+                guard entry.groupId == nil, let workspace = entry.workspaceId, workspace != own, among?.files.contains(entry) != false else { return false }
                 return !shared.contains(workspace) || ended.contains(entry.keptID)
             }
             for entry in files { forget(entry) }
-            return folders.map { Unshared(id: $0.id, name: $0.name) } + files.map { Unshared(id: $0.id, name: $0.name) }
+            return folders.map { Unshared(id: $0.id, name: $0.name, workspaceId: $0.workspaceId) } + files.map { Unshared(id: $0.id, name: $0.name, workspaceId: $0.workspaceId ?? "") }
         } ?? []
     }
 
@@ -752,20 +753,27 @@ extension Vault {
     }
 
     /*
-     * The files kept on their own out of a share that ended while its owner still shares something else: their workspace
-     * alone doesn't tell. One shared by itself stands while `roots`, the shares the server just listed, names it; one from
-     * inside a shared folder is asked about, and only an answer that it is gone ends it (`isGone`).
+     * What is kept out of a share that may have ended while its owner still shares something else: its workspace alone doesn't
+     * tell. A file kept on its own stands while `roots`, the shares the server just listed, name it; a folder, while one of them
+     * is known to hold it. The rest is asked about (`keptGone`).
      */
-    public func endedShareFiles(roots: Set<String>, shared: Set<String>) async -> Set<Offline.KeptID> {
-        guard let own = try? await workspaceId().lowercased() else { return [] }
-        let (roots, shared) = (Set(roots.map { $0.lowercased() }), Set(shared.map { $0.lowercased() }))
-        var ended: Set<Offline.KeptID> = []
-        for entry in Offline.entries() where entry.groupId == nil && entry.folderId == nil {
-            guard let drive = entry.workspaceId?.lowercased(), drive != own, shared.contains(drive), !roots.contains(entry.id.lowercased()) else { continue }
-            if await isGone(NodeRef(workspaceId: drive, nodeId: entry.id)) { ended.insert(entry.keptID) }
+    public func keptInDoubt(own: String, roots: Set<NodeRef>) -> [(ref: NodeRef, kept: Offline.KeptID, isFolder: Bool)] {
+        let (own, shared) = (own.lowercased(), Set(roots.map(\.workspaceId)))
+        func inDoubt(_ ref: NodeRef) -> Bool { ref.workspaceId != own && shared.contains(ref.workspaceId) && !roots.contains(ref) }
+        let files = Offline.entries().compactMap { entry -> (NodeRef, Offline.KeptID, Bool)? in
+            guard entry.groupId == nil, entry.folderId == nil, let drive = entry.workspaceId else { return nil }
+            let ref = NodeRef(workspaceId: drive, nodeId: entry.id)
+            return inDoubt(ref) ? (ref, entry.keptID, false) : nil
         }
-        return ended
+        let folders = Offline.keptFolders().compactMap { folder -> (NodeRef, Offline.KeptID, Bool)? in
+            let ref = NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id)
+            return folder.groupId == nil && inDoubt(ref) && within(roots, [ref]).isEmpty ? (ref, folder.keptID, true) : nil
+        }
+        return files + folders
     }
+
+    /* Whether the server says of one of those that it is gone; no answer isn't one. */
+    public func keptGone(_ ref: NodeRef, isFolder: Bool) async -> Bool { isFolder ? await goneByItself(ref, isFolder: true) : await isGone(ref) }
 
     /*
      * Brings kept copies up to the current version (replaced elsewhere: fetched again); returns the ones

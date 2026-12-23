@@ -551,6 +551,9 @@ class FakeDrive : AutoCloseable {
         shares.add(Share(UUID.randomUUID().toString(), nodeId, base64urlEncode(envelope), node.keyEpoch, servedAs))
     }
 
+    /* Grace stops sharing `nodeId`; a share further up, or of anything else, goes on. */
+    fun stopSharingWithMe(nodeId: String) = synchronized(lock) { shares.removeAll { it.node == nodeId } }
+
     /*
      * Grace's share of `nodeId` as her walk leaves it once it re-keyed the node: sealed again at its new key, and, while the
      * walk runs (`from`: the epoch it had), its key from before sealed beside it, or `bad` in its place. Null: the walk is over.
@@ -778,7 +781,7 @@ class FakeDrive : AutoCloseable {
         val query = (exchange.requestURI.rawQuery ?: "").split("&").filter { it.contains("=") }
             .associate { it.substringBefore("=") to URLDecoder.decode(it.substringAfter("="), "UTF-8") }
         val raw = exchange.requestBody.readBytes()
-        requests.add("$method $path")
+        synchronized(requests) { requests.add("$method $path") }
         clients.add("$method $path" to exchange.requestHeaders.getFirst("HushOS-Client"))
         groupWrites.add("$method $path" to exchange.requestHeaders.getFirst("HushOS-Group-Write"))
         try {
