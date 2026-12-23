@@ -74,7 +74,7 @@ extension Offline {
         let files = FileManager.default, partial = destination.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).part")
         return try gate.perform {
             try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard (try? files.copyItem(at: file, to: partial)) != nil, rename(partial.path, destination.path) == 0 else {
+            guard (try? files.copyItem(at: file, to: partial)) != nil, Darwin.rename(partial.path, destination.path) == 0 else {
                 try? files.removeItem(at: partial)
                 return false
             }

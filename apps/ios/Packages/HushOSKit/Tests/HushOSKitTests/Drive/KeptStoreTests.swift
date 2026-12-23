@@ -740,7 +740,7 @@ import Testing
             try phone.keep(place, Self.long, name: "long.bin")
             KeptLists.opened(try phone.key(), userId: phone.userId)
             let entry = try #require(Offline.allEntries().first)
-            #expect(try await Offline.copySealed(entry, to: out, gate: gate))
+            #expect(try await Offline.copySealed(KeptPlace(entry), to: out, gate: gate))
             #expect(try Data(contentsOf: out) == Self.long)
             #expect(try FileManager.default.contentsOfDirectory(atPath: out.deletingLastPathComponent().path) == ["long.bin"])
         }
@@ -782,7 +782,8 @@ import Testing
             try phone.keep(place, Self.long, name: "long.bin")
             try phone.change(phone.file(place, "object"), 9 * 1024 * 1024) { $0 ^= 1 }
             KeptLists.opened(try phone.key(), userId: phone.userId)
-            #expect(try await !Offline.copySealed(try #require(Offline.allEntries().first), to: out, gate: gate))
+            let entry = try #require(Offline.allEntries().first)
+            #expect(try await !Offline.copySealed(KeptPlace(entry), to: out, gate: gate))
             #expect(try FileManager.default.contentsOfDirectory(atPath: out.deletingLastPathComponent().path).isEmpty)
         }
     }
@@ -1469,7 +1470,7 @@ import Testing
             let place = try phone.place()
             let (card, object) = try phone.seal("late.txt", Data("late".utf8))
             try object.write(to: try phone.store().partial(place, card.content))
-            #expect(throws: Stopped.self) { _ = try phone.store().place(card, at: place, try phone.key(), phone.control()) { throw Stopped() } }
+            #expect(throws: Stopped.self) { _ = try phone.store().place(card, at: place, try phone.key(), phone.control(), check: { throw Stopped() }) }
             #expect(try phone.store().here().isEmpty)
         }
     }
