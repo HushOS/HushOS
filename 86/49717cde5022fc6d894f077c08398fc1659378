@@ -1,0 +1,57 @@
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_8558257b680530 264
+apps/web/src/lib/drive/drive-api.test.ts
+  s_4677cab5ae2f49::t_46304bc6c65218 12,24,46,202-212
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_4def6e42168d11 296-304
+apps/web/src/lib/platform/server/body-caps.test.ts
+  s_4677cab5ae2f49::t_2fce1c239d3052 7,123-163
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_830c22a268e902 33-38,68-79
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_f3028ce87dcca9 581,591,702,706
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_9f0815ebaf1b97 165-166,394-407,428,467-472,485
+packages/crypto/src/session.add-links.test.ts
+  s_4677cab5ae2f49::t_e2d6b6efeb3c8f 235-242,306-336
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_868f173a8dce30 1785-1788,2024,2026,2029,2038,4667
+packages/db/src/add-links.test.ts
+  s_4677cab5ae2f49::t_4f81020c9f9143 217-225
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_b5c027543c6b91 167,176,190,204-205
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_6f5e43dd1fe051 169-170,179-190
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_dacb835261c2b0 151,160-161
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_90d027ac0146aa 1-11,16-18,36,58,67,77,96,101,105-106,108-247
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_028c98a142ba42 15,19,21,45-47,70-74,77-81,135-153,171,236-239,250-290,295,358-359,392-422,473-486,492-499
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_dc1549f7473b50 192-195
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_f3e2c4a291c3d7 1061-1065
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_a16a566151bdad 7237,7267,7280-7291
+packages/drive/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_ff6414c12ea44e 191-224
+packages/drive/src/sent-files.ts
+  s_4677cab5ae2f49::t_8198edb538f346 42,104-118,145-147,155,158,165,167,172-174,193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8649717cde5022fc6d894f077c08398fc1659378",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
