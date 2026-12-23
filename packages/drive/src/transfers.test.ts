@@ -1003,10 +1003,17 @@ describe('journal and restore', () => {
             mode: string;
             node: { id: string; parentId: string };
             contentKeyEnvelope: string;
+            keyId: string;
         };
         expect(attach.mode).toBe('sibling');
         expect(attach.node.parentId).toBe('root');
         expect(attach.contentKeyEnvelope).toBe(`rewrapped-under-${attach.node.id}`);
+        // Both went with the name of the key they are under: the first file's, then the copy's own.
+        const [begin] = h.server.begins;
+        expect([begin!.keyId, attach.keyId]).toEqual([
+            `key-of-${begin!.node.id}`,
+            `key-of-${attach.node.id}`,
+        ]);
         expect(h.published).toEqual([attach.node.id]);
         // Nothing was sent twice, nothing aborted, and the journal row is gone.
         expect(h.calls.filter((call) => call === 'driveUploadSend')).toHaveLength(2);
@@ -4021,7 +4028,11 @@ describe('produced results', () => {
         await settle(5_000);
         expect(h.item(id!).status).toBe('done');
         expect(h.item(id!).stale ?? null).toBeNull();
-        expect((h.server.attached[0]!.input as { mode: string }).mode).toBe('same-node');
+        const { nodeId } = h.item(id!);
+        expect(h.server.attached[0]!.input).toMatchObject({
+            mode: 'same-node',
+            keyId: `key-of-${nodeId}`,
+        });
     });
 
     test('a same-file attach cancelled while its key is rewrapped is never sent', async () => {

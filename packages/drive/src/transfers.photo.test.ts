@@ -103,29 +103,55 @@ describe('the photo value of a new file', () => {
         expect(h.calls.filter((call) => call === 'driveUploadHash')).toHaveLength(1);
     });
 
-    test('names no hash and no details once the file changes on its way, and the upload still lands', async () => {
-        let changed = false;
-        const h = harness({
-            readPhoto,
-            // Rewritten after it was hashed and before its third chunk is encrypted.
-            digest: (_file, index) => (changed && index === 2 ? 'new bytes' : `old-${index}`),
-            encryptHold: (index) => {
-                if (index === 2) changed = true;
-                return undefined;
-            },
-        });
-        const { file } = picture(1, 3 * CHUNK);
-        const [id] = h.manager.enqueue([{ file, parent: node('root', null) }]);
+    test.each<[string, string, number, Blob | null, (number | null)[]]>([
+        ['a video says how long it is', 'video/webm', 1, new Blob(['a picture']), [12_345]],
+        ['one no picture could be made of does too', 'video/webm', 1, null, [12_345]],
+        // Its record is sealed again with the hash, once it is sent.
+        ['and a large one, also at its end', 'video/webm', 9, null, [12_345, 12_345]],
+        ['nothing but a video has a length', 'image/webp', 1, null, [null]],
+    ])('%s', async (_what, type, chunks, picture, lengths) => {
+        const thumbnail = async () => ({ picture, lengthMs: 12_345 });
+        const h = harness({ readPhoto, thumbnail });
+        const file = Object.assign(fakeFile(chunks * CHUNK, 'a'), { type });
+        h.manager.enqueue([{ file, parent: node('root', null) }]);
         await settle(5_000);
-        expect(h.item(id!).status).toBe('done');
-        const [first, last] = said(h);
-        expect(first!.hash).toBe('old-0,old-1,old-2');
-        expect(said(h)).toHaveLength(2);
-        expect(last).toMatchObject({ hash: null, details: { ...unknown, kind: 'picture' } });
-        // The first attempt's object is let go of: only the second is published.
-        expect(last!.objectId).not.toBe(first!.objectId);
+        const [last] = h.server.records;
+        const end = last && (JSON.parse(last.metadataEnvelope) as { metadata: NodeMetadata });
+        const values = [...said(h), ...(end ? [JSON.parse(end.metadata.attributes!.photo!)] : [])];
+        expect(values.map(({ details }: Said) => details.lengthMs)).toEqual(lengths);
         expect(h.server.completed).toHaveLength(1);
     });
+
+    test.each([
+        ['picture', 'image/jpeg', { taken, place }],
+        ['video', 'video/webm', { lengthMs: 12_345 }],
+    ])(
+        'names no hash and no details once a %s changes on its way, and the upload still lands',
+        async (kind, type, before) => {
+            let changed = false;
+            const h = harness({
+                readPhoto,
+                thumbnail: async () => ({ picture: null, lengthMs: 12_345 }),
+                // Rewritten after it was hashed and before its third chunk is encrypted.
+                digest: (_file, index) => (changed && index === 2 ? 'new bytes' : `old-${index}`),
+                encryptHold: (index) => {
+                    if (index === 2) changed = true;
+                    return undefined;
+                },
+            });
+            const file = Object.assign(picture(1, 3 * CHUNK).file, { type });
+            const [id] = h.manager.enqueue([{ file, parent: node('root', null) }]);
+            await settle(5_000);
+            expect(h.item(id!).status).toBe('done');
+            const [first, last] = said(h);
+            expect(first).toMatchObject({ hash: 'old-0,old-1,old-2', details: before });
+            expect(said(h)).toHaveLength(2);
+            expect(last).toMatchObject({ hash: null, details: { ...unknown, kind } });
+            // The first attempt's object is let go of: only the second is published.
+            expect(last!.objectId).not.toBe(first!.objectId);
+            expect(h.server.completed).toHaveLength(1);
+        },
+    );
 
     test('is checked against what was hashed after a reload too, chunk by chunk', async () => {
         const stash = fakeStash();

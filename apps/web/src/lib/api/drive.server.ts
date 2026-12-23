@@ -1,4 +1,5 @@
 import '@/lib/server-only';
+import { storageEnv } from '@hushos/env/storage';
 import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
@@ -735,7 +736,13 @@ export const driveApi = new Elysia()
                     response: { 200: historyResponse },
                 },
                 async ({ user, params, query }) =>
-                    drive.listHistory(user.id, query.workspaceId, params.id, query.after),
+                    drive.listHistory(
+                        user.id,
+                        query.workspaceId,
+                        params.id,
+                        query.after,
+                        storageEnv.DRIVE_PAST_KEYS_ENABLED,
+                    ),
             )
             .post(
                 '/drive/versions/:id/restore',
@@ -1064,11 +1071,15 @@ export const driveApi = new Elysia()
                 '/drive/workspaces/:id/replaced/confirm',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    body: t.Object({ items: replacedConfirmationsSchema }),
+                    body: t.Object({
+                        items: replacedConfirmationsSchema,
+                        // From an app that compares a file's past keys as well.
+                        pastKeys: t.Optional(t.Boolean()),
+                    }),
                     response: { 200: replacedConfirmedResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.confirmReplaced(user.id, params.id, body.items),
+                    drive.confirmReplaced(user.id, params.id, body.items, body.pastKeys),
             )
             // Change feeds: a range over the workspace's sequence; a share's is filtered to its subtree.
             .get(

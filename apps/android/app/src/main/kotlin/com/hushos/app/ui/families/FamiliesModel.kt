@@ -288,6 +288,10 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     /* The last accepted view of each family, kept while no answer leaves what was opened open. */
     val shown = mutableStateMapOf<String, FamilyView>()
     val details = mutableStateMapOf<String, GroupDetail>()
+    /* Each family's plan as last read here, with this account's own figures for what is free. */
+    val plans = mutableStateMapOf<String, com.hushos.app.data.families.FamilyPlan.Read>()
+    /* The newest question about each: only its answer counts. */
+    private val planReads = HashMap<String, Int>()
     val syncing = mutableStateMapOf<String, Boolean>()
     /* Each family's check while it is out, for one that must wait for it to end (catchUp). */
     private val syncDone = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableJob>()
@@ -866,7 +870,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val summary = list?.firstOrNull { it.id == ask.groupId } ?: return
         // Still theirs to change, as the family was last accepted here (never the read-only page of a sync with no answer).
         if (!manages(ask.groupId) || !writable(ask.workspaceId)) {
-            renamingFolder = ask.copy(error = "This folder can’t be changed on this phone right now.")
+            renamingFolder = ask.copy(error = "This folder can’t be changed here now.")
             return
         }
         val s = begin() ?: return
@@ -1193,11 +1197,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
 
     /*
      * Shared outside the family (a manager's list): every share and link made from the family's folders, each with its item's
-     * name as this phone opens it through the folder's keys (null: it couldn't be named). Read when a manager's page opens,
+     * item as this phone opens it through the folder's keys (null: it couldn't be named). Read when a manager's page opens,
      * and again when its member list or a folder's key change moves on. The read asked for last is the one shown: an earlier
      * one still naming its items would put back what a key change ended meanwhile.
      */
-    val sharedOutside = mutableStateMapOf<String, List<Pair<com.hushos.app.data.families.OutsideShare, String?>>>()
+    val sharedOutside = mutableStateMapOf<String, List<Pair<com.hushos.app.data.families.OutsideShare, com.hushos.app.data.vault.Opened?>>>()
     val outsideErrors = mutableStateMapOf<String, String>()
     private val outsideReads = HashMap<String, Int>()
     var endAsk by mutableStateOf<EndAsk?>(null)
@@ -1227,7 +1231,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         outsideReads[groupId] = read
         val result = gate.run(s) {
             val sync = s.owner.families
-            sync.outsideShares(groupId).map { it to runCatching { s.owner.familyItemNamed(it.workspaceId, it.nodeId)?.name }.getOrNull() }
+            sync.outsideShares(groupId).map { it to runCatching { s.owner.familyItemNamed(it.workspaceId, it.nodeId) }.getOrNull() }
         }
         if (result == null || !gate.current(s)) return@launch
         // The session's end counts whichever read heard it; only an earlier read's list and words are dropped.
@@ -1261,7 +1265,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 error.rethrowIfCancelled()
                 if (error is NotAuthenticated) { model.lostSession(); return@launch }
                 if (error is com.hushos.app.data.families.RekeyUnfinished && !error.listed) model.notice(com.hushos.app.data.families.END_UNLISTED, untilRead = true)
-                val name = sharedOutside[ask.groupId]?.firstOrNull { it.first.id == ask.share.id }?.second ?: "the item"
+                val name = sharedOutside[ask.groupId]?.firstOrNull { it.first.id == ask.share.id }?.second?.name ?: "the item"
                 model.notice(if (error is com.hushos.app.data.families.RekeyUnfinished)
                     "Access to “$name” stopped, but its keys haven’t changed yet. ${com.hushos.app.ui.drive.StopWords.MANAGERS}"
                     else "Couldn’t end it. ${FamilyWords.error(error)}", untilRead = false)
@@ -2114,6 +2118,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         result.getOrNull()?.let { if (gate.current(session)) details[groupId] = it }
     }
 
+    /* The family's plan, read for its page; one that couldn't be read leaves what the page showed, or says so (FamilyPlan.after). */
+    suspend fun loadPlan(groupId: String, session: FamilySession) {
+        val question = (planReads[groupId] ?: 0) + 1
+        planReads[groupId] = question
+        val read = run(session) { sync -> com.hushos.app.data.families.FamilyPlan.read(sync.vault.context, sync.vault.api.session, groupId) } ?: return
+        if (!gate.current(session) || planReads[groupId] != question) return
+        plans[groupId] = com.hushos.app.data.families.FamilyPlan.after(plans[groupId], read)
+    }
+
     /*
      * Removals a caller of the session's family sync found (FamilySync.takeRemovals): this model's own pass, or the
      * background work using the app's vault, which never reaches these screens otherwise. Each shown as a sync's Wiped
@@ -2202,7 +2215,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         verdicts.moved(groupId)
         shown.remove(groupId)
         tagPlacesSeen = tagPlaces().map { it.workspaceId.lowercase() }.toSet()
-        if (details) this.details.remove(groupId)
+        if (details) {
+            this.details.remove(groupId); plans.remove(groupId)
+            // A plan still on its way is of the family as it was.
+            planReads[groupId] = (planReads[groupId] ?: 0) + 1
+        }
     }
 
     /*
@@ -2292,7 +2309,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         passRunning = null
         listRun?.done?.complete(); listRun = null
         list = null; served = null; invitation = null; checking = null; listing = null; asked.clear()
-        states.clear(); names.clear(); shown.clear(); details.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
+        states.clear(); names.clear(); shown.clear(); details.clear(); plans.clear(); syncing.clear(); refreshed.clear(); problems.clear(); verdicts.reset()
         syncDone.values.forEach { it.complete() }; syncDone.clear(); tagPlacesSeen = emptySet()
         checkedAt.clear(); joining.clear(); syncedAt = 0L; folders = FamilyFolders(); held = null; heldStack = emptyMap(); shownRevision.clear()
         walks.clear(); walking.clear(); walkEnded.clear(); leaving = null; leftFamily = null

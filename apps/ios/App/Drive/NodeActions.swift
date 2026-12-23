@@ -426,8 +426,8 @@ private struct PromptSheet: View {
     }
 }
 
-/* A UIKit field, for the one thing SwiftUI's can't do: select part of its text when it opens. */
-private struct PromptField: UIViewRepresentable {
+/* A UIKit field, for the one thing SwiftUI's can't do: select part of its text when it opens. Return is the sheet's Save. */
+struct PromptField: UIViewRepresentable {
     @Binding var text: String
     let original: String
     let placeholder: String
@@ -451,7 +451,8 @@ private struct PromptField: UIViewRepresentable {
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         DispatchQueue.main.async {
             field.becomeFirstResponder()
-            let stem = selectStem ? (original as NSString).deletingPathExtension.count : original.count
+            // The field counts in UTF-16, where an emoji is longer than one.
+            let stem = (selectStem ? (original as NSString).deletingPathExtension : original).utf16.count
             if let start = field.position(from: field.beginningOfDocument, offset: 0),
                let end = field.position(from: field.beginningOfDocument, offset: max(0, stem)) {
                 field.selectedTextRange = field.textRange(from: start, to: end)
@@ -462,7 +463,9 @@ private struct PromptField: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
-        field.accessibilityValue = invalid ? "Not valid" : nil
+        // Beside what is typed, never in its place: VoiceOver reads this instead of the text.
+        field.accessibilityValue = invalid ? [text, "Not valid"].filter { !$0.isEmpty }.joined(separator: ", ") : nil
+        field.isEnabled = context.environment.isEnabled
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }

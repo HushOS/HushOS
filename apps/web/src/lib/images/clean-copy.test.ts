@@ -57,6 +57,8 @@ const server = vi.hoisted(() => ({
     versions: [] as { id: string; current: boolean; mayDelete: boolean }[],
     // Versions that refuse to go (the server answered an error for them).
     stuck: new Set<string>(),
+    /* This account isn't told of every version any more. */
+    untold: false,
     discarded: [] as string[],
     whileCurrent: [] as (string | undefined)[],
     // A server from before held deletes: its 501 `unsupported` for a Drive route it doesn't
@@ -81,8 +83,7 @@ vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({
         // Checked as they are saved, which is what the copy is signed by.
         checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
-        versions: async () => server.versions,
-        versionsNow: async () => server.versions,
+        versionsNow: async () => (server.untold ? null : server.versions),
         removeUnsharedCopy: async (...asked: unknown[]) => {
             server.removed.push(asked);
             return server.removal;
@@ -241,6 +242,7 @@ beforeEach(() => {
     server.stuck = new Set();
     server.discarded = [];
     server.onDiscard = null;
+    server.untold = false;
     server.whileCurrent = [];
     server.fromBefore = null;
     server.removed = [];
@@ -591,6 +593,15 @@ describe('replace and delete the original', () => {
         await expect(
             cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
         ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
+    });
+
+    test('nor is it once what is left can’t be told', async () => {
+        server.versions = versions('v-original');
+        server.onDiscard = () => (server.untold = true);
+        await expect(
+            cleanForSharing(new QueryClient(), job(photo('IMG.jpg'), 'replace')),
+        ).rejects.toThrow(PURGE_INCOMPLETE('IMG.jpg'));
+        expect(server.discarded).toEqual(['v-original']);
     });
 
     test('someone else’s version since: nothing replaced, nothing deleted', async () => {
