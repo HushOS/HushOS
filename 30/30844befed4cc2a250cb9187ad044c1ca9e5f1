@@ -1,0 +1,59 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_37d441a47388e9 478
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_345e6467cf506c 68,238-239,244-245
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_56c200af39259c 2305-2307,2326-2327
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_a13a9a1459652d 392
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FolderCapabilities.kt
+  s_4677cab5ae2f49::t_fb0ead5a577334 5,191-194
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_b9a72652f2d98a 309
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_171a3e5b1234f3 1464,1519
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/SharedScreen.kt
+  s_4677cab5ae2f49::t_4dd7b9be6c0838 301
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_8cbd9bc362fcbb 255,257-259,773,1066
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_85b94b815665cf 135-136,253,255-257,792,1123
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_2c9fff9a519e8f 3093
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_7d6bdce9068aba 208
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_307f2c8e1c87d0 218,559,596,703
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/FolderCapabilities.swift
+  s_4677cab5ae2f49::t_634a1ead65e66a 66
+apps/web/src/components/drive/node-actions.tsx
+  s_4677cab5ae2f49::t_680c83af9fe464 221,683
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_74554f33d355cc 699
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_2c559753741aab 625
+e2e/integrity.spec.ts
+  s_4677cab5ae2f49::t_c47d27d91dc096 259
+e2e/links.spec.ts
+  s_4677cab5ae2f49::t_fda8fdd2d7d43a 189,191
+e2e/return.spec.ts
+  s_4677cab5ae2f49::t_bb4db9bcb30066 105,123
+e2e/upload-tabs.spec.ts
+  s_4677cab5ae2f49::t_eaee7d2cab7fce 81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3030844befed4cc2a250cb9187ad044c1ca9e5f1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
