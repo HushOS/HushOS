@@ -2,8 +2,8 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "dd3d4cf5-dec2-4c92-aea4-675c7ff9481c",
-    "prevIds": ["4beb1917-7b22-4db2-a93c-0c977f25c36c"],
+    "id": "7c931cdf-0c1f-4869-9766-42abaf3e0336",
+    "prevIds": ["f494b111-a09d-41d3-b9d8-3b70749dbdde"],
     "footprints": [
         {
             "statementType": "alter_column",
@@ -76,7 +76,7 @@
                 "e|col|public.drive_shares.prev_share_envelope",
                 "e|col|public.drive_shares.prev_key_epoch"
             ],
-            "sqlHash": "3f2747ff35895c67"
+            "sqlHash": "442cceab2de3fe2b"
         },
         {
             "statementType": "alter_check",
@@ -134,7 +134,7 @@
             "op": "alter",
             "key": "checks\u0000[\"public\",\"drive_shares\",\"drive_shares_envelopes_valid\"]",
             "set": {
-                "value": "\"revoked_at\" is not null or (\"key_epoch\" >= 1 and octet_length(\"share_envelope\") in (72, 1160, 1256, 4565) and (\"prev_share_envelope\" is null) = (\"prev_key_epoch\" is null) and (\"prev_share_envelope\" is null or octet_length(\"prev_share_envelope\") in (72, 1160, 1256, 4565)))"
+                "value": "\"revoked_at\" is not null or (\"key_epoch\" >= 1 and octet_length(\"share_envelope\") in (72, 1160, 1256, 4565, 6363, 5883, 5045) and (\"prev_share_envelope\" is null) = (\"prev_key_epoch\" is null) and (\"prev_share_envelope\" is null or octet_length(\"prev_share_envelope\") in (72, 1160, 1256, 4565, 6363, 5883, 5045)))"
             }
         },
         {

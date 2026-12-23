@@ -12,10 +12,17 @@ import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveLinks, driveShareEvents, driveShares } from './schema';
+import {
+    driveLinks,
+    driveNodes,
+    driveShareEvents,
+    driveShares,
+    notificationEvents,
+    workspaces,
+} from './schema';
 
 /*
- * A share or link that ended keeps its ids, who and when. Its sealed keys, salt, password mark and use
+ * A share or link that ended keeps its ids, who, and when it was made and ended. Its sealed keys, salt, password mark and use
  * count go in the write that ends it, whichever path that is, and never come back.
  */
 
@@ -98,8 +105,8 @@ const linkRow = async (id: string) =>
     (await db.select().from(driveLinks).where(eq(driveLinks.id, id)))[0]!;
 const eventsOf = (id: string) => db.$count(driveShareEvents, eq(driveShareEvents.shareId, id));
 
-/* The whole rows, so that a column added later is either cleared or argued for here. */
-async function expectEmptied({ node, share, link }: Grants) {
+/* The whole rows, so that a column added later is either cleared or argued for here. `madeAt`: when they say they were made. */
+async function expectEmptied({ node, share, link }: Grants, madeAt = share.createdAt) {
     const who = {
         workspaceId: owner.workspaceId,
         nodeId: node.id,
@@ -119,7 +126,7 @@ async function expectEmptied({ node, share, link }: Grants) {
         shareEnvelope: Buffer.alloc(0),
         prevShareEnvelope: null,
         prevKeyEpoch: null,
-        createdAt: shareNow.revokedAt,
+        createdAt: madeAt,
         updatedAt: shareNow.revokedAt,
         revokedAt: shareNow.revokedAt,
     });
@@ -141,7 +148,7 @@ async function expectEmptied({ node, share, link }: Grants) {
         expiresAt: null,
         useCount: 0,
         lastUsedAt: null,
-        createdAt: linkNow.revokedAt,
+        createdAt: madeAt,
         revokedAt: linkNow.revokedAt,
     });
 }
@@ -318,6 +325,18 @@ test('the migration empties what ended before it and leaves the rest', async () 
     const ended = await grantsOn(await folder());
     const live = await grantsOn(await folder());
     const at = new Date('2026-12-20T09:00:00Z');
+    // An item a link brought is marked when somebody makes a share of it, never when one is cleared.
+    await db
+        .update(driveNodes)
+        .set({ createdLink: randomUUID() })
+        .where(eq(driveNodes.id, ended.node.id));
+    /* What feeds, notices and mail go by. */
+    const heard = async () => ({
+        items: await db.select().from(driveNodes).orderBy(driveNodes.id),
+        drives: await db.select().from(workspaces).orderBy(workspaces.id),
+        notices: await db.select().from(notificationEvents),
+    });
+    const before = await heard();
     await db.transaction(async (tx) => {
         // The tables as they were: no triggers, the token never null, and ended rows held to the
         // same lengths as live ones.
@@ -338,8 +357,10 @@ test('the migration empties what ended before it and leaves the rest', async () 
         await tx.update(driveLinks).set({ revokedAt: at }).where(eq(driveLinks.id, ended.link.id));
         for (const statement of statements) await tx.execute(sql.raw(statement));
     });
-    await expectEmptied(ended);
+    // When they were made goes too: what a report asks it for came later.
+    await expectEmptied(ended, at);
     expect((await shareRow(ended.share.id)).revokedAt).toEqual(at);
     expect((await linkRow(ended.link.id)).revokedAt).toEqual(at);
     await expectUntouched(live);
+    expect(await heard()).toEqual(before);
 });

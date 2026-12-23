@@ -589,9 +589,10 @@ const SHARE_ENVELOPES = oneOf(
  *
  * Ending is a timestamp the walk consults live, and it empties the row: the database clears a share or
  * link in the write that sets `revoked_at` (the triggers drive_shares_end and drive_links_end),
- * whichever path that is, and refuses an ended row that holds more. What is left is its ids, who and
- * when: a try to end it whose answer was lost is told it has ended (revokeShare, revokeLink), and a
- * recipient following the share that it is over (listShareChanges). A link past its end date hasn't
+ * whichever path that is, and refuses an ended row that holds more. What is left is its ids, who, and
+ * when it was made and ended: a try to end it whose answer was lost is told it has ended (revokeShare, revokeLink), and a
+ * recipient following the share that it is over (listShareChanges), and a report whether a folder was
+ * shared since a file came through a link (reports.ts). A link past its end date hasn't
  * ended: its maker can still move the date. A new column on either table goes in its trigger too.
  */
 export const driveShares = pgTable(
