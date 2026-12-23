@@ -3676,6 +3676,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return ok
     }
 
+    /*
+     * Not enough room: empties the Trash or removes every earlier version. Over as soon as that is, and what didn't fit goes
+     * again then, as on the iPhone: the server says what fits, so no upload waits for Settings' figures or the invite,
+     * which are only read again.
+     */
+    suspend fun makeRoom(versions: Boolean) {
+        if (versions) discardEarlierVersions() else { emptyTrash().join(); refreshAccount() }
+    }
+
     fun refreshStorage() = viewModelScope.launch {
         load { ofDrive { it.api.storage(it.workspaceId) } }?.let { storage -> _state.update { it.copy(storage = storage) } }
     }

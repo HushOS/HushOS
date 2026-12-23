@@ -497,6 +497,21 @@ class DriveViewModelTest {
         assertEquals(picked, Shared.session(app))
     }
 
+    /*
+     * Uploads that didn't fit go again as soon as the Trash is empty, while the plan, the devices and the invite are still
+     * being read. Fails if room made waits for any of them: a server slow to answer about the invite held the uploads back.
+     */
+    @Test
+    fun roomMadeWaitsForNoFigures() {
+        val answers = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        server.beforeAnswer = { _, path -> if (path.startsWith("billing") || path == "auth/devices") { asked.add(path); answers.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
+        val room = model.viewModelScope.launch { model.makeRoom(versions = false) }
+        eventually("the invite is being read") { asked.any { it.endsWith("/referrals") } }
+        eventually("there is room") { room.isCompleted }
+        answers.countDown()
+    }
+
     /* Something of another account's in a field of `type`: never the field's default. */
     private fun anothers(type: Class<*>): Any = when {
         type == Boolean::class.java || type == java.lang.Boolean::class.java -> true
