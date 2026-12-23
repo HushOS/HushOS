@@ -2304,7 +2304,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var made: File? = null
         val opened = download(item.id, kept.store.folder(place), expectedVersionId = place.versionId, workspaceId = item.node.workspaceId,
             familyEpochAt = if (family == null) null else epoch, sweptToo = false, progress = progress,
-            sealed = { content -> kept.store.partial(place, content, KeptLists::isComing).also { made = it } })
+            sealed = { content -> kept.store.partial(place, content, coming = KeptLists::isComing).also { made = it } })
         val control = RunControl(com.hushos.core.toolWatchdogMillis(), null)
         try {
             kept.store.place(CopyCard(opened.content, item.name, item.metadata.mime, item.metadata.modified, sealedHere = false), place, kept.key, control) { requireKeepStands(item, family, epoch) }
@@ -2329,6 +2329,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
             throw Unreachable()
         }
     })?.also { purgeKeptShares() }
+
+    /*
+     * What an earlier HushOS kept readable is sealed (KeptReadable), behind the first screen too, and one run of it at a time. The
+     * ids of those to be fetched again, as any missing one is.
+     */
+    internal fun sealKept(): Set<String> {
+        startKept()
+        val key = KeptLists.sealed(context)?.key ?: return emptySet()
+        if (!sealingKept.compareAndSet(false, true)) return emptySet()
+        try { return com.hushos.app.data.drive.KeptReadable.seal(context, KeptLists.store(context, api.session.userId, ledgerGeneration) { !closed }, key) } finally { sealingKept.set(false) }
+    }
+    private val sealingKept = java.util.concurrent.atomic.AtomicBoolean()
 
     /*
      * Where a copy of `item` opened for the viewer, another app or Send a copy goes: a family file's under its family

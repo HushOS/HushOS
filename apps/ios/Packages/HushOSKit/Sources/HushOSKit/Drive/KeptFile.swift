@@ -38,7 +38,7 @@ extension Offline {
         if isOwed { return nil }
         var sealed: KeptStore.Copy?
         if let place, let kept = KeptLists.sealed, case .there(let copy) = kept.store.open(place, kept.key) { sealed = copy }
-        guard sealed != nil || url.map({ FileManager.default.fileExists(atPath: $0.path) }) == true else { return nil }
+        guard sealed != nil || url != nil else { return nil }
         let open = { () throws -> KeptFile in
             if let sealed { return .sealed(try KeptFileSource(sealed.object), sealed.card.content) }
             return .readable(try KeptCopy(url: url!))
@@ -49,42 +49,56 @@ extension Offline {
     }
 
     static func keptFile(of item: Opened, family groupId: String?) throws -> (KeptFile, Hold?)? {
-        try keptFile(KeptPlace(item, family: groupId), readable: file(for: item, family: groupId), family: groupId, workspace: item.node.workspaceId)
+        try keptFile(KeptPlace(item, family: groupId), readable: localCopy(of: item, family: groupId), family: groupId, workspace: item.node.workspaceId)
     }
 
     static func keptFile(_ entry: Entry) throws -> (KeptFile, Hold?)? {
-        try keptFile(entry.sealed == true ? KeptPlace(entry) : nil, readable: entry.sealed == true ? nil : file(for: entry), family: entry.groupId, workspace: entry.workspaceId)
+        guard let entry = current(entry) else { return nil }
+        return try keptFile(entry.sealed == true ? KeptPlace(entry) : nil, readable: readable(entry), family: entry.groupId, workspace: entry.workspaceId)
     }
 
     /*
-     * A readable copy of a sealed file at `destination`, for what takes only a file (Quick Look, the share sheet), written under
-     * `gate` and there only once it is whole. False when it isn't kept sealed, is being removed, or a piece of it doesn't open: it is fetched then.
+     * A copy of a kept file at `destination`, for what takes only a file (Quick Look, the share sheet), written under `gate` and there
+     * only once it is whole. False when it isn't kept, is being removed, or a piece of it doesn't open: it is fetched then.
      */
-    public static func copySealed(_ item: Opened, family groupId: String?, to destination: URL, gate: FamilyCopyGate) async throws -> Bool {
-        try await copySealed(KeptPlace(item, family: groupId), to: destination, gate: gate)
-    }
-
-    public static func copySealed(_ entry: Entry, to destination: URL, gate: FamilyCopyGate) async throws -> Bool {
-        try await copySealed(entry.sealed == true ? KeptPlace(entry) : nil, to: destination, gate: gate)
+    public static func copyKept(_ item: Opened, family groupId: String?, to destination: URL, gate: FamilyCopyGate) async throws -> Bool {
+        if let file = localCopy(of: item, family: groupId), try clone(file, to: destination, gate) { return true }
+        return try await copySealed(KeptPlace(item, family: groupId), to: destination, gate: gate)
     }
 
     /*
-     * What a kept file is shown and handed on from where only a file will do: its readable copy, or a whole one of the sealed file
+     * One still to be sealed: a copy of it all the same, which the disk makes at once out of the same blocks, since the file itself
+     * goes as soon as it is sealed. False when it went before it could be copied: it is sealed by then.
+     */
+    private static func clone(_ file: URL, to destination: URL, _ gate: FamilyCopyGate) throws -> Bool {
+        let files = FileManager.default, partial = destination.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).part")
+        return try gate.perform {
+            try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard (try? files.copyItem(at: file, to: partial)) != nil, rename(partial.path, destination.path) == 0 else {
+                try? files.removeItem(at: partial)
+                return false
+            }
+            return true
+        }
+    }
+
+    /*
+     * What a kept file is shown and handed on from where only a file will do: a whole copy of it
      * where the copies made to open a file lie, so it goes when they do. Nil when neither is here or opens. `own`: this account's
      * drive; what is kept from any other is a share's, and nothing is copied out before it is known.
      */
     public static func openedCopy(_ entry: Entry, own: String?, gate: FamilyCopyGate, in temporary: URL = AppGroup.temporary) async throws -> URL? {
-        guard isHere(entry) else { return nil }
-        guard entry.sealed == true else { return file(for: entry) }
+        guard let entry = current(entry), !isGoing(entry.keptID), isHere(entry) else { return nil }
         guard let workspace = entry.workspaceId, entry.groupId != nil || own != nil, let folder = TemporaryCopies.openedFolder(
             itemId: entry.id, version: entry.versionId, familyWorkspace: entry.groupId == nil ? nil : workspace,
-            shareWorkspace: entry.groupId == nil && workspace.lowercased() != own?.lowercased() ? workspace : nil, in: temporary) else { return nil }
+            shareWorkspace: entry.groupId == nil && workspace.lowercased() != own?.lowercased() ? workspace : nil, in: temporary) else { return readable(entry) }
         let copy = folder.appendingPathComponent(leaf(entry.name))
         if let made = try? FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? UInt64, case .sealed(_, let content)? = try? keptFile(entry)?.0, made == content.plaintextSize {
             try gate.check()
             return copy
         }
-        return try await copySealed(entry, to: copy, gate: gate) ? copy : nil
+        if let file = readable(entry), try clone(file, to: copy, gate) { return copy }
+        return try await copySealed(KeptPlace(entry), to: copy, gate: gate) ? copy : nil
     }
 
     /* `written`: after each piece, for a test. */

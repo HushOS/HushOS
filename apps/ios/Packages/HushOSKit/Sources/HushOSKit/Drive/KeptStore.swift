@@ -105,6 +105,8 @@ struct KeptStore {
     var room: () -> Int64? = KeptStore.free
 
     static let key = "kept-key", list = "list", going = "going", object = "object", card = "card", part = ".part"
+    /* A file being sealed here (`seal`): its key is nowhere but in memory, so nothing goes on from what a stop left of it. */
+    static let sealing = "object-here.part"
 
     /*
      * How long an object that didn't come down whole is kept, from the last byte written to it, so that its keep goes on where it
@@ -288,7 +290,8 @@ struct KeptStore {
      * Where the object's bytes are written as they come. Its name says which object it is and how long, so what an earlier try
      * left is gone on from only where it is this very one: its pieces are the server's own, and fit no other.
      */
-    private func part(_ place: KeptPlace, _ content: Content) throws -> URL {
+    private func part(_ place: KeptPlace, _ content: Content, here: Bool = false) throws -> URL {
+        if here { return folder(place).appendingPathComponent(Self.sealing) }
         // The server picks it, and here it is part of a path.
         guard UUID(uuidString: content.objectId) != nil else { throw KeptDoubt.damaged }
         let size = try contentLayout(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes).ciphertextSize
@@ -296,9 +299,9 @@ struct KeptStore {
     }
 
     /* The same, ready to be written to. What was left unfinished of another object of this file goes: nobody will ask for the rest. */
-    func partial(_ place: KeptPlace, _ content: Content) throws -> URL {
+    func partial(_ place: KeptPlace, _ content: Content, here: Bool = false) throws -> URL {
         try locked {
-            let part = try part(place, content)
+            let part = try part(place, content, here: here)
             for version in try versions(of: place) { try dropParts(version, except: part.lastPathComponent) }
             try makeFolder(folder(place))
             return part
@@ -407,14 +410,16 @@ struct KeptStore {
      * sealed as another object stays if it reads whole, and only gives way if it doesn't: between its removal and the renames
      * there would be nothing. One a later HushOS made stays.
      *
-     * `check` throws where it may not be kept any more (its family was let go of while it came down).
+     * `check` throws where it may not be kept any more (its family was let go of while it came down). `reading`: what reads the
+     * object back, `whole` unless there is something to compare it with.
      */
-    func place(_ card: CopyCard, at place: KeptPlace, _ key: KeptFileKey, _ control: RunControl, check: () throws -> Void = {}) throws -> Copy {
+    func place(_ card: CopyCard, at place: KeptPlace, _ key: KeptFileKey, _ control: RunControl, reading: (Copy) throws -> Void = { _ in }, check: () throws -> Void = {}) throws -> Copy {
         let folder = folder(place)
-        let made = try part(place, card.content)
+        let made = try part(place, card.content, here: card.sealedHere)
         let sealed = try key.sealCard(place: place.core, card: card)
         try Self.flush(made)
-        try Self.whole(Copy(object: made, card: card), control)
+        let copy = Copy(object: made, card: card)
+        if card.sealedHere { try reading(copy) } else { try Self.whole(copy, control) }
         return try locked {
             try check()
             // Of this very version too, if its removal was cut short: that isn't this copy's any more.
@@ -432,7 +437,7 @@ struct KeptStore {
             case .cannotTell(let doubt): throw doubt
             }
             // The list is there before the first card: a card with no list beside it says that one was lost.
-            if case .there = openList(key) {} else { try save(try current(key), key) }
+            if KeptLists.sealed == nil { if case .there = openList(key) {} else { try save(try current(key), key) } }
             let cardMade = folder.appendingPathComponent(Self.card + Self.part)
             try step("write card")
             try sealed.write(to: cardMade)
@@ -537,6 +542,70 @@ struct KeptStore {
     /* Whether this version is here, by its card. */
     func has(_ place: KeptPlace) -> Bool { hasCard(place) }
 
+    // MARK: Files that were readable
+
+    /*
+     * A file an earlier HushOS kept readable, sealed here and put in its place beside it: written, read back from the disk and
+     * compared with it, byte for byte. A pair that is there is this file's from a run that was stopped, and is compared too, or it
+     * came from the server whole. False where there is no room, or a later HushOS has this version. Kept as sealed once `mark` says so.
+     */
+    func seal(_ entry: Offline.Entry, _ source: ReadableSource, _ key: KeptFileKey, _ control: RunControl) throws -> Bool {
+        guard let place = KeptPlace(entry) else { return false }
+        func compare(_ copy: Copy) throws -> Bool { try copyMatches(sealed: try copy.reader(control), original: source, control: control) }
+        switch open(place, key) {
+        case .there(let copy):
+            if try !copy.card.sealedHere || compare(copy) { return true }
+            try drop(place, key)
+        case .none: break
+        case .cannotTell(.damaged): try drop(place, key)
+        case .cannotTell(.newer): return false
+        case .cannotTell(let doubt): throw doubt
+        }
+        let size = source.size(), content = try contentNew(workspaceId: place.workspaceId, plaintextSize: size, thumbnailBytes: 0)
+        let part = try partial(place, content, here: true)
+        do {
+            if let room = room(), room < Int64(size) + Offline.spareRoom {
+                try locked { try dropParts(place) }
+                return false
+            }
+            guard try within({ try Data().write(to: part) }) else { throw CancellationError() }
+            let handle = try FileHandle(forWritingTo: part)
+            defer { try? handle.close() }
+            let layout = try contentLayout(suite: content.suite, plaintextSize: size, thumbnailBytes: 0)
+            for index in 0 ..< layout.chunkCount {
+                try Task.checkCancellation()
+                let sealed = try chunkEncrypt(content: content, index: index, plaintext: try source.piece(at: index * layout.chunkBytes, chunkLength(plaintextSize: size, index: index)))
+                guard try within({ try handle.write(contentsOf: sealed) }) else { throw CancellationError() }
+            }
+            try step("compare")
+            let card = CopyCard(content: content, name: entry.name, mime: entry.mime, modified: nil, sealedHere: true)
+            _ = try self.place(card, at: place, key, control, reading: { copy in
+                guard try compare(copy) else { throw KeptDoubt.damaged }
+            }, check: {
+                // Removed, kept anew or replaced meanwhile: this copy is for nobody.
+                guard let now = Offline.current(entry), now.sealed != true, KeptPlace(now) == place else { throw KeptDoubt.missing }
+            })
+            return true
+        } catch {
+            try? locked { try dropParts(place) }
+            throw error
+        }
+    }
+
+    /* Those that `seal` put in their place, kept as sealed from now on, in one write of the list. Only an entry of that very version that is still there. */
+    func mark(_ entries: [Offline.Entry], _ key: KeptFileKey) throws {
+        let sealed = Set(entries.compactMap(KeptPlace.init))
+        try locked {
+            try finish(key)
+            try edit(key) { list in
+                for index in list.entries.indices where list.entries[index].sealed != true {
+                    guard let place = KeptPlace(list.entries[index]), sealed.contains(place), hasCard(place) else { continue }
+                    (list.entries[index].sealed, list.entries[index].byDrive) = (true, nil)
+                }
+            }
+        }
+    }
+
     // MARK: A start
 
     struct Recovered: Equatable {
@@ -554,10 +623,10 @@ struct KeptStore {
      *
      * The locks are held for one file at a time, so a keep, a Remove or a sign-out may land between two. What was seen of the
      * files is then only what to look at again: what the list takes back is decided at the end, by the list and the cards as
-     * they are there. `old`: the lists in clear, while there are any (`begin`); a lost list is begun with them.
+     * they are there. A lost list is begun without those in clear, should there be any: what was removed since is still on them.
      */
     func recover(_ key: KeptFileKey, now: Date = Date(), coming: (KeptPlace) -> Bool = { _ in false },
-                 leaving: (_ groupId: String, _ workspaceId: String) -> Bool = { _, _ in false }, old: () throws -> KeptList? = { nil }) throws -> Recovered {
+                 leaving: (_ groupId: String, _ workspaceId: String) -> Bool = { _, _ in false }) throws -> Recovered {
         func removing(_ place: KeptPlace) -> Bool { place.groupId.map { leaving($0, place.workspaceId) } == true }
         try locked {
             if case .cannotTell(let doubt) = openList(key) {
@@ -579,6 +648,7 @@ struct KeptStore {
                 if !coming {
                     // Written under this same lock, whichever part of HushOS did: a stop left it.
                     if names.contains(Self.card + Self.part) { try delete(folder.appendingPathComponent(Self.card + Self.part)) }
+                    if names.contains(Self.sealing) { try delete(folder.appendingPathComponent(Self.sealing)) }
                     // Its card, and the key in it, never came or is gone: nothing can open it.
                     if names.contains(Self.object), !names.contains(Self.card) { try delete(folder.appendingPathComponent(Self.object)) }
                 }
@@ -600,7 +670,7 @@ struct KeptStore {
             }
         }
         try step("next")
-        return try locked { try takeBack(key, pairs.filter { !removing($0.place) }, unopened, old) }
+        return try locked { try takeBack(key, pairs.filter { !removing($0.place) }, unopened) }
     }
 
     /* A pair that opened as the start went by it. */
@@ -611,12 +681,12 @@ struct KeptStore {
     }
 
     /* The end of a start's check: `pairs` as they were seen, each asked again before the list takes it. */
-    private func takeBack(_ key: KeptFileKey, _ pairs: [Seen], _ unopened: [KeptPlace: KeptDoubt], _ old: () throws -> KeptList?) throws -> Recovered {
+    private func takeBack(_ key: KeptFileKey, _ pairs: [Seen], _ unopened: [KeptPlace: KeptDoubt]) throws -> Recovered {
         var doubt: KeptDoubt?
         if case .cannotTell(let answer) = openList(key) { doubt = answer }
         let lost = doubt == .damaged || doubt == .missing
         if let doubt, !lost { throw doubt }
-        var list = try lost ? old() ?? KeptList() : current(key)
+        var list = try lost ? KeptList() : current(key)
         var found = Recovered()
         var known: [KeptPlace.Item: Int] = [:]
         // By their id alone: kept before their drive was recorded (KeptPlace.names).

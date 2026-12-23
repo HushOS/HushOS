@@ -99,6 +99,13 @@ final class AppModel {
                 }
             case let .open(session, user, device):
                 guard SharedKeychain.session == session else { continue }
+                // Nothing opens beside what another account left, or while whose it is can't be told: sign-in, and the
+                // stored session's drive is tried again on coming back to the front or at the next launch.
+                guard claimed(session) else {
+                    lastOwner = AccountOwner(session)
+                    state = .signedOut
+                    return
+                }
                 guard let user else {
                     guard openDrive(as: SessionUser(id: session.userId, name: "", email: LastEmail.placeholder(for: session, verdict: SessionVerdicts.of(session)), credentialVersion: 0, role: "member")) else { continue }
                     if SessionVerdicts.of(session) == .good { Task { await sessionWatch.ask(session) } } else { sessionWatch.keep(session) }
@@ -113,8 +120,6 @@ final class AppModel {
     /* `session` as the server just said it is: its drive. False, and nothing done, when it isn't the stored one in use any more. */
     private func enter(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) -> Bool {
         guard SharedKeychain.sessionInUse == session else { return false }
-        // Signed in before the store recorded owners: what is on the phone is this account's (another's goes).
-        AccountStore.shared.adopt(AccountOwner(session))
         guard signedIn(user) else { return false }
         // A session from before devices describes this phone and gets its key.
         if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
@@ -155,7 +160,6 @@ final class AppModel {
     private func stands(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) {
         guard SharedKeychain.sessionInUse == session else { return }
         if state == .signedIn, vault?.api.session == session {
-            AccountStore.shared.adopt(AccountOwner(session))
             confirmed(user, at: session.origin, of: session)
             if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
@@ -305,8 +309,12 @@ final class AppModel {
         return true
     }
 
-    /* The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand. */
+    /* Signed in before the store recorded owners: what is on the phone is this account's (another's goes). False when it couldn't be claimed: nothing may open then. */
+    private func claimed(_ session: SharedKeychain.Session) -> Bool { (try? AccountStore.shared.adopt(AccountOwner(session))) != nil }
+
+    /* The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, and with what is on the phone claimed for it. */
     private func openDrive(as user: SessionUser) -> Bool {
+        guard let session = SharedKeychain.sessionInUse, claimed(session) else { return false }
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
         pendingStep = nil
         stepNotice = ""

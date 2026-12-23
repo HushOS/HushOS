@@ -2,7 +2,7 @@ import Foundation
 
 /*
  * What is kept on this phone from a family's folders: recorded as that family's (`groupId`), its
- * bytes in a folder of the family's own (`offline/family/<family>/<folder>/<file>/<version>/<name>`),
+ * bytes in a folder of the family's own (`kept/family/<family>/<folder>/<file>/<version>`, KeptPlace),
  * and gone with the family. This account removed, gone by itself, or the family ended: FamilySync.wipe
  * removes it, in whichever process found out. One folder the family no longer has: the check that
  * found so, once it ended accepted. Nothing else deletes it for them: a check with no answer or a
@@ -66,18 +66,60 @@ extension Offline {
         var removed: [Removal] = []
     }
 
+    /* Where an earlier version kept it, among the lists. */
     static let familiesFile = "offline-families.json"
 
-    static func families() -> Families { load(Families.self, familiesFile) ?? Families() }
+    /*
+     * Apart from what is kept and the lists of it, which are still the last account's while they are owed (KeptOwed): what this
+     * account lets go of meanwhile is noted all the same. It says whose it is, so one that a sign-out couldn't delete says nothing to the next.
+     */
+    struct FamiliesFile: Sendable {
+        static let path = "local/kept-families.json"
+        /* The app group's folder, or a test's own. */
+        let root: URL
+
+        private struct Owned: Codable {
+            var owner: AccountOwner?
+            var families: Families
+        }
+
+        private var file: URL { root.appendingPathComponent(Self.path) }
+        private var earlier: URL { root.appendingPathComponent("state/\(Offline.familiesFile)") }
+        private var owed: Bool { KeptOwed(root: root).stands }
+
+        /* Throws when it is there and can't be read. */
+        func read() throws -> Families {
+            func bytes(_ url: URL) throws -> Data? {
+                do { return try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile { return nil }
+            }
+            if let data = try bytes(file) {
+                guard let found = try? JSONDecoder().decode(Owned.self, from: data), found.owner == AccountStore.owner(in: root) else { return Families() }
+                return found.families
+            }
+            guard !owed, let data = try bytes(earlier) else { return Families() }
+            return (try? JSONDecoder().decode(Families.self, from: data)) ?? Families()
+        }
+
+        func write(_ families: Families) -> Bool {
+            let folder = file.deletingLastPathComponent()
+            guard Unbacked.write(Owned(owner: AccountStore.owner(in: root), families: families), file.lastPathComponent, in: folder) else { return false }
+            if !owed { _ = KeptOwed.delete(earlier) }
+            return true
+        }
+    }
+
+    static var journal: FamiliesFile { FamiliesFile(root: home ?? Unbacked.group) }
+
+    static func families() -> Families { (try? journal.read()) ?? Families() }
 
     /* False when it couldn't be held or written. */
     @discardableResult
     private static func update(_ change: (inout Families) -> Void) -> Bool {
         changing { () -> Bool in
-            let before = families()
+            guard let before = try? journal.read() else { return false }
             var after = before
             change(&after)
-            return after == before || store(after, familiesFile)
+            return after == before || journal.write(after)
         } ?? false
     }
 
@@ -148,17 +190,16 @@ extension Offline {
         let groupId: String
         let workspaceId: String
         let mark: String
-        private let file: URL
+        private let file: FamiliesFile
 
         init(family groupId: String, workspace: String) {
             (self.groupId, workspaceId, mark) = (groupId, workspace, Offline.mark(family: groupId, workspace: workspace))
-            file = (Offline.lists ?? Unbacked.state).appendingPathComponent(Offline.familiesFile)
+            file = Offline.journal
         }
 
         /* Nothing let go of what it was opened from since. The file goes only with the account. */
         var stands: Bool {
-            let state = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Families.self, from: $0) } ?? Families()
-            return Offline.mark(state, groupId, workspaceId) == mark
+            Offline.mark((try? file.read()) ?? Families(), groupId, workspaceId) == mark
         }
     }
 
@@ -195,9 +236,6 @@ extension Offline {
 
     // MARK: A copy on its way
 
-    /* Where an earlier version decrypted a family's file, before it was moved into place: one cut short left it. */
-    static func staging(in node: URL) -> URL { node.appendingPathComponent("unfinished") }
-
     /* Only while nothing removed the family or the folder since the keep was asked for (`mark`). */
     static func stillKept(_ at: KeptID, mark: String, for session: SharedKeychain.Session) throws {
         try acting(for: session) { try check(at, mark) }
@@ -232,7 +270,7 @@ extension Offline {
      */
     static func begin(_ groupId: String, folder workspaceId: String? = nil, name: String? = nil, for session: SharedKeychain.Session) throws {
         try acting(for: session) {
-            var state = families()
+            guard var state = try? journal.read() else { throw KeepLater() }
             var going = Going(groupId: groupId.lowercased(), workspaceId: workspaceId?.lowercased(), owner: AccountOwner(session))
             guard !state.going.contains(where: { $0.isSame(going) }) else { return }
             let folders = keptFolders().filter { going.takes($0.keptID) }
@@ -244,7 +282,7 @@ extension Offline {
             }
             state.marks[going.workspaceId ?? going.groupId] = UUID().uuidString
             state.going.append(going)
-            guard store(state, familiesFile) else { throw KeepLater() }
+            guard journal.write(state) else { throw KeepLater() }
         }
     }
 
@@ -297,18 +335,8 @@ extension Offline {
         } ?? []
     }
 
-    /* A kept file renamed at its place: the same version under its new name. */
-    static func rename(_ entry: Entry, to item: Opened) {
-        _ = changing { () -> Void in
-            guard let destination = file(for: item, family: entry.groupId) else { return }
-            // Sealed, its name is the list's alone.
-            if entry.sealed == true { return _ = remember(item, folder: entry.folderId, family: entry.groupId) }
-            let old = file(for: entry)
-            if old != destination, (try? FileManager.default.moveItem(at: old, to: destination)) == nil { return }
-            // Not recorded: back under the name the record has.
-            if !remember(item, folder: entry.folderId, family: entry.groupId), old != destination { try? FileManager.default.moveItem(at: destination, to: old) }
-        }
-    }
+    /* A kept file renamed: its name is the list's alone. */
+    static func rename(_ entry: Entry, to item: Opened) { remember(item, folder: entry.folderId, family: entry.groupId) }
 
     static func rename(_ folder: KeptFolder, to name: String) {
         _ = changing { () -> Void in

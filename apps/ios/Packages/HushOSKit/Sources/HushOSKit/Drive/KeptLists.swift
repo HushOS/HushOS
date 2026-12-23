@@ -9,17 +9,41 @@ import HushOSCore
  * Read from the disk and held, and read again once the file is another: the app and its extensions each hold their own.
  */
 enum KeptLists {
+    /* The files on a list, the newest first, each found by its id without going through them all. */
+    final class Listed: Sendable {
+        let entries: [Offline.Entry]
+        /* Those an earlier HushOS kept, still to be sealed (KeptReadable). */
+        let readable: [Offline.Entry]
+        private let byId: [String: [Offline.Entry]]
+
+        init(_ entries: [Offline.Entry]) {
+            self.entries = entries.sorted { $0.keptAt > $1.keptAt }
+            readable = self.entries.filter { $0.sealed != true }
+            byId = Dictionary(grouping: self.entries) { $0.id.lowercased() }
+        }
+
+        func of(_ id: String) -> [Offline.Entry] { byId[id.lowercased()] ?? [] }
+    }
+
+    final class Clear: Sendable {
+        let listed: Listed
+        let folders: [Offline.KeptFolder]
+        let failures: [String: Offline.KeepFailure]
+
+        init(_ list: KeptList) { (listed, folders, failures) = (Listed(list.entries), list.folders, list.failures) }
+    }
+
     final class Sealed: Sendable {
         let userId: String
         let key: KeptFileKey
         let list: KeptList
-        /* As the lists in clear are read: the newest first. */
-        let entries: [Offline.Entry]
+        let listed: Listed
+        var entries: [Offline.Entry] { listed.entries }
         let folders: [Offline.KeptFolder]
 
         init(userId: String, key: KeptFileKey, list: KeptList) {
             (self.userId, self.key, self.list) = (userId, key, list)
-            entries = list.entries.sorted { $0.keptAt > $1.keptAt }
+            listed = Listed(list.entries)
             folders = list.folders.sorted { $0.keptAt > $1.keptAt }
         }
 
@@ -28,8 +52,8 @@ enum KeptLists {
     }
 
     enum State: Sendable {
-        /* The lists in clear count. */
-        case clear
+        /* The lists in clear count, empty where there are none. */
+        case clear(Clear)
         case sealed(Sealed)
         /* What is kept can't be told: never taken for nothing, and nothing new is kept. */
         case unsure(KeptDoubt)
@@ -47,7 +71,7 @@ enum KeptLists {
     }
 
     private struct Held {
-        let key: Stamp?, list: Stamp?
+        let key: Stamp?, list: Stamp?, clear: [Stamp?]
         let state: State
     }
     /* The kept key as it was opened, so a change of the list doesn't take the keychain's answer again. */
@@ -64,6 +88,8 @@ enum KeptLists {
     /* What the last check of a start found that can't be opened here: these, or all there is where the key or the list doesn't open. */
     enum Shut { case these([KeptPlace]), all(KeptDoubt) }
     nonisolated(unsafe) private static var shut: [String: Shut] = [:]
+    /* Files still to be sealed that the disk doesn't give back: fetched again, as one that is missing. */
+    nonisolated(unsafe) private static var unread: [String: Set<KeptPlace>] = [:]
 
     static func of() -> State {
         // The last account's are still here: nobody's to see, and nothing is kept beside them (KeptOwed).
@@ -71,13 +97,13 @@ enum KeptLists {
         let root = KeptStore.root()
         return turn.withLock {
             // Looked at before it is read: one written meanwhile is read again by the next to ask.
-            let key = Stamp(root.appendingPathComponent(KeptStore.key)), list = Stamp(root.appendingPathComponent(KeptStore.list))
+            let key = Stamp(root.appendingPathComponent(KeptStore.key)), list = Stamp(root.appendingPathComponent(KeptStore.list)), clear = Offline.clearFiles.map { Stamp($0) }
             // Signed out by another process, which can't clear this one's memory: a key whose file is gone goes too.
             if opened[root.path]?.file != key { opened[root.path] = nil }
-            if let held = held[root.path], held.key == key, held.list == list { return held.state }
+            if let held = held[root.path], held.key == key, held.list == list, held.clear == clear { return held.state }
             let state = read(root.path, key)
             // A disk or a keychain that didn't answer is asked again.
-            if case .unsure(.unreadable) = state { held[root.path] = nil } else { held[root.path] = Held(key: key, list: list, state: state) }
+            if case .unsure(.unreadable) = state { held[root.path] = nil } else { held[root.path] = Held(key: key, list: list, clear: clear, state: state) }
             return state
         }
     }
@@ -91,15 +117,20 @@ enum KeptLists {
         }
     }
 
+    /* One that is there and can't be read is no missing one: asked again, and nothing is begun without it. */
+    private static func inClear() -> State {
+        do { return .clear(Clear(try Offline.clearLists() ?? KeptList())) } catch { return .unsure(.unreadable) }
+    }
+
     private static func read(_ root: String, _ file: Stamp?) -> State {
         // Nothing sealed yet, as on every phone before its first start with this version: no key is asked for.
         do {
-            if try FileManager.default.contentsOfDirectory(atPath: KeptStore.root().path).isEmpty { return .clear }
-        } catch CocoaError.fileReadNoSuchFile { return .clear } catch { return .unsure(.unreadable) }
+            if try FileManager.default.contentsOfDirectory(atPath: KeptStore.root().path).isEmpty { return inClear() }
+        } catch CocoaError.fileReadNoSuchFile { return inClear() } catch { return .unsure(.unreadable) }
         if let known = opened[root], known.file == file { return read(known.key, known.userId) }
         guard let account = signedIn() else { return .unsure(.unreadable) }
         switch KeptStore(userId: account.userId).openKey(accountKey: account.accountKey) {
-        case .none: return .clear
+        case .none: return inClear()
         case .cannotTell(let doubt): return .unsure(doubt)
         case .there(let key):
             opened[root] = file.map { Opened(file: $0, userId: account.userId, key: key) }
@@ -110,7 +141,7 @@ enum KeptLists {
     private static func read(_ key: KeptFileKey, _ userId: String) -> State {
         switch KeptStore(userId: userId).openList(key) {
         // The key was made, and the lists hadn't gone into the sealed one yet.
-        case .none: return .clear
+        case .none: return inClear()
         case .cannotTell(let doubt): return .unsure(doubt)
         case .there(let list): return .sealed(Sealed(userId: userId, key: key, list: list))
         }
@@ -127,6 +158,18 @@ enum KeptLists {
         return nil
     }
 
+    /* The files on whichever list counts; nil while that can't be told. */
+    static func listed() -> Listed? {
+        switch of() {
+        case .sealed(let sealed): sealed.listed
+        case .clear(let lists): lists.listed
+        case .unsure: nil
+        }
+    }
+
+    static func unread(_ place: KeptPlace) { turn.withLock { _ = unread[KeptStore.root().path, default: []].insert(place) } }
+    static func isUnread(_ place: KeptPlace) -> Bool { turn.withLock { unread[KeptStore.root().path]?.contains(place) == true } }
+
     /* One change of the sealed list, on the disk when this returns. False where it can't be made: nothing is taken for changed then. */
     static func change(_ body: (inout KeptList) -> Void) -> Bool {
         guard let sealed else { return false }
@@ -136,7 +179,7 @@ enum KeptLists {
     /* The account left, its files with it (`Offline.forgetAll`). */
     static func clear() {
         let root = KeptStore.root().path
-        turn.withLock { (held[root], opened[root], shut[root]) = (nil, nil, nil) }
+        turn.withLock { (held[root], opened[root], shut[root], unread[root]) = (nil, nil, nil, nil) }
     }
 
     static func found(_ what: Shut) { turn.withLock { shut[KeptStore.root().path] = what } }
@@ -188,6 +231,18 @@ extension Vault {
     /* The same for the app to ask, behind its first screen: whether it could be done. */
     public func checkKept() async -> Bool { (try? await startKept()) != nil }
 
+    /*
+     * What an earlier HushOS kept readable is sealed (`Offline.sealReadable`), behind the first screen too, and one run of it at a
+     * time. The ids of those to be fetched again, as any missing one is.
+     */
+    public func sealKept() async -> Set<String> {
+        guard !sealingKept, let key = try? await startKept().key, !sealingKept else { return [] }
+        sealingKept = true
+        defer { sealingKept = false }
+        let store = keptStore
+        return (try? await Task(priority: .utility) { try Offline.sealReadable(store, key) }.value) ?? []
+    }
+
     /* The kept store's writes for this vault: while its session stands, and under the copies' lock. */
     nonisolated var keptStore: KeptStore {
         let session = copySession
@@ -222,14 +277,11 @@ extension Vault {
             let store = KeptStore(userId: userId, within: { body in try session.whileOpen { try body(); return true } ?? false })
             try store.begin(key, old: Offline.clearLists, drop: Offline.dropClearLists)
             let going = Offline.families().going
-            let checked = try store.recover(key, leaving: { group, workspace in going.contains { $0.takes(Offline.KeptID(id: "", workspaceId: workspace, family: group)) } },
-                                            old: Offline.clearLists)
-            // A list that was lost has the lists in clear in it now, if they were still here.
+            let checked = try store.recover(key, leaving: { group, workspace in going.contains { $0.takes(Offline.KeptID(id: "", workspaceId: workspace, family: group)) } })
+            // A list that was lost is begun again by now: those in clear have no say in it, what was removed since is still on them.
             try store.begin(key, old: { nil }, drop: Offline.dropClearLists)
             session.whileOpen {
                 KeptLists.found(.these(Array(checked.unopened.keys)))
-                Offline.dropSuperseded(of: Offline.allEntries())
-                Offline.dropRemoved()
             }
         }
         // Folders proven a family's while the list couldn't be told: what was kept of them as a share's goes now.

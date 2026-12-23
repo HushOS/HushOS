@@ -13,14 +13,24 @@ import java.io.File
  * and held; `Offline` asks here and changes it here, so nobody else has to know which it is.
  */
 internal object KeptLists {
+    /* The files on a list, the newest first, each found by its id without going through them all. */
+    class Listed(entries: List<Offline.Entry>) {
+        val entries = entries.sortedByDescending { it.keptAt }
+        /* Those an earlier HushOS kept, still to be sealed (KeptReadable). */
+        val readable = this.entries.filter { !it.sealed }
+        private val byId = this.entries.groupBy { it.id.lowercase() }
+        fun of(id: String): List<Offline.Entry> = byId[id.lowercase()].orEmpty()
+    }
+
     sealed interface State {
-        /* The lists in clear count. */
-        data object Clear : State
-        class Sealed(val store: KeptStore, val key: KeptFileKey, val list: KeptList) : State {
-            /* As the lists in clear are read: the newest first. */
-            val entries = list.entries.sortedByDescending { it.keptAt }
+        /* A list to go by, and what is in it. */
+        sealed class Known(val list: KeptList) : State {
+            val listed = Listed(list.entries)
             val folders = list.folders.sortedByDescending { it.keptAt }
         }
+        /* The lists in clear count, empty where there are none. */
+        class Clear(list: KeptList) : Known(list)
+        class Sealed(val store: KeptStore, val key: KeptFileKey, list: KeptList) : Known(list)
         /* What is kept can't be told: never taken for nothing, and nothing new is kept. */
         data class Unsure(val doubt: KeptDoubt) : State
     }
@@ -38,8 +48,11 @@ internal object KeptLists {
     fun root(context: Context) = File(context.filesDir, KeptStore.DIR)
     private fun Held?.of(context: Context) = this?.takeIf { it.generation == Reservations.generation && it.root == root(context) }
 
-    private fun store(context: Context, userId: String, generation: Long) =
-        KeptStore(root(context), userId, within = { body -> Reservations.whileAccount(generation) { body(); true } == true })
+    /* `stands`: asked too, before each thing done, by one who may be told to stop before the account leaves. */
+    fun store(context: Context, userId: String, generation: Long, stands: () -> Boolean = { true }) =
+        KeptStore(root(context), userId, within = { body -> stands() && Reservations.whileAccount(generation) { body(); true } == true }, step = { step(it) })
+    /* Tests: called before each thing done to the disk, by name (KeptStore). */
+    @Volatile internal var step: (String) -> Unit = {}
 
     /* The first to ask reads it from the disk, on whichever thread that is: a screen has it read ahead (`Offline.load`). */
     fun of(context: Context): State {
@@ -58,27 +71,43 @@ internal object KeptLists {
         // The last account's are still here: nobody's to see, and nothing is kept beside them (KeptOwed).
         if (Offline.isOwed(context)) return State.Unsure(KeptDoubt.UNREADABLE)
         // Nothing sealed yet, as on every phone before its first start with this version: no key is asked for.
-        if (root(context).list().isNullOrEmpty()) return State.Clear
+        if (KeptOwed.isGone(root(context)) || root(context).list()?.isEmpty() == true) return inClear(context)
         val session = Shared.session(context) ?: return State.Unsure(KeptDoubt.UNREADABLE)
         val store = store(context, session.userId, generation)
         val accountKey = Shared.device(context)?.let { deviceRestore(it.bundle, it.deviceKey) } ?: return State.Unsure(KeptDoubt.UNREADABLE)
         val key = try {
             when (val answer = store.openKey(accountKey)) {
-                KeptPresence.None -> return State.Clear
+                KeptPresence.None -> return inClear(context)
                 is KeptPresence.CannotTell -> return State.Unsure(answer.doubt)
                 is KeptPresence.There -> answer.value
             }
         } finally { accountKey.fill(0) }
         return when (val answer = store.openList(key)) {
             // The key was made, and the lists hadn't gone into the sealed one yet.
-            KeptPresence.None -> State.Clear
+            KeptPresence.None -> inClear(context)
             is KeptPresence.CannotTell -> State.Unsure(answer.doubt)
             is KeptPresence.There -> State.Sealed(store, key, answer.value)
         }
     }
 
-    /* One change of the sealed list, on the disk when this returns. Only where the lists in clear don't count any more. */
-    fun change(context: Context, body: (KeptList) -> KeptList) { with(context) { store.change(key, body) } }
+    /* One that is there and can't be read is no missing one: asked again, and nothing is begun without it. */
+    private fun inClear(context: Context): State = try { State.Clear(Offline.clearLists(context) ?: KeptList()) } catch (_: java.io.IOException) { State.Unsure(KeptDoubt.UNREADABLE) }
+
+    /* What is on whichever list counts; null while that can't be told. */
+    fun known(context: Context): State.Known? = of(context) as? State.Known
+    fun listed(context: Context): Listed? = known(context)?.listed
+
+    /* One change of whichever list counts, on the disk when this returns. */
+    fun change(context: Context, body: (KeptList) -> KeptList): Unit = synchronized(lock) {
+        val state = of(context) as? State.Clear ?: return with(context) { store.change(key, body) }.let {}
+        val now = body(state.list)
+        if (now == state.list) return
+        held = null
+        Offline.writeClear(context, state.list, now)
+    }
+
+    /* The sealed list changed by a store of its own: read anew by the next to ask. */
+    fun marking(context: Context, work: () -> Unit) = synchronized(lock) { try { work() } finally { held = null } }
 
     /*
      * `work` on the sealed store, and the list read again after it. Throws where what is kept can't be told: nothing new is
@@ -91,7 +120,7 @@ internal object KeptLists {
                 held = (state.store.openList(state.key) as? KeptPresence.There)?.let { Held(root(context), Reservations.generation, State.Sealed(state.store, state.key, it.value)) }
             }
             is State.Unsure -> throw KeptUnsure(state.doubt)
-            State.Clear -> throw KeptUnsure(KeptDoubt.MISSING)
+            is State.Clear -> throw KeptUnsure(KeptDoubt.MISSING)
         }
     }
 
@@ -108,7 +137,12 @@ internal object KeptLists {
     }
 
     /* The account left, its files with it (Offline.clear). */
-    fun clear() { held = null; started = null; shut = null }
+    fun clear() { held = null; started = null; shut = null; unread.clear() }
+
+    /* Files still to be sealed that the disk doesn't give back: fetched again, as one that is missing. */
+    private val unread: MutableSet<KeptPlace> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    fun unread(place: KeptPlace) { unread.add(place) }
+    fun isUnread(place: KeptPlace) = place in unread
 
     /* What a start's check found shut and still is: a file kept anew since opens. Read from the disk, so not on the main thread. */
     fun unopened(context: Context): Map<KeptPlace, KeptDoubt> {
@@ -157,22 +191,19 @@ internal object KeptLists {
                 else -> throw KeptUnsure(answer.doubt)
             }
         }
-        val old = { Offline.clearLists(context) }
         // In one hold: a removal in between would be written to the lists in clear, which nobody reads any more.
         synchronized(lock) {
-            store.begin(key, old, drop = { Offline.dropClearLists(context) })
+            store.begin(key, old = { Offline.clearLists(context) }, drop = { Offline.dropClearLists(context) })
             begun()
             held = null
         }
-        val found = store.recover(key, coming = ::isComing, leaving = { group, workspace -> KeptRemovals.covers(context, group, workspace) }, old = old)
-        // A list that was lost has the lists in clear in it now, if they were still here.
+        val found = store.recover(key, coming = ::isComing, leaving = { group, workspace -> KeptRemovals.covers(context, group, workspace) })
+        // A list that was lost is begun again by now: those in clear have no say in it, what was removed since is still on them.
         store.begin(key, old = { null }, drop = { Offline.dropClearLists(context) })
         synchronized(lock) {
             if (generation != Reservations.generation) throw com.hushos.app.data.vault.SessionEnded()
             held = null
             shut = Shut(generation, found.unopened.keys, KeptDoubt.DAMAGED)
-            sealed(context)?.let { Offline.dropSuperseded(context, it.entries) }
-            Offline.dropRemoved(context)
             started = Held(root(context), generation, of(context)) to session
         }
         Offline.changed()

@@ -26,7 +26,7 @@ import Testing
             let mirror = folder.appendingPathComponent("mirror.sqlite")
             store = AccountStore(root: folder.appendingPathComponent("group"), temporary: folder.appendingPathComponent("tmp"),
                                  emptyMirror: { Mirror(url: mirror)?.wipe() ?? false })
-            store.claim(AccountOwner(session))
+            _ = try? store.claim(AccountOwner(session))
             keep("old")
         }
 
@@ -121,7 +121,7 @@ import Testing
         let folder = try stuck(name), owed = KeptOwed(root: phone.folder.appendingPathComponent("group"))
         #expect(phone.wipe())
         try phone.store.claim(AccountOwner(someoneElse), whole: whole)
-        #expect(!phone.store.wouldWipe(AccountOwner(someoneElse)))
+        #expect(try !phone.store.wouldWipe(AccountOwner(someoneElse)))
         #expect(owed.stands)
         try mode(0o700, folder)
         try phone.store.claim(AccountOwner(someoneElse), whole: whole)
@@ -150,11 +150,24 @@ import Testing
         try mode(0o500, local)
         #expect(!phone.wipe())
         #expect(throws: SessionBusy.self) { try phone.store.claim(AccountOwner(someoneElse), whole: whole) }
+        // Nor by the stored session's way in, nor in another part of HushOS.
+        #expect(throws: SessionBusy.self) { try phone.store.adopt(AccountOwner(someoneElse)) }
+        #expect(SharedKeychain.inUse(someoneElse, store: phone.store) == nil)
         try mode(0o700, local)
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("theirs.txt").path) && phone.data == "old")
         #expect(phone.store.owed() == OwedWipe(ended))
         try phone.store.claim(AccountOwner(someoneElse), whole: whole)
         #expect(!FileManager.default.fileExists(atPath: folder.path) && phone.data == nil && phone.store.owed() == nil)
+    }
+
+    /* Whether something is owed can't be told: nothing is taken for the last account's, and nothing is opened either. */
+    @Test func aMarkThatCantBeToldDeletesNothing() throws {
+        let group = phone.folder.appendingPathComponent("group"), local = group.appendingPathComponent("local"), owed = KeptOwed(root: group)
+        try mode(0, local)
+        #expect(owed.stands)
+        owed.clear()
+        try mode(0o700, local)
+        #expect(!owed.stands && phone.data == "old")
     }
 
     /*
@@ -374,7 +387,7 @@ import Testing
             let claimed = Flag()
             let signIn = Task {
                 try await SessionLock.hold(patience: .seconds(600)) { _ in
-                    phone.store.claim(AccountOwner(next))
+                    try phone.store.claim(AccountOwner(next))
                     phone.keep("new")
                     claimed.raise()
                     try await Self.until { tried.isSet || phone.data == nil }

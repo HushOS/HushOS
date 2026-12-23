@@ -87,7 +87,8 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/transfers/WriteBacks.kt`                             | Other apps' saves through the provider: one slot per file                                             |
 | `data/TransferQueue.kt`                                    | WorkManager transfer jobs, failed rows, sweeps                                                        |
 | `data/drive/Offline.kt`                                    | Keep downloaded: private storage, one folder per version                                              |
-| `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk; nothing calls it yet                                                   |
+| `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk                                                                         |
+| `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |
@@ -206,7 +207,7 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
     - What is to go is written into `kept/going` (ids, in clear) before its first file is deleted, and `finish` runs before every other change. Never delete a pair any other way. A pair the list doesn't name is adopted at the next start, never deleted.
     - What the last account's kept files left behind stands under a mark (`KeptOwed`, `files/kept-owed`), on the disk before the first of them is deleted and gone after the last. It holds up nobody's sign-in. While it stands nothing kept is listed, found, opened or begun; every way in asks `isOwed`, and whatever puts something there asks under `FamilyCopies.LOCK`. It is tried again at each sign-in, start, look at what is kept and keep, and only `KeptOwed.clear` takes it away. A disk that won't take the mark deletes nothing kept and lets nobody sign in (`AccountStore.claim`).
     - What a start's check (`KeptLists.start`) finds that can't be opened here stays until the person removes it (`Offline.unopened`): on On this phone, a file the list names says so in its own row, and the others are one row with how many they are. Remove needs neither a key nor a list, and takes only those versions. A kept key that doesn't open is replaced once the last kept file is gone.
-    - A readable file is deleted only for a removal, a newer sealed version, or that mark, never because no list names it. A removal writes the versions down first (`offline/going.json`) and `dropRemoved` finishes exactly those, but not one kept again since.
+    - What an earlier HushOS kept readable (`offline/`, `KeptReadable`) is opened only by `KeptReadable.file`, for an entry of the list, never by where a file lies. `seal` seals it one file at a time, compares what the disk gives back, has the list say so, and only then deletes the file; the folder goes once nothing in the list is marked. Nothing is written into it any more.
     - A field added to `KeptList` raises its version.
     - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
 
@@ -1259,7 +1260,7 @@ Rules that hold wherever you are:
 
 - `adb shell content` cannot query the provider (it needs `MANAGE_DOCUMENTS`). Verify through the system Files app or a picker.
 - Every folder handed to another app through `FileProvider` must be listed in `res/xml/shared_paths.xml`.
-    - Today: `opened/` and `links/` under cache, `offline/` under files.
+    - Today: `opened/` and `links/` under cache, `offline/` under files (a kept file still readable whose drive isn't known).
     - A missing entry crashes with "Failed to find configured root".
 - What was opened from a share goes with the share (`DriveViewModel.dropOpened`), and its viewer closes. Only on the server's list of shares, never on no answer; only copies that were here before it was asked; `KeepRules.within` says which are in a share still listed. While something else of that drive is shared, only the server's answer for the item closes it (`Vault.sharedItemGone`): what is undecided is noted before that is asked, and a page is asked about once it is on screen. A file in its owner's Trash closes and the app says so; what was kept of it stays, as it may come back. What the model remembers of a session is let go of in `vault`'s setter, never tied to the vault by holding it (`aSignedOutModelHoldsNoVault`). Copies the Files app made (`files/`) stay until the day's sweep.
 - Compose, emulator and provider gotchas sit with their topics: [Design rules](#design-rules), [Emulators](#emulators), [Provider rules](#provider-rules).

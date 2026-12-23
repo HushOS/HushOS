@@ -5,7 +5,7 @@ import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
 import com.hushos.app.data.families.AreaWrite
 import com.hushos.app.data.drive.kept
-import com.hushos.app.data.drive.copySealed
+import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.families.FamilyRecords
@@ -466,22 +466,17 @@ class ProviderFamilies internal constructor(
         val landing = WriteBacks.landing(vault.context, slotOf(doc))
         if (entry.behind || (landing != null && landing.version != entry.versionId)) return null
         vault.item(doc.workspaceId, doc.nodeId)?.node?.currentVersion?.let { if (it.id != entry.versionId) return null }
-        return when (val kept = Offline.kept(vault.context, entry)) {
-            null -> null
-            is KeptFile.Readable -> kept.file
-            is KeptFile.Sealed -> {
-                val copy = File(FamilyCopies.folder(vault.context.cacheDir, doc.workspaceId) ?: return null, "files/${doc.nodeId.lowercase()}/${entry.versionId}")
-                // Made for this read alone, so two reads never write one file; the first to be whole stays.
-                if (copy.isFile || copied(kept, copy, doc.workspaceId, vault.familyEpoch(doc.workspaceId))) copy else null
-            }
-        }
+        val kept = Offline.kept(vault.context, entry) ?: return null
+        val copy = File(FamilyCopies.folder(vault.context.cacheDir, doc.workspaceId) ?: return null, "files/${doc.nodeId.lowercase()}/${entry.versionId}")
+        // Made for this read alone, so two reads never write one file; the first to be whole stays.
+        return if (copy.isFile || copied(kept, copy, doc.workspaceId, vault.familyEpoch(doc.workspaceId))) copy else null
     }
 
-    /* A sealed keep, readable at `file` for the app that asked, under the family folder's copies. */
+    /* A kept file, readable at `file` for the app that asked, under the family folder's copies. */
     private fun copied(kept: KeptFile?, file: File, workspaceId: String, epoch: Long): Boolean {
         val incoming = File(file.parentFile, "incoming-${java.util.UUID.randomUUID()}")
         try {
-            if (!vault.copySealed(kept, incoming, workspaceId, epoch)) return false
+            if (!vault.copyKept(kept, incoming, workspaceId, epoch)) return false
             return synchronized(FamilyCopies.LOCK) { file.isFile || incoming.renameTo(file) }
         } finally { incoming.delete() }
     }
@@ -505,7 +500,6 @@ class ProviderFamilies internal constructor(
         afterAccessChecked?.invoke()
         val version = item.node.currentVersion?.id ?: throw FileNotFoundException("This file has no content yet.")
         val kept = vault.keptCopy(item)
-        if (kept is KeptFile.Readable) return kept.file
         val copies = FamilyCopies.folder(vault.context.cacheDir, folder.workspaceId) ?: throw FileNotFoundException(FamilyWords.COULDNT_CHECK_KEYS)
         val file = File(copies, "files/${item.id.lowercase()}/$version")
         if (file.isFile) return file
@@ -514,7 +508,7 @@ class ProviderFamilies internal constructor(
         // account it opens for is still here; one kept meanwhile by another open stays, and this one goes.
         val incoming = File(copies, "incoming/${java.util.UUID.randomUUID()}")
         try {
-            if (!vault.copySealed(kept, incoming, folder.workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = folder.workspaceId, familyEpochAt = epoch)
+            if (!vault.copyKept(kept, incoming, folder.workspaceId, epoch)) vault.download(item.id, incoming, expectedVersionId = version, workspaceId = folder.workspaceId, familyEpochAt = epoch)
             synchronized(FamilyCopies.LOCK) {
                 if (vault.closed) throw SessionEnded()
                 vault.familyWordsSince(folder.workspaceId, epoch)?.let { throw FileNotFoundException(it) }

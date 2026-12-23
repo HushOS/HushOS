@@ -29,9 +29,8 @@ import com.hushos.app.data.vault.viewerStands
 import com.hushos.app.data.vault.keptAdmits
 import com.hushos.app.data.drive.KeepRules
 import com.hushos.app.data.drive.kept
-import com.hushos.app.data.drive.keptReadable
 import com.hushos.app.data.drive.openedCopy
-import com.hushos.app.data.drive.copySealed
+import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.areaAll
 import com.hushos.app.data.drive.areaGroup
@@ -687,9 +686,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * `session`: the stored session this sign-in was read from, the vault made under it (the provisional start's snapshot).
-     * False, with nothing changed or shown, when that snapshot opens no vault (Vault.of: the account was wiped since).
+     * False, with nothing changed or shown, when that snapshot opens no vault (Vault.of: the account was wiped since), or what is
+     * on the phone isn't this account's to open (AccountStore.adopt).
      */
     private fun signedIn(user: SessionUser, session: Shared.Session?): Boolean {
+        // A session from before AccountStore: the data on the phone is this account's. Where that can't be told or written down,
+        // nothing opens: sign-in, and the stored session is looked at again as the app comes to the front.
+        if (!com.hushos.app.data.account.AccountStore.of(context).adopt(user.id)) {
+            _state.update { it.copy(gate = Gate.SIGNED_OUT) }
+            return false
+        }
         // Asked first, before anything of the last session is dropped or the gate moves: never SIGNED_IN without a vault.
         val opened = if (session != null) Vault.of(context, session) ?: return false else null
         // A step left waiting (answered now, or passed over by a sign-in from another screen) is done with.
@@ -712,8 +718,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (user.email.isNotEmpty()) Shared.session(context)?.takeIf { it.email != user.email && it.userId == user.id }?.let {
             Shared.writeSession(context, it.copy(email = user.email))
         }
-        // A session from before AccountStore: the data on the phone is this account's.
-        com.hushos.app.data.account.AccountStore.of(context).adopt(user.id)
         // A new session starts with no families drawn: whatever the last one fetched, or has in flight, is dropped, and
         // no download of the last vault writes again.
         endFamilyCleanups()
@@ -1798,7 +1802,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         redraw(state.value.folders.keys)
         // The build took in every change since the last run, so every kept file is checked against it.
         refreshKept(Offline.entries(context).map { it.id }.toSet())
+        sealKept()
         resealIfDue()
+    }
+
+    /*
+     * What an earlier HushOS kept readable, sealed, one file at a time and holding nothing else back; one the disk doesn't give
+     * back comes down again, as a missing one does.
+     */
+    private fun sealKept() {
+        val vault = vault ?: return
+        viewModelScope.launch {
+            val again = withContext(Dispatchers.IO) { runCatching { vault.sealKept() }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't sealed: ${it.javaClass.name}") }.getOrDefault(emptySet()) }
+            if (again.isNotEmpty() && this@DriveViewModel.vault === vault) refreshKept(again)
+        }
     }
 
     /*
@@ -2029,7 +2046,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * stopped takes its kept copies with it.
      */
     private fun refreshKeptFolders(withShares: Boolean = false) {
-        if (withShares) viewModelScope.launch(Dispatchers.IO) { Offline.dropLeftovers(context) }
+        if (withShares) viewModelScope.launch(Dispatchers.IO) { Offline.dropOwed(context) }
         val folders = Offline.folders(context)
         val own = vault?.ownWorkspaceId
         val entries = Offline.entries(context)
@@ -5711,7 +5728,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             familyState = group?.let { families.states[it] })
     }
 
-    /* What a removal couldn't delete goes later (Offline.dropLeftovers): said, as it isn't off this phone yet. */
+    /* What a removal couldn't delete goes later: said, as it isn't off this phone yet. */
     private fun sayStillHere(gone: Boolean) { if (!gone) notify("Something went wrong. Try again.") }
 
     /* A kept folder off the phone (from one of its files, or On this phone): everything that came with it goes. */
@@ -5766,7 +5783,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (!quiet && currentVault != null) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null
         }
-        if (version == null) currentVault?.keptReadable(asked)?.let { return FileProvider.getUriForFile(context, "${context.packageName}.shared", it) to asked }
         // Kept, but replaced since: nothing is handed back, and it opens from here once the server was asked.
         if (mayBeOlder && opensOlder(asked) { viewModelScope.launch { openNewest(asked) } }) return null
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
@@ -5791,7 +5807,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var reason: String? = null
         val ok = try {
             com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (kept == null || file.length() == kept.size)) true else ioOn(opening, { reason = it }) { vault ->
-                if (vault.copySealed(kept, file, item.node.workspaceId, epoch)) return@ioOn true
+                if (vault.copyKept(kept, file, item.node.workspaceId, epoch)) return@ioOn true
                 vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
                 true
             } ?: false }

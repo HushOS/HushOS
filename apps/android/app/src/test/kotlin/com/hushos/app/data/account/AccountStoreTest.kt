@@ -178,6 +178,47 @@ class AccountStoreTest {
         assertEquals("bob", store.owner())
     }
 
+    /*
+     * The disk doesn't say whose data is here: nobody is let in, Alice neither, and nothing goes. Once it does, she finds what she
+     * kept. Fails if a record that can't be read passes for none, or for somebody else's.
+     */
+    @Test
+    fun aPhoneThatCantSayWhoseItIsLetsNobodyIn() {
+        store.claim("alice")
+        leaveAlicesData()
+        val owner = File(files, "account-owner")
+        assertTrue(owner.setReadable(false))
+        try {
+            assertFalse(store.isKnown())
+            for (user in listOf("bob", "alice")) assertFalse(user, store.claim(user) || store.adopt(user))
+        } finally { owner.setReadable(true) }
+        for (file in aliceFiles) assertTrue("$file went", file.exists())
+        assertEquals(0, storesForgotten)
+        // Told again: a session of somebody else's still opens nothing, and takes nothing.
+        assertFalse(store.adopt("bob"))
+        assertEquals("alice", store.owner())
+        assertTrue(store.adopt("alice") && store.claim("alice"))
+        for (file in aliceFiles) assertTrue(file.exists())
+    }
+
+    /* Whether something is owed can't be told: nothing is taken for the last account's, and nothing is opened either. */
+    @Test
+    fun aMarkThatCantBeToldDeletesNothing() {
+        store.claim("alice")
+        leaveAlicesData()
+        assertTrue(files.setExecutable(false))
+        try {
+            assertTrue(KeptOwed.stands(files))
+            KeptOwed.looked = { throw AssertionError("it goes about deleting") }
+            KeptOwed(files).clear()
+        } finally {
+            KeptOwed.looked = null
+            files.setExecutable(true)
+        }
+        assertFalse(KeptOwed.stands(files))
+        assertTrue(File(files, "offline/node-a/version-1/Tax return.pdf").exists())
+    }
+
     @Test
     fun dataNobodyIsRecordedAsOwningIsRemovedBeforeASignIn() {
         // Kept before the owner was recorded (an older version signed out without wiping).

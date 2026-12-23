@@ -854,6 +854,7 @@ final class DriveStore {
                 Task(priority: .utility) { [vault] in
                     if await vault.checkKept() { self.offlineVersion += 1 }
                     await self.lookAtUnopened()
+                    await self.sealKept(vault)
                 }
                 // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
@@ -868,6 +869,14 @@ final class DriveStore {
             if !quietly || !rootMayLoad || endsThisSession(error) { report(error, otherwise: words ?? ErrorWords.generic) }
             return nil
         }
+    }
+
+    /* What an earlier HushOS kept readable, sealed; one the disk doesn't give back comes down again, as a missing one does. */
+    private func sealKept(_ vault: Vault) async {
+        let again = await vault.sealKept()
+        guard !again.isEmpty, asked === vault else { return }
+        refreshKept(again)
+        for groupId in Set(Offline.entries().filter { again.contains($0.id) }.compactMap(\.groupId)) { await followFamilyKept(groupId) }
     }
 
     /*
@@ -3373,7 +3382,6 @@ final class DriveStore {
     func fetch(_ asked: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
         let item = version == nil ? await newest(asked) : asked
         if item.node != asked.node { adopted?(item) }
-        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
         let gate = copyGate(item)
@@ -3383,7 +3391,7 @@ final class DriveStore {
             try gate.check()
             return file
         }
-        if version == nil, try await Offline.copySealed(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file }
+        if version == nil, try await Offline.copyKept(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file }
         opening[item.ref] = 0
         holdBackground()
         defer {
@@ -3443,7 +3451,6 @@ final class DriveStore {
 
     /* Decrypts to a temporary file named as the user sees it, for Quick Look and the share sheet. */
     func download(_ item: Opened, version: VersionListView? = nil) async -> URL? {
-        if version == nil, let kept = Offline.localCopy(of: item, family: familyPlace(of: item)?.groupId) { return kept }
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         guard let directory = openedFolder(item, version: version) else { return nil }
         let gate = copyGate(item)
@@ -3451,7 +3458,7 @@ final class DriveStore {
         let file = directory.appendingPathComponent(item.name)
         if FileManager.default.fileExists(atPath: file.path) { return (try? gate.check()) == nil ? nil : file }
         if version == nil {
-            do { if try await Offline.copySealed(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file } } catch {
+            do { if try await Offline.copyKept(item, family: familyPlace(of: item)?.groupId, to: file, gate: gate) { return file } } catch {
                 report(error)
                 return nil
             }

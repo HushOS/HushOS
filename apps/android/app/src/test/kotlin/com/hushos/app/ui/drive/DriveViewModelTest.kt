@@ -333,6 +333,27 @@ class DriveViewModelTest {
         }
     }
 
+    /*
+     * The stored session's account can't be written down as the one whose files are here: its drive stays shut, whatever the server
+     * says, and opens on coming back to the app once it can. Fails if a claim that failed lets the drive open.
+     */
+    @Test
+    fun aDriveThatCouldntBeClaimedStaysShut() {
+        val app = RuntimeEnvironment.getApplication()
+        model.viewModelScope.cancel()
+        java.io.File(app.filesDir, "account-owner").delete()
+        assertTrue(app.filesDir.setWritable(false))
+        try {
+            model = DriveViewModel(app)
+            eventually("sign-in shows") { model.state.value.gate == Gate.SIGNED_OUT }
+            settle()
+            assertEquals(Gate.SIGNED_OUT to true, model.state.value.let { it.gate to it.folders.isEmpty() })
+        } finally { assertTrue(app.filesDir.setWritable(true)) }
+        model.resumed()
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        assertEquals(Shared.session(app)!!.userId, com.hushos.app.data.account.AccountStore.of(app).owner())
+    }
+
     private fun rotated() = com.hushos.app.data.account.Auth.RotatedKeys("new words", org.json.JSONObject().put("wrappingSalt", "salt").put("recoveryVersion", 2), 2, true, null, "a password here")
     private fun signInsAsked() = synchronized(server.requests) { server.requests.filter { "auth/login" in it } }
     private fun settle() = repeat(30) { main(); Thread.sleep(20) }

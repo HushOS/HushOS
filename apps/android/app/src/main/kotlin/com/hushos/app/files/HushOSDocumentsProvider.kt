@@ -14,7 +14,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
-import com.hushos.app.data.drive.copySealed
+import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.FilesRoots
 import com.hushos.app.data.drive.NotAuthenticated
@@ -448,7 +448,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         val incoming = File(context!!.cacheDir, "$INCOMING/${java.util.UUID.randomUUID()}")
         try {
             beforeCacheDownload?.invoke()
-            if (!vault.copySealed(kept, incoming, workspaceId)) vault.download(id, incoming)
+            if (!vault.copyKept(kept, incoming, workspaceId)) vault.download(id, incoming)
             com.hushos.app.data.transfers.Reservations.whileAccount(vault.ledgerGeneration) {
                 file.parentFile?.mkdirs()
                 check(incoming.renameTo(file) || file.isFile) { "The file couldn't be kept." }
@@ -491,7 +491,6 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             }
             // A kept file opens from the phone, network or not; anything else comes down once per version.
             val kept = vault.keptCopy(item)
-            if (kept is KeptFile.Readable) return@guarded ParcelFileDescriptor.open(kept.file, ParcelFileDescriptor.MODE_READ_ONLY)
             return@guarded ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val edit = personalEdit(vault, id, mode)

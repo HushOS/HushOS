@@ -376,6 +376,8 @@ public actor Vault {
     var loadingWorkspace: Task<WorkspaceView, Error>?
     /* What is kept made ready to be kept in (`startKept`), once for this vault. */
     var keptStarted: Task<Void, Error>?
+    /* What an earlier HushOS kept readable is being sealed (`sealKept`). */
+    var sealingKept = false
     /* The server's read of the workspace while the copy kept here answers for the screens (`confirmWorkspace`). */
     var confirmingWorkspace: Task<Void, Never>?
 

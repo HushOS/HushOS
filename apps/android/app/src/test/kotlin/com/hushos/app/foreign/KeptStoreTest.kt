@@ -813,17 +813,20 @@ class KeptStoreTest {
         assertNull(old)
     }
 
+    /* A lost list is put together from the cards alone: one in clear that couldn't be deleted may still name what was removed since. */
     @Test
-    fun aLostListIsBegunWithTheOldOnesThatAreStillHere() {
+    fun aLostListTakesNothingFromTheOldOnesThatAreStillHere() {
         val place = place()
         var old: KeptList? = before
         keep(place, "sealed")
         root.resolve("list").delete()
         store().begin(key(), { old }) { old = null }
         assertEquals("they stay while the sealed one can't be told", before, old)
-        store().recover(key(), old = { old })
-        assertEquals(setOf(place, KeptPlace.of(before.entries.single())!!), named())
-        assertEquals(before.folders, list().folders)
+        store().recover(key())
+        assertEquals(setOf(place) to emptyList<Offline.Folder>(), named() to list().folders)
+        store().begin(key(), { old }) { old = null }
+        assertNull(old)
+        assertEquals(setOf(place), named())
     }
 
     // What lands in the middle of a start

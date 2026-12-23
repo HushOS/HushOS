@@ -424,7 +424,7 @@ public enum Auth {
                      store: () throws -> Void) async throws {
         func step() throws {
             try by.require()
-            if phone.wouldWipe(owner), !deleteAccount() { throw SessionBusy() }
+            if try phone.wouldWipe(owner), !deleteAccount() { throw SessionBusy() }
             try phone.claim(owner, whole: waits)
             // The session this one replaces (a re-sign-in after Change password or Rotate account key included) is closed first.
             SessionChange.closeLastSession()

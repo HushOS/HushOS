@@ -180,7 +180,8 @@ public enum Unbacked {
             guard let data = shared.data(forKey: key) else { continue }
             if !FileManager.default.fileExists(atPath: state.appendingPathComponent(name).path) {
                 folder(state)
-                try? data.write(to: state.appendingPathComponent(name), options: .atomic)
+                // Tried again at the next launch.
+                guard (try? data.write(to: state.appendingPathComponent(name), options: .atomic)) != nil else { continue }
             }
             shared.removeObject(forKey: key)
         }

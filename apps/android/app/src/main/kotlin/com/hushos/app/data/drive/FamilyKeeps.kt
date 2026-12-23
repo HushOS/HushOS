@@ -60,7 +60,7 @@ internal fun Vault.mayJudge(index: AreaIndex, seq: Int): Boolean =
 internal fun Vault.forgetByFeed(index: AreaIndex, key: Offline.Key, folder: Boolean): Boolean = synchronized(familyCopiesLock) {
     if (!mayForget(index, key, folder)) return false
     if (seqOf(key, folder) == null) return true
-    // Off the list, it is kept no more: bytes that couldn't be deleted yet are Offline.dropLeftovers'.
+    // Off the list, it is kept no more: bytes that couldn't be deleted yet go later (KeptStore.finish, KeptReadable.dropFolder).
     (if (folder) Offline.forgetFolder(context, key) else Offline.forget(context, key)) || seqOf(key, folder) == null
 }
 
@@ -203,9 +203,6 @@ fun Vault.keepKey(item: Opened): Offline.Key {
 
 /* The copy of `item`'s current version kept on this phone for the row's own place, if any. Never on the main thread (Offline.kept). */
 fun Vault.keptCopy(item: Opened): KeptFile? = Offline.kept(context, keepKey(item), item)
-
-/* The same where it is readable, as an earlier HushOS kept it. */
-fun Vault.keptReadable(item: Opened): java.io.File? = Offline.copy(context, keepKey(item), item)
 
 /* A queued keep of a family file or folder, as its job runs it (KeepWorker): its own vault holds no family. */
 object FamilyKeeps {

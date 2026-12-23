@@ -4,7 +4,7 @@ import Foundation
  * What an account that left had kept here, until all of it is known to be gone (Android's KeptOwed, the same rule). The mark is on
  * the disk before the first of it is deleted and goes after the last, so a disk that won't let some of it go holds up nobody's
  * sign-in and shows nobody any of it: while the mark stands nothing kept is listed, found, opened or begun, whoever is signed in.
- * All that is there under it is therefore the last account's, and may be deleted whenever it is tried again (`Offline.dropLeftovers`).
+ * All that is there under it is therefore the last account's, and may be deleted whenever it is tried again (`Offline.dropOwed`).
  * Whatever puts something there looks at the mark under the lock it is deleted under (`Offline.changing`).
  */
 struct KeptOwed: Sendable {
@@ -41,9 +41,12 @@ struct KeptOwed: Sendable {
         return true
     }
 
-    /* Whatever of it can go does, and the mark once nothing is left. */
+    /*
+     * Whatever of it can go does, and the mark once nothing is left. Only where the mark is seen: one that can't be told keeps
+     * everything closed (`stands`), and says nothing of whose it is.
+     */
     func clear(alone: Bool = true) {
-        guard stands else { return }
+        guard Self.isThere(mark) else { return }
         Self.looked?()
         let gone = kept.map(Self.delete)
         if alone, gone.allSatisfy({ $0 }) { unlink(mark.path) }
@@ -56,6 +59,11 @@ struct KeptOwed: Sendable {
             rmdir(url.path)
         }
         return isGone(url)
+    }
+
+    private static func isThere(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
     }
 
     /* Not there. A disk that doesn't answer hasn't said so. */

@@ -787,41 +787,6 @@ import Testing
         }
     }
 
-    /*
-     * What an earlier version kept, by where it is on the disk: in the folder by id alone, in its drive's own, and as a
-     * family's. Of two versions the newer; one never finished, or a name that is no id, is none.
-     */
-    @Test func whatIsStillReadableIsFoundByWhereItIs() throws {
-        try onPhone { phone in
-            let ids = (0 ..< 8).map { _ in UUID().uuidString.lowercased() }
-            func put(_ path: String, at seconds: TimeInterval = 0) throws {
-                let file = Offline.root().appendingPathComponent(path)
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(path.utf8).write(to: file)
-                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + seconds)], ofItemAtPath: file.path)
-            }
-            try put("\(ids[0])/\(ids[1])/alone.txt")
-            try put("drives/\(ids[2])/\(ids[3])/\(ids[4])/older.txt")
-            try put("drives/\(ids[2])/\(ids[3])/\(ids[5])/newer.txt", at: 9)
-            try put("family/\(ids[6])/\(ids[2])/\(ids[7])/\(ids[1])/home.txt")
-            try put("\(ids[7])/\(ids[1])/cut-off.txt.part")
-            try put("none/\(ids[1])/nobody.txt")
-            // At every depth: a folder that can't be listed is no empty one.
-            for path in ["", "drives", "drives/\(ids[2])", "drives/\(ids[2])/\(ids[3])", "family", "family/\(ids[6])", "family/\(ids[6])/\(ids[2])", "family/\(ids[6])/\(ids[2])/\(ids[7])/\(ids[1])"] {
-                let folder = Offline.root().appendingPathComponent(path, isDirectory: true)
-                try mode(0, folder)
-                #expect(throws: KeptDoubt.unreadable, "\(path)") { try Offline.found() }
-                try mode(0o700, folder)
-            }
-            let found = try Offline.found().sorted { $0.name < $1.name }
-            #expect(found.map(\.name) == ["alone.txt", "home.txt", "newer.txt"])
-            #expect(found.map(\.id) == [ids[0], ids[7], ids[3]])
-            #expect(found.map(\.workspaceId) == [nil, ids[2], ids[2]])
-            #expect(found.map(\.groupId) == [nil, ids[6], nil])
-            for entry in found { #expect(phone.has(Offline.file(for: entry))) }
-        }
-    }
-
     /* An entry from before its drive was recorded is the same file's: its newer version, sealed, takes its place, kept now or found by a start. */
     @Test(arguments: [false, true]) func aFileKeptEarlyIsReplacedByItsNewerVersion(found: Bool) throws {
         try onPhone { phone in
@@ -837,88 +802,61 @@ import Testing
 
     /*
      * A keep of a file's newer version failed and its row is dismissed, while nothing can say that the older one, still readable, is
-     * kept: the list doesn't open, or it is lost. That one stays, and a lost list has it again, whatever was written in clear since.
+     * kept, since the list doesn't open: that one stays, and is there again with the list.
      */
-    @Test(arguments: ["unsure", "lost"]) func aFailedKeepTakesNothingWhileTheListCannotBeTold(_ list: String) throws {
+    @Test func aFailedKeepTakesNothingWhileTheListCannotBeTold() throws {
         try onPhone { phone in
             let key = try phone.key(), entry = phone.entry(try phone.place(), "before.txt")
-            try phone.store().change(key) { $0.entries = [entry] }
             KeptLists.opened(key, userId: phone.userId)
-            let file = Offline.file(for: entry)
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("before".utf8).write(to: file)
-            let sealed = phone.root.appendingPathComponent("list")
-            if list == "unsure" { try Data(count: 200).write(to: sealed) } else { try FileManager.default.removeItem(at: sealed) }
-            try #require(Offline.entries().isEmpty && Offline.isKnown() == (list == "lost"))
+            try phone.store().change(key) { _ in }
+            try phone.store().begin(key, old: { nil }, drop: {})
+            let file = try Offline.keepEarly(entry, Data("before".utf8)), sealed = phone.path("list"), good = try Data(contentsOf: sealed)
+            try Data(count: 200).write(to: sealed)
+            try #require(Offline.entries().isEmpty && !Offline.isKnown())
 
             Offline.dropUnfinished(entry.keptID)
             Offline.forget(entry.keptID)
-            // Read before the list turned: its entry can't go with it, nor does the file. Nor is a list begun that says so.
+            // Read before the list turned: its entry can't go with it, nor does the file.
             Offline.forget(entry)
             #expect(phone.has(file))
-            guard list == "lost" else { return }
-            let folder = Offline.KeptFolder(id: UUID().uuidString.lowercased(), name: "Docs", workspaceId: phone.drive, keptAt: "2026-12-22T10:00:00Z")
-            try #require(Offline.writeFolders([folder]))
-            try phone.store().begin(key, old: Offline.clearLists, drop: Offline.dropClearLists)
-            #expect(try phone.list().entries.map(\.versionId) == [entry.versionId])
-            #expect(try phone.list().folders == [folder])
+            try good.write(to: sealed)
+            #expect(Offline.entries() == [entry] && Offline.bytes(entry) == Data("before".utf8))
         }
     }
 
     /*
-     * The person removes a readable file and its bytes can't go, as where a stop comes between: it is off the list at once, never
-     * comes back, and the next start takes what is left.
+     * The person removes a readable file, or its share ends, and its bytes can't go, as where a stop comes between: it isn't said to
+     * be gone, but it is off the list at once and nothing opens it any more, not by its record nor by the item, and what is left goes
+     * at the next start. Not while the list can't be told, nor while another part of HushOS has it.
      */
-    @Test func whatARemovalLeftReadableGoesAtTheNextStart() throws {
+    @Test(arguments: [false, true]) func whatARemovalLeftReadableGoesAtTheNextStart(unshared: Bool) throws {
         try onPhone { phone in
-            let key = try phone.key(), entry = phone.entry(try phone.place(), "before.txt")
-            try phone.store().change(key) { $0.entries = [entry] }
+            let key = try phone.key(), place = try phone.place(), entry = phone.entry(place, "before.txt")
             KeptLists.opened(key, userId: phone.userId)
-            let file = Offline.file(for: entry), version = file.deletingLastPathComponent().path
-            try FileManager.default.createDirectory(atPath: version, withIntermediateDirectories: true)
-            try Data("before".utf8).write(to: file)
-            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
-            #expect(!Offline.forget(entry.keptID))
+            try phone.store().begin(key, old: { nil }, drop: {})
+            let file = try Offline.keepEarly(entry, Data("before".utf8)), version = file.deletingLastPathComponent()
+            try mode(0o500, version)
+            if unshared { #expect(Offline.forgetUnshared(own: UUID().uuidString.lowercased(), shared: []).isEmpty) } else { #expect(!Offline.forget(entry.keptID)) }
             #expect(try phone.list().entries.isEmpty)
-            #expect(phone.has(file))
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
-            Offline.dropRemoved()
-            #expect(!phone.has(file))
-        }
-    }
+            try #require(phone.has(file))
+            let item = phone.row(place, "before.txt")
+            #expect(Offline.localCopy(of: item) == nil && !Offline.isHere(item) && Offline.bytes(entry) == nil)
+            #expect(try Offline.keptFile(entry) == nil && Offline.keptFile(of: item, family: nil) == nil)
+            #expect(!Offline.remember(item), "back on the list")
 
-    /*
-     * A readable file couldn't be deleted when its share ended: it is off the list, isn't said to be gone, and goes at the next
-     * look once it can, not only at the next start. Not while the list can't be told.
-     */
-    @Test func aFileThatCouldntBeDeletedIsntSaidToBeGoneAndIsTriedAgain() throws {
-        try onPhone { phone in
-            let key = try phone.key(), entry = phone.entry(try phone.place(), "plan.txt")
-            try phone.store().change(key) { $0.entries = [entry] }
-            KeptLists.opened(key, userId: phone.userId)
-            let file = Offline.file(for: entry), version = file.deletingLastPathComponent().path
-            try FileManager.default.createDirectory(atPath: version, withIntermediateDirectories: true)
-            try Data("plan".utf8).write(to: file)
-            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
-            #expect(Offline.forgetUnshared(own: UUID().uuidString.lowercased(), shared: []).isEmpty)
-            #expect(try phone.list().entries.isEmpty)
-            Offline.dropRemoved()
-            #expect(phone.has(file))
-
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
+            try mode(0o700, version)
             let list = phone.path("list"), good = try Data(contentsOf: list)
             try Data(count: good.count).write(to: list)
-            Offline.dropRemoved()
+            try Offline.dropReadableFolder()
             #expect(phone.has(file))
             try good.write(to: list)
-            // Nor while the Files extension has the lists: it is still to be done.
             let other = open(Offline.lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
             try #require(flock(other, LOCK_EX | LOCK_NB) == 0)
-            Offline.dropRemoved()
+            try Offline.dropReadableFolder()
             #expect(phone.has(file))
             close(other)
-            Offline.dropRemoved()
-            #expect(!phone.has(file))
+            try Offline.dropReadableFolder()
+            #expect(!phone.has(Offline.root()))
         }
     }
 
@@ -1031,59 +969,18 @@ import Testing
 
     private func mode(_ permissions: Int, _ folder: URL) throws { try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: folder.path) }
 
-    /*
-     * What removals couldn't delete goes at a later look, wherever it was put, and nothing else does: not a file that the list
-     * doesn't name and nobody removed, not one of the removed that was kept again since, though it is the same version, and none
-     * while the list can't be told or is lost. Fails if a readable file is deleted because a list doesn't name it.
-     */
-    @Test func onlyWhatARemovalWroteDownIsDeletedLater() throws {
+    /* A removal whose list can't be changed is none: the file stays, on the list, now and after the next start. Fails if its bytes go first. */
+    @Test func aRemovalThatCantBeWrittenDownTakesNothing() throws {
         try onPhone { phone in
-            let key = try phone.key(), group = UUID().uuidString.lowercased()
-            func byDrive(_ entry: Offline.Entry) -> Offline.Entry { var entry = entry; entry.byDrive = true; return entry }
-            let again = phone.entry(try phone.place(), "again.txt")
-            let removed = [again, phone.entry(try phone.place(), "a.txt"), byDrive(phone.entry(try phone.place(), "b.txt")), phone.entry(try phone.place(family: group), "c.txt")]
-            let nobodys = [try readable(phone.entry(try phone.place(), "d.txt")), try readable(byDrive(phone.entry(try phone.place(), "e.txt"))),
-                           // Of a removed one's id, another version and another family's.
-                           try readable(phone.entry(try phone.place(removed[1].id, family: group), "f.txt"))]
-            let files = try removed.map(readable)
-            try phone.store().change(key) { $0.entries = removed }
+            let key = try phone.key(), entry = phone.entry(try phone.place(), "plan.txt"), folder = phone.home.appendingPathComponent("kept", isDirectory: true)
             KeptLists.opened(key, userId: phone.userId)
-            for file in files { try mode(0o500, file.deletingLastPathComponent()) }
-            for entry in removed { #expect(!Offline.forget(entry)) }
-            #expect(try phone.list().entries.isEmpty)
-            for file in files { try mode(0o700, file.deletingLastPathComponent()) }
-            try #require(Offline.write([again]))
-
-            let list = phone.path("list"), good = try Data(contentsOf: list)
-            try Data(count: good.count).write(to: list)
-            Offline.dropRemoved()
-            #expect((files + nobodys).allSatisfy(phone.has), "deleted while the list can't be told")
-            try FileManager.default.removeItem(at: list)
-            Offline.dropRemoved()
-            #expect((files + nobodys).allSatisfy(phone.has), "deleted while the list is lost")
-            try good.write(to: list)
-            Offline.dropRemoved()
-            #expect(([files[0]] + nobodys).allSatisfy(phone.has))
-            #expect(!files.dropFirst().contains(where: phone.has))
-            #expect(!phone.has(Offline.root().appendingPathComponent(Offline.removedFile)))
-        }
-    }
-
-    /*
-     * A removal that can't be written down, or whose list can't be changed, is none: the file stays, on the list, now and after
-     * the next look. Fails if its bytes go first, or with only the memory of this process to say that they were to.
-     */
-    @Test(arguments: ["offline", "kept"]) func aRemovalThatCantBeWrittenDownTakesNothing(at name: String) throws {
-        try onPhone { phone in
-            let key = try phone.key(), entry = phone.entry(try phone.place(), "plan.txt"), folder = phone.home.appendingPathComponent(name, isDirectory: true)
-            let file = try readable(entry)
-            try phone.store().change(key) { $0.entries = [entry] }
-            KeptLists.opened(key, userId: phone.userId)
+            try phone.store().begin(key, old: { nil }, drop: {})
+            let file = try Offline.keepEarly(entry, Data("plan".utf8))
             try mode(0o500, folder)
             #expect(!Offline.forget(entry))
             try mode(0o700, folder)
             #expect(phone.has(file))
-            Offline.dropRemoved()
+            try Offline.dropReadableFolder()
             #expect(phone.has(file))
             #expect(Offline.entries() == [entry])
         }
@@ -1334,37 +1231,9 @@ import Testing
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data("other".utf8).write(to: file)
             try #require(Offline.write(sealed + [other]))
-            Offline.dropSuperseded(of: sealed)
-            #expect(phone.has(file))
             #expect(Offline.forget(try #require(sealed.first)), "the other's file taken for what couldn't go")
             #expect(phone.has(file))
             #expect(Offline.allEntries().map(\.name) == ["other.txt"])
-            // Nor once the list can't be told, which says of nothing that it is there.
-            try Data(count: 200).write(to: phone.root.appendingPathComponent("list"))
-            Offline.dropSuperseded(of: sealed)
-            #expect(phone.has(file))
-        }
-    }
-
-    /*
-     * An older readable version may lie in the folder by its id alone or in its drive's: both go with the sealed file, or at a
-     * later look. Fails if one layout is forgotten, when a file somebody removed would stay readable.
-     */
-    @Test(arguments: [false, true]) func anOlderReadableVersionGoesFromBothLayouts(removed: Bool) throws {
-        try onPhone { phone in
-            let place = try phone.place()
-            try phone.keep(place, "sealed")
-            KeptLists.opened(try phone.key(), userId: phone.userId)
-            let entry = try #require(Offline.allEntries().first)
-            let older = try [true, false].map { byDrive in
-                var before = Offline.Entry(id: entry.id, name: "before.txt", versionId: UUID().uuidString.lowercased(), size: nil, mime: nil,
-                                           keptAt: entry.keptAt, workspaceId: entry.workspaceId, folderId: nil)
-                before.byDrive = byDrive
-                return try readable(before)
-            }
-            if removed { #expect(Offline.forget(entry)) } else { Offline.dropSuperseded(of: [entry]) }
-            #expect(!older.contains(where: phone.has))
-            #expect(phone.has(phone.file(place, "object")) == !removed)
         }
     }
 
@@ -1578,18 +1447,20 @@ import Testing
         }
     }
 
-    @Test func aLostListIsBegunWithTheOldOnesThatAreStillHere() throws {
+    /* A lost list is put together from the cards alone: one in clear that couldn't be deleted may still name what was removed since. */
+    @Test func aLostListTakesNothingFromTheOldOnesThatAreStillHere() throws {
         try onPhone { phone in
-            let place = try phone.place(), before = try clearLists(phone)
-            var old: KeptList? = before
+            let place = try phone.place()
+            var old: KeptList? = try clearLists(phone)
             try phone.keep(place, "sealed")
             try FileManager.default.removeItem(at: phone.path("list"))
             let key = try phone.key()
             try phone.store().begin(key, old: { old }, drop: { old = nil })
             #expect(old != nil, "they stay while the sealed one can't be told")
-            _ = try phone.store().recover(key, old: { old })
-            #expect(try phone.named() == [place, try #require(KeptPlace(before.entries[0]))])
-            #expect(try phone.list().folders == before.folders)
+            _ = try phone.store().recover(key)
+            #expect(try phone.named() == [place] && phone.list().folders.isEmpty)
+            try phone.store().begin(key, old: { old }, drop: { old = nil })
+            #expect(try old == nil && phone.named() == [place])
         }
     }
 
@@ -1761,14 +1632,5 @@ import Testing
             try phone.store().change(try phone.key()) { $0 = list }
             #expect(try phone.list() == list)
         }
-    }
-}
-
-extension Offline {
-    /* Tests: what a kept file says, sealed or readable; nil where it doesn't open. */
-    static func bytes(_ entry: Entry) -> Data? {
-        guard entry.sealed == true else { return try? Data(contentsOf: file(for: entry)) }
-        guard let kept = KeptLists.sealed, let place = KeptPlace(entry), case .there(let copy) = kept.store.open(place, kept.key), let reader = try? copy.reader() else { return nil }
-        return try? reader.readAt(offset: 0, length: reader.size())
     }
 }

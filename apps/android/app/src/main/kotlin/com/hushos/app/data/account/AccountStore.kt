@@ -29,6 +29,9 @@ import com.hushos.app.data.drive.RestoredMarks
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.PendingRotations
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 
 /*
  * Everything this phone holds for one account: decrypted files kept on the phone,
@@ -50,34 +53,44 @@ class AccountStore(
     private val dropOwed: () -> Unit = { KeptOwed(files).clear() },
     private val forgetStores: () -> Unit = {},
 ) {
-    private val ownerFile = File(files, "account-owner")
+    private val ownerFile = File(files, OWNER)
     /* A sign-out begun and not finished: there from before anything of the account goes until all of it went. Nobody is signed in while it is (Shared.session). */
     private val leavingFile = File(files, LEAVING)
 
-    /* The account whose data is on the phone, or null when none is recorded. */
-    fun owner(): String? = ownerFile.takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
+    /* The account whose data is on the phone, or null when none is recorded, or that can't be told (`isKnown`). */
+    fun owner(): String? = try { recorded(files) } catch (_: IOException) { null }
+
+    /* Whether the disk says whose it is, or that nobody is recorded. */
+    fun isKnown(): Boolean = try { recorded(files); true } catch (_: IOException) { false }
 
     /*
      * Before `userId` signs in: another account's data, or data nobody is recorded as
      * owning (kept before this store existed), is removed first. The same account
      * signing in again (after its session ended) keeps what it kept. False, and nothing claimed, while what the last account
-     * kept is neither gone nor marked as owed: it would be on the next account's list.
+     * kept is neither gone nor marked as owed: it would be on the next account's list. Nor where it can't be told whose data is
+     * here, and nothing is deleted then, or the disk doesn't take the new name.
      */
     fun claim(userId: String): Boolean {
-        val owner = owner()
-        if (owner == null || !owner.equals(userId, ignoreCase = true)) { if (!wiped(keepRecoveryFor = userId).kept) return false }
+        val owner = try { recorded(files) } catch (_: IOException) { return false }
+        val same = owner?.equals(userId, ignoreCase = true) == true
+        if (!same) { if (!wiped(keepRecoveryFor = userId).kept) return false }
         // This account's own stay, but for what an earlier one left under its mark, if it can go by now (`wiped` tries it too).
         else dropOwed()
         // A recovery marker is this account's or nobody's.
         RecoveryWords.keepOnlyFor(userId)
-        files.mkdirs()
-        ownerFile.writeText(userId)
-        return true
+        // Not written anew: on a full disk that would leave nobody recorded, and its files somebody else's.
+        return same || put(userId)
     }
 
-    /* A session already signed in when this store first runs: its data is its own. */
-    fun adopt(userId: String) {
-        if (owner() == null) { files.mkdirs(); ownerFile.writeText(userId) }
+    private fun put(userId: String): Boolean = try { files.mkdirs(); ownerFile.writeText(userId); true } catch (_: IOException) { false }
+
+    /*
+     * A session already signed in when this store first runs: its data is its own. False, and nothing may open for `userId`, where
+     * another account is recorded, or it can't be told or written down whose data is here.
+     */
+    fun adopt(userId: String): Boolean {
+        val owner = try { recorded(files) } catch (_: IOException) { return false }
+        return owner?.equals(userId, ignoreCase = true) ?: put(userId)
     }
 
     /*
@@ -147,6 +160,15 @@ class AccountStore(
 
     companion object {
         private const val LEAVING = "account-leaving"
+        private const val OWNER = "account-owner"
+
+        /* Null when none is recorded. Throws where that can't be told. */
+        private fun recorded(files: File): String? =
+            try { String(Files.readAllBytes(File(files, OWNER).toPath())).trim().ifEmpty { null } } catch (_: NoSuchFileException) { null }
+
+        /* Whether what is on the phone may be opened for `userId`: it is theirs, or was kept before anyone was recorded (`adopt`). */
+        fun admits(context: Context, userId: String): Boolean =
+            try { recorded(context.filesDir)?.equals(userId, ignoreCase = true) ?: true } catch (_: IOException) { false }
 
         /* Whether some of an account that signed out is still here. */
         fun leaving(context: Context): Boolean = leaving(context.filesDir)

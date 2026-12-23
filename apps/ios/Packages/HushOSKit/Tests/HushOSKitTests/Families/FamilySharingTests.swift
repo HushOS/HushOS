@@ -391,7 +391,7 @@ private func entry(_ node: String, _ grantee: String, _ digest: String) -> Famil
         // A relaunch: a new store over the same files still owes it.
         #expect(FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).of(Self.folder) == [grant])
         let store = AccountStore(root: root, temporary: base.appendingPathComponent("tmp", isDirectory: true)) {}
-        store.claim(AccountOwner(userId: user, origin: "https://hushos.com"))
+        try store.claim(AccountOwner(userId: user, origin: "https://hushos.com"))
         store.wipe()
         #expect(FamilySharesPending(folder: root.appendingPathComponent("local/groups", isDirectory: true), userId: user).of(Self.folder).isEmpty)
 

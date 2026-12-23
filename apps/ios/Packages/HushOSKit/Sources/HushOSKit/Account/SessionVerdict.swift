@@ -74,11 +74,12 @@ extension SessionVerdicts {
 extension SharedKeychain {
     /*
      * The stored session while it is neither over nor suspended, nor one that signed out and whose wipe is still owed (the
-     * keychain may have kept it): what opens the drive, in the app and in its extensions.
+     * keychain may have kept it), nor one that hasn't claimed the phone (`AccountStore.adopt`): what opens the drive, in the app
+     * and in its extensions.
      */
     public static var sessionInUse: Session? { session.flatMap { inUse($0) } }
     static func inUse(_ session: Session, store: AccountStore = .shared) -> Session? {
-        SessionVerdicts.isOut(session) || store.owed()?.session == session.tag ? nil : session
+        SessionVerdicts.isOut(session) || store.owed()?.session == session.tag || !store.admits(AccountOwner(session)) ? nil : session
     }
 }
 

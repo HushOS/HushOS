@@ -268,10 +268,7 @@ extension OnFakeDrive {
         try await Offline.$home.withValue(FileManager.default.temporaryDirectory.appendingPathComponent("kept-\(UUID().uuidString)", isDirectory: true)) {
             for id in ids {
                 let item = try #require(await vault.item(id))
-                let file = try #require(Offline.file(for: item))
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data("kept".utf8).write(to: file)
-                #expect(Offline.remember(item, folder: folder))
+                try Offline.keepEarly(Offline.early(item, folder: folder), Data("kept".utf8))
             }
             try await body()
         }

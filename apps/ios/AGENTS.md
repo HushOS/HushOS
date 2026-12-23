@@ -378,7 +378,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - What is to go is written into `kept/going` (ids, in clear) before its first file is deleted, and `finish` runs before every other change. Never delete a pair any other way. A pair the list doesn't name is adopted at the next start, never deleted.
     - What the last account's kept files left behind stands under a mark (`KeptOwed`, `local/kept-owed`), on the disk before the first of them is deleted and gone after the last. It holds up nobody's sign-in. While it stands nothing kept is listed, found, opened or begun; every way in asks `isOwed`, and whatever puts something there asks under `Offline.changing`. It is tried again at each sign-in, start, look at what is kept and keep, and only `KeptOwed.clear` takes it away. A disk that won't take the mark deletes nothing kept and lets nobody sign in (`AccountStore.claim`).
     - What a start's check (`KeptLists.found`) finds that can't be opened here stays until the person removes it (`Offline.unopened`): on On this phone, a file the list names says so in its own row, and the others are one row with how many they are. Remove needs neither a key nor a list, and takes only those versions. A kept key that doesn't open is replaced once the last kept file is gone.
-    - A readable file is deleted only for a removal, a newer sealed version, or that mark, never because no list names it. A removal writes the versions down first (`offline/going.json`) and `dropRemoved` finishes exactly those, but not one kept again since.
+    - What an earlier HushOS kept readable (`offline/`, `KeptReadable`) is opened only by `Offline.readable`, for an entry of the list, never by where a file lies. `sealReadable` seals it one file at a time, compares what the disk gives back, has the list say so, and only then deletes the file; the folder goes once nothing in the list is marked. Nothing is written into it any more.
     - A field added to `KeptList` raises its version.
     - A part of an object is left alone for a day: an extension may be writing it, and only the app's own are known (`coming`).
     - Its paths are ids alone (`KeptPlace`). The iPhone's and Android's are twins, with the same tests: change both.
@@ -386,7 +386,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Files' "Download Now" does work, through `fetchContents`.
 - Family folders: see [Kept files of a family](docs/families.md#kept-files-of-a-family).
 - Kept things are found, replaced and removed by family, workspace and node (`Offline.KeptID`), never by node id alone.
-    - This account's own and a share's bytes still share one layout, `offline/<node>`, by node id.
+    - What is still readable of this account's own and a share's shares one layout, `offline/<node>`, by node id; a place two entries claim has no file.
 - An id goes into a path only as a UUID (`Offline.component`, `Offline.file`), a name only as one leaf (`Offline.leaf`).
 - Every change of the lists goes through `Offline.changing` (a file lock: the app and the Files extension both make them). It may be taken under the copies' lock, never the other way round.
     - Without the lock it returns nil and nothing is read or changed. Signing out alone goes ahead.

@@ -17,8 +17,12 @@ import com.hushos.core.RunControl
 import com.hushos.core.SettingsKeyEnvelope
 import com.hushos.core.VersionReader
 import com.hushos.core.chunkDecrypt
+import com.hushos.core.chunkEncrypt
+import com.hushos.core.chunkLength
 import com.hushos.core.chunkRange
 import com.hushos.core.contentLayout
+import com.hushos.core.contentNew
+import com.hushos.core.copyMatches
 import com.hushos.core.keptFileKeyCreate
 import com.hushos.core.keptFileKeyOpen
 import com.hushos.core.keptFileKeyRenew
@@ -118,7 +122,7 @@ internal data class KeptList(
  * a job or a start that outlives a sign-out writes and deletes nothing, since what is there by then may be the next account's.
  * `step`: tests; called before each thing done to the disk, by name. One that throws leaves the disk as a stop there would.
  */
-internal class KeptStore(private val root: File, private val userId: String, private val within: (() -> Unit) -> Boolean = { it(); true }, private val room: () -> Long = { root.usableSpace }, private val step: (String) -> Unit = {}) {
+internal class KeptStore(private val root: File, private val userId: String, internal val within: (() -> Unit) -> Boolean = { it(); true }, private val room: () -> Long = { root.usableSpace }, internal val step: (String) -> Unit = {}) {
     companion object {
         /* Under filesDir; the account's (KeptOwed). */
         const val DIR = "kept"
@@ -129,6 +133,8 @@ internal class KeptStore(private val root: File, private val userId: String, pri
         const val OBJECT = "object"
         const val CARD = "card"
         const val PART = ".part"
+        /* A file being sealed here (`seal`): its key is nowhere but in memory, so nothing goes on from what a stop left of it. */
+        const val SEALING = "$OBJECT-here$PART"
         /*
          * How long an object that didn't come down whole is kept, from the last byte written to it, so that its keep goes on
          * where it was cut off, however late: a phone may be without Wi-Fi for weeks. It takes room nobody sees, so not for ever,
@@ -291,7 +297,8 @@ internal class KeptStore(private val root: File, private val userId: String, pri
      * Where the object's bytes are written as they come. Its name says which object it is and how long, so what an earlier try
      * left is gone on from only where it is this very one: its pieces are the server's own, and fit no other.
      */
-    private fun part(place: KeptPlace, content: Content): File {
+    private fun part(place: KeptPlace, content: Content, here: Boolean = false): File {
+        if (here) return File(folder(place), SEALING)
         // The server picks it, and here it is part of a path.
         if (!FamilyRecords.valid(content.objectId)) throw KeptUnsure(KeptDoubt.DAMAGED)
         val size = contentLayout(content.suite, content.plaintextSize, content.thumbnailBytes).ciphertextSize
@@ -299,8 +306,8 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     }
 
     /* The same, ready to be written to. What was left unfinished of another object of this file goes: nobody will ask for the rest. */
-    fun partial(place: KeptPlace, content: Content, coming: (KeptPlace) -> Boolean = { false }): File = locked {
-        val part = part(place, content)
+    fun partial(place: KeptPlace, content: Content, here: Boolean = false, coming: (KeptPlace) -> Boolean = { false }): File = locked {
+        val part = part(place, content, here)
         for (it in versions(place)) if (it == place || !coming(it)) dropParts(it, except = part.name)
         makeFolder(folder(place))
         part
@@ -377,14 +384,15 @@ internal class KeptStore(private val root: File, private val userId: String, pri
      * sealed as another object stays if it reads whole, and only gives way if it doesn't: between its removal and the renames
      * there would be nothing. One a later HushOS made stays.
      *
-     * `check` throws where it may not be kept any more (its family was let go of while it came down).
+     * `check` throws where it may not be kept any more (its family was let go of while it came down). `reading`: what reads the
+     * object back, `whole` unless there is something to compare it with.
      */
-    fun place(card: CopyCard, place: KeptPlace, key: KeptFileKey, control: RunControl, check: () -> Unit = {}): Copy {
+    fun place(card: CopyCard, place: KeptPlace, key: KeptFileKey, control: RunControl, reading: (Copy) -> Unit = { whole(it, control) }, check: () -> Unit = {}): Copy {
         val folder = folder(place)
-        val made = part(place, card.content)
+        val made = part(place, card.content, card.sealedHere)
         val sealed = key.sealCard(place.core, card)
         flush(made)
-        whole(Copy(made, card), control)
+        reading(Copy(made, card))
         return locked {
             check()
             // Of this very version too, if its removal was cut short: that isn't this copy's any more.
@@ -409,6 +417,65 @@ internal class KeptStore(private val root: File, private val userId: String, pri
             flushFolders(folder)
             (open(place, key) as? KeptPresence.There)?.value ?: throw KeptUnsure(KeptDoubt.UNREADABLE)
         }
+    }
+
+    // Files that were readable
+
+    /*
+     * A file an earlier HushOS kept readable, sealed here and put in its place beside it: written, read back from the disk and
+     * compared with it, byte for byte. A pair that is there is this file's from a run that was stopped, and is compared too, or it
+     * came from the server whole. False where there is no room, or a later HushOS has this version. Kept as sealed once `mark` says
+     * so. `wanted`: whether the list still names it as readable; removed, kept anew or replaced meanwhile, this copy is for nobody.
+     */
+    fun seal(entry: Offline.Entry, source: ReadableSource, key: KeptFileKey, control: RunControl, wanted: () -> Boolean): Boolean {
+        val place = KeptPlace.of(entry) ?: return false
+        fun same(copy: Copy): Boolean = copy.reader(control).use { copyMatches(it, source, control) }
+        when (val here = open(place, key)) {
+            is KeptPresence.There -> {
+                if (!here.value.card.sealedHere || same(here.value)) return true
+                drop(place, key)
+            }
+            KeptPresence.None -> {}
+            is KeptPresence.CannotTell -> when (here.doubt) {
+                KeptDoubt.DAMAGED -> drop(place, key)
+                KeptDoubt.NEWER -> return false
+                else -> throw KeptUnsure(here.doubt)
+            }
+        }
+        val size = source.size()
+        val content = contentNew(place.workspaceId, size, 0u)
+        val part = partial(place, content, here = true, coming = KeptLists::isComing)
+        try {
+            if (room() < size.toLong() + KeptReadable.SPARE_ROOM) {
+                locked { dropParts(place) }
+                return false
+            }
+            fun write(work: () -> Unit) { if (!within(work)) throw SessionEnded() }
+            write { part.writeBytes(ByteArray(0)) }
+            val layout = contentLayout(content.suite, size, 0u)
+            FileOutputStream(part).use { out ->
+                for (index in 0uL until layout.chunkCount) {
+                    val plain = source.piece(index * layout.chunkBytes, chunkLength(size, index))
+                    val sealed = try { chunkEncrypt(content, index, plain) } finally { plain.fill(0) }
+                    write { out.write(sealed) }
+                }
+            }
+            step("compare")
+            place(CopyCard(content, entry.name, entry.mime, null, sealedHere = true), place, key, control,
+                reading = { if (!same(it)) throw KeptUnsure(KeptDoubt.DAMAGED) }, check = { if (!wanted()) throw KeptUnsure(KeptDoubt.MISSING) })
+            return true
+        } catch (error: Exception) {
+            try { locked { dropParts(place) } } catch (_: IOException) {}
+            throw error
+        }
+    }
+
+    /* Those that `seal` put in their place, kept as sealed from now on, in one write of the list. Only an entry of that very version that is still there. */
+    fun mark(entries: List<Offline.Entry>, key: KeptFileKey) = locked {
+        val sealed = entries.mapNotNullTo(HashSet()) { KeptPlace.of(it) }
+        finish(key)
+        change(key) { list -> list.copy(entries = list.entries.map { entry -> if (!entry.sealed && KeptPlace.of(entry)?.let { it in sealed && hasCard(it) } == true) entry.copy(sealed = true) else entry }) }
+        Unit
     }
 
     /*
@@ -493,10 +560,9 @@ internal class KeptStore(private val root: File, private val userId: String, pri
      *
      * The lock is held for one file at a time, so a keep, a Remove or a sign-out may land between two. What was seen of the
      * files is then only what to look at again: what the list takes back is decided at the end, by the list and the cards as
-     * they are there. `old`: the lists in clear, while there are any (`begin`); a lost list is begun with them.
+     * they are there. A lost list is begun without those in clear, should there be any: what was removed since is still on them.
      */
-    fun recover(key: KeptFileKey, coming: (KeptPlace) -> Boolean = { false }, leaving: (groupId: String, workspaceId: String) -> Boolean = { _, _ -> false },
-        old: () -> KeptList? = { null }): Recovered {
+    fun recover(key: KeptFileKey, coming: (KeptPlace) -> Boolean = { false }, leaving: (groupId: String, workspaceId: String) -> Boolean = { _, _ -> false }): Recovered {
         fun removing(place: KeptPlace) = place.groupId != null && leaving(place.groupId, place.workspaceId)
         fun lost(answer: KeptPresence<KeptList>): Boolean = when (answer) {
             is KeptPresence.CannotTell -> (answer.doubt == KeptDoubt.DAMAGED || answer.doubt == KeptDoubt.MISSING).also { if (!it) throw KeptUnsure(answer.doubt) }
@@ -519,6 +585,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
                 val names = names(folder)
                 if (!coming(place)) {
                     if (CARD + PART in names) delete(File(folder, CARD + PART))
+                    if (SEALING in names) delete(File(folder, SEALING))
                     // Its card, and the key in it, never came or is gone: nothing can open it.
                     if (OBJECT in names && CARD !in names) delete(File(folder, OBJECT))
                 }
@@ -528,20 +595,19 @@ internal class KeptStore(private val root: File, private val userId: String, pri
                     is KeptPresence.There -> pairs += Triple(place, here.value.card, made(place))
                 }
                 // An unfinished object is gone on from, but not for ever, and not where the file is here already.
-                if (!coming(place)) for (name in names) if (isPart(name) && (pairs.lastOrNull()?.first == place || written(File(folder, name)) < oldest)) delete(File(folder, name))
+                if (!coming(place)) for (name in names) if (isPart(name) && name != SEALING && (pairs.lastOrNull()?.first == place || written(File(folder, name)) < oldest)) delete(File(folder, name))
                 if (!coming(place)) prune(folder)
             }
         }
         step("next")
-        return locked { takeBack(key, pairs.filterNot { removing(it.first) }, unopened, ::lost, old) }
+        return locked { takeBack(key, pairs.filterNot { removing(it.first) }, unopened, ::lost) }
     }
 
     /* The end of a start's check: `pairs` as they were seen, each asked again before the list takes it. */
-    private fun takeBack(key: KeptFileKey, pairs: List<Triple<KeptPlace, CopyCard, FileTime>>, unopened: Map<KeptPlace, KeptDoubt>, lost: (KeptPresence<KeptList>) -> Boolean,
-        old: () -> KeptList?): Recovered {
+    private fun takeBack(key: KeptFileKey, pairs: List<Triple<KeptPlace, CopyCard, FileTime>>, unopened: Map<KeptPlace, KeptDoubt>, lost: (KeptPresence<KeptList>) -> Boolean): Recovered {
         val answer = openList(key)
         val lost = lost(answer)
-        val list = if (lost) old() ?: KeptList() else current(key)
+        val list = if (lost) KeptList() else current(key)
         val entries = list.entries.toMutableList()
         val known = HashMap<KeptPlace.Item, Int>()
         // By their id alone: kept before their drive was recorded (KeptPlace.names).
@@ -590,7 +656,7 @@ internal class KeptStore(private val root: File, private val userId: String, pri
     }
 
     /* Written down as meant to go, before the first of it is deleted: a removal cut short would otherwise look like a file the list has lost, and come back. */
-    private fun send(places: List<KeptPlace>) {
+    private fun send(places: Collection<KeptPlace>) {
         if (places.isEmpty()) return
         write(JSONArray((going() + places).distinct().map {
             JSONObject().put("groupId", it.groupId ?: JSONObject.NULL).put("workspaceId", it.workspaceId).put("nodeId", it.nodeId).put("versionId", it.versionId)

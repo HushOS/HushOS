@@ -15,6 +15,7 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.LinkVault
 import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.KeptLists
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
@@ -404,10 +405,7 @@ class DamagedItemTest {
         if (early) {
             keepReadable(app, shared, text("theirs"))
             keepReadable(app, vault.resolve(mine), text("mine"))
-            val prefs = app.getSharedPreferences("offline", android.content.Context.MODE_PRIVATE)
-            val entries = org.json.JSONArray(prefs.getString("entries", null))
-            for (i in 0 until entries.length()) entries.getJSONObject(i).remove("workspaceId")
-            prefs.edit().putString("entries", entries.toString()).commit()
+            KeptLists.change(app) { list -> list.copy(entries = list.entries.map { it.copy(workspaceId = null) }) }
             assertEquals(listOf(null, null), Offline.entries(app).map { it.workspaceId })
         } else {
             vault.keepDownloaded(shared)

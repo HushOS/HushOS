@@ -76,9 +76,9 @@ extension OfflineStore {
     let bob = AccountOwner(userId: "bob", origin: "https://hushos.com")
 
     @Test func anotherAccountSigningInRemovesTheFirstAccountsData() throws {
-        store.claim(alice)
+        try store.claim(alice)
         try leaveAlicesData()
-        #expect(store.claim(bob))
+        #expect(try store.claim(bob))
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) survived another account's sign-in") }
         #expect(counter.count == 1)
         #expect(store.owner() == bob)
@@ -86,9 +86,9 @@ extension OfflineStore {
 
     @Test func theSameAccountSigningInAgainKeepsWhatItKept() throws {
         // Its session ended (a password changed elsewhere) and it signs back in: kept files stay.
-        store.claim(alice)
+        try store.claim(alice)
         try leaveAlicesData()
-        #expect(!store.claim(AccountOwner(userId: "ALICE", origin: "https://HushOS.com/")))
+        #expect(try !store.claim(AccountOwner(userId: "ALICE", origin: "https://HushOS.com/")))
         for file in alicesFiles { #expect(exists(file), "\(file.lastPathComponent) was lost on the same account's sign-in") }
         #expect(counter.count == 0)
     }
@@ -96,12 +96,12 @@ extension OfflineStore {
     @Test func dataNobodyIsRecordedAsOwningIsRemovedBeforeASignIn() throws {
         // Kept before the owner was recorded (an older version signed out without wiping).
         try leaveAlicesData()
-        store.claim(bob)
+        try store.claim(bob)
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) of an unknown account survived") }
     }
 
     @Test func signingOutRemovesEverythingAndTheOwner() throws {
-        store.claim(alice)
+        try store.claim(alice)
         try leaveAlicesData()
         store.wipe()
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) survived sign-out") }
@@ -177,7 +177,7 @@ extension OfflineStore {
     }
 
     @Test func aRemovedDeviceKeepsNothingOfTheAccountEither() throws {
-        store.claim(alice)
+        try store.claim(alice)
         try leaveAlicesData()
         store.wipeAfterRemoval()
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) survived the removal") }
@@ -188,11 +188,11 @@ extension OfflineStore {
     @Test func aSessionFromBeforeTheStoreKeepsItsOwnData() throws {
         // Already signed in when this version first runs: nothing is wiped, and it is recorded.
         try leaveAlicesData()
-        store.adopt(alice)
+        try store.adopt(alice)
         for file in alicesFiles { #expect(exists(file)) }
         #expect(store.owner() == alice)
         // Then someone else signs in: Alice's data goes.
-        store.claim(bob)
+        try store.claim(bob)
         for file in alicesFiles { #expect(!exists(file)) }
     }
 
@@ -202,16 +202,16 @@ extension OfflineStore {
         let preferences = root.appendingPathComponent("Library/Preferences/\(SharedKeychain.accessGroup).plist")
         try FileManager.default.createDirectory(at: preferences.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("settings".utf8).write(to: preferences)
-        store.claim(alice)
-        store.claim(bob)
+        try store.claim(alice)
+        try store.claim(bob)
         #expect(exists(preferences))
     }
 
     @Test func theSameUserIdOnAnotherServerIsAnotherAccount() throws {
         // A staging server restored from production's database hands out the same user ids.
-        store.claim(alice)
+        try store.claim(alice)
         try leaveAlicesData()
-        #expect(store.claim(AccountOwner(userId: "alice", origin: "https://staging.hushos.com")))
+        #expect(try store.claim(AccountOwner(userId: "alice", origin: "https://staging.hushos.com")))
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) survived a sign-in to another server") }
     }
 
@@ -227,20 +227,51 @@ extension OfflineStore {
         try leaveAlicesData()
         try recordBareUserId("alice")
         #expect(store.owner() == nil)
-        #expect(store.claim(alice))
+        #expect(try store.claim(alice))
         for file in alicesFiles { #expect(!exists(file)) }
     }
 
     @Test func aSessionAtLaunchCompletesItsOwnBareRecordButNotAnothers() throws {
         try leaveAlicesData()
         try recordBareUserId("alice")
-        store.adopt(alice)
+        try store.adopt(alice)
         for file in alicesFiles { #expect(exists(file), "\(file.lastPathComponent) was lost upgrading its own record") }
         #expect(store.owner() == alice)
         // The record says Alice, the session at launch is Bob's: Alice's data goes.
-        store.adopt(bob)
+        try store.adopt(bob)
         for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent) survived another account's session at launch") }
         #expect(store.owner() == bob)
+    }
+
+    /*
+     * Whose data is on the phone can't be read, or a new name can't be written: nobody is let in, whichever way, and nothing goes.
+     * Fails if a record that doesn't answer passes for none (the next account would be shown what is here), or for another's.
+     */
+    @Test(arguments: [0, 0o500]) func aPhoneThatCantSayWhoseItIsLetsNobodyIn(mode: Int) throws {
+        try store.claim(alice)
+        try leaveAlicesData()
+        let folder = root.appendingPathComponent("local"), file = folder.appendingPathComponent("account-owner")
+        func set(_ mode: Int) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder.path) }
+        let session = SharedKeychain.Session(origin: "https://hushos.com", token: "t", userId: "alice")
+        #expect(SharedKeychain.inUse(session, store: store) == session)
+        if mode == 0 {
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            for owner in [alice, bob] {
+                #expect(throws: SessionBusy.self) { try store.claim(owner) }
+                #expect(throws: SessionBusy.self) { try store.adopt(owner) }
+            }
+            #expect(SharedKeychain.inUse(session, store: store) == nil)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } else {
+            try FileManager.default.removeItem(at: file)
+            try set(mode)
+            #expect(throws: SessionBusy.self) { try store.adopt(alice) }
+            try set(0o700)
+        }
+        for file in alicesFiles { #expect(exists(file), "\(file.lastPathComponent) went though nobody could say whose it was") }
+        try store.adopt(alice)
+        #expect(SharedKeychain.inUse(session, store: store) == session)
+        for file in alicesFiles { #expect(exists(file)) }
     }
 
     /* A kept folder and the files it brought, as the store keeps them. */
@@ -251,10 +282,10 @@ extension OfflineStore {
         return Opened(node: node, metadata: NodeMetadata(name: name, mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
     }
 
-    @Test func keptFoldersAndTheirFilesGoWithTheAccount() {
+    @Test func keptFoldersAndTheirFilesGoWithTheAccount() throws {
         Offline.forgetAll()
         Offline.rememberFolder(opened("folder-1", folder: true, name: "Lisbon"))
-        Offline.remember(opened("inside-1", folder: false, name: "a.jpg"), folder: "folder-1")
+        try Offline.listEarly(opened("inside-1", folder: false, name: "a.jpg"), folder: "folder-1")
         // What sign-out and another account's sign-in run (AccountStore.shared's stores).
         Offline.forgetAll()
         #expect(Offline.keptFolders().isEmpty)
@@ -262,23 +293,27 @@ extension OfflineStore {
         #expect(Offline.keptBy("inside-1") == nil)
     }
 
-    @Test func removingAKeptFolderTakesItsFilesButNotOnesKeptOnTheirOwn() {
-        Offline.forgetAll()
-        // Kept on its own first, then its folder is kept: it stays its own.
-        Offline.remember(opened("own-1", folder: false, name: "own.pdf"))
-        Offline.rememberFolder(opened("folder-2", folder: true, name: "Work"))
-        Offline.remember(opened("own-1", folder: false, name: "own.pdf"), folder: "folder-2")
-        Offline.remember(opened("inside-2", folder: false, name: "b.jpg"), folder: "folder-2")
-        #expect(Offline.keptBy("inside-2")?.name == "Work")
-        #expect(Offline.keptBy("own-1") == nil)
-        // A refresh of a file kept with the folder keeps it with the folder.
-        Offline.remember(opened("inside-2", folder: false, name: "b.jpg"))
-        #expect(Offline.keptBy("inside-2")?.id == "folder-2")
-        Offline.forgetFolder("folder-2")
-        #expect(!Offline.isFolderKept("folder-2"))
-        #expect(!Offline.isKept("inside-2"))
-        #expect(Offline.isKept("own-1"))
-        Offline.forgetAll()
+    @Test func removingAKeptFolderTakesItsFilesButNotOnesKeptOnTheirOwn() throws {
+        let phone = try KeptStoreTests.Phone()
+        try Offline.$home.withValue(phone.home) {
+            let own = try phone.place(), inside = try phone.place(), work = phone.row(try phone.place(), "Work", folder: true)
+            for (place, text) in [(own, "own"), (inside, "inside")] { try phone.put(place, text) }
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            func at(_ place: KeptPlace) -> Offline.KeptID { Offline.KeptID(id: place.nodeId, workspaceId: place.workspaceId) }
+            // Kept on its own first, then its folder is kept: it stays its own.
+            #expect(Offline.remember(phone.row(own, "own.pdf")))
+            Offline.rememberFolder(work)
+            #expect(Offline.remember(phone.row(own, "own.pdf"), folder: work.id) && Offline.remember(phone.row(inside, "b.jpg"), folder: work.id))
+            #expect(Offline.keptBy(at(inside))?.name == "Work")
+            #expect(Offline.keptBy(at(own)) == nil)
+            // A refresh of a file kept with the folder keeps it with the folder.
+            #expect(Offline.remember(phone.row(inside, "b.jpg")))
+            #expect(Offline.keptBy(at(inside))?.id == work.id)
+            Offline.forgetFolder(Offline.KeptID(work, family: nil))
+            #expect(!Offline.isFolderKept(Offline.KeptID(work, family: nil)))
+            #expect(!Offline.isKept(at(inside)))
+            #expect(Offline.isKept(at(own)))
+        }
     }
 }
 }

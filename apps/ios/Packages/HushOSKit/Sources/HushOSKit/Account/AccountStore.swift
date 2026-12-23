@@ -42,10 +42,11 @@ public struct AccountStore: Sendable {
      * and `state` with the lists that name it, go apart (`wiped`). */
     static let accountFiles = [
         "transfers", "share-staging", Unbacked.finderDownloads, Unbacked.finderFamilies, "local/files-parents.json", "local/groups", "local/marks", "local/guard",
-        "local/drafts", DiskJournal.path, DiskRefusals.path, SessionVerdicts.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
+        "local/drafts", DiskJournal.path, DiskRefusals.path, SessionVerdicts.path, Offline.FamiliesFile.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
     ]
 
-    private var ownerFile: URL { root.appendingPathComponent("local/account-owner") }
+    private static let ownerPath = "local/account-owner"
+    private var ownerFile: URL { root.appendingPathComponent(Self.ownerPath) }
     /* Not among the account's files: it outlives the wipe it is for (`OwedWipe`). */
     private var owedFile: URL { root.appendingPathComponent("local/wipe-owed.json") }
 
@@ -70,23 +71,29 @@ public struct AccountStore: Sendable {
         self.forgetStores = forgetStores
     }
 
-    /* What the owner file says: nothing, a bare user id (an older version, no server), or the account. */
+    /* What the owner file says: nothing, a bare user id (an older version, no server), or the account. `unsure`: it couldn't be read. */
     private enum Recorded: Equatable {
         case none
         case legacy(String)
         case owner(AccountOwner)
+        case unsure
     }
 
-    private func recorded() -> Recorded {
-        guard let data = try? Data(contentsOf: ownerFile) else { return .none }
+    private func recorded() -> Recorded { Self.recorded(in: ownerFile) }
+
+    private static func recorded(in file: URL) -> Recorded {
+        let data: Data
+        do { data = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return .none } catch { return .unsure }
         if let owner = try? JSONDecoder().decode(AccountOwner.self, from: data) { return .owner(owner) }
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? .none : .legacy(text.lowercased())
     }
 
     /* The account whose data is on the phone, or nil when none is recorded (or only a user id, without its server). */
-    public func owner() -> AccountOwner? {
-        if case let .owner(owner) = recorded() { return owner }
+    public func owner() -> AccountOwner? { Self.owner(in: root) }
+
+    static func owner(in root: URL) -> AccountOwner? {
+        if case let .owner(owner) = recorded(in: root.appendingPathComponent(ownerPath)) { return owner }
         return nil
     }
 
@@ -96,17 +103,14 @@ public struct AccountStore: Sendable {
      * or recorded without its server), is removed first. The same account signing in again
      * (after its session ended) keeps what it kept, unless a wipe of it is still owed, which
      * this is then. Returns whether anything was removed.
+     *
+     * Throws `SessionBusy`, and nothing may be opened for `owner`, when it couldn't be done: whose data is here can't be told
+     * (nothing is deleted then), or the disk doesn't take the new name. `whole`: also while the last account's mirror wouldn't
+     * go. Nor is the phone claimed, whatever that is, while what it kept is neither gone nor marked as owed: it would be on the next account's list, and the claim takes away what says a wipe is owed.
      */
     @discardableResult
-    public func claim(_ owner: AccountOwner) -> Bool { (try? claim(owner, whole: false)) ?? true }
-
-    /*
-     * `whole`: nothing is claimed (`SessionBusy`) while the last account's mirror wouldn't go. Nor, whatever that is, while what it
-     * kept is neither gone nor marked as owed: it would be on the next account's list, and the claim takes away what says a wipe is owed.
-     */
-    @discardableResult
-    func claim(_ owner: AccountOwner, whole: Bool) throws -> Bool {
-        let other = wouldWipe(owner)
+    public func claim(_ owner: AccountOwner, whole: Bool = false) throws -> Bool {
+        let other = try wouldWipe(owner)
         if other {
             let went = wiped()
             if !went.kept || whole && !went.mirror { throw SessionBusy() }
@@ -114,28 +118,42 @@ public struct AccountStore: Sendable {
             // This account's own stay, but for what an earlier one left under its mark, if it can go by now (`wiped` tries it too).
             _ = Offline.changing { KeptOwed(root: root).clear() }
         }
-        put(owner, in: ownerFile)
+        guard !other || put(owner, in: ownerFile) else { throw SessionBusy() }
         settle()
         return other
     }
 
-    func wouldWipe(_ owner: AccountOwner) -> Bool { recorded() != .owner(owner) || owed() != nil }
+    func wouldWipe(_ owner: AccountOwner) throws -> Bool {
+        let recorded = recorded()
+        if recorded == .unsure { throw SessionBusy() }
+        return recorded != .owner(owner) || owed() != nil
+    }
+
+    /* Whether what is on the phone may be opened for `owner`: it is theirs, or was kept before anyone was recorded (`adopt`). */
+    func admits(_ owner: AccountOwner) -> Bool {
+        switch recorded() {
+        case .none: true
+        case .legacy(let userId): userId == owner.userId
+        case .owner(let recorded): recorded == owner
+        case .unsure: false
+        }
+    }
 
     /*
      * A session already signed in when this store first runs: its data is its own, and an
      * older version's bare user id is completed with the server. Anything recorded for
-     * another account is claimed (removed) instead.
+     * another account is claimed (removed) instead, and what `claim` throws means the same here: the drive stays closed.
      */
-    public func adopt(_ owner: AccountOwner) {
+    public func adopt(_ owner: AccountOwner) throws {
         switch recorded() {
         case .none:
-            put(owner, in: ownerFile)
+            guard put(owner, in: ownerFile) else { throw SessionBusy() }
         case let .legacy(userId) where userId == owner.userId:
-            put(owner, in: ownerFile)
+            guard put(owner, in: ownerFile) else { throw SessionBusy() }
         case let .owner(existing) where existing == owner:
             break
         default:
-            claim(owner)
+            try claim(owner)
         }
     }
 
