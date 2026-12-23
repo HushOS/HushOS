@@ -1,0 +1,39 @@
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  s_4677cab5ae2f49::t_95eaa58b7af041 198-199,206-210,212-217
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/AddMenu.kt
+  s_4677cab5ae2f49::t_7db4291fe75456 123-124,138
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/SaveToHushOS.kt
+  s_4677cab5ae2f49::t_c5fa115243e280 226,233,235-236,248
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DecryptedCopies.kt
+  s_4677cab5ae2f49::t_a864ae18f0edb7 10-11
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_4677cab5ae2f49::t_bbcda385cd823c 253-254,257,264,266-267,275-357,463-464,472-474,479
+apps/android/app/src/main/res/xml/shared_paths.xml
+  s_4677cab5ae2f49::t_49389051a23ebd 6-7
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_3f44bd919fe9a3 914-920,922-923,1568-1569,5150-5151,5159-5163,5181-5183,5192,5195-5196,5199-5200,5202-5225,5228,5230,5235-5239,5244-5252,5260-5266,5268-5272,5276-5277,5279,5283-5284,5286,5294,5298-5318,5460-5495,5499-5500,5502-5525,5555,5582-5589
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AccountStore.kt
+  s_4677cab5ae2f49::t_c2024edb652e2a 139
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_05b72673d7fa8e 114-115,118-119,121,124-131,133-136,138-139,142-147,149-152,154,161-162,166-167,170-188,194-227,489-490,583,597,599,625-626,631-635,637,709-711,770-775,781-782,793-794,796-797,800,829-834,836-840,941,943,963-975,1414,1416,1459,1461-1463
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/WaitingCopies.kt
+  s_4677cab5ae2f49::t_1e9adef20b143c 6-7,17-20,30,32,35-38,60-62,65,67-74,76,81-87,100-101,103-107,110-112
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/WaitingCopiesTest.kt
+  s_4677cab5ae2f49::t_3243c2aa142d71 228-239,241-244,246-255,257-322
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1e7fef5d8da99eba46cdda9e507dc9962290eb6",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
