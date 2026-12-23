@@ -1,10 +1,16 @@
 //! Whether a photo on the phone still has to go up (docs/photos-design.md 3.5
 //! and 3.6): never twice, and never left out for a copy that isn't there.
+//! Whatever goes up is a file of its own: backup never writes over, moves or
+//! deletes anything that is in HushOS.
 //!
 //! Pure. The phone reads its library, its own list of what it sent, and the
 //! server's word on a copy; both phones get the same answer here. Only a
 //! fingerprint this account sealed itself may be passed as a match: anyone who
 //! can edit a file can write any into its details.
+
+use std::collections::HashSet;
+
+use super::drive::{result_estimate, CONTENT_SUITE};
 
 /// What this phone's list says of a photo it sent, or found in HushOS already.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,15 +20,40 @@ pub struct PhotoSent {
     /// never be seen; none where it gives none. When the library starts over, its marks begin again and
     /// an old one could come up a second time: the phone takes all of them off its list at once.
     pub mark: Option<String>,
-    /// Of the bytes that went up; none if the file changed on its way, so nobody knows them. It is
-    /// read at the next look then, and goes up once more.
+    /// Of the bytes as the phone last read them of this very photo; none if the file changed on its way up, so nobody
+    /// knows what is there. It is read at the next look then, and goes up once more.
     pub fingerprint: Option<String>,
-    /// The phone hid the photo's place, so what went up may not be the original.
+    /// The phone hid the photo's place in that reading. Shown again, it is read once more and the row takes the bytes with
+    /// the place, or the next favourite would look like an edit. What HushOS has stays without it.
     pub blanked: bool,
     /// It has changed since it was sent, and how can't be told while the phone hides places (`PhotoStep::Hidden`).
     pub hidden: bool,
-    /// This backup sent it. Not so for a file it only found there, which the person may have uploaded by hand.
-    pub ours: bool,
+    /// What was sent isn't backed up any more, as the last question found.
+    pub lost: Option<PhotoLoss>,
+    /// What was lost of this photo before it was edited again: the row speaks of the edit now, and the loss isn't
+    /// forgotten until HushOS has the same bytes again, sent for this photo or found there by the phone.
+    pub owed: Vec<PhotoOwed>,
+}
+
+/// Why a photo isn't backed up any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PhotoLoss {
+    /// HushOS has it no more, or only as an earlier version that goes: sent again while the phone has the photo.
+    Missing,
+    /// Not sent again by itself: nothing opens it and nothing can be added there, or it is lost and isn't in
+    /// the folder it was sent to any more.
+    NotBackedUp,
+    /// Gone from where others can change things, or no longer the photo that was sent: somebody deleted
+    /// it, took it away or put other bytes over it. Not sent again by itself.
+    LostThere,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PhotoOwed {
+    pub fingerprint: String,
+    pub loss: PhotoLoss,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,16 +62,12 @@ pub enum PhotoStep {
     /// Sent, and unchanged since: nothing to do.
     Leave,
     /// Its bytes have to be read before anything can be said (`photo_compare`). After a reading: the
-    /// file changed under it, or the server didn't say whether what was sent is shared: nothing is decided
-    /// and it waits for the next look.
+    /// file changed under it: nothing is decided and it waits for the next look.
     Read,
     /// The photo that was sent.
     Same,
-    /// Other bytes than were sent, and HushOS never had them: they go up beside the original, never over it.
+    /// Other bytes than were sent: they go up as a photo of their own beside it.
     Edited,
-    /// The original of a photo this backup sent without its place: a new version over the very version that was sent.
-    /// Only with the bytes that were read: if they change on the way, nothing is sent, and the next look decides.
-    Original,
     /// It changed while the phone hides the places of photos, and it was sent with them shown: whether that
     /// is an edit can't be told, a new place included. Not sent, and shown as not backed up until places are
     /// shown again.
@@ -67,6 +94,8 @@ pub fn photo_look(
         PhotoStep::Read
     } else if sent.hidden {
         PhotoStep::Hidden
+    } else if sent.lost == Some(PhotoLoss::Missing) {
+        PhotoStep::Read
     } else {
         PhotoStep::Leave
     }
@@ -91,15 +120,15 @@ pub struct PhotoRead {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PhotoCompared {
     pub step: PhotoStep,
-    /// What the phone's list says of the photo from now on, also after `Read`. For `Edited`, `Original`, `Ask` and `Send`
-    /// only once it is in HushOS (or was deleted there), and without the fingerprint if the file changed on its way.
+    /// What the phone's list says of the photo from now on, also after `Read`. For `Edited`, `Ask` and `Send`
+    /// only once it is in HushOS (or was deleted there), and as `photo_landed` gives it then.
     pub list: Option<PhotoSent>,
+    /// It is the photo that was sent, and only its place became visible since: for `photo_landed`, which can't tell.
+    pub place_only: bool,
 }
 
-/// Its bytes read. `matched`: a file of this account's has the same fingerprint, sealed by itself; not so
-/// any more once `photo_answered` said `Send` of it. `shared_itself`: the file on the list has a share or a
-/// link of its own, asked of the server just now; none where it didn't say. The people on it were given a
-/// photo without its place.
+/// Its bytes read. `matched`: a file of this account's has them, by a fingerprint it sealed itself or by reading that
+/// file; no longer once `photo_answered` said `Send` of those files.
 ///
 /// An edit of a photo that is on the list, which another phone may have sent already:
 ///
@@ -111,7 +140,8 @@ pub struct PhotoCompared {
 ///     fingerprint: Some("the original's".into()),
 ///     blanked: false,
 ///     hidden: false,
-///     ours: true,
+///     lost: None,
+///     owed: vec![],
 /// };
 /// let mark = Some("8".to_owned());
 /// assert_eq!(photo_look(Some(sent.clone()), mark.clone(), true, false), PhotoStep::Read);
@@ -123,75 +153,168 @@ pub struct PhotoCompared {
 ///     whole: true,
 /// };
 /// // HushOS has these bytes, so the server is asked whether they are still there.
-/// let compared = photo_compare(Some(sent.clone()), read.clone(), true, Some(false));
+/// let compared = photo_compare(Some(sent.clone()), read.clone(), true);
 /// assert_eq!(compared.step, PhotoStep::Ask);
 /// // They are: the list takes them, and nothing is read at the next look.
 /// let there = CopySaid { state: "there".into(), placed: true };
 /// assert_eq!(photo_answered(1, vec![there]), PhotoAnswer::Kept { copy: 0 });
-/// assert_eq!(photo_look(compared.list, mark, true, false), PhotoStep::Leave);
-/// // They aren't: it is compared as if nothing had matched, and goes up as the edit it is, beside the original.
+/// let list = photo_landed(compared.list.unwrap(), compared.place_only, true, Some(sent.clone()));
+/// assert_eq!(photo_look(Some(list), mark, true, false), PhotoStep::Leave);
+/// // They aren't: it goes up as the edit it is, beside what was sent.
 /// let gone = CopySaid { state: "gone".into(), placed: false };
 /// assert_eq!(photo_answered(1, vec![gone]), PhotoAnswer::Send);
-/// assert_eq!(photo_compare(Some(sent), read, false, Some(false)).step, PhotoStep::Edited);
+/// assert_eq!(photo_compare(Some(sent), read, false).step, PhotoStep::Edited);
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn photo_compare(
-    listed: Option<PhotoSent>,
-    read: PhotoRead,
-    matched: bool,
-    shared_itself: Option<bool>,
-) -> PhotoCompared {
+pub fn photo_compare(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) -> PhotoCompared {
     let PhotoRead { before, after, exact, fingerprint, whole } = read;
-    let answer = |step, list| PhotoCompared { step, list };
+    let answer = |step, list| PhotoCompared { step, list, place_only: false };
     // Perhaps half of the old bytes and half of the new ones. Without its mark it is read again, also when
     // the library comes back to the mark it had.
     if before != after {
         return answer(PhotoStep::Read, listed.map(|sent| PhotoSent { mark: None, ..sent }));
     }
-    let now = PhotoSent {
+    let goes = |step, now| answer(if matched { PhotoStep::Ask } else { step }, Some(now));
+    let mut now = PhotoSent {
         mark: before.clone(),
-        fingerprint: Some(fingerprint.clone()),
+        fingerprint: Some(fingerprint),
         blanked: !whole,
         hidden: false,
-        ours: true,
+        lost: None,
+        owed: vec![],
     };
-    if let Some(sent) = &listed {
-        let same = sent.fingerprint.as_ref() == Some(&fingerprint);
-        // The photo is surely the one that was sent, and only the phone's hiding of places changed.
-        let unedited =
-            exact && !sent.hidden && sent.fingerprint.is_some() && before.is_some() && sent.mark == before;
-        if !whole && !sent.blanked {
-            // It was read with its place then and without it now, so the bytes say nothing: they differ though
-            // nothing happened, and they are the same though it had no place then and has one now.
-            return if unedited {
-                answer(PhotoStep::Same, listed)
-            } else {
-                let list = PhotoSent { mark: before, hidden: true, ..sent.clone() };
-                answer(PhotoStep::Hidden, Some(list))
-            };
-        }
-        if same {
-            // Read whole, so what went up is the original though places were hidden then: it had none.
-            return answer(PhotoStep::Same, Some(PhotoSent { ours: sent.ours, ..now }));
-        }
-        // Or an edit would replace the unedited picture, which is deleted after 30 days. Not asked about,
-        // though a match may be there: two equal photos show as one, a blanked one beside its original doesn't.
-        if whole && sent.blanked && sent.ours && unedited {
-            match shared_itself {
-                Some(false) => return answer(PhotoStep::Original, Some(now)),
-                None => return answer(PhotoStep::Read, listed),
-                // Its people would see the place: the original gets a file of its own.
-                Some(true) => {}
-            }
+    let Some(sent) = listed else { return goes(PhotoStep::Send, now) };
+    let same = sent.fingerprint == now.fingerprint;
+    let missing = sent.lost == Some(PhotoLoss::Missing);
+    // The photo is surely the one that was sent, and only the phone's hiding of places changed.
+    let unedited =
+        exact && !sent.hidden && sent.fingerprint.is_some() && before.is_some() && sent.mark == before;
+    if !whole && !sent.blanked {
+        // It was read with its place then and without it now, so the bytes say nothing: they differ though
+        // nothing happened, and they are the same though it had no place then and has one now. One that has to go
+        // up again waits too, or it would go without its place.
+        return if unedited && !missing {
+            answer(PhotoStep::Same, Some(sent))
+        } else {
+            answer(PhotoStep::Hidden, Some(PhotoSent { mark: before, hidden: true, ..sent }))
+        };
+    }
+    now.owed = sent.owed.clone();
+    let place_only = unedited && whole && sent.blanked;
+    if same || place_only {
+        // Its place alone sends nothing: what is in HushOS stays as it was sent.
+        let compared = if missing {
+            goes(PhotoStep::Send, now)
+        } else {
+            answer(PhotoStep::Same, Some(PhotoSent { lost: sent.lost, ..now }))
+        };
+        return PhotoCompared { place_only, ..compared };
+    }
+    // The row will speak of these bytes from now on. Another phone of the same library may have sent them, or the edit was
+    // undone and this is the original again: then HushOS has them. One whose place is shown only now and whose mark moved
+    // may be an edit or not; it goes up, at worst once too many.
+    owe(&mut now.owed, &sent);
+    goes(PhotoStep::Edited, now)
+}
+
+/// What was sent and is lost stays said when the row goes on to other bytes.
+fn owe(owed: &mut Vec<PhotoOwed>, sent: &PhotoSent) {
+    if let (Some(loss), Some(lost)) = (sent.lost, &sent.fingerprint) {
+        owed.retain(|owed| owed.fingerprint != *lost);
+        owed.push(PhotoOwed { fingerprint: lost.clone(), loss });
+    }
+}
+
+/// The list once the photo is in HushOS, sent or found there. `as_read`: with the bytes it was compared by. If
+/// it changed on its way nobody knows what is there: the next look reads it again.
+/// `place_only`: as it was compared; that the marks are equal says nothing here, for a picked folder's stays through an edit.
+/// `listed`: the row as it is now, and it alone says what is owed: since the photo was compared, what was sent
+/// before may have been found lost, or be back.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_landed(
+    list: PhotoSent,
+    place_only: bool,
+    as_read: bool,
+    listed: Option<PhotoSent>,
+) -> PhotoSent {
+    let mut owed = list.owed;
+    if let Some(was) = listed {
+        owed = was.owed.clone();
+        // The photo itself is there now, where only its copy without the place was.
+        if !(as_read && place_only) {
+            owe(&mut owed, &was);
         }
     }
-    let step = match listed {
-        // An edit too: another phone of the same library may have sent it, or it was undone and is the original again.
-        _ if matched => PhotoStep::Ask,
-        Some(_) => PhotoStep::Edited,
-        None => PhotoStep::Send,
+    if !as_read {
+        return PhotoSent { fingerprint: None, owed, ..list };
+    }
+    owed.retain(|owed| Some(&owed.fingerprint) != list.fingerprint.as_ref());
+    PhotoSent { owed, ..list }
+}
+
+/// How long a file is that doesn't open on this phone, as the server says it, and how it is sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ShutFile {
+    pub suite: u32,
+    /// Its stored length, with its thumbnail; none where the server doesn't say it.
+    pub sealed: Option<u64>,
+}
+
+/// Which of these photos could be one of the files that don't open on this phone, by its length: then nobody can say
+/// that HushOS doesn't have the photo yet. `photos`: how long each is. All at once, for there may be thousands.
+///
+/// ```
+/// use hushos_core::{content_layout, photos_may_be, ShutFile};
+///
+/// let photo = 3_000_000;
+/// let file = |bytes, thumbnail| ShutFile { suite: 3, sealed: Some(content_layout(3, bytes, thumbnail).unwrap().ciphertext_size) };
+/// let photos = || vec![photo * 2, photo, photo / 2];
+/// assert_eq!(photos_may_be(photos(), vec![]), [false, false, false]);
+/// for thumbnail in [0, 65_536] {
+///     assert_eq!(photos_may_be(photos(), vec![file(photo, thumbnail)]), [false, true, false]);
+/// }
+/// // Any of the files is enough.
+/// assert_eq!(photos_may_be(photos(), vec![file(photo, 0), file(photo * 2, 0)]), [true, true, false]);
+/// // Nobody said how long it is, or it is sealed in a way only a later version knows.
+/// for any in [ShutFile { suite: 3, sealed: None }, ShutFile { suite: 99, sealed: Some(10) }] {
+///     assert_eq!(photos_may_be(photos(), vec![any]), [true, true, true]);
+/// }
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photos_may_be(photos: Vec<u64>, shut: Vec<ShutFile>) -> Vec<bool> {
+    let may_be = |bytes: u64| {
+        let longest = result_estimate(bytes, true).ok();
+        shut.iter().any(|file| match (file.sealed, longest) {
+            (Some(sealed), Some(longest)) if file.suite <= CONTENT_SUITE => {
+                (bytes..=longest).contains(&sealed)
+            }
+            _ => true,
+        })
     };
-    answer(step, Some(PhotoSent { ours: !matched, ..now }))
+    photos.into_iter().map(may_be).collect()
+}
+
+/// How to ask about these files (`copies/check`), by their places in the list: the server takes 200 at once, and
+/// each only once, so one that is asked about at two versions takes two questions. The answers of all of them
+/// together go to `photo_answered`.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_questions(files: Vec<String>) -> Vec<Vec<u32>> {
+    let mut questions: Vec<(HashSet<String>, Vec<u32>)> = vec![];
+    for (at, file) in files.iter().enumerate() {
+        let file = file.to_lowercase();
+        let open = questions.iter_mut().find(|(asked, _)| asked.len() < 200 && !asked.contains(&file));
+        let (asked, places) = match open {
+            Some(question) => question,
+            None => {
+                questions.push(Default::default());
+                questions.last_mut().expect("just pushed")
+            }
+        };
+        asked.insert(file);
+        places.push(at as u32);
+    }
+    questions.into_iter().map(|(_, places)| places).collect()
 }
 
 /// The server's word on one copy (`copies/check`), as it spells it.
@@ -211,8 +334,7 @@ pub enum PhotoAnswer {
     Kept { copy: u32 },
     /// Deleted in HushOS: not sent again.
     Deleted { copy: u32 },
-    /// None of them counts. `photo_compare` once more, with `matched` false, says how it goes up and what
-    /// the list takes.
+    /// None of them counts. `photo_compare` once more, no longer `matched`, says how it goes up and what the list takes.
     Send,
     /// No answer for all of them: neither sent nor left out.
     Wait,
@@ -241,52 +363,87 @@ pub fn photo_answered(asked: u32, said: Vec<CopySaid>) -> PhotoAnswer {
     }
 }
 
+/// Where the phone's own tree has a file that was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PhotoCheck {
-    /// Nothing to do: it is there, or what became of it was the person's own doing.
-    Fine,
-    /// Its stored file is lost: sent again while the phone still has the photo.
-    SendAgain,
-    /// Shown as not backed up, and not sent again by itself: nothing opens it and nothing can be added
-    /// there, or its file is lost and it isn't in the folder it was sent to any more.
-    NotBackedUp,
-    /// Gone from where others can change things, or no longer the photo that was sent: somebody deleted
-    /// it, took it away or put other bytes over it. Shown, and not sent again by itself.
-    LostThere,
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PhotoStands {
+    /// It is still in the folder it was sent to.
+    pub in_folder: bool,
+    /// At the version that was asked about: nobody can say from it whose a later one is.
+    pub same_version: bool,
+    /// This account made the version that is there; after a key change that is who first wrote it, not who
+    /// sealed it again.
+    pub own_version: bool,
 }
 
-/// What a photo on the list needs, asked about once a month: `state` is the server's word on it
-/// (`copies/check`), the rest is what the phone's own tree says. Without an answer nothing is asked here
+/// The list's row after the month's question: `state` is the server's word on what was sent
+/// (`copies/check`), the rest is what the phone's own tree and list say. Without an answer nothing is asked here
 /// and nothing changes. A folder that is closed to this person has no answer per file: each photo in it is
 /// `gone`, and `shared`, once the phone's own shares and families say too that it is closed.
 ///
-/// `in_folder`: it is still in the folder it was sent to. `shared`: others can change what is there, or
-/// could since it was last asked about: its folder is open to them, or the file itself is shared with
-/// somebody to edit. `own_version`: this account made the version that is there now; after a key change
-/// that is who first wrote it, not who sealed it again.
+/// None: only the tree says what became of it, and `file` doesn't. The phone gives `file` from a tree that is
+/// whole and was brought up to date after the answer, or None, and asks again another day if that wasn't enough.
+///
+/// `shared`: others can change what is there, or could since it was last asked about: its folder is open to
+/// them, or the file itself is shared with somebody to edit.
 ///
 /// ```
 /// use hushos_core::*;
 ///
+/// let sent = PhotoSent {
+///     mark: Some("7".into()),
+///     fingerprint: Some("a".into()),
+///     blanked: false,
+///     hidden: false,
+///     lost: None,
+///     owed: vec![],
+/// };
+/// let lost = |state: &str, file, shared| {
+///     photo_checked(sent.clone(), state.into(), file, shared).map(|sent| sent.lost)
+/// };
 /// // Somebody emptied the Trash of a folder others can open, or closed the folder to this person.
-/// assert_eq!(photo_checked("gone".into(), false, true, false), PhotoCheck::LostThere);
+/// assert_eq!(lost("gone", None, true), Some(Some(PhotoLoss::LostThere)));
 /// // Where nobody else can change anything it was the person.
-/// assert_eq!(photo_checked("gone".into(), false, false, false), PhotoCheck::Fine);
-/// // Its stored file is lost.
-/// assert_eq!(photo_checked("missing".into(), true, false, true), PhotoCheck::SendAgain);
+/// assert_eq!(lost("gone", None, false), Some(None));
+/// // Its stored file is lost: sent again only to the folder it is still in, and nobody knows that yet.
+/// assert_eq!(lost("missing", None, false), None);
+/// let there = PhotoStands { in_folder: true, same_version: true, own_version: true };
+/// assert_eq!(lost("missing", Some(there), false), Some(Some(PhotoLoss::Missing)));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn photo_checked(state: String, in_folder: bool, shared: bool, own_version: bool) -> PhotoCheck {
-    match state.as_str() {
-        // Moved out by somebody: not put back.
-        "missing" if in_folder => PhotoCheck::SendAgain,
-        "missing" | "set-aside" => PhotoCheck::NotBackedUp,
+pub fn photo_checked(
+    sent: PhotoSent,
+    state: String,
+    file: Option<PhotoStands>,
+    shared: bool,
+) -> Option<PhotoSent> {
+    let lost = match state.as_str() {
+        "missing" => match file? {
+            // The word is of what was sent, and something else is there since: the next answer is of that.
+            PhotoStands { same_version: false, .. } => return None,
+            PhotoStands { in_folder: true, .. } => Some(PhotoLoss::Missing),
+            // Moved out by somebody: not put back.
+            _ => Some(PhotoLoss::NotBackedUp),
+        },
+        "set-aside" => Some(PhotoLoss::NotBackedUp),
         // Gone: the Trash was emptied since, it was moved out of a folder shared with this person, or that was closed to them.
-        "trashed" | "gone" if shared => PhotoCheck::LostThere,
-        // The version before is deleted after 30 days, so what was sent is as good as gone.
-        "replaced" if !own_version => PhotoCheck::LostThere,
-        // `there` also where it was moved: the server says so only to somebody who can still open it.
-        _ => PhotoCheck::Fine,
-    }
+        "trashed" | "gone" if shared => Some(PhotoLoss::LostThere),
+        "replaced" => match file? {
+            PhotoStands { same_version: true, .. } => return None,
+            // The version before is deleted after 30 days, so what was sent is as good as gone.
+            PhotoStands { own_version: false, .. } => Some(PhotoLoss::LostThere),
+            // Backup replaces nothing, so it was the person.
+            _ => still_missing(&sent),
+        },
+        // `there` also where it was moved: the server says so only to somebody who can still open it. In the Trash it
+        // was the person who threw it away.
+        "there" | "trashed" => None,
+        _ => still_missing(&sent),
+    };
+    Some(PhotoSent { lost, ..sent })
+}
+
+/// It was found lost, and nothing says that it is back: it goes up again all the same.
+fn still_missing(sent: &PhotoSent) -> Option<PhotoLoss> {
+    sent.lost.filter(|&loss| loss == PhotoLoss::Missing)
 }

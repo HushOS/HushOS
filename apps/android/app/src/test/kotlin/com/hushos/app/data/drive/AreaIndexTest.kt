@@ -304,6 +304,18 @@ class AreaIndexTest {
         assertTrue(vault.familyMirror.confirmed(family.workspaceId))
     }
 
+    /*
+     * What photo backup decides by: the folder as a pull under an accepted check read it. Fails if the rows from before are given out
+     * once the family's latest check got no answer.
+     */
+    @Test
+    fun whatAFolderHoldsIsSaidOnlyUnderAnAcceptedCheck() {
+        val vault = indexed()
+        assertTrue(family.fileId in vault.areaHeld(family.workspaceId, family.groupId)!!.open.map { it.id })
+        vault.familyState.checkEnded(family.groupId, ok = false)
+        assertNull(vault.areaHeld(family.workspaceId, family.groupId))
+    }
+
     /* Sam changes the folder's keys: until this phone has the new one, the folder's own row doesn't open and nothing is marked. */
     @Test
     fun aFolderWhoseTopDoesNotOpenIsNotMarked() {
@@ -430,6 +442,10 @@ class AreaIndexTest {
         assertEquals("the listing's row isn't held: not the case tested", "Itinerary.txt", vault.item(family.workspaceId, itinerary)?.name)
         assertTrue(vault.unplaced(family.workspaceId, itinerary))
         assertEquals(FamilyStanding.Unknown, vault.familyStanding(vault.areaIndexes.values.single(), itinerary))
+        // Nor does photo backup take it for what the folder holds now.
+        val now = vault.areaHeld(family.workspaceId, family.groupId)!!
+        assertFalse(itinerary in now.open.map { it.id })
+        assertTrue(itinerary in now.shut.map { it.id })
 
         // The same listing answered late, once the folder had been read.
         val late = listedOnly()

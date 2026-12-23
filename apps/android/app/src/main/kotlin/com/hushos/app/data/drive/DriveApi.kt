@@ -8,8 +8,10 @@ import com.hushos.app.data.trust.ServedIdentity
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
+import com.hushos.core.CopySaid
 import com.hushos.core.ItemAt
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -551,6 +553,18 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val body = JSONObject().put("version", version).put("envelope", envelope)
         keyVersion?.let { body.put("keyVersion", it) }
         write(workspaceId, "/workspaces/$workspaceId/documents/$kind", body, "PUT")
+    }
+
+    /*
+     * Whether these files are still here at the versions named (photo backup): in `within`, or, without it, where nobody but
+     * the drive's owner can open them. At most 200 at once. Changes nothing, so no write's gate is asked.
+     */
+    fun checkCopies(workspaceId: String, within: String?, copies: List<Pair<String, String>>): List<CopySaid> {
+        val items = JSONArray(copies.map { (id, version) -> JSONObject().put("id", id).put("versionId", version) })
+        val answers = send("/workspaces/$workspaceId/copies/check", JSONObject().put("items", items).also { if (within != null) it.put("within", within) }).getJSONArray("results").objects()
+        // Each in its place, or one file's answer would be taken for another's.
+        if (answers.map { it.getString("id").lowercase() } != copies.map { it.first.lowercase() }) throw JSONException("answers for other files")
+        return answers.map { CopySaid(it.getString("state"), it.getBoolean("placed")) }
     }
 
     /* Who a workspace's items are open to beyond its members: each live share (item, person) and each link's item and end. */

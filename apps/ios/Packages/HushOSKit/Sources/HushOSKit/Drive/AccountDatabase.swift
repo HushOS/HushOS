@@ -14,10 +14,12 @@ class AccountDatabase {
     /* The wipes the store had seen as it was opened; nil until that is read, and `stands` said so after. */
     private var opened: Int?
     /* Whether the session this store is for is still the one stored. */
-    private let stands: () -> Bool
+    let stands: @Sendable () -> Bool
+    let path: String
 
     /* `path`: a file, or SQLite's own ":memory:". */
-    init?(path: String, stands: @escaping () -> Bool = { true }) {
+    init?(path: String, stands: @escaping @Sendable () -> Bool = { true }) {
+        self.path = path
         self.stands = stands
         if path != ":memory:" { try? FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true) }
         // The database and the side files SQLite makes, under the same class as the rest of the group (see `Unbacked.protection`):
@@ -56,9 +58,10 @@ class AccountDatabase {
         return false
     }
 
-    /* The same, refused once any process wiped the store since it was opened here, and not kept while that can't be told. */
-    func writing(_ body: () -> Bool) throws {
-        _ = try transaction {
+    /* The same (whether it was kept), refused once any process wiped the store since it was opened here, and not kept while that can't be told. */
+    @discardableResult
+    func writing(_ body: () -> Bool) throws -> Bool {
+        try transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { throw CancellationError() }
             return body()

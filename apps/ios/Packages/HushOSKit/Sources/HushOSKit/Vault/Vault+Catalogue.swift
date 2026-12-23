@@ -925,6 +925,15 @@ extension Vault {
     }
 
     /*
+     * Every item of this drive, those in the Trash and inside it too, and those whose folder isn't here though the feed was read
+     * afresh for it; nil while the tree isn't whole, as for the Trash above.
+     */
+    func catalogueHeldIds() -> [String]? {
+        guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
+        return [HushOSClient.Standing.live, .trashed, .inTrash, .waiting].flatMap { feed.all(standing: $0) }
+    }
+
+    /*
      * The Trash as this device's copy has it, for looking at while the server is asked: its rows open ahead of the rest when
      * the drive starts opening for it, and nothing of it is restored, deleted or counted before `trashList` answered. Nil
      * without a whole copy, and for a drive the server refused.

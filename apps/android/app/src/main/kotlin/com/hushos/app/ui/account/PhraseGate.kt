@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +29,7 @@ import com.hushos.app.data.account.PhraseAskWords
 import com.hushos.app.data.account.ScreenLockAnswer
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.tokens.AlpineSpace
 import java.io.File
 import kotlin.coroutines.resume

@@ -971,6 +971,7 @@ struct TextEditorScreen: View {
             // The text went into the copy: the file it came from keeps no draft of it, unless typed into since.
             if TextEditing.same(editor.text, text) { removeDraft(of: file) }
             if mine { (destination, refused) = (EditDestination(in: folder), false) }
+            source = TextEditing.signedAs(from, made: made.file, versionId: made.versionId, at: destination)
             heldWork()?.moved(to: made.file, grant: store.editGrant(for: made.file))
             target = made.file
             startedFrom = destination?.holds(made.file) == true ? made.versionId : nil

@@ -176,6 +176,16 @@ public enum TextEditing {
         return row.node.currentVersion?.id == versionId && destination.holds(row)
     }
 
+    /*
+     * The row later copies are signed as, once `made` landed as `versionId`: the row the text was read from (`source`), or
+     * `made` itself where it left that row's drive for the person's own files. It was signed as its source is, and that
+     * drive may be closed to them by the next copy (a family's, once they left it).
+     */
+    public static func signedAs(_ source: Opened, made: Opened, versionId: String?, at destination: EditDestination?) -> Opened {
+        let moved = made.node.workspaceId.lowercased() != source.node.workspaceId.lowercased()
+        return moved && speaksFor(made, versionId: versionId, at: destination) ? made : source
+    }
+
     public static func target(in listing: Listing, for file: Opened,
                               at destination: EditDestination? = nil) throws -> (folder: NodeView, file: NodeView?) {
         let at = destination ?? EditDestination(of: file)

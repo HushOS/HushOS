@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +57,7 @@ import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.BackgroundAsk
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.rememberBackgroundAccess

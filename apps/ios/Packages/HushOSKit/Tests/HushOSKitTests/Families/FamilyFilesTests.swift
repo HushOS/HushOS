@@ -1217,6 +1217,23 @@ extension OnFakeDrive {
         }
 
         /*
+         * A file is being looked at (the photo backup compares its bytes) when its family is let go of: not one piece of it is
+         * handed over after. Fails if only downloads ask.
+         */
+        @Test func aFileReadThroughStopsWithItsFamily() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            _ = try await s.source.children(of: NodeRef(workspaceId: s.family.workspaceId, nodeId: s.family.rootId))
+            let (vault, space) = (s.phone.vault, s.family.workspaceId)
+            let item = try #require(await vault.item(s.family.photo.ref)), version = try #require(item.node.currentVersion).id
+            let whole = AccountWipeTests.Flag()
+            try await vault.readThrough(item, versionId: version) { _ in whole.raise() }
+            #expect(whole.isSet)
+            await vault.setBeforeChunk { _ in TemporaryCopies.forgetLock.withLock { TemporaryCopies.letGo([space]) } }
+            await #expect(throws: FamilyFailure.self) { try await vault.readThrough(item, versionId: version) { _ in Issue.record("handed over after the family was let go of") } }
+        }
+
+        /*
          * A key change lands in the family's folder while Files reads its feed: nothing is called
          * deleted and the batch fails with the anchor where it was; the next read checks the family
          * first and brings the items back. Fails if a key change mid-feed is taken for a deletion.

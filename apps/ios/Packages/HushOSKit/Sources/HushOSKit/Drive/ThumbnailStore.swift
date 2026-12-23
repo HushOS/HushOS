@@ -24,7 +24,7 @@ final class ThumbnailStore: AccountDatabase {
         mirror.deletingLastPathComponent().appendingPathComponent(mirror.deletingPathExtension().lastPathComponent + "-thumbnails.sqlite")
     }
 
-    static func beside(_ mirror: URL, stands: @escaping () -> Bool) -> ThumbnailStore? {
+    static func beside(_ mirror: URL, stands: @escaping @Sendable () -> Bool) -> ThumbnailStore? {
         let file = file(beside: mirror)
         guard let store = ThumbnailStore(url: file, stands: stands) else { return nil }
         guard store.broken else { return store }
@@ -32,7 +32,7 @@ final class ThumbnailStore: AccountDatabase {
         return ThumbnailStore(url: file, stands: stands)
     }
 
-    init?(url: URL, limit: Int = ThumbnailStore.limit, stands: @escaping () -> Bool = { true }) {
+    init?(url: URL, limit: Int = ThumbnailStore.limit, stands: @escaping @Sendable () -> Bool = { true }) {
         self.limit = limit
         self.url = url
         super.init(path: url.path, stands: stands)

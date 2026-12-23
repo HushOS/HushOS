@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,6 +93,7 @@ import androidx.compose.ui.text.input.ImeAction
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.SharedByMe
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.StopWords
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine

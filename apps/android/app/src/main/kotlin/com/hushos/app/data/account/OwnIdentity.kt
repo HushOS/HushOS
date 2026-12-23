@@ -92,7 +92,7 @@ fun succeedOwnIdentity(userId: String, accountKey: ByteArray, opened: IdentityKe
  * take a while) and is kept, or returned, only beside the identity it was read with: forgotten meanwhile, both are read
  * again, so no caller gets one identity's history paired with another's current key.
  */
-internal class OpenedIdentities(private val open: () -> IdentityKeys, private val history: () -> List<IdentityKeys>) {
+internal class OpenedIdentities(private val open: () -> IdentityKeys, private val history: () -> List<Result<IdentityKeys>>) {
     @Volatile private var identity: IdentityKeys? = null
     /* Newest first; null until asked (shares sealed to earlier keys need them). */
     @Volatile private var earlier: List<IdentityKeys>? = null
@@ -120,20 +120,23 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
 
     /*
      * Every identity this account has held, the current one first, then the earlier ones newest first. Without the
-     * network the earlier ones are left out this time, not forgotten; `strict` fails instead, for a caller that would
-     * misread their absence.
+     * network the earlier ones are left out this time, not forgotten, and so is one that doesn't open; `strict` fails
+     * instead, for a caller that would misread their absence: whoever judges or signs waits until every one opens.
      */
     fun all(strict: Boolean = false): List<IdentityKeys> {
         while (true) {
             // The identity and the history kept beside it, taken together: never a cached history from after a forget.
             val (current, kept) = synchronized(lock) { (identity ?: open().also { identity = it }) to earlier }
-            val loaded = kept ?: (if (strict) history() else runCatching(history).getOrNull())
+            val read = if (kept != null) null else if (strict) history() else runCatching(history).getOrNull()
+            // Kept only when every one opened: the next caller asks again.
+            val opened = read?.let { all -> if (strict) all.map { it.getOrThrow() } else all.mapNotNull { it.getOrNull() } }
+            val loaded = kept ?: opened?.takeIf { it.size == read?.size }
             // Forgotten while it was read (and perhaps opened again since): it may be the history before a succession.
             val consistent = synchronized(lock) {
                 (identity === current).also { same -> if (same && kept == null && loaded != null) earlier = loaded }
             }
             if (!consistent) continue
-            return listOf(current) + loaded.orEmpty().filter { it.signingPublicKey != current.signingPublicKey }
+            return listOf(current) + (loaded ?: opened).orEmpty().filter { it.signingPublicKey != current.signingPublicKey }
         }
     }
 }

@@ -1112,7 +1112,7 @@ object Auth {
 
     /* The account's earlier identities, oldest first, still sealed under the root: shares sealed to earlier keys open only with them. */
     fun identityHistory(context: Context, `as`: Shared.Session? = null): List<com.hushos.core.IdentityEnvelope> {
-        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: return emptyList()
+        val list = call(context, "/api/auth/identity/history", `as` = `as`).optJSONArray("identities") ?: throw AuthUnreachable()
         return (0 until list.length()).map { identityEnvelope(list.getJSONObject(it)) }
     }
 

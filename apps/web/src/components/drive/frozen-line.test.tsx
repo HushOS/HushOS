@@ -37,8 +37,8 @@ vi.mock('@/lib/drive/drive', () => ({
     },
     driveKeys: { all: ['drive'] },
     driveError: (error: Error) => error.message,
+    clientHere: () => ({ opensNowhere: () => look.nowhere }),
     clientFor: () => ({
-        opensNowhere: () => look.nowhere,
         deleteShut: async () => {
             asked.push('delete');
             return look.deleted;
