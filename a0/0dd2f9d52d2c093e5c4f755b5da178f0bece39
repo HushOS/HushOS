@@ -1,0 +1,122 @@
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_414701d37d93b2 1920-1921
+  s_4677cab5ae2f49::t_0276a030a8d7fd 115-116,123,1908-1919,1922-1926,1943-1952
+  s_4677cab5ae2f49::t_167244578b246e 1971
+e2e/editing-image-marks.spec.ts
+  s_4677cab5ae2f49::t_ddce1c65af7dd0 639
+packages/crypto/src/drive/shares.test.ts
+  s_4677cab5ae2f49::t_802693e6a5117f 445,458,467
+  s_4677cab5ae2f49::t_2a28055e78a0b1 23,553
+  s_4677cab5ae2f49::t_60699a771125c7 21,24,533-552,554-666
+packages/drive/src/client.family-rotation.test.ts
+  s_4677cab5ae2f49::t_75ee44b388f022 455
+packages/drive/src/trust.test.ts
+  s_4677cab5ae2f49::t_ee49fc0f022eea 4,215-226
+  s_4677cab5ae2f49::t_f4c28a3067d19b 368-369
+packages/drive/src/client.rotation.test.ts
+  s_4677cab5ae2f49::t_8bc25342e4fac0 1262
+packages/crypto/src/groups/rotation-testkit.ts
+  s_4677cab5ae2f49::t_aab15be089d04d 730
+apps/web/src/lib/groups/rotations.test.ts
+  s_4677cab5ae2f49::t_dfe99434384c0b 2,23-34
+packages/drive/src/row-now.test.ts
+  s_4677cab5ae2f49::t_019f764cdfd3a6 629-630,645
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_d9ba45949549ce 395-396,399-403,411-416,836-840,4379,4381,4385-4398,4458,4470,4518-4519,4569,4606,6186,6215,6868-6870,6877-6880,6958-6959
+packages/drive/src/people.ts
+  s_4677cab5ae2f49::t_15f808c8389f64 1-63
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_7f213479094047 661,680
+  s_4677cab5ae2f49::t_ecfb7b92bb4239 44,69-70,178,205,208-209,251,322,351
+  s_4677cab5ae2f49::t_2776d9de17e662 64,337-338
+  s_4677cab5ae2f49::t_42b60de96e8995 242
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_6532e97a487131 29,123-124,288,293,934-935,937-940,948
+apps/web/src/lib/trust/contacts.upgrade.test.ts
+  s_4677cab5ae2f49::t_cc4cb02caf2a35 25-30,245,296,299-300,439-443,445-499
+  s_4677cab5ae2f49::t_0a4af3c505d520 444
+packages/crypto/src/groups/succession.test.ts
+  s_4677cab5ae2f49::t_eef39cb9bf6bef 507,590,618
+packages/crypto/src/session.rotation.test.ts
+  s_4677cab5ae2f49::t_f57da323e1d736 155,479
+  s_4677cab5ae2f49::t_a3549a516c66f1 4-5,173-176,216-222,311-341
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_526cf0ae97e3ba 3149,3198,3359
+  s_90668c95291a20::t_2e22d4366172f8 23,3201-3216
+apps/web/src/lib/families/share-list.db.test.ts
+  s_4677cab5ae2f49::t_8bfe898dcf9d6f 409
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_67c52652c5146b 371
+  s_4677cab5ae2f49::t_c8f356cbdfbf39 72-77,98,138-139,385-386,401-403,405,408,451,1517-1518,1525,1529,1650,2181-2186,3091-3104,3109,3120-3121,3141-3146,3150,3158,3483,3488-3502
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_fc7e944c6fb8e2 560-565,583,642,687-689
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_abd197d0cc6204 838-842,978,1396,1445
+packages/crypto/src/session.store.test.ts
+  s_4677cab5ae2f49::t_c7e198f8efed63 201,213
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_084339b35302ed 288
+packages/drive/src/client.shares.test.ts
+  s_4677cab5ae2f49::t_d3f595e9175dc0 113-115,209-210,212-213,215-216
+  s_90668c95291a20::t_e9b0f15c5c6521 3,179,189-191,193,211,214,237-238,241
+packages/crypto/src/drive/share-form.ts
+  s_4677cab5ae2f49::t_3ea18a29857ffa 62
+  s_4677cab5ae2f49::t_81cc6d28ab3472 1-61,63-121
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_9474a4a554a13e 356-358,360-363,366-371
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_8c6ce8f5223a45 1495
+packages/crypto/src/drive/reports.operators.test.ts
+  s_4677cab5ae2f49::t_f242b1187b86e0 2-41
+  s_4677cab5ae2f49::t_b0341ef45150eb 1,42-91
+packages/drive/package.json
+  s_4677cab5ae2f49::t_2e5f3b9b620c81 26
+e2e/editing-image-sharing.spec.ts
+  s_4677cab5ae2f49::t_84b4899f3b6943 190-191,204,207
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_376bee5a579060 2938-2943
+apps/web/src/lib/groups/rotations.ts
+  s_4677cab5ae2f49::t_c107ce897d3bc9 115
+packages/drive/src/people.test.ts
+  s_4677cab5ae2f49::t_daf96516573f55 1-81
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_c1d041bbde23e6 2,245-246
+apps/web/src/lib/trust/contacts.first-use.test.ts
+  s_4677cab5ae2f49::t_e3720fe3d1f407 268,391,428
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_32707a12ca8908 146,726
+  s_4677cab5ae2f49::t_69801a8c203a4c 149
+  s_4677cab5ae2f49::t_fd50f2fcd92c01 725,727,734
+packages/drive/src/client.grants.test.ts
+  s_4677cab5ae2f49::t_a794777914a155 34,42,95,98-99,128,179-190,192-201,203-207,209-223
+  s_4677cab5ae2f49::t_9885276cad6644 96-97,191,202,208
+packages/crypto/src/drive/share-form.test.ts
+  s_4677cab5ae2f49::t_29f835f0dc9011 1,10-75,80-200
+  s_4677cab5ae2f49::t_a95c6eb0007caf 2-9,76-79
+packages/crypto/src/drive/reports.ts
+  s_4677cab5ae2f49::t_66e93000ee8363 2,5,16,24,37-38,252-283,295-316,325-326
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a00dd2f9d52d2c093e5c4f755b5da178f0bece39",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_90668c95291a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "06f74081-08cc-466c-88b0-2e68e00b4931",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
