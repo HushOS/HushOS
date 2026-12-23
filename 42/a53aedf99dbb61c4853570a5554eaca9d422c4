@@ -1,0 +1,41 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_453e05fda463b6 49,382,391-393,396-406,549-554,557-560,651-654,656-662,666,678-680,684,687-692,1314-1320,1326-1327,1352-1353
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_f2183d775ab1ca 357-358
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/AppUpdate.kt
+  s_4677cab5ae2f49::t_6de747104da1e4 29-30,33,36,38,41-61
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SignInScreen.kt
+  s_4677cab5ae2f49::t_d041be0e3f9c81 144
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/SignupRequestsTest.kt
+  s_4677cab5ae2f49::t_e6bb5d1679f8b9 5,54-67
+apps/android/app/src/test/kotlin/com/hushos/app/data/platform/AppUpdateTest.kt
+  s_4677cab5ae2f49::t_8f44a3008cb0bf 24,27-28,36,64-79,90,107-108,110-112
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_de61692086e125 114,123-124,126-195
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_beec9020fabd51 242-258,265-267
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_9120844edd7241 237-239,270
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_4bdd58e628814a 322
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/AppUpdate.swift
+  s_4677cab5ae2f49::t_9bd0dd76689879 32-33,35-36,40-44,46-48,50-51,56-61,64-66
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Platform/AppUpdateTests.swift
+  s_4677cab5ae2f49::t_876912e55711f5 8,34-47,58,82,84-85,89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "42a53aedf99dbb61c4853570a5554eaca9d422c4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
