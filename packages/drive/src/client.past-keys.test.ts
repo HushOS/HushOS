@@ -392,6 +392,7 @@ test.each([
         const f = await family();
         const plans = await f.folder(f.top, 'Plans');
         const { id } = await f.file(plans, 'Will');
+        await f.file(plans, 'Other');
         const drives = driveOf(f.ws, f.manager.userId);
         const at = async (nodeId: string): Promise<Item> => ({
             id: nodeId,
@@ -407,7 +408,8 @@ test.each([
 
         const run = await change(drives, await at(plans.id), f.manager.userId);
         const by = f.member.userId;
-        const above = await run.send(await at(plans.id), await at(f.top.id), { by });
+        // The folder as well, with the other file still to go: that is how a walk meets dead keys.
+        const above = await run.send(await at(plans.id), await at(f.top.id), { by, dead: true });
         const dead = await run.send(file, above.now, { by, dead: true });
         expect([above.status, dead.status]).toEqual(['ok', 'ok']);
         const { client, hooks } = await f.browser(await f.device(), { pastKeys: true });

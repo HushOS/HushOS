@@ -634,7 +634,7 @@ describe('in a family, a member’s batch', () => {
         const dead = await run.send(file, above.now, { by: by(), dead: true });
         expect([dead.status, (await entriesOf(file.id)).length]).toEqual(['ok', 2]);
         const { from: again } = (await drive.allocateKeyEpochs(family.workspaceId, 1))!;
-        const back = await run.send(file, above.now, { again, before: true });
+        const back = await run.send(file, above.now, { again, before: dead.now });
         expect(back.status).toBe('ok');
         // The key that was ended for nobody is ended by this one, with a list of its own.
         const key = buffer(await historyKeyId(file.key));

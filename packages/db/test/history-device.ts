@@ -223,8 +223,8 @@ export async function change(
                 dead?: boolean;
                 /* A second key in this change, for a file it gave one that doesn't open: its epoch. */
                 again?: number;
-                /* That one from the key it had before this change: `item` is the file as it was then. */
-                before?: boolean;
+                /* From the key it had before this change: `item` is the file as it was then, and this as it is now. */
+                before?: Item;
             } = {},
         ) {
             const from = sending.by ?? by;
@@ -233,11 +233,12 @@ export async function change(
                 epoch: sending.again ?? targetEpoch,
             };
             const row = await rowOf(item.id);
+            const records = { ...item, key: (sending.before ?? item).key };
             const name = await drives.name(
                 row.metadataEnvelope!,
                 item.id,
                 row.metadataVersion,
-                item.key,
+                records.key,
             );
             const file = row.kind === 'file';
             const { history } = await work(item.id);
@@ -265,7 +266,7 @@ export async function change(
                                 row.metadataVersion,
                                 name!,
                             ),
-                            versions: await drives.resealed(item, next.key),
+                            versions: await drives.resealed(records, next.key),
                             ring,
                             shares: [],
                             links: [],
