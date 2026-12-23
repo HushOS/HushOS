@@ -101,7 +101,7 @@ final class DriveStore {
      * rows and what is under way in it. A family's goes with its family (`clearFamily`, `resetFamilies`).
      */
     var trashes: [TrashPlace: TrashState] = [:]
-    /* My files' rows, for Account's line about them. */
+    /* My files' rows, for Settings' line about them. */
     var trash: [TrashRow] { trashes[.mine]?.list.rows ?? [] }
 
     struct TrashState {
@@ -359,7 +359,7 @@ final class DriveStore {
         undo?()
     }
     /* A family's page to open, cleared by the tab that pushes it: its folders in Files (a join that finished in the
-       invitation sheet, "Open <family>"), its settings in Account (a notice about someone waiting). */
+       invitation sheet, "Open <family>"), its settings in Settings (a notice about someone waiting). */
     var familyToOpen: FamilyRoute?
     /* A file a link asked to open in the viewer, and the files beside it. */
     var deepFile: Opened?
@@ -478,12 +478,12 @@ final class DriveStore {
     @ObservationIgnored var managedLoads = ManagedLoads()
     /* The leave dialog, kept here rather than by the page, so a scene change or a redraw keeps it as it was (LeaveDialog). */
     var leaving: LeaveDialog?
-    /* A family this person just left: every page of it, in Files and in Account, goes back to its tab's own. */
+    /* A family this person just left: every page of it, in Files and in Settings, goes back to its tab's own. */
     var leftFamily: LeftFamily?
-    /* Moved after a leave: Account reads its plan and storage again, so the family's pool and plan stop showing. */
+    /* Moved after a leave: Settings reads its plan and storage again, so the family's pool and plan stop showing. */
     /*
-     * What Account shows, kept here so its rows are there when it opens: loaded once the drive is open (loadRoot),
-     * behind everything the drive needed, and again whenever Account appears. Each keeps what it had when the server
+     * What Settings shows, kept here so its rows are there when it opens: loaded once the drive is open (loadRoot),
+     * behind everything the drive needed, and again whenever Settings appears. Each keeps what it had when the server
      * can't be asked. A different account gets a new store, so none of it is ever another account's.
      */
     var accountAllowance: StorageAllowance?
@@ -491,6 +491,9 @@ final class DriveStore {
     var accountBreakdown: StorageBreakdown?
     /* Two-step sign-in, where this server offers it: nil until it answers, and on a server that has it off. */
     var accountTwoStep: TwoStepStatus?
+    /* How many contacts and devices there are: Settings' rows say it, and each one's own page keeps it right. */
+    var accountContacts: Int?
+    var accountDevices: Int?
     /* Asks for them, numbered, and the newest that answered each one (`askAccount`). */
     @ObservationIgnored private var accountAsks = 0
     @ObservationIgnored private var accountAnswered: [String: Int] = [:]
@@ -819,7 +822,7 @@ final class DriveStore {
                 let ready = await asked.catalogueState == .ready
                 openMarks.endInterval("Open drive", opening, "\(ready ? "ready" : "failed")")
                 await catchUpCatalogue(pulling: pulling)
-                // What Account shows, so it is there when Account first opens.
+                // What Settings shows, so it is there when it first opens.
                 Task(priority: .utility) { await self.loadAccount() }
             }
             return id
@@ -1001,18 +1004,20 @@ final class DriveStore {
     func refreshSharing() async { await sharingLoads.now() }
 
     private enum AccountAnswer: Sendable {
-        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?)
+        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?), contacts(Int), devices(Int)
         var field: String {
             switch self {
             case .allowance: "allowance"
             case .billing: "billing"
             case .breakdown: "breakdown"
             case .twoStep: "twoStep"
+            case .contacts: "contacts"
+            case .devices: "devices"
             }
         }
     }
 
-    /* Account's figures (`accountAllowance` and the rest). */
+    /* Settings' figures (`accountAllowance` and the rest). */
     func loadAccount() async { await askAccount(twoStep: true, figures: true) }
 
     /* Two-step's row alone, as after its settings closed. */
@@ -1022,7 +1027,7 @@ final class DriveStore {
      * Each asked as this store's own session, never whichever the keychain holds by then (a sign-in from the Files sheet
      * changes it before the store's vault is replaced), and each shown as it comes, so a slow billing answer holds back
      * nothing. Only while this is still the store's vault, and only over what an earlier ask found: the startup prefetch
-     * and Account's own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
+     * and Settings' own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
      */
     private func askAccount(twoStep: Bool, figures: Bool) async {
         let asked = vault
@@ -1034,6 +1039,8 @@ final class DriveStore {
                 group.addTask { (try? await Auth.storage(as: owner)).map(AccountAnswer.allowance) }
                 group.addTask { (try? await Auth.billing(as: owner)).map(AccountAnswer.billing) }
                 group.addTask { (try? await asked.storageBreakdown()).map(AccountAnswer.breakdown) }
+                group.addTask { (try? await asked.contacts()).map { AccountAnswer.contacts($0.count) } }
+                group.addTask { (try? await Devices.list(as: owner)).map { AccountAnswer.devices($0.count) } }
             }
             if twoStep {
                 // Nil from the server (two-step off there) is an answer; a failure is none.
@@ -1047,6 +1054,8 @@ final class DriveStore {
                 case .billing(let value): accountBilling = value
                 case .breakdown(let value): accountBreakdown = value
                 case .twoStep(let value): accountTwoStep = value
+                case .contacts(let value): accountContacts = value
+                case .devices(let value): accountDevices = value
                 }
             }
         }

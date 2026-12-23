@@ -178,7 +178,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
 ### Navigation bar
 
 - Every screen uses the system navigation bar (`screenChrome` in Theme.swift), so the bars move where iOS puts them (iPhone Duo's vertical strip, the tab sidebar's toggle).
-- A tab root (Home, Files, Shared, Account, Search, `root: true`) has its big title on the row with its buttons (`inlineLarge`).
+- A tab root (Home, Files, Shared, Settings, Search, `root: true`) has its big title on the row with its buttons (`inlineLarge`).
 - A pushed screen follows Apple's Files app: the browser toolbar role (title leading, after Back), a 20pt bold title in the title slot, on the same row as its buttons.
     - UIKit documents that a large inline title moves to its own row under the buttons once there is a Back button (`UINavigationItem.LargeTitleDisplayMode.inline`). So pushed screens never ask for one.
 - What sits under the title (Shared's With me / By me, Home's tags row) is a section's header. Give such a section `listRowInsets` of zero and its rows explicit insets of 20, or the rows lose their margin.
@@ -265,12 +265,15 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 
 - What others gave you, and By me (what you shared).
 
-### Account
+### Settings
 
-- Name, plan and storage, read only, with no way to buy (App Review 3.1.3(f)).
-- Change password and delete account, through OPAQUE in the core.
-- Contacts, Your twelve words, trash, sign out.
-- What the plan card shows is decided by HushOSKit's `PlanDisplay`:
+- `SettingsView` (App/Account/AccountView.swift) is the first page; Profile, Sign-in and security, Notifications, Advanced and About are in `SettingsPages.swift`. DESIGN.md, Phones, has the order.
+- Every page is a value on one `NavigationPath` (`SettingsRoute`, a family's `FamilyRoute`), declared at the stack's root. A view-based destination beside value links popped the family page when a folder was pushed. What opens the app (Trash, Devices, a family) sets the whole path, so Back leads to Settings.
+- What must go on while any page is open (requests from other devices, the notifications' state) hangs on the `NavigationStack`, not on its first page.
+- A row is `SettingsRow`: the label, what it is now, an arrow. The value goes under the label where the two don't fit on a line.
+- Plan and storage are read only, with no way to buy (App Review 3.1.3(f)). Change password and delete account go through OPAQUE in the core.
+- The phone's own settings are named by `PhoneSettings` ("iPhone Settings"), never "Settings" alone.
+- What Plan and storage shows is decided by HushOSKit's `PlanDisplay`:
     - While `/api/auth/storage` names a `pool`, the card is the family's plan: "Shared with <family>" and the pool's figures. No Files row: the total is counted in whole GB.
     - It falls back to the personal plan when `pool` is absent or unreadable.
     - It names that plan only while it is live (`PlanStanding`, the web's `planStanding`: not ended and active, trialing or past_due).
@@ -280,7 +283,7 @@ Anyone who can write in a shared folder can leave a row in it that no phone open
 
 ### People
 
-- A sheet from Account and from the Shared header.
+- A sheet from Settings and from the Shared header.
 - Add someone and Your twelve words rows sit above the list, sorted by name. Find someone appears from eight contacts.
 - Your twelve words is `OwnWordsSheet` in `Sharing.swift`. It checks the served identity first (`Vault.currentOwnFingerprint`) and closes when the session ends.
 
@@ -531,7 +534,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - A copied key or set of codes leaves the clipboard after two minutes, as the recovery phrase does (the pasteboard's expiry, this phone only). The key is not selectable text: Copy key is the only way it reaches the clipboard.
 - What a refusal withdraws is `StepOutcome.left`: a paused app, the app; a spent budget (`step-limited`), both kinds of code together (a passkey or security key, another device and the phrase stay, in the order offered: none is counted in that budget); `step-unavailable`, only the method that was tried.
 - Password re-checks go one at a time (`PasswordTurn` (HushOSKit)): the removal of other devices behind the backup codes, and whatever password action the person starts meanwhile, never overlap. `PasswordTurn.take` gives the turn back and throws when its task was cancelled while waiting, and gives up after a minute's wait (`StepWords.tookTooLong`).
-- Account › Two-step sign-in (`TwoStepView`) shows nothing on a server that has two-step off (`TwoStep.status()` is nil for 501).
+- Settings › Sign-in and security › Two-step sign-in (`TwoStepView`) shows nothing on a server that has two-step off (`TwoStep.status()` is nil for 501).
 - "Open in authenticator app" opens only an `otpauth://totp/` address (`TotpEnrolment.link`).
 
 #### Passkeys, security keys and the default
@@ -583,7 +586,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
     - What is asked is `ApprovalPrompt.asks()` (HushOSKit), for the sheet's title and Devices' rows: the core's `approvalAsks` with the prompt's `selfNamed` and the day from `deviceAddedAt`, worded by `DayWords.day` ("14 Nov", the year when it is another one), nil when there is none or it is no instant. The core decides whether the day is said.
         - A device the account does not know reads "a new device calling itself “…”"; a device of an account with no step yet reads "a device calling itself “…”, added 14 Nov".
         - `chosenLine` is shown under the sheet's title when the asking device named this phone.
-    - `ApprovalInbox` (HushOSKit) reads the list when the app comes to the front, every five seconds while Account is on screen, and when a push is shown in the foreground. Home's first row and Devices' rows open `ApprovalSheet` (MainView's sheet).
+    - `ApprovalInbox` (HushOSKit) reads the list when the app comes to the front, every five seconds while Settings is on screen, and when a push is shown in the foreground. Home's first row and Devices' rows open `ApprovalSheet` (MainView's sheet).
         - It asks only the approvals routes, on any server. It never follows `TwoStep.status()`'s nil (501): an account that has the step is still asked for it where setup is off.
         - Everything it holds is one session's (prompts, the request being answered, each request as first listed, `ApprovalMemory`). `load()` and `answer()` drop it all the moment the keychain's session is another one, before the in-flight guard, and a reply is used only for the session it was asked under.
     - `PromptLimit`: ten prompts a day for each class of sign-in and five for step-ups, counted by the core, kept in `state/approval-prompts.json` (wiped with the account). Counted only after the reply is known to be the current session's.
@@ -907,6 +910,19 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - The person sees one thing: "Restored after Carol’s change" on the item's row and in Info (`RestoredMarks`, `state/restored.json`: ids and times), until the row that says so is opened or the Info that does is closed, for 30 days. A folder reached another way keeps it (`rowsOnScreen`). Not for new keys alone, nor inside a folder that says it. With no key put back, it is said once the key change has made the item whole. A family folder this phone no longer has takes its marks with it.
 - Tests: `KeptTests`, `KeptFamilyTests`, against `KeptShelf`, which keeps by the server's rules.
 
+### What a key change's batch replaced
+
+What a batch from somebody who doesn't manage the family replaced in a family folder, which the server keeps until a manager's device has compared it (`Vault+Replaced.swift`; docs/drive-design.md, "What a member's batch replaced"). The comparison is the core's (`AreaLedger.judgeReplaced`), by `crates/hushos-core/fixtures/replaced-cases.md`.
+
+- The feed's `replaced` says there is something. The pass runs after the one over what moves and renames left (`settleKept`), from the same places, and never in the Files extension.
+- The same is confirmed. What isn't goes back in an ordinary key change started with `repair`, and is compared once more: that second look confirms it, not the change.
+- Each pass: 10 pages, 25 key changes, 256 MB of stored files, one file at a time and the smallest item first. **Files are read on Wi-Fi only**, and not in Low Data Mode (`filesCost`). An item that needs none is settled on any network.
+- One item is put right three times here, then left. A time nobody answered, another key change ran, or this phone's own guard held it back (`GuardError`), isn't one of them.
+- What it could do nothing about is in `state/replaced-looks.json` (`KeptLooks`) at its change number, and not asked about again until that, or what this phone can open (`replacedReach`), has changed.
+- In a manager's own key change, `compareFirst` tries this before a look, reading no file. It goes on without where the server says 403 `forbidden`, 404 `not-found` or 501 `unsupported`, or where this phone can't compare a page. Any other answer, a proxy's page included, stops the walk, which is tried again, and so does `GuardError` (the family's guard still being stored). Every page of what is kept or replaced, and every look, goes by the same three (`NotServed`).
+- The person sees "Restored after Carol’s change", as above. For what was the same, nothing.
+- Tests: `ReplacedFamilyTests`, against `ReplacedShelf`, which keeps by the server's rules.
+
 ### What doesn't open in a key change
 
 A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`; docs/drive-design.md, "Items that don't open in a key change"). What to ask, and what follows, is the core's (`WalkLooks`), for both phones and both kinds of walk.
@@ -1112,7 +1128,7 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Every request refuses redirects (`RefuseRedirects`).
 - `HushOSKit/Platform/PushContent.swift`: a notice into notification content, the same for the extension and the catch-up, with what a tap opens (`PushOpening`) in its userInfo.
     - `push` names the place; a `family-waiting` event also carries `group` and, when the event names who waits (`waitingUserId`), `waiting`. Only lowercase UUIDs are written or read back; anything else opens less, never elsewhere.
-    - A tap on it (`.letIn`) opens Let them in only when its family is the one this account is in now (`FamilySync.waitingLanding`, families read first after a cold start); otherwise it lands on the account's own family page, nothing opened. Then it pushes the family's page in Account (`familyToOpen`) and, once route 16 is read (`reloadManaged`), opens Let them in for the person named, or with none named whoever has waited longest and isn't in another family (`FamilySync.letInTarget`). Someone no longer waiting (another manager let them in) opens nothing: the page shows as it is.
+    - A tap on it (`.letIn`) opens Let them in only when its family is the one this account is in now (`FamilySync.waitingLanding`, families read first after a cold start); otherwise it lands on the account's own family page, nothing opened. Then it pushes the family's page in Settings (`familyToOpen`) and, once route 16 is read (`reloadManaged`), opens Let them in for the person named, or with none named whoever has waited longest and isn't in another family (`FamilySync.letInTarget`). Someone no longer waiting (another manager let them in) opens nothing: the page shows as it is.
     - Tests: `PushOpeningTests`.
 - `App/PhonePush.swift`: the token (from `AppDelegate`, 30-second timeout), permission asked from the switch and once per account by itself (`askOnce` over HushOSKit's `PushAsk`: on the drive's screen once it settles after a sign-in, a sign-up's words, or the first start of a build that asks; never while a sheet, dialog or alert is presented, checked again after the server's settings are read; where iOS allows HushOS already the app asks in its own words instead (MainView's "Turn on notifications?" alert, `PhonePush.offer`), and only Turn on registers; the record in `state/push-asked.json`, wiped with the account, marks `asked`, `retry` (a yes whose registration failed, made at the next start) and `decided` (the switch, either way), changed only by compare-and-set; tests: `PushAskTests`), a renewal at every signed-in start, the catch-up, taps (`opening`), and Account's section (`NotificationSettings`, loaded by Account: a section that draws nothing never runs its own task).
 - `Notifications/NotificationService.swift`: writes the fallback first, then the notice; quiet fallback, written notices sound. The `push` category's hidden-preview placeholder is the fallback text (`TransferNotices.start`, which is also the delegate that routes taps and shows pushes in the foreground).
@@ -1129,7 +1145,7 @@ TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=6 \
 ```
 
 - Run six tests at once, as above. Without a limit the simulator's HEIC decoder can lock up: the photo tests wait on each other inside it, holding every thread, and the run stops for good or other tests run out of time (seen twice on 2026-12-03). On a Mac with `swift test` it is `SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH`, and CI uses 3.
-- The kit also compiles and is tested on a Mac, for the Mac app (`apps/macos`). `swift test` runs it here, after `apps/ios/scripts/build-core.sh macos`. GitHub runs it on `main`, by hand and on a pull request labelled `mac` (`.github/workflows/kit.yml`), when it has a Mac: so run the kit's tests on your own before a merge. The simulator's run is the iPhone's, and GitHub doesn't do it.
+- The kit also compiles and is tested on a Mac, for the Mac app (`apps/macos`). `swift test` runs it here, after `apps/ios/scripts/build-core.sh macos`. GitHub runs it on `main`, by hand and on a pull request labelled `mac` (`.github/workflows/kit.yml`), when it has a Mac: so run the kit's tests on your own before a merge. A second job there compiles this app and the Mac app. The simulator's run is the iPhone's, and GitHub doesn't do it.
     - `build-core.sh macos` leaves the package with that slice alone. Run `bun run core:apple` before going back to the simulator.
     - A Mac runs the tests as the person signed in, with no sandbox. The kit reaches the shared folder and the keychain only as `AppGroup.container`, `AppGroup.defaults` and `SharedKeychain.query` give them. Those refuse a process without the app's entitlements, as iOS does, so a test never touches the person's own Library or login keychain. Never ask `containerURL(forSecurityApplicationGroupIdentifier:)` directly: macOS answers any process.
     - The temporary folder is `AppGroup.temporary`, never `FileManager`'s: a sign-out empties it, and on a Mac that one is shared with everything the person runs. No test may walk `NSHomeDirectory()` on a Mac, where it is the person's whole home folder.

@@ -40,6 +40,7 @@ pub const TARGETS: &[&str] = &[
     "recovery_phrase",
     "photo",
     "look",
+    "replaced",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -65,6 +66,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
         "look" => with_json(data, look),
+        "replaced" => with_json(data, replaced),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1841,6 +1843,58 @@ pub fn look(value: &Value) -> Option<Value> {
         .map(|(id, epoch, whole, keys)| json!({ "nodeId": id, "keyEpoch": epoch, "whole": whole, "keys": keys }))
         .collect();
     Some(ok(json!({ "looks": looks, "folders": folders })))
+}
+
+/// What a manager's device makes of what a key change's batch replaced
+/// (`fixtures/replaced-cases.md`): the verdicts, what is asked with the keys of
+/// what is held, and what follows from every answer. Invariants: nothing is
+/// decided of a file that couldn't be asked, only an asked record goes back,
+/// and never a name in place of one its writer signed.
+pub fn replaced(value: &Value) -> Option<Value> {
+    use hushos_core::{settle_replaced, ReplacedAnswer, ReplacedAnswers, ReplacedFile, ReplacedNameAnswer};
+    let judged = match crate::replaced::judged(value, &value["page"].to_string())? {
+        Ok(judged) => judged,
+        Err(_) => return Some(refused()),
+    };
+    let asks: Vec<Value> = judged
+        .asks
+        .iter()
+        .map(|ask| {
+            let mut settled = vec![];
+            for file in [
+                ReplacedFile::Present,
+                ReplacedFile::Kept,
+                ReplacedFile::Neither,
+                ReplacedFile::Unreachable,
+                ReplacedFile::Signed,
+            ] {
+                for (attested, holds) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let answers = ReplacedAnswers {
+                        name: Some(ReplacedNameAnswer { attested, holds }),
+                        versions: ask.versions.iter().map(|version| (version.id.clone(), file)).collect(),
+                    };
+                    let verdict = settle_replaced(ask, &answers);
+                    let waits = matches!(verdict.answer, ReplacedAnswer::Wait { .. });
+                    assert!(
+                        waits || ask.versions.is_empty() || file != ReplacedFile::Unreachable,
+                        "decided of a file that wasn't asked"
+                    );
+                    if let ReplacedAnswer::PutBack { name, versions, .. } = &verdict.answer {
+                        assert!(
+                            versions.iter().all(|id| ask.versions.iter().any(|version| version.id == *id)),
+                            "put back a record nothing was asked of"
+                        );
+                        assert!(name.is_none() || !attested, "put back a name over its writer's own");
+                    }
+                    settled.push(crate::replaced::verdict_written(&verdict));
+                }
+            }
+            let keys = crate::replaced::keys_written(&judged, &ask.id);
+            json!({ "ask": crate::replaced::ask_written(ask), "keys": keys, "settled": settled })
+        })
+        .collect();
+    let verdicts: Vec<Value> = judged.verdicts.iter().map(crate::replaced::verdict_written).collect();
+    Some(ok(json!({ "verdicts": verdicts, "asks": asks })))
 }
 
 /*

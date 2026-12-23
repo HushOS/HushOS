@@ -468,7 +468,7 @@ fun shareChooser(context: android.content.Context, send: android.content.Intent,
         .putExtra(android.content.Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(context, com.hushos.app.ShareActivity::class.java)))
 
 /*
- * A page of the signed-in server's website (privacy policy, terms), in a Custom Tab over the
+ * A page of the signed-in server's website (privacy policy, terms, help), in a Custom Tab over the
  * app, or the browser when no browser offers one.
  */
 fun openWebPage(context: android.content.Context, url: String) {
@@ -477,9 +477,10 @@ fun openWebPage(context: android.content.Context, url: String) {
         .recoverCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
-/* The server's own privacy policy and terms (hushos.com's by default); app=1 drops the site's links to plans. */
+/* The server's own privacy policy, terms and help (hushos.com's by default); app=1 drops the site's links to plans. */
 fun privacyUrl(origin: String) = origin.trimEnd('/') + "/privacy?app=1"
 fun termsUrl(origin: String) = origin.trimEnd('/') + "/terms?app=1"
+fun supportUrl(origin: String) = origin.trimEnd('/') + "/support?app=1"
 
 /*
  * A clip Android keeps out of its copy preview and keyboards' suggestions: a recovery phrase,

@@ -59,7 +59,7 @@ extension Vault {
             let page = try await api.changes(workspaceId: workspaceId, since: cursor, limit: feedPage)
             // Dropped meanwhile (its family let go of, the folder no longer named): nothing is filed after that.
             guard areaIndexes[workspaceId]?.token == token else { return [] }
-            heard(kept: page.kept, head: page.head, of: workspaceId)
+            heard(kept: page.kept, replaced: page.replaced, head: page.head, of: workspaceId)
             if first && page.resync && cursor > 0 {
                 first = false
                 cursor = 0

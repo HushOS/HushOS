@@ -69,6 +69,8 @@ public protocol FamilyJudge: AnyObject, Sendable {
     func mayShare(in workspaceId: String) async -> Bool
     /* The same, the family checked again first; thrown when that gets no answer. */
     func mayShareNow(in workspaceId: String) async throws -> Bool
+    /* What a comparison of what key changes replaced in the folder goes by (Vault+Replaced). */
+    func replacedGround(in workspaceId: String) async throws -> ReplacedGround
 }
 
 /*
@@ -482,6 +484,9 @@ extension Vault {
             try await Task.sleep(for: .milliseconds(10))
         }
     }
+
+    /* Whether a guard that couldn't be stored holds back every write into `id`, with no check running that may bring it down. */
+    func heldByGuardLeft(_ id: String) -> Bool { !guardStoring(id) && (try? requireGuardKeptNow(id)) == nil }
 
     private func guardStoring(_ id: String) -> Bool {
         let running = Set(familyGuardDebts.filter { $0.value.left == nil }.map(\.key.groupId))

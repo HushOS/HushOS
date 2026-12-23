@@ -236,17 +236,45 @@ test('CI has the step that reads the labels, by the name again.yml looks for', a
     expect(text).toContain(`- name: ${LABELS_STEP}\n`);
 });
 
-describe('HushOSKit on main', () => {
-    const mac = (status: string) => [job({}), job({ name: 'HushOSKit on macOS', status })];
+describe('The Mac jobs on main', () => {
+    const [kit, apps] = ['HushOSKit on macOS', 'Apps on macOS'];
+    const macs = (first: string, second: string) =>
+        [job({}), job({ name: kit }), job({ name: apps })].map((mac, index) => {
+            const status = [undefined, first, second][index];
+            if (!status) return mac;
+            const ended = ['success', 'skipped', 'failure'].includes(status);
+            return ended
+                ? { ...mac, status: 'completed', conclusion: status }
+                : { ...mac, status, conclusion: null };
+        });
 
     test('an older run gives way while it waits for a Mac, never once it has one', () => {
-        expect(waitsForMac(run({}), mac('queued'))).toBe(true);
-        expect(waitsForMac(run({}), mac('in_progress'))).toBe(false);
-        expect(waitsForMac(run({}), mac('completed'))).toBe(false);
-        expect(waitsForMac(run({ status: 'completed' }), mac('completed'))).toBe(false);
+        const both = [kit, apps];
+        expect(waitsForMac(run({}), macs('queued', 'queued'), both)).toBe(true);
+        expect(waitsForMac(run({}), macs('queued', 'skipped'), both)).toBe(true);
+        expect(waitsForMac(run({}), macs('success', 'queued'), both)).toBe(true);
+        expect(waitsForMac(run({}), macs('queued', 'in_progress'), both)).toBe(false);
+        expect(waitsForMac(run({}), macs('success', 'skipped'), both)).toBe(false);
+        expect(waitsForMac(run({ status: 'completed' }), macs('queued', 'queued'), both)).toBe(
+            false,
+        );
     });
 
-    test('and before its Mac job is there at all', () => {
-        expect(waitsForMac(run({}), [job({ status: 'in_progress' })])).toBe(true);
+    // Stopped, it would report no failure, and nothing would do the job the newer run leaves out.
+    test('nor with a failure to report, or a job the newer run leaves out', () => {
+        expect(waitsForMac(run({}), macs('failure', 'queued'), [kit, apps])).toBe(false);
+        expect(waitsForMac(run({}), macs('queued', 'queued'), [apps])).toBe(false);
+        expect(waitsForMac(run({}), macs('success', 'queued'), [apps])).toBe(true);
+    });
+
+    test('and before its Mac jobs are there at all', () => {
+        expect(waitsForMac(run({}), [job({ status: 'in_progress' })], [apps])).toBe(true);
+    });
+
+    test('kit.yml has the jobs by these names', async () => {
+        const text = await Bun.file(
+            new URL('../.github/workflows/kit.yml', import.meta.url),
+        ).text();
+        for (const name of [kit, apps]) expect(text).toContain(`        name: ${name}\n`);
     });
 });

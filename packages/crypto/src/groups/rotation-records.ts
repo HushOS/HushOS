@@ -107,6 +107,8 @@ export type RotateNodeInput = {
     } | null;
     /* How a kept name that goes in its name's place is signed: by what the kept record verified as. */
     putBackAs?: SignatureForm;
+    /* The server didn't take what was to go back of it (replaced-session.ts): this time nothing does. */
+    nothingBack?: boolean;
     /* Each version with who signed the envelope being replaced, and any origin kept. */
     versions: (DriveVersionEnvelope & {
         signer: string | null;

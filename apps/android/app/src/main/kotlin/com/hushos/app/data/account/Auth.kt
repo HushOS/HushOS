@@ -852,8 +852,8 @@ object Auth {
     }
 
     /* The account's devices, this one first. */
-    fun devices(context: Context): List<AccountDevice> {
-        val list = call(context, "/api/auth/devices").optJSONArray("devices") ?: return emptyList()
+    fun devices(context: Context, `as`: Shared.Session? = null): List<AccountDevice> {
+        val list = call(context, "/api/auth/devices", `as` = `as`).optJSONArray("devices") ?: return emptyList()
         return (0 until list.length()).map { AccountDevice.from(list.getJSONObject(it)) }
     }
 

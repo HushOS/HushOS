@@ -132,6 +132,13 @@ async function report(
     });
 }
 
+/* All that was reported, however much of it people put there. */
+const whole = ({ nodeId }: { nodeId: string }) => ({
+    nodeIds: [nodeId],
+    peoples: 100,
+    latest: 1000,
+});
+
 beforeEach(async () => {
     await resetDatabase();
     owner = await createTestAccount();
@@ -466,6 +473,7 @@ describe('holds', () => {
         await reports.resolveReport(removed.report.id, operator.userId, {
             status: 'removed',
             hold: false,
+            ...whole(removed.report),
         });
         await reports.setReportHold(partial.report.id, operator.userId, true);
         await reports.resolveReport(partial.report.id, operator.userId, {
@@ -480,6 +488,7 @@ describe('holds', () => {
         await reports.resolveReport(held.report.id, operator.userId, {
             status: 'removed',
             hold: true,
+            ...whole(held.report),
         });
 
         expect((await reports.listReportsForEvidencePurge()).map((r) => r.id).sort()).toEqual(
@@ -680,7 +689,7 @@ describe('removal', () => {
         ).toBe('ok');
         expect(
             (await drive.removeNode({ workspaceId: owner.workspaceId, nodeId: rootId })).status,
-        ).toBe('root');
+        ).toBe('not-found');
         expect(
             (await drive.removeNode({ workspaceId: owner.workspaceId, nodeId: randomUUID() }))
                 .status,
@@ -996,7 +1005,7 @@ describe('release', () => {
 
         for (const resolution of [
             { status: 'dismissed', hold: true },
-            { status: 'removed', hold: false },
+            { status: 'removed', hold: false, ...whole(made.report) },
             { status: 'filed', filedWith: 'A hotline', filedReference: null },
         ] as const)
             expect(
@@ -1040,6 +1049,7 @@ describe('release', () => {
                 await reports.resolveReport(made.report.id, operator.userId, {
                     status: 'removed',
                     hold: true,
+                    ...whole(made.report),
                 })
             ).status,
         ).toBe('closed');
@@ -1053,6 +1063,7 @@ describe('release', () => {
         const removed = await reports.resolveReport(made.report.id, operator.userId, {
             status: 'removed',
             hold: true,
+            ...whole(made.report),
         });
         if (removed.status !== 'ok') throw new Error(removed.status);
         expect((await drive.authorize(owner.userId, owner.workspaceId, project.id))?.trashed).toBe(
@@ -1110,6 +1121,7 @@ describe('release', () => {
         await reports.resolveReport(closed.report.id, operator.userId, {
             status: 'removed',
             hold: true,
+            ...whole(closed.report),
         });
         expect(await reports.getReportKey(closed.report.id, operator.userId)).toHaveLength(1224);
         await reports.setReportHold(closed.report.id, operator.userId, false);

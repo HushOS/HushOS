@@ -127,7 +127,7 @@ struct BrowseView: View {
  * A folder as the board draws it: a large title with Add and More in the bar, the
  * access banner when it is shared, then one card of 56pt rows that say who can open
  * each thing. Selecting swaps the tab bar for a labelled toolbar. Trash lives in
- * Account (the user's call over the board, which put it here).
+ * Settings (the user's call over the board, which put it here).
  */
 struct FolderView: View {
     @Environment(DriveStore.self) private var store

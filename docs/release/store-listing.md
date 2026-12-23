@@ -250,7 +250,7 @@ The first release of HushOS for Android.
 
 Sizes: iOS 1320×2868 (the 6.9-inch set; Apple scales it down for smaller iPhones). Android 1080×1920 (9:16; meets Play's 2:1 limit and the 1080-pixel minimum for promotion). The app is iPhone only (signing.md), so App Store Connect asks for no iPad set.
 
-No shot on either store shows the plan's name or storage figures (the rule below): the family's folders are in Files, the twelve words open from Contacts rather than over Account, and neither set has an Account shot. The iOS Account screen still shows Plan and storage ("Free", "3.7 MB of 2 GB") even with billing off, so keep it out of any retake.
+No shot on either store shows the plan's name or storage figures (the rule below): the family's folders are in Files, the twelve words open from Contacts rather than over Account, and neither set has an Account shot. The Settings tab still shows Plan and storage ("Free", "3.7 MB of 2 GB") even with billing off, so keep it out of any retake.
 
 ## What the apps and the listings must and must not say about plans
 
@@ -259,7 +259,7 @@ The apps are free and sell nothing. Plans are bought at hushos.com through Polar
 - **Apple, guideline 3.1.3(f), Free Stand-alone Apps:** a free companion to a paid web tool such as cloud storage needn't use in-app purchase, "provided there is no purchasing inside the app, or calls to action for purchase outside of the app" (https://developer.apple.com/app-store/review/guidelines/). Since May 2025 the **US** storefront may carry buttons and links to outside purchases without an entitlement (3.1.1(a)); 3.1.3(f) itself still says no calls to action, and Apple hasn't reconciled the two. Outside the US, no links or buttons to buy.
 - **Google, Payments policy:** an app may be consumption-only, and "may choose to provide additional information about purchasing options without direct links". A link to an account page is fine only "as long as the webpage does not eventually lead to an alternate payment method" (https://support.google.com/googleplay/android-developer/answer/10281818). Links to web purchases are allowed only after enrolling in Google's US external-links program or the EEA/UK/Australia/Japan billing-choice program, with their APIs and a 10% fee on subscriptions (https://support.google.com/googleplay/android-developer/answer/16470497, https://support.google.com/googleplay/android-developer/answer/17161464).
 
-What the apps did, and the change each needed. All of them were made on 2026-10-05; Account > Plan and storage now shows the plan's name, renewal date and storage only:
+What the apps did, and the change each needed. All of them were made on 2026-10-05; Settings > Plan and storage now shows the plan's name, renewal date and storage only:
 
 | Where                                                                       | Today                                                                                                      | iOS                                                                                 | Android                                                                  |
 | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |

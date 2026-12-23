@@ -19,6 +19,7 @@
         "./account-key-seal/server": "./src/account/account-key-seal-server.ts",
         "./identity": "./src/account/identity.ts",
         "./identity-v3": "./src/account/identity-v3.ts",
+        "./identity-links": "./src/account/identity-links.ts",
         "./consent-due": "./src/account/consent-due.ts",
         "./drive": "./src/drive/drive.ts",
         "./made": "./src/drive/made.ts",

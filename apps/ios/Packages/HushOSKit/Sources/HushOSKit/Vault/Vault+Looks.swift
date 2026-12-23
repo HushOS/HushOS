@@ -55,7 +55,7 @@ extension DriveAPI {
     /* Named items with all that is kept for them and the folders above, as the server sent it. */
     func lookAt(workspaceId: String, _ ask: LookAsk) async throws -> Data {
         let had = ask.had.map { ["nodeId": $0.nodeId, "keyEpoch": $0.keyEpoch, "changeSeq": $0.changeSeq] as [String: Any] }
-        return try await performDataPublic(try mutationPublic("/workspaces/\(workspaceId)/kept/look", body: ["items": ask.items, "had": had]))
+        return try await performDataPublic(try mutationPublic("/workspaces/\(workspaceId)/kept/look", body: ["items": ask.items, "had": had]), certain: true)
     }
 
     /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
@@ -101,6 +101,7 @@ extension Vault {
     func takeLooks(_ look: inout WalkLook) async throws -> Bool {
         let (ws, root) = (look.workspaceId, look.rootId)
         while let ask = look.walk.ask() {
+            if try await compareFirst(&look) { continue }
             let (rows, step): (LookRows, LookStep)
             do {
                 let walk = look.walk
@@ -122,11 +123,7 @@ extension Vault {
                       let kept = item.names.first(where: { $0.metadataVersion == name.version && $0.keyEpoch == item.node.keyEpoch }) else { continue }
                 look.walk.checked(id: name.id, prior: try await priorMetadata(of: item.node.named(kept), family: isFamilyWorkspace(ws)))
             }
-            if !step.again.isEmpty {
-                let from = try await api.allocateEpochs(workspaceId: ws, count: step.again.count).from
-                look.walk.givenAgain(ids: step.again, from: UInt64(from))
-                look.extra += try await api.rotationItems(workspaceId: ws, nodeId: root, items: step.again)
-            }
+            if !step.again.isEmpty { try await giveAgain(step.again, &look) }
             if !step.freeze.isEmpty {
                 let results = try await setAside(step.freeze, of: root, in: ws)
                 look.ownAside = look.ownAside || results.contains { $0.done && $0.id.lowercased() == root }
@@ -134,6 +131,13 @@ extension Vault {
             }
         }
         return look.walk.settle()
+    }
+
+    /* Another key for each of these, at a fresh epoch: they are no work, so asked for by themselves. */
+    func giveAgain(_ ids: [String], _ look: inout WalkLook) async throws {
+        let from = try await api.allocateEpochs(workspaceId: look.workspaceId, count: ids.count).from
+        look.walk.givenAgain(ids: ids, from: UInt64(from))
+        look.extra += try await api.rotationItems(workspaceId: look.workspaceId, nodeId: look.rootId, items: ids)
     }
 
     private func setAside(_ items: [ItemAt], of root: String, in ws: String) async throws -> [SetAsideResult] {
@@ -175,12 +179,7 @@ extension Vault {
     }
 
     /* Not this account's to look at, a server without looks, or an answer the core refuses: the walk goes past what doesn't open. */
-    private static func cannotLook(_ error: Error) -> Bool {
-        switch error {
-        case DriveAPIError.notFound, DriveAPIError.forbidden, DriveAPIError.server(403, _), DriveAPIError.server(404, _), is KeptUnjudged: true
-        default: false
-        }
-    }
+    private static func cannotLook(_ error: Error) -> Bool { error is NotServed || error is KeptUnjudged }
 
     /* The keys that open the own drive's envelopes, or none for a family folder's, which its ledger has. */
     private func lookKey(_ ws: String) async throws -> KeptWorkspaceKey? {
@@ -193,7 +192,7 @@ extension Vault {
     /* Judged away from this actor, as a page of what is kept is (`keptPage`). */
     private func askLook(_ ask: LookAsk, for walk: WalkLooks, in ws: String) async throws -> (LookRows, LookStep) {
         let key = try await lookKey(ws)
-        let body = try await api.lookAt(workspaceId: ws, ask)
+        let body = try await NotServed.asking { try await api.lookAt(workspaceId: ws, ask) }
         if let ended = sessionEnded() { throw ended }
         return try await Task.detached(priority: .userInitiated) { [areaLedger] in
             let rows = try Self.lookRows(body)

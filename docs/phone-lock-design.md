@@ -403,7 +403,7 @@ The iPhone and the Mac need nothing here. Their item isn't split any more, so th
 
 ## 8. In Settings
 
-Account, "Sign-in and recovery", the same on both phones, under Two-step sign-in:
+Settings, "Sign-in and security", the same on both phones, under Two-step sign-in:
 
 | Row      | Value     | Opens             |
 | -------- | --------- | ----------------- |

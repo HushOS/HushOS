@@ -377,11 +377,12 @@ func rotationParts(workspaceId: String, nodes: [[String: Any]], limit: Int = rot
 extension DriveAPI {
     /*
      * `frozen`: for an item set aside, which opens after all. Without it the server ends the change at once, with nothing done, and
-     * that would be taken for new keys.
+     * that would be taken for new keys. `repair`: to put back what a key change replaced (Vault+Replaced), a family manager's alone.
      */
-    func startRotation(workspaceId: String, nodeId: String, frozen: Bool = false) async throws -> RotationView {
+    func startRotation(workspaceId: String, nodeId: String, frozen: Bool = false, repair: Bool = false) async throws -> RotationView {
         var body: [String: Any] = ["workspaceId": workspaceId]
         if frozen { body["frozen"] = true }
+        if repair { body["repair"] = true }
         return try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation", body: body), as: RotationStarted.self).rotation
     }
 

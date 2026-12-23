@@ -4,10 +4,8 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
@@ -28,26 +26,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
 import com.hushos.app.data.platform.PushNotifications
 import com.hushos.app.data.PushTokens
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.ui.Alpine
-import com.hushos.app.ui.Subheader
 import com.hushos.tokens.AlpineSpace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /*
- * Account → Notifications, the web's AccountNotifications: whether this phone gets them, and the two kinds a person can
- * turn off. Security notices always come. Hidden on a server with notifications off, one whose pushes can't reach this
- * app (no relay, or not HushOS's), and in a build without Firebase. POST_NOTIFICATIONS is asked from the switch, and once
+ * Settings → Notifications, the web's AccountNotifications: whether this phone gets them, and the two kinds a person can
+ * turn off. Security notices always come. Read by Settings for the row's On or Off and for the page, and null (no row) on a
+ * server with notifications off, one whose pushes can't reach this app (no relay, or not HushOS's), and in a build without Firebase. POST_NOTIFICATIONS is asked from the switch, and once
  * per account by the app itself after a sign-in (AskForNotifications); turning the switch either way counts as that once.
  */
+internal class NotificationSettings(
+    val toggles: PushNotifications.Toggles, val phone: Boolean, val busy: Boolean, val problem: String?,
+    val setPhone: (Boolean) -> Unit, val setToggles: (PushNotifications.Toggles) -> Unit,
+)
+
 @Composable
-fun NotificationsSection() {
-    val alpine = Alpine.colors
+internal fun rememberNotifications(): NotificationSettings? {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var toggles by remember { mutableStateOf<PushNotifications.Toggles?>(null) }
@@ -55,7 +55,7 @@ fun NotificationsSection() {
     var phone by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    // Bumped whenever HushOS comes back (from Settings or anywhere), so the switch follows what Android allows now.
+    // Bumped whenever HushOS comes back (from the phone's settings or anywhere), so the switch follows what Android allows now.
     var resumed by remember { mutableIntStateOf(0) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -87,7 +87,7 @@ fun NotificationsSection() {
     fun turnOn(target: String) = scope.launch {
         val outcome = withContext(Dispatchers.IO) {
             runCatching {
-                if (!PushTokens.allowed(context)) throw PushNotifications.Refused("Turn on notifications for HushOS in Settings, then try again.")
+                if (!PushTokens.allowed(context)) throw PushNotifications.Refused(TURNED_OFF)
                 PushNotifications.register(context, PushTokens.token(context), target)
             }
         }
@@ -100,7 +100,7 @@ fun NotificationsSection() {
         val target = relay
         if (granted && target != null) turnOn(target)
         else {
-            problem = "Turn on notifications for HushOS in Settings, then try again."
+            problem = TURNED_OFF
             phone = false
             busy = false
         }
@@ -141,14 +141,26 @@ fun NotificationsSection() {
         }
     }
 
-    val shown = toggles ?: return
-    if (relay == null) return
-    Subheader("Notifications")
-    SwitchRow("On this phone", phone, enabled = !busy) { setPhone(it) }
-    SwitchRow("Shared with you", shown.shared) { setToggle(shown.copy(shared = it)) }
-    SwitchRow("Family invitations and requests", shown.family) { setToggle(shown.copy(family = it)) }
-    problem?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.danger, modifier = Modifier.padding(horizontal = AlpineSpace.S4))
+    val shown = toggles ?: return null
+    if (relay == null) return null
+    return NotificationSettings(shown, phone, busy, problem, ::setPhone, ::setToggle)
+}
+
+private const val TURNED_OFF = "Turn on notifications for HushOS in your phone settings, then try again."
+
+/* Whether this phone gets them, then the two kinds a person can turn off, which mean nothing here while it doesn't. */
+@Composable
+internal fun NotificationsScreen(settings: NotificationSettings?, onBack: () -> Unit) {
+    AccountPage("Notifications", onBack) {
+        if (settings == null) return@AccountPage
+        SettingsGroup { SwitchRow("Notifications", settings.phone, enabled = !settings.busy) { settings.setPhone(it) } }
+        AnimatedVisibility(settings.phone) {
+            SettingsGroup {
+                SwitchRow("Shared with you", settings.toggles.shared) { settings.setToggles(settings.toggles.copy(shared = it)) }
+                SwitchRow("Family invitations and requests", settings.toggles.family) { settings.setToggles(settings.toggles.copy(family = it)) }
+            }
+        }
+        settings.problem?.let { SettingsNote(it, danger = true) }
     }
 }
 
@@ -163,9 +175,7 @@ private fun words(error: Throwable): String = when (error) {
 private fun SwitchRow(title: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val alpine = Alpine.colors
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
+        Modifier.settingsRow(Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // A switch says what it is for in its label, and has no line beneath.

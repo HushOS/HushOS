@@ -11,8 +11,9 @@
  *   bun scripts/ci-runs.ts tested <workflow> <job...>
  *                                      on a push to main (ci.yml, kit.yml): names the last commit
  *                                      that job tested, and one it is still to test
- *   bun scripts/ci-runs.ts kit-newest  then, if HushOSKit is to run: stops the older runs that still
- *                                      wait for a Mac
+ *   bun scripts/ci-runs.ts kit-newest <job...>
+ *                                      then, for the Mac jobs this run will do: stops the older runs
+ *                                      that still wait for a Mac for no other
  */
 import { appendFileSync } from 'node:fs';
 
@@ -140,14 +141,22 @@ export function lastTested(before: Tried[], ...suite: string[]) {
     return { tested: undefined, waiting: undecided ? undefined : waiting };
 }
 
-const KIT = 'HushOSKit on macOS';
+/* kit.yml's jobs on a Mac. */
+const MAC_JOBS = ['HushOSKit on macOS', 'Apps on macOS'];
 
-/* Whether a run is one that has HushOSKit's tests to do, and no Mac for them yet. */
-export const waitsForMac = (run: Run, jobs: Job[]) =>
-    run.status !== 'completed' &&
-    jobs.every(
-        ({ name, status }) => name !== KIT || !['in_progress', 'completed'].includes(status),
+/* Whether a run still waits for a Mac, and for none of its Mac jobs but those named (`taken`, what a
+   newer run will do). Not one with a Mac at work, or with a failure to report. One that hasn't made
+   its Mac jobs yet waits too: the newer run has counted its changes (`lastTested`, `undecided`). */
+export function waitsForMac(run: Run, jobs: Job[], taken: string[]) {
+    if (run.status === 'completed') return false;
+    const macs = jobs.filter(({ name }) => MAC_JOBS.includes(name));
+    if (macs.length === 0) return true;
+    const waiting = macs.filter(({ status }) => !['in_progress', 'completed'].includes(status));
+    const settled = macs.every(
+        (job) => waiting.includes(job) || ['success', 'skipped'].includes(job.conclusion ?? ''),
     );
+    return settled && waiting.length > 0 && waiting.every(({ name }) => taken.includes(name));
+}
 
 /* From here on: reading GitHub, and acting. */
 
@@ -217,16 +226,21 @@ const restart = (run: Run, which: 'rerun' | 'rerun-failed-jobs') =>
     api(`actions/runs/${run.id}/${which}`, 'POST');
 
 /* A pull request's run is worth a Mac while it is open and this is its latest commit, a push's
-   until a later push asks for one, and a nightly or manual run always. */
+   until later pushes ask for one for the same jobs, and a nightly or manual run always. */
 async function stillWanted(run: Run) {
     if (run.event === 'push') {
         const later = (await pushes(run.workflow_id)).filter(
             ({ id, conclusion }) => id > run.id && conclusion !== 'cancelled',
         );
-        const jobs = await Promise.all(later.map(jobsOf));
-        return !jobs
+        const asked = (await Promise.all(later.map(jobsOf)))
             .flat()
-            .some(({ name, conclusion }) => name === KIT && conclusion !== 'skipped');
+            .filter(({ conclusion }) => conclusion !== 'skipped')
+            .map(({ name }) => name);
+        const left = (await jobsOf(run)).filter(
+            ({ name, conclusion }) =>
+                MAC_JOBS.includes(name) && !['success', 'skipped'].includes(conclusion ?? ''),
+        );
+        return left.length === 0 || !left.every(({ name }) => asked.includes(name));
     }
     if (run.event !== 'pull_request') return true;
     if ((await newestOf(run))?.id !== run.id) return false;
@@ -425,10 +439,11 @@ async function supersede() {
 }
 
 async function kitNewest() {
+    const taken = process.argv.slice(3);
     for (const run of await earlier('kit.yml')) {
         if (run.status === 'completed' || !(await contained(run))) continue;
         // Read last: a Mac may come at any moment.
-        if (!waitsForMac(run, await jobsOf(run))) continue;
+        if (!waitsForMac(run, await jobsOf(run), taken)) continue;
         await stop(run.id);
         console.log(`Stopped ${run.html_url} (${run.head_sha}): this run asks for the Mac now.`);
     }

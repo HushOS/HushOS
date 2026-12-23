@@ -189,7 +189,7 @@ object Reset {
 }
 
 /*
- * Account › Two-step sign-in's changes, held by the view model and not by a screen: each one's
+ * Settings › Two-step sign-in's changes, held by the view model and not by a screen: each one's
  * result is shown once (the key, the backup codes) or says what the account now is, and a screen
  * that is rebuilt while the request is out (a rotation, a fold) must find it. In memory only.
  */

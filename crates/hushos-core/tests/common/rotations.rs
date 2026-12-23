@@ -322,6 +322,7 @@ fn make_node(o: NodeSpec) -> RotatingNode {
         again_at: None,
         name_before: None,
         parts: None,
+        change_seq: None,
     }
 }
 
@@ -786,6 +787,7 @@ pub fn node_of(value: &Value) -> RotatingNode {
         again_at: None,
         name_before: None,
         parts: None,
+        change_seq: None,
     }
 }
 

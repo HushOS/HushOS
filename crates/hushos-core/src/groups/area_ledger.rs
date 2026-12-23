@@ -62,6 +62,7 @@ use crate::groups::group_verdicts::{
     copy_prior, GroupWriter, Judge, RecordReader, RecordStatement, RecordVerdict, ServedRecord,
 };
 use crate::groups::groups::{area_key_commitment, area_root_check, area_write_version};
+use crate::groups::replaced_look::{Asking, Ground, PutBack, Waiting};
 use crate::groups::rotation_records::{
     carried_only, carry_items, opens_whole, rekey_node_records, reseal_grants, OldKeys, ResealedGrants,
     RotatedNode, RotatingNode,
@@ -434,6 +435,8 @@ struct State {
     seeds: HashMap<(String, u64), Zeroizing<Vec<u8>>>,
     /* What this device kept of each family, open to be read before the server is asked (device_ledger.rs). */
     devices: HashMap<String, Device>,
+    /* What a look at a member's batch still asks of an item, or puts back in its key change (replaced_look.rs). */
+    waiting: HashMap<Slot, Waiting>,
 }
 
 /*
@@ -897,6 +900,7 @@ impl State {
         self.root_opened_under.retain(|(ws, _), _| ws != workspace_id);
         self.lineage.retain(|(ws, _), _| ws != workspace_id);
         self.pending.retain(|(ws, _), _| ws != workspace_id);
+        self.waiting.retain(|(ws, _), _| ws != workspace_id);
     }
 
     fn pool(&self, workspace_id: &str) -> &HashMap<Slot, Held> {
@@ -1295,7 +1299,10 @@ impl State {
      * present key at that label too. A released app once wrapped a child that way mid-change. Only a
      * key that opens its name and every version counts (`whole`); a key swapped in can't pass, its
      * envelope being made under the folder's key before.
+     *
+     * `had`: a key it had before the one it has, which goes back in this change (replaced_look.rs).
      */
+    #[allow(clippy::too_many_arguments)]
     fn rotate_key_with<T>(
         &mut self,
         workspace_id: &str,
@@ -1303,13 +1310,21 @@ impl State {
         target_epoch: u64,
         kept: Option<&KeptKeys>,
         relabel: Option<Whole>,
+        had: Option<&Zeroizing<Vec<u8>>>,
         rekey: impl FnOnce(&OldKeys, &[u8]) -> CoreResult<T>,
     ) -> CoreResult<Rotation<T>> {
         // As the web's driveRotateNodes: no walk in a family folder this device found unwritable.
         self.require_writable(workspace_id)?;
         let mut kept_open = None;
         let mut relabeled = false;
+        if had.is_some() && node.parent_id == workspace_id {
+            return Err(refused(AREA_ROOT));
+        }
         let old = match (self.rotation_old_key(workspace_id, node), kept) {
+            _ if had.is_some() => {
+                kept_open = had.cloned();
+                had.cloned()
+            }
             (Ok(old), _) => Some(old),
             (Err(refusal), Some(kept)) if node.parent_id != workspace_id => {
                 let under = ctx(
@@ -1399,6 +1414,14 @@ impl State {
         Ok(Rotation::Fresh { key_envelope, old, fresh, result, corrected_prev })
     }
 
+    /* What goes back of an item, if it is still as it was compared. */
+    fn put_back_of(&self, workspace_id: &str, node_id: &str, change_seq: u64) -> Option<Arc<PutBack>> {
+        match self.waiting.get(&slot(workspace_id, node_id)) {
+            Some(Waiting::Due(due)) if due.change_seq == change_seq => Some(Arc::clone(due)),
+            _ => None,
+        }
+    }
+
     fn commit_pending(&mut self, workspace_id: &str, node_ids: &[String]) -> u32 {
         let mut count = 0;
         for node_id in node_ids {
@@ -1447,7 +1470,7 @@ impl State {
     fn judge(
         &self,
         group_id: &str,
-        record: &ServedRecord,
+        workspace_id: &str,
         reader: RecordReader,
         writers: Vec<GroupWriter>,
         cache: Option<Arc<SuccessionCache>>,
@@ -1462,7 +1485,6 @@ impl State {
             .get(group_id)
             .map(|areas| areas.iter().map(|(at, area)| (at.clone(), area.version)).collect())
             .unwrap_or_default();
-        let (workspace_id, _) = record_node(&record.statement);
         Judge::new(group_id.to_string(), workspace_id.to_string(), reading, areas, reader, writers, cache)
     }
 }
@@ -1938,7 +1960,7 @@ impl AreaLedger {
     ///     kind: NodeKind::File, metadata_version: 1, metadata_envelope: vec![0; 64],
     ///     metadata_signer: None, metadata_signature: None, metadata_rekey: None,
     ///     versions: vec![], share_ids: vec![], link_ids: vec![], shares: vec![], links: vec![],
-    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None,
+    ///     metadata_unopened: false, again_at: None, name_before: None, parts: None, change_seq: None,
     /// };
     /// // Another identity's seed is refused before anything is made.
     /// let other = ledger.rotate_node(personal.into(), node.clone(), 2, random_bytes(32)?).unwrap_err();
@@ -2147,7 +2169,7 @@ impl AreaLedger {
             state.check_family(&group_id, workspace_id)?;
             let node_key =
                 record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, &record, reader, writers, cache), node_key)
+            (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
         };
         let node_key = node_key.map(Zeroizing::new);
         Ok(match &record.rekey {
@@ -2229,7 +2251,7 @@ impl AreaLedger {
             state.check_family(&group_id, workspace_id)?;
             let node_key =
                 record.key_epoch.and_then(|epoch| state.key_at_epoch(workspace_id, node_id, epoch));
-            (state.judge(&group_id, &record, reader, writers, cache), node_key)
+            (state.judge(&group_id, workspace_id, reader, writers, cache), node_key)
         };
         let node_key = node_key.map(Zeroizing::new);
         let verdict = match (&record.rekey, record.key_epoch) {
@@ -2480,6 +2502,81 @@ impl AreaLedger {
 
     /* One node of a walk with its records, its carried grants sealed again by `granter`: none is judged here. */
     /* What opens a page of kept envelopes in a family folder that can be written now. */
+    /* What a look needs of the ledger (replaced_look.rs), all of one moment. */
+    pub(crate) fn replaced_ground(
+        &self,
+        group_id: &str,
+        workspace_id: &str,
+        reader: RecordReader,
+        writers: Vec<GroupWriter>,
+        cache: Option<Arc<SuccessionCache>>,
+    ) -> CoreResult<Ground> {
+        let (keys, family) = self.page_keys(workspace_id)?;
+        let state = self.lock();
+        state.check_reader(&reader)?;
+        state.check_family(group_id, workspace_id)?;
+        let chain = state.chains.get(group_id).cloned().ok_or_else(|| refused(NO_CHAIN))?;
+        let area = state.opened.get(group_id).and_then(|areas| areas.get(workspace_id));
+        Ok(Ground {
+            generation: state.generation,
+            user_id: reader.user_id.to_lowercase(),
+            chain,
+            id_seed: area.ok_or_else(|| refused(NOT_CHECKED_KEYS))?.id_seed.clone(),
+            keys,
+            family,
+            judge: state.judge(group_id, workspace_id, reader, writers, cache),
+        })
+    }
+
+    pub(crate) fn chain_of_folder(&self, workspace_id: &str) -> CoreResult<Arc<AcceptedRosters>> {
+        let state = self.lock();
+        let group_id = state.family_of(workspace_id).ok_or_else(|| refused(NOT_A_FAMILY_FOLDER))?;
+        state.chains.get(&group_id).cloned().ok_or_else(|| refused(NO_CHAIN))
+    }
+
+    /*
+     * What a look left of each item, in place of what an earlier one did; nothing of it where the
+     * account was locked, or the folder forgotten, since the look began.
+     */
+    pub(crate) fn keep_waiting(
+        &self,
+        generation: u64,
+        workspace_id: &str,
+        waiting: Vec<(String, Option<Waiting>)>,
+    ) -> CoreResult<()> {
+        let mut state = self.lock();
+        if state.generation != generation || !state.is_area(workspace_id) {
+            return Err(refused(NOT_THIS_ACCOUNT));
+        }
+        for (node_id, left) in waiting {
+            let at = slot(workspace_id, &node_id);
+            match left {
+                Some(left) => state.waiting.insert(at, left),
+                None => state.waiting.remove(&at),
+            };
+        }
+        Ok(())
+    }
+
+    /* Taken out: put back by whoever works on it, or the item is looked at again. */
+    pub(crate) fn take_asking(
+        &self,
+        workspace_id: &str,
+        node_id: &str,
+        change_seq: u64,
+    ) -> Option<(u64, Box<Asking>)> {
+        let mut state = self.lock();
+        let at = slot(workspace_id, node_id);
+        match state.waiting.remove(&at) {
+            Some(Waiting::Asking(asking)) if asking.is_at(change_seq) => Some((state.generation, asking)),
+            Some(other) => {
+                state.waiting.insert(at, other);
+                None
+            }
+            None => None,
+        }
+    }
+
     fn page_keys(&self, workspace_id: &str) -> CoreResult<(Vec<KeptWorkspaceKey>, KeptFamily)> {
         let state = self.lock();
         state.require_writable(workspace_id)?;
@@ -2529,13 +2626,25 @@ impl AreaLedger {
         };
         // Another than the target's, for one the change gave a dead key already.
         let target_epoch = node.again_at.unwrap_or(target_epoch);
+        // What goes back of what a member's batch replaced, with a key of its own to go under.
+        let due = (node.key_epoch < target_epoch)
+            .then_some(node.change_seq)
+            .flatten()
+            .and_then(|at| state.put_back_of(workspace_id, &node.node_id, at));
+        let mut node = node;
+        if let Some(due) = &due {
+            node.parts = Some(due.parts(&node));
+        }
+        let node = node;
         let whole = |key: &[u8]| opens_whole(workspace_id, &node, key);
         // Whoever has kept keys was served them, which the server does for a holder alone.
-        let relabel = kept.is_some().then_some(&whole as Whole);
+        let relabel = (kept.is_some() && due.is_none()).then_some(&whole as Whole);
+        let had = due.as_ref().and_then(|due| due.key.as_ref());
+        let due = due.as_deref();
         let rotation =
-            state.rotate_key_with(workspace_id, &key, target_epoch, kept, relabel, |old, fresh| {
+            state.rotate_key_with(workspace_id, &key, target_epoch, kept, relabel, had, |old, fresh| {
                 let records =
-                    rekey_node_records(workspace_id, &node, old, fresh, target_epoch, signing_seed)?;
+                    rekey_node_records(workspace_id, &node, old, fresh, target_epoch, signing_seed, due)?;
                 let grants = granter
                     .map(|(user_id, keys)| {
                         reseal_grants(workspace_id, &node, old, fresh, target_epoch, user_id, keys)
@@ -2555,6 +2664,7 @@ impl AreaLedger {
                 unsealable_links: vec![],
                 unopened_links: vec![],
                 metadata_from_kept: None,
+                metadata_from_replaced: None,
                 hold: false,
                 prev_key_envelope: None,
             },
@@ -2572,6 +2682,7 @@ impl AreaLedger {
                     unsealable_links,
                     unopened_links,
                     metadata_from_kept: records.from_kept,
+                    metadata_from_replaced: records.from_replaced,
                     hold: node.parts.is_some_and(|parts| parts.hold),
                     prev_key_envelope: corrected_prev,
                 }
@@ -2630,6 +2741,7 @@ impl AreaLedger {
                 &workspace_id,
                 &node,
                 target_epoch,
+                None,
                 None,
                 None,
                 |_, _| Ok(()),
@@ -3201,6 +3313,8 @@ mod tests {
         area_root_commitment, group_public_key, roster_digest, roster_sign, GroupKind, GroupRole,
         MemberStatus, Roster, RosterArea,
     };
+
+    mod replaced;
 
     /* What these tests give an area's top level at an area version, and a folder's key. */
     fn root_key(version: u64) -> Vec<u8> {
@@ -4217,6 +4331,7 @@ mod tests {
             again_at: None,
             name_before: None,
             parts: None,
+            change_seq: None,
         }
     }
     /* The node's key as a listing serves it, opened on `ledger`. */

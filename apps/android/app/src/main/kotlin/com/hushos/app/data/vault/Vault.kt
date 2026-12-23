@@ -490,6 +490,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val keptSaid = ConcurrentHashMap<String, KeptSaid>()
     internal val keptWalks = ConcurrentHashMap<String, KeptWalk>()
     internal val keptRunning: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /*
+     * What key changes replaced in family folders (Replaced.kt): where the next pass goes on, how often each item was put right here,
+     * and the folders where only files are left to ask, at the change number of each: not over a connection that costs the person.
+     */
+    internal val replacedWalks = ConcurrentHashMap<String, ReplacedWalk>()
+    internal val replacedTries = ConcurrentHashMap<String, Int>()
+    internal val replacedCostly = ConcurrentHashMap<String, Int>()
+    internal var filesCost: () -> Boolean = { context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false }
     /* What a look on this phone found nothing opens (Looks.kt), by lowercase workspace and node: the change number each had then. */
     internal val shutHere = ConcurrentHashMap<String, ULong>()
     /* How a walk rests when the server has had too many looks; tests set it. */

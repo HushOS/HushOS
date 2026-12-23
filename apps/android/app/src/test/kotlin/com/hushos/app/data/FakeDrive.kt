@@ -839,6 +839,13 @@ class FakeDrive : AutoCloseable {
 
     /* Keeps what others' moves and renames replace, as the server does (KeptShelf.kt), from when it is set. */
     @Volatile var shelf: KeptShelf? = null
+    /* What other members' batches of key changes replaced: kept, served and dropped as the server does, once a test sets it. */
+    @Volatile var replaced: ReplacedShelf? = null
+    /* The items of the key changes started to put something of it back, in order. */
+    val repairs = java.util.Collections.synchronizedList(ArrayList<String>())
+    /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
+    @Volatile var refusesBack: String? = null
+    val refusedBack = java.util.concurrent.atomic.AtomicInteger()
     /* Whether the account may look at and set aside items (the drive's owner, or a manager of the family). */
     @Volatile var holds: (ws: String) -> Boolean = { true }
     private fun notHolder() = 403 to JSONObject().put("code", "forbidden").put("message", "Only the owner can do this.")
@@ -1015,16 +1022,22 @@ class FakeDrive : AutoCloseable {
                     .put("nextCursor", page.maxOfOrNull { it.first } ?: since).put("hasMore", changed.size > page.size)
                     // As the server answers a cursor older than the newest tombstone it dropped; zero is starting over already.
                     .put("resync", since in 1 until tombstonesDroppedThrough)
-                    .apply { shelf?.let { put("kept", !it.isEmpty).put("head", head) } })
+                    .apply { shelf?.let { put("kept", !it.isEmpty).put("head", head) }; replaced?.let { put("replaced", !it.isEmpty).put("head", head) } })
             }
             // A server that keeps nothing has no such route (packages/drive answers 501 for a Drive route it doesn't define).
+            get && at("drive", "workspaces", "*", "replaced") -> replaced?.let { ok(it.page(nodes::get, ::above)) }
+                ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
+            post && at("drive", "workspaces", "*", "replaced", "look") -> replaced?.let { kept ->
+                ok(kept.page(nodes::get, ::above, body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }))
+            } ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
+            post && at("drive", "workspaces", "*", "replaced", "confirm") -> replaced?.let { ok(it.confirm(body, nodes::get)) }
             get && at("drive", "workspaces", "*", "kept") -> shelf?.let { ok(it.page(::node, ::above, query["after"], query["item"])) }
                 ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
             post && at("drive", "workspaces", "*", "kept", "look") -> shelf?.let { kept ->
                 val items = body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getString) }
                 looks.add(items)
                 if (!holds(segments[2])) notHolder() else ok(kept.look(items.mapNotNull { nodes[it] }, ::node, ::above))
-            } ?: (404 to JSONObject().put("message", "Not found"))
+            } ?: (501 to JSONObject().put("code", "unsupported").put("message", "Not supported."))
             post && at("drive", "workspaces", "*", "kept", "confirm") -> shelf?.let { ok(it.confirm(body) { id -> nodes[id] }) }
             post && at("drive", "nodes", "*", "parent") -> {
                 val node = node(segments[2])
@@ -1236,6 +1249,7 @@ class FakeDrive : AutoCloseable {
                 // A rotation still running is resumed, as the server keeps its target and what it applied.
                 val rotation = rotations[segments[2]]?.takeIf { !it.finished } ?: Rotation(body.getString("workspaceId"), nextEpoch++, frozen = body.optBoolean("frozen"))
                 starts.add(segments[2] to body.optBoolean("frozen"))
+                if (body.optBoolean("repair")) repairs.add(segments[2])
                 rotations[segments[2]] = rotation
                 ok(JSONObject().put("rotation", JSONObject().put("targetEpoch", rotation.target)))
             }
@@ -1304,6 +1318,9 @@ class FakeDrive : AutoCloseable {
                     if (inFrozen(node, segments[2].takeIf { rotation.frozen })) { answer("stale"); continue }
                     val rotated = wire.optJSONObject("rotated")
                     val sentVersions = rotated?.getJSONArray("versions")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
+                    val putsBack = rotated != null && (!rotated.isNull("metadataFromReplaced") || sentVersions.any { it.optBoolean("fromReplaced") })
+                    val refusal = refusesBack
+                    if (putsBack && refusal != null) { refusedBack.incrementAndGet(); answer(refusal); continue }
                     val again = rotated?.takeUnless { it.isNull("againAt") }?.getLong("againAt")
                     val fromKept = rotated?.takeUnless { it.isNull("metadataFromKept") }?.getLong("metadataFromKept")
                     // Only a holder says that something new doesn't open, or puts an earlier name back; and only a key that is dead is given again.
@@ -1316,7 +1333,7 @@ class FakeDrive : AutoCloseable {
                     // Its key before, kept for the children the walk hasn't reached: they are still wrapped under it.
                     if (rotated != null) {
                         // A node a test planted under a key its label doesn't name, or one with kept keys, may have no key before that opens.
-                        if (node.id in planted || shelf != null) runCatching { keyOf(node.id) }.getOrNull()?.let { previousKeys[node.id to node.keyEpoch] = it }
+                        if (node.id in planted || shelf != null || replaced != null) runCatching { keyOf(node.id) }.getOrNull()?.let { previousKeys[node.id to node.keyEpoch] = it }
                         else previousKeys[node.id to node.keyEpoch] = keyOf(node.id)
                         if (!rotated.optBoolean("hold")) shelf?.names?.remove(node.id)
                         if (node.previous == null) node.previous = Triple(if (rotated.isNull("prevKeyEnvelope")) node.keyEnvelope else rotated.getString("prevKeyEnvelope"), node.keyEpoch, node.parentKeyEpoch)
@@ -1341,6 +1358,12 @@ class FakeDrive : AutoCloseable {
                                 node.signature = it.optString("metadataSignature"); node.signer = it.getJSONObject("metadataSigner").getString("id")
                                 node.metadataRekey = it.optJSONObject("metadataRekey")
                             }
+                            // The kept record in place of the present one: its origin is that one's.
+                            if (!rotated.isNull("metadataFromReplaced")) replaced?.was(node.id)?.let {
+                                node.metadataEnvelope = it.getString("metadataEnvelope")
+                                node.signature = it.optString("metadataSignature"); node.signer = it.getJSONObject("metadataSigner").getString("id")
+                                node.metadataRekey = it.optJSONObject("metadataRekey")
+                            }
                             val metaRekey = rotated.optJSONObject("metadataRekey")
                             node.metadataRekey = if (metaRekey != null) origin(node.metadataRekey, node.metadataEnvelope, node.signer, node.signature, metaRekey) else null
                             if (fromKept != null) node.metadataVersion++
@@ -1353,6 +1376,11 @@ class FakeDrive : AutoCloseable {
                             node.version?.takeIf { it.id == v.getString("id") }?.let { version ->
                                 if (v.isNull("contentKeyEnvelope")) { version.unopened = true; return@let }
                                 version.unopened = false
+                                if (v.optBoolean("fromReplaced")) replaced?.was(node.id)?.optJSONObject("currentVersion")?.let {
+                                    version.contentKeyEnvelope = it.getString("contentKeyEnvelope")
+                                    version.signature = it.optString("signature"); version.signer = it.getJSONObject("signer").getString("id")
+                                    version.rekey = it.optJSONObject("rekey")
+                                }
                                 val rekey = v.optJSONObject("rekey")
                                 version.rekey = rekey?.let { origin(version.rekey, version.contentKeyEnvelope, version.signer, version.signature, it) }
                                 version.contentKeyEnvelope = v.getString("contentKeyEnvelope")

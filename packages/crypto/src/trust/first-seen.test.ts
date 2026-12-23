@@ -10,6 +10,7 @@ import {
     type IdentityEnvelopeV2,
     type SuccessionLink,
 } from '../account/identity';
+import { publicIdentityV3, replaceIdentityV3, upgradeToV3 } from '../account/identity-v3';
 import { keyCommitment, pinKeysOfServed, pinTrust, pinVerified } from './pins';
 import { keysStatement, signHybrid, successionStatement } from '../primitives/signatures';
 import { decode, encode } from '../primitives/keys';
@@ -346,5 +347,75 @@ describe('a first-seen pin and a succession', () => {
         // Signed by any other key: never followed, from these keys.
         expect(await verifySuccessionChain(USER, pinned, servedOf(K4), [links.k3k4])).toBe(false);
         expect(await verifySuccessionChain(USER, pinned, servedOf(K2), [links.k1k2])).toBe(false);
+    });
+});
+
+describe('an upgrade to the larger keys', () => {
+    const legacyOf = (identity: Identity) => ({
+        userId: USER,
+        email: 'maya@example.com',
+        name: 'Maya',
+        pinnedAt: '2025-01-01T00:00:00.000Z',
+        encryptionPublicKey: identity.encryptionPublicKey,
+        signingPublicKey: identity.signingPublicKey,
+        fingerprint: '0000 0000 0000 0000 0000 0000 0000 0000 0000 0000',
+    });
+
+    test('takes a pin from before ML-DSA along, first-seen and never verified', async () => {
+        const { identity, link } = await upgradeToV3(root, USER, K0);
+        const served = publicIdentityV3(identity);
+        const next = await firstSeenOfLegacy(USER, legacyOf(K0), served, link);
+        expect(await pinTrust(next!)).toBe('seen');
+        expect(await keyCommitment(next!)).toBe(
+            await keyCommitment(await pinKeysOfServed(served, 'seen')),
+        );
+    });
+
+    test('takes such a pin nowhere without the link, along another person’s, or to keys the link does not name', async () => {
+        const { identity, link } = await upgradeToV3(root, USER, K0);
+        const served = publicIdentityV3(identity);
+        const legacy = legacyOf(K0);
+        expect(await firstSeenOfLegacy(USER, legacy, served)).toBeNull();
+        // Another identity's own upgrade, true in itself, from keys this pin never held.
+        const theirs = await upgradeToV3(root, USER, K3);
+        expect(
+            await firstSeenOfLegacy(USER, legacy, publicIdentityV3(theirs.identity), theirs.link),
+        ).toBeNull();
+        expect(await firstSeenOfLegacy(USER, legacy, served, theirs.link)).toBeNull();
+        expect(
+            await firstSeenOfLegacy(USER, legacy, publicIdentityV3(theirs.identity), link),
+        ).toBeNull();
+        // Made for another account over the same keys.
+        expect(await firstSeenOfLegacy(OTHER, legacy, served, link)).toBeNull();
+        // The link holds and the keys statement doesn't.
+        const broken = decode(served.keysSignature);
+        broken[70]! ^= 1;
+        expect(
+            await firstSeenOfLegacy(
+                USER,
+                legacy,
+                { ...served, keysSignature: encode(broken) },
+                link,
+            ),
+        ).toBeNull();
+    });
+
+    test('leads the guard on to the keys it names, a replacement after it too, and to no others', async () => {
+        const { identity, link } = await upgradeToV3(root, USER, K0);
+        const after = await replaceIdentityV3(root, USER, identity);
+        const guard = await guardOf(K0);
+        const at = async (served: ReturnType<typeof publicIdentityV3>, links: object[]) =>
+            guardAgrees(USER, guard, await pinKeysOfServed(served, 'seen'), {
+                served,
+                links: links as never,
+            });
+        const upgrade = { ...link, kind: 'upgrade' };
+        const replacement = { ...after.link, kind: 'replacement' };
+        const [larger, last] = [publicIdentityV3(identity), publicIdentityV3(after.identity)];
+        expect(await at(larger, [upgrade])).toBe('follows');
+        expect(await at(last, [upgrade, replacement])).toBe('follows');
+        expect(await at(last, [upgrade])).toBe('changed');
+        expect(await at(larger, [replacement])).toBe('changed');
+        expect(await at(larger, [])).toBe('changed');
     });
 });

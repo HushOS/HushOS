@@ -66,7 +66,7 @@ private sealed interface InviteStep {
 
 /*
  * The invitation, signed in: who invited you to which family, Join and Not now, and after Join the wait in the same
- * sheet, sized to its content; once in, the family's page in Account. Drawn by Main from FamiliesModel.invitation, so it
+ * sheet, sized to its content; once in, the family's page in Settings. Drawn by Main from FamiliesModel.invitation, so it
  * outlives whatever screen the link opened over.
  */
 @Composable

@@ -8,11 +8,10 @@
 
 use crate::account::identity::{
     identity_verify_keys, succession_chain_verify, PinnedKeys, PublicIdentity, ServedKeys, SuccessionLink,
-    KEM_PUBLIC_KEY_BYTES,
 };
 use crate::primitives::bytes::decode;
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::pq::ML_DSA_PUBLIC_KEY_BYTES;
+use crate::primitives::identity_signatures::is_lattice_pair;
 use crate::trust::contacts::{key_commitment, key_digest, pin_trust, PinKeys, PinTrust};
 
 /// The keys the server serves for a contact now, as a pin is compared with
@@ -114,10 +113,11 @@ pub fn compare_pin(pin: PinKeys, served: ServedContactKeys) -> PinComparison {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn pin_of_served(served: ServedKeys, verified: bool) -> CoreResult<PinKeys> {
     let invalid = || input("Invalid identity key.");
-    let ml_dsa = decode("mlDsaPublicKey", &served.ml_dsa_public_key, Some(ML_DSA_PUBLIC_KEY_BYTES))
-        .map_err(|_| invalid())?;
-    let kem =
-        decode("kemPublicKey", &served.kem_public_key, Some(KEM_PUBLIC_KEY_BYTES)).map_err(|_| invalid())?;
+    let ml_dsa = decode("mlDsaPublicKey", &served.ml_dsa_public_key, None).map_err(|_| invalid())?;
+    let kem = decode("kemPublicKey", &served.kem_public_key, None).map_err(|_| invalid())?;
+    if !is_lattice_pair(&ml_dsa, &kem) {
+        return Err(invalid());
+    }
     if served.key_version < 1 || served.key_version > (1 << 53) - 1 {
         return Err(invalid());
     }

@@ -551,7 +551,7 @@ final class AdvertMemory: @unchecked Sendable {
     }
 }
 
-/* Account › Two-step sign-in: what each row says and offers. */
+/* Settings › Two-step sign-in: what each row says and offers. */
 @Suite struct KeySettingsTests {
     func status(keys: Int = 0, app: Bool = false, synced: Bool = false, defaultKind: String? = nil) throws -> TwoStepStatus {
         var methods: [[String: Any]] = (0 ..< keys).map { index in
