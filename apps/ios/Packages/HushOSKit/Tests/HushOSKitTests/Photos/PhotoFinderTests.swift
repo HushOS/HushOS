@@ -155,7 +155,7 @@ extension OnFakeDrive {
             let url = AppGroup.temporary.appendingPathComponent(UUID().uuidString)
             try bytes.write(to: url)
             defer { try? FileManager.default.removeItem(at: url) }
-            let up = try await vault.upload(fileURL: url, name: name, mime: "image/heic", in: server.a)
+            let up = try await vault.upload(fileURL: url, name: name, mime: "image/heic", in: server.a, replacing: nil)
             changed(up.id)
             return try #require(up.photoCopy)
         }
