@@ -906,10 +906,10 @@ class TwoStepTest {
     @Test
     fun theCodesLeftSayWhenToMakeMoreAndTheLogStillListsAKindItDoesNotKnow() {
         fun status(left: Int) = TwoStepStatus(true, emptyList(), left, false).codesLeft
-        assertEquals("10 of 10 left", status(10))
-        assertEquals("3 of 10 left", status(3))
-        assertEquals("2 of 10 left", status(2))
-        assertEquals("1 of 10 left", status(1))
+        assertEquals("10 left", status(10))
+        assertEquals("3 left", status(3))
+        assertEquals("2 left", status(2))
+        assertEquals("1 left", status(1))
         assertEquals("None left", status(0))
         // Two or fewer are a warning; three are not.
         fun low(left: Int) = TwoStepStatus(true, emptyList(), left, false).codesLow
@@ -964,13 +964,22 @@ class TwoStepTest {
     }
 
     @Test
-    fun theLineUnderRemoveMyOtherDevicesNeverNeedsACount() {
-        // The box is there whatever the device list said: unknown or none, the line still says what ticking does.
-        val general = "They’ll need to sign in again."
-        assertEquals(general, TotpEnrolment.othersLine(null))
-        assertEquals(general, TotpEnrolment.othersLine(0))
-        assertEquals("One other device will need to sign in again.", TotpEnrolment.othersLine(1))
-        assertEquals("3 other devices will need to sign in again.", TotpEnrolment.othersLine(3))
+    fun theOfferToRemoveOtherDevicesCountsThemAndGoesOnlyWhenThereAreNone() {
+        // The list didn't load: the offer stays, without a number.
+        val unread = OthersOffer(null)
+        assertTrue(unread.shown)
+        assertEquals("Remove my other devices", unread.title)
+        assertEquals("They sign in once more, with the new step.", unread.note)
+        assertFalse(OthersOffer(0).shown)
+        assertEquals("Remove my other device", OthersOffer(1).title)
+        assertEquals("It signs in once more, with the new step.", OthersOffer(1).note)
+        assertEquals("Remove my 3 other devices", OthersOffer(3).title)
+        // The one that approves stays: it is never counted, and with nothing but it there is no offer.
+        val kept = OthersOffer(3, keepsApprover = true)
+        assertEquals("Remove my 2 other devices", kept.title)
+        assertEquals("They sign in once more, with the new step. The one that approves stays signed in.", kept.note)
+        assertFalse(OthersOffer(1, keepsApprover = true).shown)
+        assertTrue(OthersOffer(null, keepsApprover = true).shown)
     }
 
     // The requests themselves, against a server that answers as the real one does, or as something in the way does.

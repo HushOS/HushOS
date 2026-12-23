@@ -452,8 +452,11 @@ object StepWords {
     const val APPROVER_HEADING = "Device that will approve"
     const val APPROVER_UNKNOWN = "Unknown device"
     const val APPROVER_CHOOSE = "Choose the device that will approve."
-    /* Under "Remove my other devices" when another device is the method: it stays signed in. */
-    const val OTHERS_BUT_APPROVER = "All but this one and the one that approves. They’ll need to sign in again."
+    /* The ways to turn the step on, above them. */
+    const val TURN_ON_INTRO = "After your password, HushOS asks for one more thing only you have."
+    /* Above the backup codes as they are shown, the once. */
+    const val CODES_INTRO = "Use one if you can’t confirm another way. Each works once, and they aren’t shown again."
+    const val NEW_CODES_INTRO = "Each works once, and they aren’t shown again."
     const val ASK_CODE = "Code for your other device"
 
     /* Under the code, while the other device has it. */
@@ -812,9 +815,6 @@ data class TwoStepStatus(
         /* "Saved in a password manager · Added 14 Nov · Last used 14 Nov": where it lives only for a synced key, and each date only when there is one. `day` words a date. */
         fun detail(day: (String?) -> String?): String =
             listOfNotNull("Saved in a password manager".takeIf { synced }, day(createdAt)?.let { "Added $it" }, day(RoundedHour.latestText(lastUsedAt))?.let { "Last used $it" }).joinToString(" · ")
-
-        /* The authenticator app's one fact: when it was last used, or when it was added if it never was. Empty when the server gave no date. */
-        fun latest(day: (String?) -> String?): String = day(RoundedHour.latestText(lastUsedAt))?.let { "Last used $it" } ?: day(createdAt)?.let { "Added $it" } ?: ""
     }
 
     /* The authenticator app, if one is confirmed: an account has at most one. */
@@ -828,25 +828,33 @@ data class TwoStepStatus(
 
     /* The account's only method is not removed: turning it off is turning the step off. */
     fun last(method: Method): Boolean = methods.size == 1 && methods.single().id == method.id
-    /* Approve on another device is turned off, never "removed", whether or not it is the last method. */
-    fun removeWords(method: Method): String = if (last(method) || method.kind == DEVICE) "Turn off" else "Remove"
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     val showsDevice: Boolean get() = device != null || otherDevice != null
-    /* The row's value: On, Off, or that it needs a device this account does not have signed in. */
-    val deviceValue: String get() = if (device != null) "On" else if (otherDevice == false) "Needs another device" else "Off"
+    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
+    val deviceNote: String? get() = "Sign in again on another device first".takeIf { device == null && otherDevice == false }
     /*
      * Turn on is offered only while another device could approve it, on a phone with a device key of its own to ask
      * with, and only with a device to choose: the server refuses a request to turn it on that names none.
      */
     fun canTurnOnDevice(ownKey: Boolean): Boolean = device == null && otherDevice == true && approvers.isNotEmpty() && ownKey
 
+    private val kinds: Int get() = listOf(keys.isNotEmpty(), app != null, device != null).count { it }
     /* Which kind is asked for first is a choice only with more than one kind. */
-    private val choosing: Boolean get() = on && listOf(keys.isNotEmpty(), app != null, device != null).count { it } > 1
-    /* The Default badge sits on the kind `defaultKind` names, and Make default on the others; neither with one kind. */
-    fun isDefault(kind: String): Boolean = choosing && defaultKind == kind
-    /* Only a kind the account has can be made the default: never a row that says "Not added" or "Off". */
-    fun canMakeDefault(kind: String): Boolean = choosing && defaultKind != kind && methods.any { it.kind == kind }
+    val choosing: Boolean get() = on && kinds > 1
+    /* Whether the account has a method of `kind`. */
+    fun has(kind: String): Boolean = methods.any { it.kind == kind }
+    /* Whether `kind` is what the step asks for first: the one the server names, or the only one there is. */
+    fun asksFirst(kind: String): Boolean = on && has(kind) && (kinds == 1 || defaultKind == kind)
+    /* Whether Ask first can be turned on for `kind`: a kind the account has, and is not asked for first already. */
+    fun canAskFirst(kind: String): Boolean = choosing && defaultKind != kind && has(kind)
+    /* What a kind's row says it is now. */
+    fun value(kind: String): String = when {
+        kind == TOTP && has(kind) && totpFrozen -> "Paused"
+        asksFirst(kind) -> "Asked first"
+        kind == DEVICE -> if (has(kind)) "On" else "Off"
+        else -> if (has(kind)) "Added" else "Not added"
+    }
 
     /* Add is offered only where this phone can use a key for this server (`passkeys`), and below the limit. */
     fun canAddKey(passkeys: Boolean): Boolean = passkeys && keys.size < Passkeys.LIMIT
@@ -856,15 +864,12 @@ data class TwoStepStatus(
      * server this phone cannot use a key for). The cautions about keys are on /security, not here.
      */
     fun keyNotes(passkeys: Boolean): List<String> = listOfNotNull(
-        "You have ten, the most an account can have.".takeIf { keys.size >= Passkeys.LIMIT },
+        "10, the most an account can have.".takeIf { keys.size >= Passkeys.LIMIT },
         StepWords.KEYS_IN_BROWSER.takeIf { !passkeys },
     )
 
-    /* The Add row's words: it adds another once there is one, so it is never read as acting on the key above it. */
-    val addKeyWords: String get() = if (keys.isEmpty()) "Add" else "Add another"
-
-    /* "7 of 10 left", or "None left": the value, and New codes is beneath it. */
-    val codesLeft: String get() = if (backupCodesLeft == 0) "None left" else "$backupCodesLeft of 10 left"
+    /* "7 left", or "None left". */
+    val codesLeft: String get() = if (backupCodesLeft == 0) "None left" else "$backupCodesLeft left"
 
     /* Two or fewer: the count is shown as a warning, in the same words, so it is time for a new set without a sentence saying so. */
     val codesLow: Boolean get() = backupCodesLeft <= 2
@@ -874,11 +879,18 @@ data class TwoStepStatus(
         const val WEBAUTHN = "webauthn"
         const val DEVICE = "device"
 
-        /* A kind's name, as the settings' rows and the default's line say it. */
+        /* A kind's name, as the settings' rows say it. */
         fun kindWords(kind: String): String = when (kind) {
-            WEBAUTHN -> "Passkey or security key"
+            WEBAUTHN -> "Passkey"
             DEVICE -> "Approve on another device"
             else -> "Authenticator app"
+        }
+
+        /* What it takes, under its name where the ways to turn the step on are offered. */
+        fun needs(kind: String): String = when (kind) {
+            WEBAUTHN -> "Your fingerprint, face or a security key"
+            DEVICE -> "A phone or browser you’re signed in on"
+            else -> "A six-digit code from your phone"
         }
 
         /* What removing a method of `kind` says once the server has (`on`: whether the step is still on): the last one turns the step off. */
@@ -889,8 +901,8 @@ data class TwoStepStatus(
             else -> "Authenticator app removed."
         }
 
-        /* What changing the default says once the server has. */
-        fun defaultSaid(kind: String): String = "${kindWords(kind)} is now the default."
+        /* What asking a kind first says once the server has it. */
+        fun firstSaid(kind: String): String = "${if (kind == DEVICE) "Another device" else kindWords(kind)} is now asked first"
 
         /* One method as the server lists it; null without an id or a kind. */
         fun method(row: JSONObject): Method? {
@@ -928,16 +940,25 @@ data class TotpEnrolment(val id: String, val secret: String, val uri: String) {
     val grouped: String get() = secret.chunked(4).joinToString(" ")
     /* The address an authenticator app opens, only when it is one: nothing else the server sent is ever opened. */
     val link: String? get() = uri.takeIf { it.startsWith("otpauth://totp/") }
+}
 
-    companion object {
-        /*
-         * The line under "Remove my other devices". The count is only for the words: unknown (the list
-         * didn't load) or zero, the line says what ticking does without one, and the box is there all the same.
-         */
-        fun othersLine(others: Int?): String =
-            if (others == null || others <= 0) "They’ll need to sign in again."
-            else "${if (others == 1) "One other device" else "$others other devices"} will need to sign in again."
+/*
+ * The offer made whenever the step is being turned on: the other devices never passed it. The list of
+ * devices only words it: how many, no number when it could not be read, and no box when it was read and
+ * shows none. What is removed is the server's to say, and it is asked all the same: a device may have
+ * signed in since the list was read.
+ */
+class OthersOffer(listed: Int?, /* Approve on another device: the device that approves stays signed in, because it is the method. */ private val keepsApprover: Boolean = false) {
+    /* How many other devices are signed in, less the one that approves (always among them, whichever is chosen); null when unknown. */
+    private val others: Int? = listed?.let { maxOf(0, if (keepsApprover) it - 1 else it) }
+    val shown: Boolean get() = others != 0
+    val title: String get() = when {
+        others == 1 -> "Remove my other device"
+        others != null && others > 1 -> "Remove my $others other devices"
+        else -> "Remove my other devices"
     }
+    val note: String get() = (if (others == 1) "It signs in once more, with the new step." else "They sign in once more, with the new step.") +
+        if (keepsApprover) " The one that approves stays signed in." else ""
 }
 
 /* One line of Recent security activity (docs/two-step-design.md 7): a kind of event, of method and of device; never a name or an address. */
