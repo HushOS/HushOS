@@ -1006,6 +1006,14 @@ describe('a key change by the owner’s device, which looks at what fails', () =
         expect(await lastTarget()).toBe(target);
     });
 
+    /* The drive was opened before the change began: gone by that answer, it would pass for finished. */
+    test('taken up again on the page that began it, it finishes', async () => {
+        const { client, plans } = await brokenOff();
+        await client.resumeRotationOf(owner.workspaceId, shared.id);
+        expect(await running()).toBeNull();
+        expect(await rekeyed(shared, plans)).toEqual(['Project', 'Plans']);
+    });
+
     /* Else the page takes a drive refused for a while for one with nothing left to do. */
     test('taken up again after the drive was refused and served, it finishes', async () => {
         const { client, api, plans } = await brokenOff({ mirror: createMemoryMirror() });
