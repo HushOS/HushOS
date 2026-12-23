@@ -90,7 +90,7 @@ class FamilyPlanTest {
      */
     @Test
     fun noFamilyOrAccountScreenLinksToBilling() {
-        val screens = listOf("families/Families.kt", "families/FamilyPlan.kt", "families/FamilyJoin.kt", "families/FamilyCheck.kt", "families/FamiliesModel.kt", "account/AccountScreen.kt")
+        val screens = listOf("families/Families.kt", "families/FamilyPlan.kt", "families/FamilyJoin.kt", "families/FamilyCheck.kt", "families/FamiliesModel.kt", "account/AccountScreen.kt", "account/SettingsPages.kt")
             .map { File("src/main/kotlin/com/hushos/app/ui", it) }
         val ways = listOf(
             Regex("""LocalUriHandler|openUri|ACTION_VIEW|CustomTabs|LinkAnnotation|Uri\.parse|toUri\("""),

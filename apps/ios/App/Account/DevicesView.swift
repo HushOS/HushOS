@@ -63,7 +63,7 @@ struct DevicesView: View {
                         Button("Remove all other devices", role: .destructive) { removingOthers = true }
                             .foregroundStyle(Alpine.danger).alpineRow()
                     } footer: {
-                        Text("They’ll need your password to sign in again.")
+                        Text("They’ll need your password to sign in again.").foregroundStyle(Alpine.inkMuted)
                     }
                 }
             }
@@ -145,6 +145,7 @@ struct DevicesView: View {
     private func load() async {
         do {
             devices = try await Devices.list()
+            store.accountDevices = devices?.count
             problem = nil
         } catch {
             // A lost session goes where every other one goes: the removed check, then sign-in.

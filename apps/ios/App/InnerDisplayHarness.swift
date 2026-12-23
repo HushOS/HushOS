@@ -65,7 +65,7 @@ enum DebugStart {
         switch UserDefaults.standard.string(forKey: "HushOSTab") {
         case "files": .files
         case "shared": .shared
-        case "account": .account
+        case "settings": .settings
         case "search": .search
         default: nil
         }

@@ -283,7 +283,7 @@ internal class CodeEntry {
 /* MARK: Turning the method on */
 
 /*
- * Turning on Approve on another device, as Account › Two-step sign-in follows it (docs/two-step-design.md 12,
+ * Turning on Approve on another device, as Settings › Two-step sign-in follows it (docs/two-step-design.md 12,
  * "Turning it on first"): the password, the device the person chose to approve, the request to that device and
  * no other, the code that device shows once it approved, typed here, the confirmation with that code, and behind
  * the backup codes the removal of the other devices but that one.

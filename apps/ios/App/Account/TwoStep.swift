@@ -4,7 +4,7 @@ import UIKit
 
 /*
  * Two-step sign-in (docs/two-step-design.md 3 to 7 and 12), as the web has it: the step a sign-in
- * stops at, the step a security change asks for, and Account › Two-step sign-in, where a passkey or
+ * stops at, the step a security change asks for, and Settings › Two-step sign-in, where a passkey or
  * security key or an authenticator app is added, renamed, removed or made the default, the backup
  * codes are shown once and made again, and the account's recent security activity is listed. Codes
  * are checked on the server; the recovery phrase is signed on this iPhone and never leaves it; a
@@ -486,7 +486,7 @@ struct SignInStepView: View {
     }
 }
 
-/* MARK: Account › Two-step sign-in */
+/* MARK: Settings › Two-step sign-in */
 
 struct TwoStepView: View {
     @Environment(AppModel.self) private var model

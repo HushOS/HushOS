@@ -103,8 +103,8 @@ public enum Devices {
     }
 
     /* The account's devices, this one first. */
-    public static func list() async throws -> [AccountDevice] {
-        try decode([AccountDevice].self, try await Auth.call("/api/auth/devices")["devices"])
+    public static func list(as owner: SharedKeychain.Session? = nil) async throws -> [AccountDevice] {
+        try decode([AccountDevice].self, try await Auth.call("/api/auth/devices", as: owner)["devices"])
     }
 
     /* This phone describes itself, once: its kind, its name and its key (32 bytes, base64url). */

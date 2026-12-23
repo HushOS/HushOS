@@ -417,6 +417,7 @@ extension Auth {
     /* The signed-in server's policies (hushos.com's for the hosted service), opened in Safari; app=1 drops the site's links to plans. */
     public static func privacyURL(origin: String) -> URL? { URL(string: origin + "/privacy?app=1") }
     public static func termsURL(origin: String) -> URL? { URL(string: origin + "/terms?app=1") }
+    public static func supportURL(origin: String) -> URL? { URL(string: origin + "/support?app=1") }
 
     // MARK: Key rotation
 

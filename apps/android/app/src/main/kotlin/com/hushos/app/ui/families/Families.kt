@@ -1,5 +1,9 @@
 package com.hushos.app.ui.families
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.outlined.Group
+import com.hushos.app.ui.account.SettingsRow
+import com.hushos.app.ui.account.settingsRow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -86,7 +90,7 @@ import kotlinx.coroutines.launch
 
 /*
  * Families on the phone (docs/groups-mobile-plan.md, Android 1, 3 and 5's members; iOS's Families.swift): a row per family
- * in Account, the family's page (the hard warning, Couldn't check, a removal, its folders, its members with Verified or
+ * in Settings, the family's page (the hard warning, Couldn't check, a removal, its folders, its members with Verified or
  * Not verified and Check it's Sam, Technical details), and each family folder as the Files list, read only. Every family
  * is checked on this phone first (FamilySync); the words are the web's.
  */
@@ -152,25 +156,28 @@ private fun FamilyStateLabel(model: DriveViewModel, groupId: String) {
     }
 }
 
-/* Account's Families: one row per family, opening its settings. Absent on a server without families, or with none. */
+/*
+ * Settings' family rows: one per family, opening its settings, with what this person is in it. Somebody in none is told
+ * where one is made, with nothing to press; no row on a server without families, or before it answered.
+ */
 @Composable
-fun FamiliesSection(model: DriveViewModel, open: (String) -> Unit) {
-    val list = model.families.list ?: return
-    if (list.isEmpty()) return
+internal fun FamilySettingsRows(model: DriveViewModel, open: (String) -> Unit) {
     val alpine = Alpine.colors
-    Subheader("Families")
+    val list = model.families.list.orEmpty()
     for (family in list) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { open(family.id) }.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2),
-            verticalAlignment = Alignment.CenterVertically) {
-            PersonAvatar(family.name, family.id)
-            Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-                Text(family.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (family.state == "accepted") "Waiting to join" else FamilySync.rolesLine(family.roles), style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1)
+        Row(Modifier.settingsRow(Modifier.clickable { open(family.id) }), verticalAlignment = Alignment.CenterVertically) {
+            PersonAvatar(family.name, family.id, 24.dp)
+            FlowRow(Modifier.weight(1f).padding(start = AlpineSpace.S4), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                Text(family.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = AlpineSpace.S3))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                    FamilyStateLabel(model, family.id)
+                    Text(if (family.state == "accepted") "Waiting to join" else FamilySync.rolesLine(family.roles), style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
+                }
             }
-            FamilyStateLabel(model, family.id)
             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S2))
         }
     }
+    if (list.isEmpty() && model.families.served == true) SettingsRow("Family", icon = Icons.Outlined.Group, note = "Made on the web")
 }
 
 /* A status in words on its soft fill: never colour alone. */

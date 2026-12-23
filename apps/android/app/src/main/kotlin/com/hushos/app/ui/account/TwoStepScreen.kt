@@ -119,7 +119,7 @@ import java.time.format.DateTimeFormatter
 
 /*
  * Two-step sign-in (docs/two-step-design.md 4 to 7), as the web has it: the step a sign-in stops at,
- * the step a security change asks for, and Account › Two-step sign-in, where it is turned on with a
+ * the step a security change asks for, and Settings › Two-step sign-in, where it is turned on with a
  * passkey or security key or an authenticator app, its backup codes are shown once, methods are
  * added, named, replaced and removed, one kind is made the default, new codes are made, and the
  * account's recent security activity is listed. Codes are checked on the server; the recovery phrase
@@ -501,7 +501,7 @@ fun SignInStepScreen(model: DriveViewModel, challenge: com.hushos.core.StepChall
     }
 }
 
-/* MARK: Account › Two-step sign-in */
+/* MARK: Settings › Two-step sign-in */
 
 private enum class TwoStepPage { MAIN, ON, REPLACE, ADD_APP, KEY, DEVICE, REMOVE, CODES }
 

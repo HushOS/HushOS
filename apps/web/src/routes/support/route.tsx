@@ -128,9 +128,9 @@ function SupportPage() {
             <Section id="delete-account">
                 <p className={p}>
                     You can delete your HushOS account yourself, at any time. On the web, open
-                    Settings, then Profile, and choose Delete account. In the iPhone or Android app,
-                    open the Account tab and choose Delete account. You type your password and the
-                    word DELETE to confirm.
+                    Settings, then Profile, and choose Delete account. It is the same in the iPhone
+                    and Android apps (in older versions, open the Account tab, then Advanced). You
+                    type your password and the word DELETE to confirm.
                 </p>
                 <p className={p}>
                     Your files, folders, versions, shares, links and keys are deleted, your sessions

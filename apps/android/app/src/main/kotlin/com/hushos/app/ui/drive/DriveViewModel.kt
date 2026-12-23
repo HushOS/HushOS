@@ -265,6 +265,9 @@ data class DriveState(
     val billing: BillingSummary? = null,
     /* Two-step sign-in, where this server offers it: null until it answers, and on a server that has it off. */
     val twoStep: com.hushos.app.data.account.TwoStepStatus? = null,
+    /* How many contacts and devices there are: Settings' rows say it, and each one's own page keeps it right. */
+    val contactCount: Int? = null,
+    val deviceCount: Int? = null,
     val transfers: List<TransferItem> = emptyList(),
     /* Uploads and keeps in the background queue (see TransferQueue), as the panel shows them. */
     val queued: List<TransferItem> = emptyList(),
@@ -1142,7 +1145,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Account › Two-step sign-in's changes and what each one made (TwoStepFlow). They run here and their
+     * Settings › Two-step sign-in's changes and what each one made (TwoStepFlow). They run here and their
      * results are kept here, not in the screen: the key and the backup codes are shown once, the server
      * has already made them when the answer arrives, and a screen rebuilt while the request was out (a
      * rotation, a fold, a theme change) would have dropped the answer with its own scope.
@@ -1240,7 +1243,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The requests from other devices this phone may answer, and the one being answered (ui/account/DeviceApprovalUi.kt). */
     internal val approvals = ApprovalInbox(getApplication(), viewModelScope, ::sessionEnded) { said, important -> if (important) notifyUntilRead(said) else notify(said) }
 
-    /* The request to another device that turns on Approve on another device (Account › Two-step sign-in). */
+    /* The request to another device that turns on Approve on another device (Settings › Two-step sign-in). */
     internal val setupAsk = deviceAsk()
 
     /*
@@ -1521,11 +1524,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         _state.update { if (it.gate == Gate.SIGNED_OUT) it.copy(signedOutNotice = true, removed = true) else it }
     }
 
-    /* The account's devices, for Account › Devices. A failure is a message to show; a lost session signs out. */
+    /* The account's devices, for Settings › Devices. A failure is a message to show; a lost session signs out. */
     fun loadDevices(done: (List<com.hushos.app.data.account.AccountDevice>?, String?) -> Unit) = viewModelScope.launch {
         val asked = Shared.session(context)
         val result = withContext(Dispatchers.IO) { runCatching { Auth.devices(context) } }
-        result.onSuccess { done(it, null) }.onFailure { failure ->
+        result.onSuccess { devices ->
+            if (Shared.session(context) == asked) _state.update { it.copy(deviceCount = devices.size) }
+            done(devices, null)
+        }.onFailure { failure ->
             if (failure is NotAuthenticated) sessionEnded(asked) else done(null, com.hushos.app.data.platform.Problems.say(failure, com.hushos.app.data.platform.Problems.SERVER))
         }
     }
@@ -2849,13 +2855,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* Asks for Account's figures, numbered, and the newest that answered each one. */
+    /* Asks for Settings' figures, numbered, and the newest that answered each one. */
     private var accountAsks = 0
     private val accountAnswered = HashMap<String, Int>()
 
     /*
      * Whether an answer to ask `ask`, made under `asked`, may show: only while that is still the vault (sign-out clears it at
-     * once, before its own request ends), and only over what an earlier ask found, as the startup prefetch and Account's own
+     * once, before its own request ends), and only over what an earlier ask found, as the startup prefetch and Settings' own
      * refresh can both be out. Read on the main thread, where every answer is shown.
      */
     private fun answered(field: String, ask: Int, asked: Vault): Boolean {
@@ -2865,7 +2871,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * Account's plan figures, each shown as it comes, so a slow billing answer holds back nothing. Asked as the vault's own
+     * Settings' figures, each shown as it comes, so a slow billing answer holds back nothing. Asked as the vault's own
      * session, never whichever is stored by then (a sign-in from the file picker replaces it before this vault goes).
      * A failed one keeps what was there.
      */
@@ -2880,6 +2886,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         launch {
             val billing = withContext(Dispatchers.IO) { runCatching { Auth.billing(context, session) }.getOrNull() }
             if (billing != null && answered("billing", ask, asked)) _state.update { it.copy(billing = billing) }
+        }
+        launch {
+            val contacts = withContext(Dispatchers.IO) { runCatching { asked.contacts().size }.getOrNull() }
+            if (contacts != null && answered("contacts", ask, asked)) _state.update { it.copy(contactCount = contacts) }
+        }
+        launch {
+            val devices = withContext(Dispatchers.IO) { runCatching { Auth.devices(context, session).size }.getOrNull() }
+            if (devices != null && answered("devices", ask, asked)) _state.update { it.copy(deviceCount = devices) }
         }
     }
 
@@ -2940,7 +2954,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun revokeLink(link: LinkView, item: Opened): StopWords.Stop = viewModelScope.async { stopNow(listOf(null to { it.revokeLink(link, item) }), item) }.await()
 
     suspend fun report(item: Opened, category: String, reason: String, email: String?): Boolean? = io { it.report(item, category, reason, email) }
-    suspend fun contacts(): List<ContactPin>? = io { it.contacts() }
+    suspend fun contacts(): List<ContactPin>? = io { it.contacts() }?.also { pins -> _state.update { it.copy(contactCount = pins.size) } }
     /* `failure` hears why the words couldn’t be opened, for the sheet to say in place. */
     suspend fun ownFingerprint(failure: ((String) -> Unit)? = null): String? = io(failure) { it.currentOwnFingerprint() }
     /*
