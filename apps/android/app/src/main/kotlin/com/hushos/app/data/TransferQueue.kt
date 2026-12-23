@@ -46,6 +46,7 @@ import com.hushos.app.data.transfers.attempt
 import com.hushos.app.data.transfers.stoppable
 import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import java.io.File
 import java.util.UUID
@@ -226,13 +227,13 @@ object TransferQueue {
     fun capture(context: Context, name: String) = File(taken(context), "${UUID.randomUUID()}_$name")
 
     /*
-     * Whether the phone has room for a photo the camera is about to write: a camera without it comes back as if cancelled. What
-     * Android would clear out of its caches for it counts. Not on the main thread.
+     * Whether the phone has room for a photo the camera is about to write, made by clearing caches where it takes that: a camera
+     * without it comes back as if cancelled. Not on the main thread.
      */
     fun roomToCapture(context: Context): Boolean = context.filesDir.usableSpace >= CAPTURE_ROOM || runCatching {
         val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
-        storage.getAllocatableBytes(storage.getUuidForPath(context.filesDir)) >= CAPTURE_ROOM
-    }.getOrDefault(true)
+        storage.allocateBytes(storage.getUuidForPath(context.filesDir), CAPTURE_ROOM)
+    }.isSuccess
     private const val CAPTURE_ROOM = 32L * 1024 * 1024
     const val NO_CAPTURE_ROOM = "Free up some space, then try again."
 
@@ -636,6 +637,7 @@ object TransferQueue {
                 if (WriteBacks.pending(context, failed.slot) == null) return Retry.GONE
                 enqueueSlot(context, failed.slot, failed.name, failed.family, generation)
             } else if (!retryUpload(failed, job) { id, ledger ->
+                    if (savesInFiles(failed.reason)) intoFiles(context, failed, generation)
                     enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
                         failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
                 }) return Retry.GONE
@@ -646,6 +648,17 @@ object TransferQueue {
         // Under the wipe's lock: a sign-out meanwhile finds the list written already, never written back after it.
         Reservations.whileAccount(generation) { records.forget(failed.id) }
         return Retry.SENT
+    }
+
+    /*
+     * Its copy goes into your own files from here on, on the disk before its row goes: a process that dies before WorkManager has
+     * the job sends it there too (`adopt`), never to the folder it was first meant for. Throws while the disk refuses: the row stays.
+     */
+    private fun intoFiles(context: Context, failed: FailedTransfer, generation: Long) {
+        val copy = File(failed.file!!)
+        Reservations.whileAccount(generation) {
+            WaitingCopies.write(copy.parentFile!!, WaitingCopies.Note(Shared.session(context)?.let(::accountTag), failed.name, copy.length(), failed.mime, failed.folder, null, null))
+        } ?: throw SessionEnded()
     }
 
     /* An upload's retry: a new job id, queued (`enqueue`) under the failed one's ledger key; false when its copy is gone. */
@@ -904,25 +917,10 @@ object TransferQueue {
         val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag))
         queuedHere.add(id)
         val dir = file.parentFile!!
-        val generation = Reservations.generation
         WaitingCopies.claim(dir)
         val queued = WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request).result
-        // WorkManager couldn't write the job down (a full disk): a row says so, whose Retry queues it again. Without the room for
-        // that either, the copy waits for the next sweep.
-        queued.addListener({
-            runCatching { queued.get() }.onFailure { error ->
-                android.util.Log.w("HushOS", "an upload's job wasn't written", error)
-                runCatching {
-                    Reservations.whileAccount(generation) {
-                        FailedTransfers.of(context).record(FailedTransfer(id.toString(), UPLOAD, JobNames.of(context).get(id.toString()) ?: "File",
-                            com.hushos.app.data.trust.GuardWords.UNSAVED, System.currentTimeMillis(), file = file.path, mime = mime, folder = folderId, replacing = replacingId,
-                            family = family?.groupId?.lowercase(), familyWorkspace = family?.workspaceId?.lowercase(), ledger = ledger))
-                    }
-                }
-                WaitingCopies.release(dir)
-                FailedTransfers.changed()
-            }
-        }, Runnable::run)
+        // WorkManager couldn't write the job down (a full disk): the copy waits without one, for the next sweep.
+        queued.addListener({ runCatching { queued.get() }.onFailure { WaitingCopies.release(dir) } }, Runnable::run)
         com.hushos.app.data.platform.WriteMarks.began(com.hushos.app.data.platform.WriteMarks.UPLOAD, id.toString())
     }
 

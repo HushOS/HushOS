@@ -568,9 +568,13 @@ final class BackgroundTransfers {
         }
     }
 
-    /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder). A family's upload asks for itself. */
+    /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder, a family's beside its own top folder). */
     private func intoFolder(_ error: Error, _ id: UUID, _ vault: Vault) async -> Error {
-        guard let record = record(id), record.kind == .upload, record.replacingId == nil, record.family == nil, let folder = record.folderId else { return error }
+        guard let record = record(id), record.kind == .upload, record.replacingId == nil, let folder = record.folderId else { return error }
+        if record.family != nil {
+            guard let upload = record.familyUpload, let families = FamilySync.shared(for: vault) else { return error }
+            return await FamilyUploads(vault: vault, families: families).stopped(error, upload)
+        }
         return await vault.intoFolder(error, folder)
     }
 
@@ -1067,11 +1071,9 @@ final class BackgroundTransfers {
 
     /* Tells the notices how a transfer ended, and once nothing is left running, lets them speak. */
     private func ended(_ record: Record, reason: String?) {
-        // Retry only where it can help: not for a file that's gone, an account out of room, or a session that ended.
-        let helps = reason.map { ![TransferWords.noRoom, TransferWords.signedOut, TransferWords.gone, FolderGone.words].contains($0) } ?? false
         TransferNotices.shared.ended(.init(key: record.group ?? record.id.uuidString, name: record.groupName ?? record.name,
                                            upload: record.kind == .upload, reason: reason, folder: record.folderId,
-                                           retryable: helps && canRetry(record) ? [record.id] : []))
+                                           retryable: noticeRetries(record) ? [record.id] : []))
         let running: Set<Record.State> = [.waiting, .sending, .finishing]
         if !records.contains(where: { running.contains($0.state) }) { Task { await TransferNotices.shared.queueDrained() } }
     }
@@ -1079,6 +1081,18 @@ final class BackgroundTransfers {
     /* Whether a failed upload kept its file, so it can be sent again. */
     func canRetry(_ record: Record) -> Bool {
         record.kind == .upload && record.state == .failed && QueuedFile.isKept(in: folder(record.id))
+    }
+
+    /* Whether a notification's Retry can help: not for a file that's gone, an account out of room, a session that ended, or one the app puts in Files. */
+    private func noticeRetries(_ record: Record) -> Bool {
+        guard canRetry(record), let reason = record.message else { return false }
+        return ![TransferWords.noRoom, TransferWords.signedOut, TransferWords.gone, FolderGone.words].contains(reason)
+    }
+
+    /* Retry on a notification, which may be older than the last failure: what stopped the upload since decides. */
+    func retryFromNotice(_ id: UUID) {
+        guard let record = record(id), noticeRetries(record) else { return }
+        sendAgain(id)
     }
 
     /* Sends a failed upload again from the file it kept: sealed anew, since the server dropped the first attempt. */
@@ -1093,7 +1107,9 @@ final class BackgroundTransfers {
 
     /* One whose folder is gone goes into your own files, under a name free there. Without an answer from there, under its own. */
     private func retryInFiles(_ id: UUID) async {
-        guard let vault = currentVault(), let root = try? await vault.loadWorkspace().root?.id else { return }
+        guard let vault = currentVault(), let root = try? await vault.loadWorkspace().root?.id else {
+            return NoticeCenter.shared.show("This didn’t finish. Try again.")
+        }
         let there = ((try? await vault.children(of: root)) ?? []).map(\.name)
         // Nothing suspends from here on: two retried at once never settle on one name.
         guard let record = record(id), canRetry(record), record.message == FolderGone.words else { return }

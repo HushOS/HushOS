@@ -229,6 +229,12 @@ public struct FamilyUploads: Sendable {
         }
     }
 
+    /* As `intoFolder`, for an upload whose parts are on their way: nothing of its family may be open in this process yet. */
+    public func stopped(_ error: Error, _ upload: FamilyUpload) async -> Error {
+        try? await families.ensureOpen(upload.family.groupId)
+        return await intoFolder(error, upload)
+    }
+
     /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder). */
     private func intoFolder(_ error: Error, _ upload: FamilyUpload) async -> Error {
         guard upload.replacingId == nil, let root = await families.topFolder(of: upload.family.workspaceId) else { return error }
