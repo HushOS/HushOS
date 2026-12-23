@@ -11,7 +11,7 @@ import {
     onKeptSaid,
     onSpaceForgotten,
 } from '@/lib/drive/drive';
-import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
+import { folderWalkLock, folderWalkLockIfFree } from '@/lib/drive/folder-walk-lock';
 import { forgetRestoredIn, noteRestored } from '@/lib/drive/restored';
 import { changeKeysInTurn, countFinishedRotation } from '@/lib/drive/rotation';
 
@@ -228,7 +228,8 @@ async function look(workspaceId: string, drive: Drive) {
 /* New keys for one item, behind whatever this browser is walking in that drive already. */
 async function changeKeys(client: DriveClient, node: NodeView) {
     const work = () => client.changeKeptKeys(node);
-    if (groupOfSpace(node.workspaceId) === null) return changeKeysInTurn(work);
+    if (groupOfSpace(node.workspaceId) === null)
+        return changeKeysInTurn(() => folderWalkLockIfFree(node.workspaceId, work));
     const outcome = await folderWalkLock(node.workspaceId, work);
     if (outcome === 'rekeyed') countFinishedRotation();
     return outcome;

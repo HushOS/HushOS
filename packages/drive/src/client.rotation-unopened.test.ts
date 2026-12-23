@@ -2,8 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
-import { createIdentity } from '@hushos/crypto/identity';
+import {
+    createIdentity,
+    openIdentityEncryptionKey,
+    openIdentityKemKey,
+} from '@hushos/crypto/identity';
 import { generateKey, openNodeKey, wrapNodeKey } from '../../crypto/src/drive/drive';
+import { openShareKey } from '../../crypto/src/drive/shares';
 import { createWorkspaceGrant, openWorkspaceKey } from '../../crypto/src/drive/workspace';
 import { db } from '../../db/src/client';
 import { metadataStatement } from '../../db/src/signatures';
@@ -1641,5 +1646,147 @@ describe('a share made while a key change runs', () => {
             [made],
         );
         expect(found.rows[0]).toEqual({ revoked_at: null, key_epoch: await lastTarget() });
+    });
+});
+
+/*
+ * A change gives a folder its new key and seals it to everyone who still has a share, then goes on
+ * below. Whoever is stopped after that holds the key it gave, so it doesn't answer for their stop.
+ */
+describe('a change begun before a stop', () => {
+    const running = async () => (await server.getWorkspace(owner.userId)).rotation;
+
+    const stopped = () => ({ started: false });
+
+    /*
+     * The editor is stopped, and the change breaks off below the folder: Sam, who stays, has its new
+     * key. Then Sam is stopped.
+     */
+    async function samStopped() {
+        const plans = await folder(shared, 'Plans');
+        const sam = await createTestAccount();
+        await createTestIdentity(sam.userId);
+        const secret = crypto.getRandomValues(new Uint8Array(32));
+        const theirs = await createIdentity(secret, sam.userId);
+        if (theirs.version !== 2) throw new Error('a version 2 identity');
+        await share(owner, shared, sam, 'viewer');
+        const shares: Record<string, string[]> = { [shared.id]: [sam.userId] };
+        const at = await browser(mine, {
+            client: {
+                ledger: {
+                    read: async () => ({ shares: structuredClone(shares), links: {} }),
+                    addShare: async () => {},
+                    removeShare: async () => {},
+                    addLink: async () => {},
+                    removeLink: async () => {},
+                },
+                trustGrantee: async () => ({
+                    keyVersion: theirs.keyVersion,
+                    encryptionPublicKey: theirs.encryptionPublicKey,
+                    kemPublicKey: theirs.kem.publicKey,
+                }),
+            },
+        });
+        const stop = async (who: Account) => {
+            const [row] = (
+                await db.$client.query<{ id: string }>(
+                    'select id from drive_shares where grantee_user_id = $1 and revoked_at is null',
+                    [who.userId],
+                )
+            ).rows;
+            await server.revokeShare(owner.userId, owner.workspaceId, row!.id);
+        };
+        await stop(editor);
+        const plansFail = { on: true };
+        at.hooks.beforeBatch = async (ids) => {
+            if (plansFail.on && ids.includes(plans.id)) throw new TypeError('Failed to fetch');
+        };
+        await expect(at.client.rotateSince(shared, stopped())).rejects.toThrow('Failed');
+        const { share_envelope: envelope, key_epoch: keyEpoch } = (
+            await db.$client.query<{ share_envelope: Buffer; key_epoch: number }>(
+                'select share_envelope, key_epoch from drive_shares where grantee_user_id = $1',
+                [sam.userId],
+            )
+        ).rows[0]!;
+        expect(keyEpoch).toBe(await lastTarget());
+        const key = await openShareKey(
+            envelope,
+            {
+                signingPublicKey: bytes(identity.signingPublicKey),
+                mlDsaPublicKey: bytes(identity.mlDsa!.publicKey),
+            },
+            {
+                privateKey: await openIdentityEncryptionKey(secret, sam.userId, theirs),
+                kemSecretKey: (await openIdentityKemKey(secret, sam.userId, theirs))!.secretKey,
+            },
+            {
+                workspaceId: owner.workspaceId,
+                nodeId: shared.id,
+                keyEpoch,
+                granteeUserId: sam.userId,
+                granterUserId: owner.userId,
+            },
+        );
+        expect(key).toEqual(await keyNow(shared.id));
+        delete shares[shared.id];
+        await stop(sam);
+        /* What is in the folder now, opened with the key Sam was given. */
+        const opens = async () => {
+            const row = await rowNow(plans.id);
+            return openNodeKey(row.key_envelope, key, {
+                workspaceId: owner.workspaceId,
+                nodeId: plans.id,
+                parentId: shared.id,
+                parentKeyEpoch: row.parent_key_epoch,
+                keyEpoch: row.key_epoch,
+            });
+        };
+        return { ...at, plans, plansFail, opens, given: keyEpoch };
+    }
+
+    test('doesn’t answer for it: it is finished, another follows, and the key it gave opens nothing', async () => {
+        const { client, plansFail, opens, given } = await samStopped();
+        plansFail.on = false;
+        await client.rotateSince(shared, stopped());
+        expect(await running()).toBeNull();
+        expect(await lastTarget()).toBeGreaterThan(given);
+        await expect(opens()).rejects.toThrow();
+        expect(await rekeyed(shared)).toEqual(['Project']);
+    });
+
+    test('leaves the stop owed while it fails, and when another device finishes it', async () => {
+        const { client, plansFail, opens, given } = await samStopped();
+        const stop = stopped();
+        await expect(client.rotateSince(shared, stop)).rejects.toThrow('Failed');
+        expect(stop.started).toBe(false);
+        await (await browser(await unlocked())).client.resumeRotation();
+        expect(await lastTarget()).toBe(given);
+        await opens();
+        plansFail.on = false;
+        await client.rotateSince(shared, stop);
+        await expect(opens()).rejects.toThrow();
+        expect(await running()).toBeNull();
+    });
+
+    test('is told from the one started for the stop, which is taken up, and not made twice', async () => {
+        const { client, hooks, plansFail, opens, plans } = await samStopped();
+        plansFail.on = false;
+        const stop = stopped();
+        // Finished, and the stop's own breaks off once the folder has its key.
+        const given = await lastTarget();
+        hooks.beforeBatch = async (ids) => {
+            if (ids.includes(plans.id) && (await lastTarget()) !== given)
+                throw new TypeError('Failed to fetch');
+        };
+        await expect(client.rotateSince(shared, stop)).rejects.toThrow('Failed');
+        expect(stop.started).toBe(true);
+        const own = await lastTarget();
+        hooks.beforeBatch = async () => {};
+        expect(await client.rotateSince(shared, stop)).not.toBeNull();
+        expect(await running()).toBeNull();
+        await expect(opens()).rejects.toThrow();
+        // Over: asked once more, as after another tab finished it, there is nothing left to do.
+        expect(await client.rotateSince(shared, stop)).toBeNull();
+        expect(await lastTarget()).toBe(own);
     });
 });

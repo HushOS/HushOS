@@ -42,6 +42,13 @@ const clients = vi.hoisted(() => ({
             _onProgress?: undefined,
             _onStarted?: () => void,
         ): Promise<unknown> => null,
+        /* As the client's: one running already is finished first, and the stop's own is started after it. */
+        rotateSince: async (node: { id: string }, stop: { started: boolean }): Promise<unknown> => {
+            const same = clients.personal.pendingRotation()?.nodeId === node.id;
+            if (stop.started) return same ? clients.personal.resumeRotation() : null;
+            if (same) await clients.personal.resumeRotation();
+            return clients.personal.rotate(node, undefined, () => (stop.started = true));
+        },
     },
 }));
 clients.family.listFolder = async () => ({ children: [{ ...stale, keyEpoch: clients.epoch }] });
@@ -408,7 +415,7 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
         }
     });
 
-    test('is resumed, not started over, when only the server’s answer to its start was lost', async () => {
+    test('is finished and followed by another, when the server’s answer to its start was lost', async () => {
         vi.useFakeTimers();
         const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
         const server = stopping();
@@ -418,10 +425,10 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
             await vi.advanceTimersByTimeAsync(1_000);
             server.loseAnswer = false;
             account.session += 2;
-            // The drive opened names it as running.
+            // The drive opened names it as running, and nothing here says it began after the stop.
             resumePendingRotation(queryClient);
             await vi.advanceTimersByTimeAsync(20 * 60_000);
-            expect(server.rekeyed).toBe(1);
+            expect(server.rekeyed).toBe(2);
         } finally {
             vi.useRealTimers();
         }
@@ -639,6 +646,127 @@ describe('a key change that goes on failing on a page left open', () => {
         tab.free();
         await vi.advanceTimersByTimeAsync(30_000);
         expect(server.rekeyed).toBe(1);
+    });
+
+    test('a stop made while another tab is walking waits for it, and starts its own then', async () => {
+        const server = refusing();
+        server.served = true;
+        const tab = otherTab();
+        void rotateAfterRevoke(queryClient(), stale);
+        await vi.advanceTimersByTimeAsync(5 * MINUTE);
+        expect(server.started).toBe(0);
+        expect(said).toEqual([]);
+        tab.free();
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server).toMatchObject({ started: 1, rekeyed: 1 });
+    });
+
+    test('looks for another tab’s end only while the page is shown', async () => {
+        const server = refusing();
+        server.served = server.running = true;
+        const tab = otherTab();
+        resumePendingRotation(queryClient());
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        const looked = tab.asked;
+        page.shown = false;
+        tab.free();
+        await vi.advanceTimersByTimeAsync(60 * MINUTE);
+        expect(tab.asked).toBe(looked);
+        expect(server.asked).toBe(0);
+        page.shown = true;
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(server.rekeyed).toBe(1);
+    });
+
+    /* The browser answers a moment after it was asked, and the account may be locked by then. */
+    test('sends nothing if the account was locked before the browser gave its turn, and goes after the unlock', async () => {
+        const server = refusing();
+        server.served = true;
+        const client = queryClient();
+        otherTab().free();
+        const { request } = navigator.locks as unknown as {
+            request: typeof navigator.locks.request;
+        };
+        vi.stubGlobal('navigator', {
+            onLine: true,
+            locks: {
+                request: async (...given: Parameters<typeof request>) => {
+                    if (account.unlocked) lock();
+                    return request(...given);
+                },
+            },
+        });
+        void rotateAfterRevoke(client, stale);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server).toMatchObject({ started: 0, asked: 0 });
+        otherTab().free();
+        account.session++;
+        account.unlocked = 'me';
+        resumePendingRotation(client);
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(server).toMatchObject({ started: 1, rekeyed: 1 });
+    });
+
+    /*
+     * What runs may have given the item's new key to whoever is stopped next, before they were. So each
+     * stop has a change started after it, whatever became of the one running then.
+     */
+    describe('a change begun before a stop doesn’t answer for it', () => {
+        async function stoppedTwice() {
+            const server = refusing();
+            const client = queryClient();
+            void rotateAfterRevoke(client, stale);
+            await vi.advanceTimersByTimeAsync(1_000);
+            void rotateAfterRevoke(client, stale);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(server.started).toBe(1);
+            return { server, client };
+        }
+
+        test('which is finished first, once the server takes it', async () => {
+            const { server } = await stoppedTwice();
+            await vi.advanceTimersByTimeAsync(60 * MINUTE);
+            server.served = true;
+            await vi.advanceTimersByTimeAsync(10 * MINUTE);
+            expect(server).toMatchObject({ started: 2, rekeyed: 2 });
+            await vi.advanceTimersByTimeAsync(60 * MINUTE);
+            expect(server.started).toBe(2);
+        });
+
+        test('though another tab finishes it', async () => {
+            const { server } = await stoppedTwice();
+            server.running = false;
+            server.served = true;
+            await vi.advanceTimersByTimeAsync(MINUTE);
+            expect(server).toMatchObject({ started: 2, rekeyed: 1 });
+        });
+
+        test('nor after a lock and an unlock, when the drive opens with it running', async () => {
+            const { server, client } = await stoppedTwice();
+            lock();
+            await vi.advanceTimersByTimeAsync(20 * MINUTE);
+            account.session++;
+            account.unlocked = 'me';
+            server.served = true;
+            resumePendingRotation(client);
+            await vi.advanceTimersByTimeAsync(MINUTE);
+            expect(server).toMatchObject({ started: 2, rekeyed: 2 });
+        });
+
+        test('nor when an item in it doesn’t open, which is seen to before the drive opens again', async () => {
+            const { server, client } = await stoppedTwice();
+            const resume = clients.personal.resumeRotation;
+            clients.personal.resumeRotation = async () => {
+                throw new RotationUnopenedError([{ id: 'a', parentId: 'a', what: 'key' }]);
+            };
+            await vi.advanceTimersByTimeAsync(MINUTE);
+            clients.personal.resumeRotation = resume;
+            server.served = true;
+            resumePendingRotation(client);
+            await vi.advanceTimersByTimeAsync(MINUTE);
+            expect(server).toMatchObject({ started: 2, rekeyed: 2 });
+        });
     });
 
     test('one that never reached the server outlives a lock that came while another tab was walking', async () => {

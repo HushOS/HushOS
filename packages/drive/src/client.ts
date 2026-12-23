@@ -6741,18 +6741,43 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
     /*
      * This item's key change, taken up again as the server names it now. Null when it runs no more:
-     * another tab or device finished it, and starting over would re-key everything once more. For
-     * this account's own drive alone: an item of another, a family folder's say, is refused, since
-     * the own drive's answer would call its change finished.
+     * another tab or device finished it, and starting over would re-key everything once more.
      */
     async function resumeRotationOf(workspaceId: string, nodeId: string) {
+        const running = await runningNow(workspaceId);
+        return running?.nodeId === nodeId ? resumeRotation() : null;
+    }
+    /*
+     * The change of an item's keys that a stop of someone's access owes. Only one that started after
+     * the stop landed is it: one running by then may have given the item's new key to them already,
+     * so that one is finished first and a new one follows, as on the phones. `started` is set once the
+     * server has the one of this stop, and kept by the caller until it is through. Null when that one
+     * runs no more: another tab or device finished it.
+     */
+    async function rotateSince(
+        node: Pick<DriveNode, 'id' | 'workspaceId' | 'kind' | 'parentId'>,
+        stop: { started: boolean },
+    ) {
+        const startedIn = session;
+        const running = await runningNow(node.workspaceId);
+        const same = running?.nodeId === node.id;
+        // One change runs at a time: of this item, it is the stop's own by now, or a later one.
+        if (stop.started) return same ? resumeRotation() : null;
+        if (same) await resumeRotation();
+        // Locked meanwhile: nothing is started for whoever comes next.
+        if (session !== startedIn) throw new Error('Unlock your account first.');
+        return rotate(node, undefined, () => (stop.started = true));
+    }
+    /*
+     * The key change running in this account's own drive, asked now, as the drive was first confirmed:
+     * a refusal withdraws it, and writes wait for the changes it names. An item of another drive, a
+     * family folder's say, is refused: this one's answer would call its change finished.
+     */
+    async function runningNow(workspaceId: string) {
         await ready();
         if (!ownDrive || workspace?.workspaceId !== workspaceId)
             throw new Error('Open Drive first.');
-        // Asked again as it was first confirmed: a refusal withdraws the drive, and writes wait for
-        // the changes it names.
-        const { rotation } = await confirmNow();
-        return rotation?.nodeId === nodeId ? resumeRotation() : null;
+        return (await confirmNow()).rotation;
     }
     /*
      * Walks a rotation running in this workspace to its end, from what the
@@ -7488,6 +7513,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         rotate,
         resumeRotation,
         resumeRotationOf,
+        rotateSince,
         walkRotation,
         pendingRotation,
         changesSince,

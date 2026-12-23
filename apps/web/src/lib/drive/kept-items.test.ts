@@ -283,6 +283,25 @@ test('in a family folder, waits for the walk this browser has running there', as
     expect(order).toEqual(['folder', 'item']);
 });
 
+test('in one’s own drive, an item gets no new keys while another tab walks them', async () => {
+    const walk = vi.fn(async () => 'rekeyed');
+    world.walk = walk;
+    const said: string[] = [];
+    world.answer = async ({ changeKeys }) => {
+        said.push(await changeKeys({ id: 'a', workspaceId: ws } as never));
+        return {};
+    };
+    const { folderWalkLock } = await import('./folder-walk-lock');
+    let walked!: () => void;
+    const walking = folderWalkLock(ws, () => new Promise<void>((resolve) => (walked = resolve)));
+    say(1);
+    await settle(5_000);
+    expect(said).toEqual(['busy']);
+    expect(walk).not.toHaveBeenCalled();
+    walked();
+    await walking;
+});
+
 test('a pass that moved something is followed by another, whatever it left', async () => {
     world.answer = async () => ({ left: 1, confirmed: world.passes.length === 1 ? 3 : 0 });
     say(7);

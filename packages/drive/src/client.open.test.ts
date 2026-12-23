@@ -1534,6 +1534,26 @@ describe('the drive asked for again, to take up a key change', () => {
         expect(client.workspace?.workspaceId).toBe(WS);
     });
 
+    /* The client counts as never opened after a lock, and lets a request through as a link visitor's. */
+    test('a stop starts no change once the account was locked while an earlier one was finished', async () => {
+        const last = deferred<{ nodes: never[]; next: null; done: boolean }>();
+        const startRotation = vi.fn();
+        const { client, at } = await built({
+            children: async () => ({ folder: root, ancestors: [], children: [], next: null }),
+            rotationWork: () => last.promise,
+            startRotation,
+        });
+        at.answer = async () => running();
+        const item = { id: 'notes', workspaceId: WS, kind: 'file', parentId: 'root' } as const;
+        const walk = client.rotateSince(item, { started: false });
+        const refused = expect(walk).rejects.toThrow();
+        await new Promise((done) => setTimeout(done, 50));
+        client.close();
+        last.resolve({ nodes: [], next: null, done: true });
+        await refused;
+        expect(startRotation).not.toHaveBeenCalled();
+    });
+
     test('a new grant has the drive drawn again under it', async () => {
         const { client, at, opened } = await built();
         const told: unknown[] = [];
