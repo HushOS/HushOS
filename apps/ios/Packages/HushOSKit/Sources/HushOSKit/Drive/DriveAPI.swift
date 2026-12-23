@@ -228,6 +228,7 @@ public final class DriveAPI: Sendable {
      * something in front of it: a hotel's sign-in page, a proxy, a server without the route. That one says 501 `unsupported`.
      */
     private static func isOwnRefusal(_ status: Int, _ body: [String: Any]?) -> Bool {
+        if status == 403, held(code: body?["code"] as? String, message: body?["message"] as? String) { return true }
         guard let code = body?["code"] as? String, body?["message"] is String else { return false }
         if status == 501 { return code == "unsupported" }
         return code == "not-found" || (code == "forbidden" && status != 404)

@@ -1718,7 +1718,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 } catch (error: NotFound) {
                     // In the Trash it is left out of its folder's listing as a deleted item is; restored, it would still open
                     // with the keys the stopped share had, so the rotation stays owed. Only a deletion lets it go.
-                    if (deletedForGood(nodeId)) pending.remove(ws, nodeId)
+                    val gone = try {
+                        deletedForGood(nodeId)
+                    } catch (unclear: Exception) {
+                        // Of the drive, the session or this version, it is every item's, and of one in the Trash there is nothing to say.
+                        // Of this item alone, it holds up no other.
+                        if (unclear is DriveRefused || unclear is NotAuthenticated || Problems.refusedAsOld(unclear) || (unclear as? ApiError)?.code == "trashed") throw unclear
+                        stuck = stuck ?: unclear
+                        false
+                    }
+                    if (gone) pending.remove(ws, nodeId)
                     continue
                 }
                 if (rotateInTurn(item, {}, owedOnly = true) != null) finished++
@@ -2075,7 +2084,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Not known here is whether it was a file, and each of the two answers 404 for one of the other kind.
         fun gone() = missing { api.children(id, workspaceId, null) } && missing { api.versions(id, workspaceId) }
         if (!gone()) return false
-        answer { api.changes(workspaceId, 0, 1) }
+        askingDrive(workspaceId) { answer { api.changes(workspaceId, 0, 1) } }
         return gone()
     }
 

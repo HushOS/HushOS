@@ -513,12 +513,22 @@ extension Vault {
     /*
      * What the server answers to `ask`, or nil when it says that what was asked about doesn't exist. While it refuses the whole
      * drive it says that of everything in it, so after the first time the drive's feed is asked for, then the same once more.
-     * Any other failure throws, that of the feed too, and nothing is let go of.
+     * What it says of the thing itself then is thrown as it is. A no to the question about the drive is none about the thing:
+     * that one, like no answer to either, is thrown as an answer that didn't come, and nothing is let go of or counts as refused.
      */
     func unlessGone<T: Sendable>(in workspaceId: String, _ ask: @Sendable () async throws -> T) async throws -> T? {
         do { return try await ask() } catch DriveAPIError.notFound {}
-        _ = try await api.changes(workspaceId: workspaceId, since: 0, limit: 1, certain: true)
-        do { return try await ask() } catch DriveAPIError.notFound { return nil }
+        let unclear = DriveAPIError.transport(DriveAPIError.noReply)
+        do { _ = try await ownChanges(workspaceId, since: 0, limit: 1) } catch { throw unclear }
+        do { return try await ask() } catch DriveAPIError.notFound { return nil } catch { throw Self.saysOfIt(error) ? error : unclear }
+    }
+
+    /* Whether `error` is the server's word on what was asked of it, rather than one about the request or the way there. */
+    private static func saysOfIt(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.held, DriveAPIError.forbidden, DriveAPIError.rotating, DriveAPIError.trashed, DriveAPIError.stale, DriveAPIError.conflicted, DriveAPIError.server(409, _): true
+        default: false
+        }
     }
 
     /*

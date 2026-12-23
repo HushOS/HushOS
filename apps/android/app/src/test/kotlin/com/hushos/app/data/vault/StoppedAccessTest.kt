@@ -196,7 +196,9 @@ class StoppedAccessTest {
     /*
      * A key change is owed for a file that its folder's listing no longer has, and the server is asked for the file itself. Only
      * its own word that there is none, from a drive it serves, lets go of the change; any other answer leaves it owed. Fails if
-     * another 404, a refused drive, an error or no answer forgets it: a stopped share's key would still open the file.
+     * another 404, a refused drive, an error or no answer forgets it: a stopped share's key would still open the file. A note
+     * waits for new keys too, and has them in the same run, whatever was said of the file: fails if one item holds up the rest.
+     * Only a refused drive ends the run, and goes from this phone as wherever that is heard: fails if its keys stay.
      */
     @Test fun anOwedKeyChangeGoesWithItsFile() = owedAfter("gone", stays = false)
     @Test fun anOwedKeyChangeStaysWhileTheDriveIsRefused() = owedAfter("refused", stays = true)
@@ -205,28 +207,37 @@ class StoppedAccessTest {
     @Test fun anOwedKeyChangeStaysAfterAnUnknownAddress() = owedAfter("other words", stays = true)
     @Test fun anOwedKeyChangeStaysWhileTheServerIsBusy() = owedAfter("busy", stays = true)
     @Test fun anOwedKeyChangeStaysWithoutAnAnswer() = owedAfter("no answer", stays = true)
+    @Test fun anOwedKeyChangeStaysAfterANoAboutTheSession() = owedAfter("feed 403", stays = true)
+    @Test fun anOwedKeyChangeStaysAfterTooManyRequests() = owedAfter("feed 429", stays = true)
     @Test fun anOwedKeyChangeOfAFolderElsewhereStays() = owedAfter("there", stays = true, folder = true)
     @Test fun anOwedKeyChangeOfAFileElsewhereStays() = owedAfter("there", stays = true)
 
     private fun owedAfter(answer: String, stays: Boolean, folder: Boolean = false) {
         val item = if (folder) server.folder(server.root, "Trip") else file
         val next = vault()
+        PendingRotations.of(app).add(server.workspace, item)
+        val notes = server.folder(server.root, "Notes")
+        val note = server.file(notes, "note.txt", "note".toByteArray())
         // Held as last listed here: its folder is known, its own row isn't.
         next.listChildren(server.root)
+        next.listChildren(notes)
         next.nodes.forget(server.workspace, item)
-        PendingRotations.of(app).add(server.workspace, item)
+        PendingRotations.of(app).add(server.workspace, note)
         var asked = 0
+        var feedAsked = 0
         fun no(message: String?, code: String? = null) = 404 to JSONObject().apply { message?.let { put("message", it) }; code?.let { put("code", it) } }
         val gone = no("This item no longer exists.", "not-found")
         server.extraRoutes = { method, segments, query, _ ->
             when {
                 method != "GET" -> null
                 segments == listOf("drive", "nodes", server.root, "children") -> 200 to JSONObject()
-                    .put("folder", server.node(server.root).json()).put("ancestors", org.json.JSONArray()).put("children", org.json.JSONArray()).put("nextCursor", JSONObject.NULL)
+                    .put("folder", server.node(server.root).json()).put("ancestors", org.json.JSONArray()).put("children", org.json.JSONArray().put(server.node(notes).json())).put("nextCursor", JSONObject.NULL)
                 segments.last() == "changes" && answer == "refused" -> no("This workspace does not exist.", "not-found")
+                segments.last() == "changes" && answer == "feed 403" && ++feedAsked == 1 -> 403 to JSONObject().put("message", "This needs your second step.").put("code", "forbidden")
+                segments.last() == "changes" && answer == "feed 429" && ++feedAsked == 1 -> 429 to JSONObject().put("message", "Too many requests.")
                 segments.getOrNull(2) != item || answer == "there" -> null
                 else -> when (answer) {
-                    "gone", "refused" -> gone
+                    "gone", "refused", "feed 403", "feed 429" -> gone
                     "served again" -> if (++asked <= 2) gone else null
                     "no words" -> no(null)
                     "other words" -> no("Not found.")
@@ -237,9 +248,11 @@ class StoppedAccessTest {
         }
         if (answer == "no answer") server.dropReply = { _, path -> path.contains(item) }
         try { runCatching { next.finishRotations() } } finally { server.extraRoutes = null; server.dropReply = null }
-        assertEquals(if (stays) listOf(server.workspace to item) else emptyList(), owed())
+        val refused = answer == "refused"
+        assertEquals(listOfNotNull(item.takeIf { stays }, note.takeIf { refused }).map { server.workspace to it }, owed())
+        assertEquals("keys of the drive left", !refused, next.nodes.key(server.workspace, server.root) != null)
         if (!stays) return
-        assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
+        assertEquals(if (refused) 2 else 1, vault().also { it.buildCatalogue() }.finishRotations())
         assertEquals(emptyList<Pair<String, String>>(), owed())
     }
 
