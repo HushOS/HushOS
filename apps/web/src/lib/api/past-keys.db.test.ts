@@ -264,9 +264,9 @@ describe('one that knows them', () => {
             call('GET', `${path}/work?workspaceId=${workspaceId}&pastKeys=1`).then((r) => r.body);
         const top = (await work()).nodes.find((node: any) => node.id === folder.id);
         const above = await send(top, folder, root);
-        const file = (await work()).nodes.find((node: any) => node.id === item.id);
-        expect(file.history.unnamed).toEqual([unnamed.id]);
-        const now = await send(file, item, above);
+        const listed = (await work()).nodes.find((node: any) => node.id === item.id);
+        expect(listed.history.unnamed).toEqual([unnamed.id]);
+        const now = await send(listed, item, above);
         expect((await work()).done).toBe(true);
 
         for (const each of [past, unnamed]) {
@@ -300,6 +300,7 @@ describe('one that knows them', () => {
                 {
                     nodeId: item.id,
                     changeSeq: row.changeSeq,
+                    keyEpoch: now.epoch,
                     fromVersionId: past.id,
                     expectedVersionId: row.currentVersionId,
                     versionId: version,
@@ -335,7 +336,15 @@ describe('one that knows them', () => {
         });
         expect(await stored()).toEqual(before);
 
-        const restored = await call('POST', restoring, asked);
+        const [file] = asked.files;
+        const late = { ...file!, keyEpoch: now.epoch - 1 };
+        expect(await call('POST', restoring, { files: [late] })).toMatchObject({
+            status: 200,
+            body: { results: [{ status: 'refused', reason: 'stale', code: 'stale' }] },
+        });
+        // As somebody it is shared with asks for it: they are told no change number.
+        const { changeSeq: _, ...shared } = file!;
+        const restored = await call('POST', restoring, { files: [shared] });
         expect(restored).toMatchObject({
             status: 200,
             body: { results: [{ status: 'restored', node: { currentVersion: { objectId } } }] },

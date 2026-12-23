@@ -1358,7 +1358,8 @@ export async function listHistory(
 /* A file to restore (RestoreVersionInput in api.ts). */
 export type RestoreVersionWire = NamesKey & {
     nodeId: string;
-    changeSeq: number;
+    changeSeq?: number;
+    keyEpoch: number;
     fromVersionId: string;
     expectedVersionId: string;
     versionId: string;
@@ -1397,15 +1398,22 @@ export async function restoreVersions(
         workspaceId,
         files.map((file) => ({ kind: 'version', id: file.versionId, seed: file.versionIdSeed })),
     );
+    const may = new Map<string, Awaited<ReturnType<typeof driveRepository.authorize>>>();
+    for (const { nodeId, changeSeq } of files) {
+        const access = await driveRepository.authorize(userId, workspaceId, nodeId);
+        if (access) requireOwnNumber(access, changeSeq);
+        may.set(nodeId, access);
+    }
     const results = [];
     for (const file of files) {
-        const access = await driveRepository.authorize(userId, workspaceId, file.nodeId);
+        const access = may.get(file.nodeId);
         const done = access
             ? await restoreRepository.restoreAsNew({
                   workspaceId,
                   userId,
                   nodeId: file.nodeId,
                   changeSeq: file.changeSeq,
+                  keyEpoch: file.keyEpoch,
                   fromVersionId: file.fromVersionId,
                   expectedVersionId: file.expectedVersionId,
                   version: {
@@ -1416,20 +1424,14 @@ export async function restoreVersions(
                   },
               })
             : { status: 'not-found' as const };
-        results.push(
-            done.status === 'ok'
-                ? {
-                      id: file.nodeId,
-                      status: 'restored' as const,
-                      node: viewFor(access!)(done.node),
-                  }
-                : {
-                      id: file.nodeId,
-                      status: 'refused' as const,
-                      reason: done.status,
-                      message: restoreVersionRefusals[done.status]().message,
-                  },
-        );
+        if (done.status === 'ok') {
+            const node = viewFor(access!)(done.node);
+            results.push({ id: file.nodeId, status: 'restored' as const, node });
+            continue;
+        }
+        const { code, message } = restoreVersionRefusals[done.status]();
+        const refused = { id: file.nodeId, status: 'refused' as const, reason: done.status };
+        results.push({ ...refused, code, message });
     }
     return { results };
 }
@@ -4552,6 +4554,7 @@ const pastView = ({ entries, kept, versions }: PastPage) => ({
         keyId: b64(entry.key_id),
         keyEnvelope: b64(entry.key_envelope),
         keyEpoch: entry.key_epoch,
+        ...(entry.since ? { since: true as const } : {}),
     })),
     versions: versions.map(({ id, keyId }) => ({ id, keyId: keyId && b64(keyId) })),
 });
@@ -4592,6 +4595,7 @@ export async function replaced(
                     plaintextSize: version.plaintext_size,
                     contentNonce: b64(version.content_nonce),
                     ...signed(version),
+                    ...(version.earlier ? { earlier: true as const } : {}),
                     ...(version.unopened ? { unopened: true as const } : {}),
                 })),
                 replaced: {

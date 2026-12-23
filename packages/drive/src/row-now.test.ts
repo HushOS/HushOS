@@ -1,4 +1,9 @@
-import { createCryptoSession, type CryptoRequests, type CryptoResults } from '@hushos/crypto';
+import {
+    createCryptoSession,
+    type CryptoRequests,
+    type CryptoResults,
+    type PastKey,
+} from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import {
     chunkCount,
@@ -729,6 +734,28 @@ test('a row is read again twice at most', async () => {
     );
     await expect(broken).rejects.toThrow(KEY_UNOPENED);
     expect([reads, looks]).toEqual([3, 2]);
+});
+
+/* Its record is as it was, and the key that opens it is sealed anew: the read goes again with that one. */
+test('an earlier version is read again when only its past key’s envelope has changed', async () => {
+    const photo = await file(photos, 'photo.txt', 'Lofoten');
+    const { rowIn, client } = await browser();
+    await client.listFolder(top.id);
+    const row = await rowIn(photos, photo.id);
+    const under = (keyEnvelope: string) => ({
+        ...row,
+        currentVersion: { ...row.currentVersion!, pastKey: { keyEnvelope } as PastKey },
+    });
+    const read = fromRowNow(
+        under('before'),
+        async () => under('after'),
+        async ({ currentVersion }) => {
+            const { pastKey } = currentVersion as { pastKey?: PastKey };
+            if (pastKey!.keyEnvelope === 'before') throw new Error(KEY_UNOPENED);
+            return 'Lofoten';
+        },
+    );
+    expect(await read).toBe('Lofoten');
 });
 
 /* The other way round: another device walked the change, and this one holds the old key still. */

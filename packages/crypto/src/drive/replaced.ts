@@ -19,6 +19,8 @@ import {
 import {
     judgePast,
     letGo,
+    openPast,
+    type OpenedPast,
     type PastInput,
     type PastRepair,
     type ServedPast,
@@ -45,7 +47,8 @@ import {
  *    being here, the one before it goes back as a new name.
  * 5. What is kept opens under nothing, and no key on the way to it is missing here: there is nothing to
  *    put back, and it stands in nobody's way. With one missing the item waits, however long.
- * 6. A file's past keys, and the names a batch gave its earlier versions' keys: replaced-history.ts.
+ * 6. A file's past keys, and the names a batch gave its earlier versions' keys: replaced-history.ts. An earlier version
+ *    of a file with any may be under one of those, and is compared under that one.
  */
 type Envelope = string;
 export type ReplacedPart = {
@@ -64,6 +67,8 @@ export type ReplacedItem = KeptItem & {
         contentSuite: number;
         contentKeyEnvelope: Envelope;
         unopened?: boolean;
+        /* Not the file's present one. */
+        earlier?: true;
     }[];
     replaced: {
         keys: readonly {
@@ -167,7 +172,8 @@ export type ReplacedHeld = {
     /* Those it has now: the present one, or those kept of it since by a move. */
     present: Uint8Array[];
     name: { part: ReplacedPart; key: Uint8Array } | null;
-    versions: Map<string, { part: ReplacedPart; key: Uint8Array }>;
+    /* `own`: the key that opens the record as it is now, if one does. */
+    versions: Map<string, { part: ReplacedPart; key: Uint8Array; own: Uint8Array | null }>;
     past: PastRepair | null;
 };
 export type ReplacedOpened = {
@@ -259,6 +265,7 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
         return chain;
     }
 
+    const pasts: OpenedPast[] = [];
     async function judge(item: ReplacedItem): Promise<ReplacedVerdict | ReplacedAsk> {
         const { node, replaced } = item;
         const id = { id: node.id, changeSeq: node.changeSeq ?? 0 };
@@ -347,6 +354,19 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
             mine.name = { part, key };
             break;
         }
+        const pastInput = item.past && {
+            workspaceId,
+            nodeId: node.id,
+            past: item.past,
+            present,
+            had: [...new Set(replaced.keys.map(({ keyEpoch }) => keyEpoch))].flatMap((epoch) =>
+                keysAt(epoch).map((key) => ({ key, epoch })),
+            ),
+            missing: !all || replaced.keys.some(({ keyEpoch }) => missing(keyEpoch)),
+        };
+        const ring = pastInput ? await openPast(pastInput) : null;
+        if (ring) pasts.push(ring);
+        const pastKeys = [...(ring?.known.values() ?? [])].map(({ key }) => key);
         const versions: ReplacedAsk['versions'] = [];
         for (const part of replaced.parts) {
             const version = item.versions.find((each) => each.id === part.versionId);
@@ -364,9 +384,12 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
                 continue;
             }
             mine.key ??= kept.key;
-            const own = version.unopened
-                ? null
-                : await read(version.contentKeyEnvelope, present, aad);
+            // The present version is under the present key. An earlier one may be under a past one, marked or not.
+            const under = version.earlier ? [...present, ...pastKeys] : present;
+            const own =
+                version.unopened && !(version.earlier && ring)
+                    ? null
+                    : await read(version.contentKeyEnvelope, under, aad);
             const equal = own !== null && same(kept.record, own.record);
             kept.record.fill(0);
             own?.record.fill(0);
@@ -374,26 +397,22 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
             versions.push({
                 id: version.id,
                 opens: own !== null,
-                shut: own === null && all,
+                shut: own === null && all && !(version.earlier && ring?.missing),
                 by: part.replacedBy,
             });
-            mine.versions.set(version.id, { part, key: kept.key });
+            mine.versions.set(version.id, { part, key: kept.key, own: own?.key ?? null });
         }
 
-        if (item.past) {
-            const { repair, wait } = await judgePast({
-                workspaceId,
-                nodeId: node.id,
-                past: item.past,
-                present,
-                had: [...new Set(replaced.keys.map(({ keyEpoch }) => keyEpoch))].flatMap((epoch) =>
-                    keysAt(epoch).map((key) => ({ key, epoch })),
-                ),
-                missing: !all || replaced.keys.some(({ keyEpoch }) => missing(keyEpoch)),
-                checked: async (entry) =>
-                    input.checked ? input.checked(node.id, entry) : 'unchecked',
-                here: (userId) => input.here?.(userId) ?? false,
-            });
+        if (pastInput && ring) {
+            const { repair, wait } = await judgePast(
+                {
+                    ...pastInput,
+                    checked: async (entry) =>
+                        input.checked ? input.checked(node.id, entry) : 'unchecked',
+                    here: (userId) => input.here?.(userId) ?? false,
+                },
+                ring,
+            );
             mine.past = repair;
             unsettled ??= wait;
         }
@@ -449,9 +468,13 @@ export async function judgeReplaced(input: ReplacedInput): Promise<ReplacedOpene
         each.key = each.key && copy(each.key);
         each.present = each.present.map(copy);
         if (each.name) each.name.key = copy(each.name.key);
-        for (const version of each.versions.values()) version.key = copy(version.key);
+        for (const version of each.versions.values()) {
+            version.key = copy(version.key);
+            version.own = version.own && copy(version.own);
+        }
     }
     for (const keys of opened.keys.values()) for (const { key } of keys) key.fill(0);
+    for (const past of pasts) past.close();
     return { verdicts, asks, held };
 }
 

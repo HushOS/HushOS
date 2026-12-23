@@ -1,6 +1,7 @@
 import { upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
+import type { DriveErrorCode } from '@hushos/drive/protocol';
 import type * as drive from '@hushos/drive/server';
 import { t } from 'elysia';
 
@@ -550,6 +551,7 @@ export const replacedResponse = t.Object({
                     contentNonce: t.String(),
                     ...signedRecord,
                     unopened: t.Optional(t.Literal(true)),
+                    earlier: t.Optional(t.Literal(true)),
                 }),
             ),
             replaced: t.Object({
@@ -593,6 +595,7 @@ export const replacedResponse = t.Object({
                             keyId: t.String(),
                             keyEnvelope: t.String(),
                             keyEpoch: t.Integer(),
+                            since: t.Optional(t.Literal(true)),
                         }),
                     ),
                     versions: t.Array(t.Object({ id: t.String(), keyId: t.Nullable(t.String()) })),
@@ -888,6 +891,7 @@ export const restoreVersionsResponse = t.Object({
             t.Object({ id: t.String(), status: t.Literal('restored'), node }),
             t.Object({
                 ...refusedFields,
+                code: t.Unsafe<DriveErrorCode>(t.String()),
                 reason: t.Union([
                     t.Literal('not-found'),
                     t.Literal('gone'),

@@ -48,7 +48,7 @@ export type ReplacedPage = Omit<ReplacedInput['page'], 'items'> & {
         kind: NodeKind;
         /* Who signed the name it has now. */
         name: SignedBy;
-        versions: readonly DriveVersionEnvelope[];
+        versions: readonly (DriveVersionEnvelope & SignedBy & { earlier?: true })[];
         replaced: { keys: Item['replaced']['keys']; parts: readonly SignedPart[] };
     })[];
 };
@@ -130,7 +130,7 @@ export function createReplacedSession(host: {
             held.key,
             held.name?.key,
             ...held.present,
-            ...[...held.versions.values()].map((version) => version.key),
+            ...[...held.versions.values()].flatMap((version) => [version.key, version.own]),
         ])
             key?.fill(0);
         letGoPast(held.past);
@@ -289,6 +289,12 @@ export function createReplacedSession(host: {
             wipeHeld(held);
             return verdict;
         }
+        // An earlier version of a file with past keys goes back in a change of its own, before what is wrong of
+        // those: which versions are under a key, a list signed again says.
+        const earlier = item.versions.filter(
+            (each) => each.earlier && verdict.versions.includes(each.id),
+        );
+        const past = earlier.length ? null : held.past;
         const from = ({ part, key }: { part: ReplacedPart; key: Uint8Array }) => {
             const { envelope, keyEpoch, signer, signature, rekey } = part as SignedPart;
             return {
@@ -308,14 +314,17 @@ export function createReplacedSession(host: {
                     ? null
                     : { ...from(held.name!), metadataVersion: verdict.name, signAs },
             versions: new Map(verdict.versions.map((id) => [id, from(held.versions.get(id)!)])),
-            past: held.past,
+            earlier,
+            past,
             unsettled:
                 ask.unsettled !== null ||
                 verdict.versions.length < ask.versions.length ||
                 // What a move left of it is that look's to settle (drive/kept.ts).
                 item.keys.length + item.names.length > 0,
         });
-        wipeHeld({ ...held, past: null });
+        // Handed on, not copied: nobody else may let go of it.
+        if (past) held.past = null;
+        wipeHeld(held);
         return verdict;
     }
 
@@ -394,12 +403,8 @@ export function createReplacedSession(host: {
         const version = item.versions.find(({ id }) => id === versionId)!;
         return openVersionUnder(key, workspaceId, item.node.id, {
             ...version,
-            ...(kept
-                ? {
-                      contentKeyEnvelope: held.versions.get(versionId)!.part.envelope,
-                      unopened: false,
-                  }
-                : {}),
+            unopened: false,
+            ...(kept ? { contentKeyEnvelope: held.versions.get(versionId)!.part.envelope } : {}),
         });
     }
 
@@ -417,7 +422,7 @@ export function createReplacedSession(host: {
         asking.delete(at);
         try {
             const versions = { ...asked.answers.versions };
-            for (const { id: versionId, opens } of asked.ask.versions) {
+            for (const { id: versionId } of asked.ask.versions) {
                 if (versions[versionId]) continue;
                 const file = input.files.find((each) => each.versionId === versionId);
                 if (!file) continue;
@@ -427,16 +432,14 @@ export function createReplacedSession(host: {
                 }
                 const { url } = file;
                 const version = asked.item.versions.find((each) => each.id === versionId)!;
-                const { key } = asked.held.versions.get(versionId)!;
+                const { key, own } = asked.held.versions.get(versionId)!;
                 const kept = await recordOf(asked, versionId, key, true);
-                let present: Awaited<ReturnType<typeof recordOf>> | null = null;
-                for (const own of opens ? asked.held.present : [])
-                    present ??= await recordOf(asked, versionId, own, false).catch(
-                        (error: unknown) => {
-                            if (error instanceof CryptoError) return null;
-                            throw error;
-                        },
-                    );
+                const present =
+                    own &&
+                    (await recordOf(asked, versionId, own, false).catch((error: unknown) => {
+                        if (error instanceof CryptoError) return null;
+                        throw error;
+                    }));
                 try {
                     versions[versionId] = await whichOpens(
                         {

@@ -417,6 +417,8 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
             plaintextSize: string | null;
             contentNonce: string;
             unopened?: true;
+            /* Not the file's present one. */
+            earlier?: true;
         } & SignedRecordView)[];
         replaced: {
             keys: {
@@ -436,9 +438,9 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
         };
         /*
          * A file's past keys, where it has any (docs/drive-design.md, "What a member's batch replaced"): each entry
-         * with its list and who signed that, `kept`, the first of each a batch replaced, and which of `versions`
-         * are earlier ones whose key such a batch named, or nobody has. `rest`, of an entry that waits: the lines of
-         * the versions under it that aren't among those.
+         * with its list and who signed that, `kept`, the first of each a batch replaced (`since`: made since the file
+         * was last confirmed as well), and which of `versions` are earlier ones whose key such a batch named, or
+         * nobody has. `rest`, of an entry that waits: the lines of the versions under it that aren't among those.
          */
         past?: {
             entries: {
@@ -453,7 +455,7 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
                 signature: string;
                 rest: string | null;
             }[];
-            kept: { keyId: string; keyEnvelope: string; keyEpoch: number }[];
+            kept: { keyId: string; keyEnvelope: string; keyEpoch: number; since?: true }[];
             versions: { id: string; keyId: string | null }[];
         };
     })[];
@@ -902,7 +904,10 @@ export type HistoryPage = {
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {
     nodeId: string;
-    changeSeq: number;
+    /* The number of the row whose key the record is sealed under, as SeenChange has it: a member's alone. */
+    changeSeq?: SeenChange;
+    /* The epoch of that key, which everybody is served. */
+    keyEpoch: number;
     fromVersionId: string;
     expectedVersionId: string;
     versionId: string;
@@ -927,7 +932,13 @@ export type RestoreVersionRefusal =
     | 'conflict';
 export type RestoreVersionResult =
     | { id: string; status: 'restored'; node: NodeView }
-    | { id: string; status: 'refused'; reason: RestoreVersionRefusal; message: string };
+    | {
+          id: string;
+          status: 'refused';
+          reason: RestoreVersionRefusal;
+          code: DriveErrorCode;
+          message: string;
+      };
 
 export type CopyInput = {
     sourceVersionId: string;

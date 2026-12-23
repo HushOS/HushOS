@@ -115,6 +115,8 @@ export async function rekeyRing(input: {
     targetEpoch: number;
     /* What a manager's device puts right of the file's past in this change (replaced-history.ts). */
     back?: PastRepair | null;
+    /* Earlier versions this change seals under the new key, as they are now: no key that ends has them under it. */
+    leave?: readonly UnnamedVersion[];
     signer: { userId: string; keyVersion: number; signingKey: Uint8Array };
     /* Whose signature is taken for a past key that comes without its entry: of those who are here now (session.ts). */
     closer: (userId: string) => ListSigner | Promise<ListSigner>;
@@ -193,10 +195,16 @@ export async function rekeyRing(input: {
             const line = await lineOf(version);
             found.set(key.id, [...(found.get(key.id) ?? []), ...(line ? [line] : [])]);
         };
+        const leave = new Set(input.leave?.map(({ id }) => id));
         for (const version of history.unnamed)
-            if (!back?.names.has(version.id)) await name(version, await nameOf(version));
+            if (!back?.names.has(version.id) && !leave.has(version.id))
+                await name(version, await nameOf(version));
         // The comparison goes by what was kept there; a key this device has of before may still open it.
         const moved: Uint8Array[] = [];
+        for (const version of input.leave ?? []) {
+            const line = await lineOf(version);
+            if (line) moved.push(line);
+        }
         for (const { version, key } of back?.names.values() ?? []) {
             await name(version, key ?? (await nameOf(version)));
             const line = await lineOf(version);

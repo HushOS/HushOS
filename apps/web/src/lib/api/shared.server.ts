@@ -562,7 +562,8 @@ export const keyNameSchema = bytesSchema(16);
 /* An earlier version restored as a new one: its record under the file's present key, in the suite its bytes have. */
 export const restoredVersionSchema = t.Object({
     nodeId: uuidSchema,
-    changeSeq: t.Integer({ minimum: 1 }),
+    changeSeq: t.Optional(t.Integer({ minimum: 1 })),
+    keyEpoch: t.Integer({ minimum: 1 }),
     fromVersionId: uuidSchema,
     expectedVersionId: uuidSchema,
     versionId: uuidSchema,

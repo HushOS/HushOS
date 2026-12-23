@@ -260,6 +260,8 @@ export type PutBackRecords = {
     /* At the item's own metadata version, or an earlier one, which goes back as a new name. */
     name: (PutBackRecord & { metadataVersion: number; signAs: SignatureForm }) | null;
     versions: ReadonlyMap<string, PutBackRecord>;
+    /* Those of them that are earlier ones of a file with past keys, as they are now: sealed under its new key again. */
+    earlier?: readonly RotateNodeInput['versions'][number][];
     /* Of its past keys (drive/replaced-history.ts), in a change that carries them. */
     past?: PastRepair | null;
 };
@@ -881,7 +883,8 @@ export async function rekeyNode(input: {
     }
     const metadata = await rekeyName();
     const versions: RotatedVersion[] = [];
-    for (const version of node.versions) {
+    const earlier = node.history === undefined ? [] : (input.replaced?.earlier ?? []);
+    for (const version of [...node.versions, ...earlier]) {
         const suite = version.contentSuite;
         const { id, contentKeyEnvelope } = version;
         const nothing = { signature: null, rekey: null, carried: true as const };
@@ -976,6 +979,7 @@ export async function rekeyNode(input: {
                   fresh,
                   targetEpoch,
                   back,
+                  leave: earlier,
                   signer: by(),
                   closer: input.closer,
                   goesBack: input.goesBack,

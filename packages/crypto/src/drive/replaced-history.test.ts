@@ -133,7 +133,7 @@ async function file() {
     });
     const past = {
         entries,
-        kept: [await kept(first, lists[0]!), await kept(second, lists[1]!)],
+        kept: [await kept(first, lists[0]!), await kept(second, lists[1]!)] as ServedPast['kept'],
         versions: [] as ServedPast['versions'],
     };
     return { first, second, old, present, versions, lists, row, past };
@@ -521,4 +521,54 @@ test('a list whose signer can’t be told waits, and isn’t signed again', asyn
         repair: null,
         wait: 'list',
     });
+});
+
+test('a version saved over since, under the file’s key of now, waits for nothing and keeps no wrong name', async () => {
+    const of = await file();
+    const saved = await version(3, of.present.key);
+    of.past.versions = [{ ...saved, keyId: null }];
+    expect(await judge(of)).toEqual({ repair: null, wait: null });
+    of.past.versions = [{ ...saved, keyId: of.present.id }];
+    expect(await judge(of)).toEqual({ repair: null, wait: null });
+    // Nor does a key missing on another way hold it up.
+    expect((await judge(of, { missing: true })).wait).toBeNull();
+
+    of.past.versions = [{ ...saved, keyId: of.second.id }];
+    const verdict = await judge(of);
+    expect(verdict.wait).toBeNull();
+    const { ring, confirms } = await after(of, verdict);
+    expect(ring.named).toEqual([{ versionId: saved.id, key: { id: of.present.id, epoch: 3 } }]);
+    expect(await confirms(saved, of.present, [saved])).toBe('confirmed');
+});
+
+/* The first key's entry as one that waits, with a list by somebody who may not and a version it never had. */
+async function reopened() {
+    const of = await file();
+    const late = await version(3, of.first.key);
+    const list = await closed(of.first.id, [of.versions[0]!, late], STRANGER);
+    of.past.entries[0] = await of.row(of.first, list, of.present, { waits: true, rest: '' });
+    return { of, list };
+}
+
+test('a key closed before keeps its list, though it is said to wait: nothing is signed', async () => {
+    const { of } = await reopened();
+    const verdict = await judge(of);
+    expect(verdict.repair!.sign.size).toBe(0);
+    const { ring, opened } = await after(of, verdict);
+    expect(ring.closes).toEqual([]);
+    expect(opened.get(of.first.id)!.list).toEqual(of.lists[0]!.digest);
+});
+
+test('an entry kept from between two changes nobody confirmed settles no list: that one is signed again', async () => {
+    const { of, list } = await reopened();
+    of.past.kept[0] = {
+        ...of.past.kept[0]!,
+        keyEnvelope: await entry(of.first, of.old, list.digest),
+        since: true,
+    };
+    of.past.entries[0]!.rest = of.lists[0]!.listed;
+    const verdict = await judge(of);
+    expect([...verdict.repair!.sign.keys()]).toEqual([of.first.id]);
+    const { confirms } = await after(of, verdict);
+    expect(await confirms(of.versions[0]!, of.first, [of.versions[0]!])).toBe('confirmed');
 });

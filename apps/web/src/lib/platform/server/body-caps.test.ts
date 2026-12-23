@@ -235,6 +235,7 @@ describe('every other write', () => {
         const file = {
             nodeId: ID,
             changeSeq: Number.MAX_SAFE_INTEGER,
+            keyEpoch: Number.MAX_SAFE_INTEGER,
             fromVersionId: ID,
             expectedVersionId: ID,
             versionId: ID,

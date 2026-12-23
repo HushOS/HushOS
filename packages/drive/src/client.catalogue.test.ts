@@ -2098,6 +2098,56 @@ describe('the write gate', () => {
         expect(sent).toEqual(['trash a.md', 'trash b.md']);
     });
 
+    test('that closes while an earlier version’s list is read lets nothing be sealed from it', async () => {
+        const s = shelves();
+        const asked: string[] = [];
+        const inner = worker();
+        const version = (id: string) => ({ id, objectId: id, supersededAt: null }) as never;
+        const { client, base, sent } = await builtTab(s, {
+            worker: (async (operation: string, input: never) => {
+                asked.push(operation);
+                if (operation === 'driveOpenVersions')
+                    return { versions: [{ plaintextSize: 1, thumbnailBytes: 0 }] };
+                return inner(operation as never, input);
+            }) as unknown as Rpc,
+            verify: async (_ws, nodes) =>
+                nodes.map((n) => ({
+                    id: n.id,
+                    metadata: 'verified' as const,
+                    via: null,
+                    metadataRekey: null,
+                    versions: ((n as { versions?: { id: string }[] }).versions ?? []).map(
+                        ({ id }) => ({
+                            id,
+                            integrity: 'verified' as const,
+                            via: null,
+                            rekey: null,
+                        }),
+                    ),
+                })) as never[],
+        });
+        s.rows.get('a.md')!.node.currentVersion = version('now');
+        base.children = async () =>
+            ({
+                folder: s.rows.get('docs')!.node,
+                ancestors: [],
+                children: [s.rows.get('a.md')!.node],
+                nextCursor: null,
+            }) as never;
+        base.history = async () => {
+            // The device falls behind meanwhile.
+            base.changes = async () => {
+                throw new Error('Failed to fetch');
+            };
+            await client.changesSince(WS, 0).catch(() => {});
+            return { versions: [version('before')], pastKeys: [], nextCursor: null } as never;
+        };
+        const node = (await client.listFolder('docs')).children[0]!;
+        await expect(client.restoreVersion(node, 'before')).rejects.toThrow(NOT_CAUGHT_UP);
+        expect(asked).toContain('driveOpenVersions');
+        expect([asked.includes('driveRestoreVersion'), sent]).toEqual([false, []]);
+    });
+
     test('two of this session’s own writes at once never close it on each other, and are filed later as its own', async () => {
         const s = shelves();
         const { client, api, base, sent } = await builtTab(s);

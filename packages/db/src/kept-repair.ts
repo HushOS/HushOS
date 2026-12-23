@@ -696,6 +696,8 @@ export type ReplacedVersionRow = RecordRow & {
     id: string;
     object_id: string;
     content_suite: number;
+    /* Not the file's present one. */
+    earlier: boolean;
     /* What opens the stored file itself, which decides between two records that both open. */
     content_nonce: Buffer;
     plaintext_size: string | null;
@@ -783,7 +785,7 @@ async function replacedOf(
         from drive_replaced_keys where node_id = any(${own}) order by replaced_seq`);
     const { rows: versions } = await tx.execute<ReplacedVersionRow>(sql`
         select v.id, v.node_id, v.object_id, o.content_suite, o.content_nonce, o.plaintext_size,
-               n.key_epoch,
+               n.key_epoch, v.superseded_at is not null as earlier,
                v.content_key_envelope as envelope, v.signer, v.signature, v.origin_envelope,
                v.origin_key_envelope, v.origin_signer, v.origin_signature, v.rekey_signature, v.unopened
         from file_versions v join drive_objects o on o.id = v.object_id

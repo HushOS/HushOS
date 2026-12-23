@@ -31,6 +31,8 @@ type Earlier = {
     key_epoch: number | null;
     key_id_waits: boolean;
     unopened: boolean;
+    /* A record of it that a member's batch replaced is kept. */
+    replaced: boolean;
 };
 type EntryRow = {
     node_id: string;
@@ -59,7 +61,9 @@ const named = (keyId: Uint8Array) => Buffer.from(keyId).toString('base64url');
 async function earlierOf(tx: Tx, nodeIds: readonly string[]) {
     const { rows } = await tx.execute<Earlier>(sql`
         select v.node_id, v.id, v.object_id, o.content_suite, v.content_key_envelope, v.signer, v.signature,
-               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits, v.unopened
+               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits, v.unopened,
+               exists (select 1 from drive_replaced_parts p
+                       where p.node_id = v.node_id and p.version_id = v.id) as replaced
         from file_versions v join drive_objects o on o.id = v.object_id
         where v.node_id = any(${uuids(nodeIds)}) and v.status = 'ready' and v.superseded_at is not null
         order by v.node_id, v.id`);
@@ -102,8 +106,8 @@ export type OpenKey = {
     count: number;
     digest: string;
     /*
-     * The list itself, where the file has versions whose key isn't known, or was named by a batch nobody who may has
-     * compared: the device adds those it finds under it.
+     * The list itself, where the file has versions whose key isn't known, or that a batch nobody who may has compared
+     * named the key of or sealed: the device adds those it finds under it, and takes off those it seals again.
      */
     listed: Buffer | null;
 };
@@ -218,8 +222,9 @@ function pastOf(entries: HistoryWork['entries'], versions: readonly Earlier[]) {
         if (entry) entry.ofEpoch ??= version.key_epoch;
         else under.set(key, [...(under.get(key) ?? []), version]);
     }
-    // Also where a name waits: a manager's device may find that another key opens the version.
-    const whole = versions.some((version) => version.key_id === null || version.key_id_waits);
+    // Also where a record of one is kept, as it is of every version a batch named the key of: a manager's device may
+    // find that another key opens the version, or put its record back.
+    const whole = versions.some((version) => version.key_id === null || version.replaced);
     const open = [...under.values()].map((each): OpenKey => {
         const listed = listOf(each);
         return {
@@ -243,7 +248,8 @@ export type PastPage = {
         /* Of one that waits: the lines of the versions under it that don't. */
         rest: Buffer | null;
     })[];
-    kept: { key_id: Buffer; key_envelope: Buffer; key_epoch: number }[];
+    /* `since`: of a key that waits, so it was made since the file was last confirmed as well. */
+    kept: { key_id: Buffer; key_envelope: Buffer; key_epoch: number; since: boolean }[];
     /* The earlier versions whose key a batch named since the file was last confirmed, or nobody has. */
     versions: { id: string; keyId: Buffer | null }[];
 };
@@ -256,8 +262,10 @@ export async function pastPage(tx: Tx, nodeIds: readonly string[]) {
                signature
         from drive_history_keys where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
     const { rows: kept } = await tx.execute<PastPage['kept'][number] & { node_id: string }>(sql`
-        select node_id, key_id, key_envelope, key_epoch from drive_replaced_history
-        where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
+        select r.node_id, r.key_id, r.key_envelope, r.key_epoch, coalesce(h.waits, false) as since
+        from drive_replaced_history r
+        left join drive_history_keys h on h.node_id = r.node_id and h.key_id = r.key_id
+        where r.node_id = any(${uuids(nodeIds)}) order by r.node_id, r.key_id`);
     const versions = await earlierOf(tx, nodeIds);
     for (const id of nodeIds) {
         const own = versions.filter((version) => version.node_id === id);
@@ -329,6 +337,8 @@ export async function planRing(
         signer: { userId: string; key: Uint8Array };
         /* The owner of the drive, or someone who manages the family: what waits may be put right. */
         holder: boolean;
+        /* The earlier versions the batch seals under the new key itself: under no key that ends. */
+        sealed?: readonly string[];
         /*
          * Of a file given a key again in the change that gave it one that opens for nobody: the epoch of the key it
          * had before. A list that was made since is of that batch, and the key ends anew.
@@ -337,7 +347,9 @@ export async function planRing(
     },
 ): Promise<RingPlan | RingRefusal> {
     const { workspaceId, nodeId, ring, signer, holder } = input;
-    const versions = await earlierOf(tx, [nodeId]);
+    const all = await earlierOf(tx, [nodeId]);
+    const sealed = new Set(input.sealed);
+    const versions = all.filter((version) => !sealed.has(version.id));
     const byId = new Map(versions.map((version) => [version.id, version]));
     const names = new Map(ring.named.map((each) => [each.versionId.toLowerCase(), each.key]));
     if (!once(ring.named.map((each) => each.versionId.toLowerCase()))) return 'stale';
@@ -359,10 +371,13 @@ export async function planRing(
     // A past key is never the present one.
     if (under.has(named(ring.keyId))) return 'stale';
     const had = new Map((await entriesOf(tx, [nodeId])).map((row) => [named(row.key_id), row]));
-    // A key that only versions given another name here were named with: it has no entry, and needs none.
+    // A key that only versions given another name or key here were named with: it has no entry, and needs none.
     const unused = new Set(
-        versions
-            .filter((version) => version.key_id !== null && names.has(version.id))
+        all
+            .filter(
+                (version) =>
+                    version.key_id !== null && (names.has(version.id) || sealed.has(version.id)),
+            )
             .map((version) => named(version.key_id!))
             .filter((key) => !under.has(key) && !had.has(key)),
     );

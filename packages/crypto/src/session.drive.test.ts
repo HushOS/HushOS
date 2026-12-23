@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
-import { historyKeyId } from './drive/history';
+import { historyKeyId, sealHistoryEntry, signHistoryList } from './drive/history';
+import { digestOf, lineOf } from './drive/ring';
 import {
     createCryptoSession,
     PART_HEARTBEAT_MS,
@@ -9,7 +10,7 @@ import {
 } from './session';
 import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
 import { BACKUP_DOCUMENT } from './drive/backup-record';
-import { createIdentity } from './account/identity';
+import { createIdentity, openIdentitySigningKey } from './account/identity';
 import {
     CHUNK_SIZE,
     CHUNK_TAG_BYTES,
@@ -25,6 +26,7 @@ import {
     paddedLength,
     sealDocument,
     sealMetadata,
+    sealVersion,
     thumbnailRange,
     wrapNodeKey,
 } from './drive/drive';
@@ -2195,7 +2197,7 @@ describe('writer signatures', () => {
     });
 
     test('a reader is told who wrote a record, and when that cannot be trusted, why', async () => {
-        const { call, grant, identity } = await unlockedSession();
+        const { call, grant, identity, root } = await unlockedSession();
         await call('driveOpenWorkspace', { userId: USER, workspaceId: grant.workspaceId, grant });
         const created = (await call('driveCreateNodes', {
             workspaceId: WS,
@@ -2335,6 +2337,67 @@ describe('writer signatures', () => {
             },
         );
         expect(retired!.metadata).toBe('retired-key');
+        // Nor a version of theirs, on the list this account closed its key with: that says only that it was there.
+        const past = generateKey();
+        const record = await sealVersion(
+            { contentKey: generateKey(), plaintextSize: 10, thumbnailBytes: 0 },
+            past,
+            { workspaceId: WS, nodeId: B, versionId: C, objectId: D, suite: CONTENT_SUITE },
+        );
+        const of = { workspaceId: WS, nodeId: B };
+        const theirs = {
+            ...version,
+            contentKeyEnvelope: encode(record),
+            plaintextSize: null,
+            signer: INTRUDER,
+            signature: encode(
+                await signStatement(
+                    await versionStatement(
+                        { ...of, versionId: C, objectId: D, contentSuite: CONTENT_SUITE },
+                        record,
+                    ),
+                    intruder.privateKey,
+                ),
+            ),
+        };
+        const listed = (await lineOf(theirs))!;
+        const keyId = await historyKeyId(past);
+        const list = await signHistoryList(
+            { version: 1, ...of, closes: { key: keyId }, signer: { userId: USER, keyVersion: 1 } },
+            1,
+            await digestOf(listed),
+            await openIdentitySigningKey(root, USER, identity),
+        );
+        const { nodeKey } = (await call('driveExportKeys', { ...of, version: null })) as {
+            nodeKey: string;
+        };
+        const pastKey = {
+            keyId: encode(keyId),
+            keyEnvelope: encode(
+                await sealHistoryEntry({ ...of, keyId, keyEpoch: 2 }, decode(nodeKey), {
+                    key: past,
+                    list: list.statementDigest,
+                    upgrade: null,
+                    reserved: null,
+                }),
+            ),
+            keyEpoch: 2,
+            ofEpoch: 1,
+            listed: encode(listed),
+            signerId: USER,
+            signerKeyVersion: 1,
+            signature: encode(list.signature),
+        };
+        const current = encode(intruder.publicKey);
+        const later = encode(sodium.crypto_sign_keypair().publicKey);
+        const underPast = [{ ...file, keyEpoch: 2, versions: [{ ...theirs, pastKey }] }];
+        for (const [keys, integrity] of [
+            [{ current, retired: [] }, 'verified'],
+            [{ current: later, retired: [current] }, 'retired-key'],
+        ] as const) {
+            const [found] = await verify(underPast, { [INTRUDER]: keys as never });
+            expect(found!.versions[0]).toMatchObject({ integrity, listed: 'listed' });
+        }
         // Under a first-seen pin's key (docs/optional-verification.md 2.6): the signature holds,
         // and the record reads as seen, never as verified; under a verified pin's, verified;
         // under neither, as above, unknown-signer.

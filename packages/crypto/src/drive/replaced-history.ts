@@ -19,6 +19,7 @@ import { digestOf, lineOf, listOf, listedBytes, opensUnder, type UnnamedVersion 
  *
  * 1. A past key confirmed before: where a batch replaced its entry, the kept one says what the entry holds. One
  *    nobody replaced is as it was. One that opens with nothing now is made again of the file's own kept key.
+ *    A kept entry from before the last confirmation says that by itself, whatever is said of the key's list.
  * 2. A past key closed since then: its list has to be signed by whoever may, and have every version under the key on
  *    it. Otherwise it is signed again, unless nothing is under it any more. An older list never is: it reads
  *    "HushOS couldn't confirm this version".
@@ -49,8 +50,8 @@ export type ServedPast = {
         /* Of one that waits: the lines of the versions under it that aren't in `versions`. */
         rest: string | null;
     }[];
-    /* Of each entry replaced since then, the first. */
-    kept: { keyId: string; keyEnvelope: string; keyEpoch: number }[];
+    /* Of each entry replaced since then, the first. `since`: it was itself made since then, so it may be wrong too. */
+    kept: { keyId: string; keyEnvelope: string; keyEpoch: number; since?: true }[];
     /* The earlier versions whose key was named since then, or isn't known. */
     versions: (UnnamedVersion & { keyId: string | null })[];
 };
@@ -68,6 +69,17 @@ export type PastInput = {
     checked: (entry: ServedPast['entries'][number]) => Promise<Uint8Array | 'unchecked' | null>;
     /* Whether that person is on the family's member list now. */
     here: (userId: string) => boolean;
+};
+/* A file's past keys as they opened here, until `close`. */
+export type OpenedPast = {
+    /* The kept keys of the file, by their names, and with them every past one that opened. */
+    kept: Map<string, { key: Uint8Array; epoch: number }>;
+    known: Map<string, { key: Uint8Array; epoch: number }>;
+    /* Each entry under the present key, and the one from before; `closed`: that is from before the last confirmation. */
+    read: Map<string, { own: HistoryEntry | null; first: HistoryEntry | null; closed: boolean }>;
+    /* A key on the way to one isn't here. */
+    missing: boolean;
+    close: () => void;
 };
 /* What the file's next key change puts right (rekeyRing). The keys in it are its own copies: let go of them (letGo). */
 export type PastRepair = {
@@ -96,11 +108,16 @@ export function letGo(repair: PastRepair | null) {
         key.fill(0);
 }
 
-export async function judgePast(input: PastInput): Promise<PastVerdict> {
-    const { workspaceId, nodeId, past, present, had, missing } = input;
+export async function openPast(
+    input: Pick<PastInput, 'workspaceId' | 'nodeId' | 'past' | 'present' | 'had' | 'missing'>,
+): Promise<OpenedPast> {
+    const { workspaceId, nodeId, past, present, had } = input;
     const at = { workspaceId, nodeId };
     const opened: HistoryEntry[] = [];
-    let wait: PastVerdict['wait'] = null;
+    const close = () => {
+        for (const { key } of opened) key.fill(0);
+    };
+    let missing = false;
     const open = async (
         from: { keyId: string; keyEnvelope: string | null; keyEpoch: number } | undefined,
         keys: readonly Uint8Array[],
@@ -121,39 +138,66 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
     };
 
     try {
-        /* The kept keys of the file, and every past one that opened, by name. */
-        const kept = new Map<string, { key: Uint8Array; epoch: number }>();
+        const kept: OpenedPast['kept'] = new Map();
         for (const each of had) kept.set(encode(await historyKeyId(each.key)), each);
-        const known = new Map(kept);
-        const repair: PastRepair = {
-            keys: new Map(),
-            entries: new Map(),
-            sign: new Map(),
-            names: new Map(),
-        };
-
-        const read = new Map<string, { own: HistoryEntry | null; first: HistoryEntry | null }>();
+        const known: OpenedPast['known'] = new Map(kept);
+        const read: OpenedPast['read'] = new Map();
         for (const entry of past.entries) {
             const { keyId } = entry;
             const own = await open(entry, present);
             const before = past.kept.find((each) => each.keyId === keyId);
             const earlier = had.map(({ key }) => key);
+            const replaced = await open(before, earlier);
             // One that went along as it was is still under a key the file had.
-            const first =
-                (await open(before, earlier)) ?? (own ? null : await open(entry, earlier));
+            const first = replaced ?? (own ? null : await open(entry, earlier));
             // The first may be the one that is right, or its key the only one there is.
-            if (missing && !first && (before || (!own && !kept.has(keyId)))) wait ??= 'key';
-            read.set(keyId, { own, first });
+            if (input.missing && !first && (before || (!own && !kept.has(keyId)))) missing = true;
+            read.set(keyId, { own, first, closed: replaced !== null && !before!.since });
             const key = own?.key ?? first?.key;
             // Where no version left says its epoch, the entry's stands in, and a record re-keyed since reads as
             // not checked (as in ring.ts).
             if (key && !kept.has(keyId))
                 known.set(keyId, { key, epoch: entry.ofEpoch ?? entry.keyEpoch });
         }
+        return { kept, known, read, missing, close };
+    } catch (error) {
+        close();
+        throw error;
+    }
+}
+
+export async function judgePast(input: PastInput, from?: OpenedPast): Promise<PastVerdict> {
+    const { workspaceId, nodeId, past, present, missing } = input;
+    const at = { workspaceId, nodeId };
+    const { kept, known, read, ...opened } = from ?? (await openPast(input));
+    let wait: PastVerdict['wait'] = opened.missing ? 'key' : null;
+
+    try {
+        const repair: PastRepair = {
+            keys: new Map(),
+            entries: new Map(),
+            sign: new Map(),
+            names: new Map(),
+        };
+        const own = await Promise.all(
+            present.map(async (key) => ({ key, id: encode(await historyKeyId(key)) })),
+        );
+        const underPresent = async (version: UnnamedVersion) => {
+            for (const { key, id } of own) if (await opensUnder(at, version, key)) return id;
+            return null;
+        };
 
         /* What each version is under, once all of this has gone back. */
         const under = new Map<string, UnnamedVersion[]>();
         for (const version of past.versions) {
+            // Saved over since: under the file's own key, which no list closes. Without a name it gets it in the next
+            // change, and one with another key's gets the right one there.
+            const now = await underPresent(version);
+            if (now) {
+                if (version.keyId !== null && version.keyId !== now)
+                    repair.names.set(version.id, { version, key: null });
+                continue;
+            }
             const said = version.keyId === null ? undefined : known.get(version.keyId);
             let id = said && (await opensUnder(at, version, said.key)) ? version.keyId : null;
             if (id === null)
@@ -177,10 +221,11 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
 
         for (const entry of past.entries) {
             const { keyId } = entry;
-            const { own, first } = read.get(keyId)!;
+            const { own, first, closed } = read.get(keyId)!;
             const key = known.get(keyId)?.key;
             if (!key) continue;
-            if (!entry.waits) {
+            // The key was closed before where the entry kept from then opens, also where its list is said to wait.
+            if (!entry.waits || closed) {
                 if (!first && own) continue;
                 const said = first ? first.list : await input.checked(entry);
                 if (said === 'unchecked') {
@@ -243,6 +288,6 @@ export async function judgePast(input: PastInput): Promise<PastVerdict> {
             if (!repair.keys.has(id)) repair.keys.set(id, { key: key.slice(), epoch });
         return { repair, wait };
     } finally {
-        for (const { key } of opened) key.fill(0);
+        if (!from) opened.close();
     }
 }

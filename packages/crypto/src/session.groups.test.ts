@@ -31,7 +31,8 @@ import {
     wrapNodeKey,
     wrapPreviousRootKey,
 } from './drive/drive';
-import { historyKeyId, openHistoryEntry, signHistoryList } from './drive/history';
+import { historyKeyId, openHistoryEntry, sealHistoryEntry, signHistoryList } from './drive/history';
+import { digestOf, lineOf } from './drive/ring';
 import { decode, encode } from './primitives/keys';
 import { keyCommitment, type GroupPin } from './trust/pins';
 import {
@@ -83,7 +84,9 @@ import {
     metadataRekeyedStatement,
     metadataResealedStatement,
     metadataStatement,
+    signStatement,
     verifyStatement,
+    versionStatement,
 } from './primitives/signatures';
 
 /*
@@ -4327,6 +4330,90 @@ describe('group verdicts', () => {
         expect(rekeyed.nodes[0]).toMatchObject({
             metadata: 'former-member',
             metadataRekey: { rekeyer: 'verified', bound: true },
+        });
+        // A version of his under a key the folder had before, on the list Alice closed it with: it was there
+        // then, and it is still a former member's, as it is off any list.
+        const past = generateKey();
+        const his = { versionId: LATER, objectId: GRAND, suite: CONTENT_SUITE };
+        const record = await sealVersion(
+            { contentKey: generateKey(), plaintextSize: 10, thumbnailBytes: 0 },
+            past,
+            { workspaceId: ws, nodeId: CHILD, ...his },
+        );
+        const line = {
+            id: LATER,
+            objectId: GRAND,
+            contentSuite: CONTENT_SUITE,
+            contentKeyEnvelope: encode(record),
+            plaintextSize: null,
+            signer: BOB,
+            signature: encode(
+                await signStatement(
+                    await versionStatement(
+                        {
+                            workspaceId: ws,
+                            nodeId: CHILD,
+                            versionId: LATER,
+                            objectId: GRAND,
+                            contentSuite: CONTENT_SUITE,
+                        },
+                        record,
+                    ),
+                    await openIdentitySigningKey(bob.root, BOB, bob.identity),
+                ),
+            ),
+        };
+        const listed = (await lineOf(line))!;
+        const keyId = await historyKeyId(past);
+        const list = await signHistoryList(
+            {
+                version: 1,
+                workspaceId: ws,
+                nodeId: CHILD,
+                closes: { key: keyId },
+                signer: { userId: ALICE, keyVersion: 1 },
+            },
+            1,
+            await digestOf(listed),
+            await openIdentitySigningKey(alice.root, ALICE, alice.identity),
+        );
+        const { nodeKey: childKey } = await alice.call('driveExportKeys', {
+            workspaceId: ws,
+            nodeId: CHILD,
+            version: null,
+        });
+        const pastKey = {
+            keyId: encode(keyId),
+            keyEnvelope: encode(
+                await sealHistoryEntry(
+                    { workspaceId: ws, nodeId: CHILD, keyId, keyEpoch: 7 },
+                    decode(childKey),
+                    { key: past, list: list.statementDigest, upgrade: null, reserved: null },
+                ),
+            ),
+            keyEpoch: 7,
+            ofEpoch: 1,
+            listed: encode(listed),
+            signerId: ALICE,
+            signerKeyVersion: 1,
+            signature: encode(list.signature),
+        };
+        const versionsWith = async (key: typeof pastKey) =>
+            (
+                await alice.call('groupVerify', {
+                    groupId,
+                    workspaceId: ws,
+                    writers: [bobWriter],
+                    nodes: [{ ...served, versions: [{ ...line, pastKey: key }] }],
+                })
+            ).nodes[0]!.versions[0]!;
+        expect(await versionsWith(pastKey)).toMatchObject({
+            integrity: 'former-member',
+            listed: 'listed',
+        });
+        expect(await versionsWith({ ...pastKey, signature: line.signature })).toMatchObject({
+            integrity: 'former-member',
+            listed: 'unlisted',
         });
         // A current envelope the node's key does not open (the server's own doing, for all a
         // reader knows): couldn't confirm, never Bob's verdict and never Alice's fault.

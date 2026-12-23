@@ -79,6 +79,13 @@ async function unwrapDrive<R extends { data: unknown; error: unknown; status: nu
             body?.data,
         );
     }
+    // Where each item is answered for itself, one refused for its signature is in an answer that is no refusal.
+    const results = (data as { results?: unknown } | null)?.results;
+    if (
+        Array.isArray(results) &&
+        results.some((each: { code?: unknown } | null) => each?.code === 'bad-signature')
+    )
+        staleIdentity?.();
     return data as NonNullable<R['data']>;
 }
 
@@ -303,15 +310,8 @@ const serverApi: DriveApi = {
         unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
     waitingFiles: (after) =>
         unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
-    takeIn: async (workspaceId, files) => {
-        const said = await unwrapDrive(
-            api()['add-links'].waiting['take-in'].post({ workspaceId, files }),
-        );
-        // Each file is answered for itself, in an answer that is none of a refusal's.
-        if (said.results.some((file) => file.status === 'refused' && file.code === 'bad-signature'))
-            staleIdentity?.();
-        return said;
-    },
+    takeIn: (workspaceId, files) =>
+        unwrapDrive(api()['add-links'].waiting['take-in'].post({ workspaceId, files })),
     deleteWaiting: (workspaceId, linkId, id) =>
         unwrapDrive(
             api()['add-links']({ id: linkId }).waiting({ fileId: id }).delete({ workspaceId }),

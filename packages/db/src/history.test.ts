@@ -480,12 +480,26 @@ describe('in a family, a member’s batch', () => {
         expect(waits.get(mine!.keyId.toString('hex'))).toBe(false);
         expect([...waits.values()].filter(Boolean)).toHaveLength(1);
         expect(waits.size).toBe(2);
+        const since = async () =>
+            (await family.replaced([start.id])).items[0]!.past!.kept.map((entry) => [
+                entry.key_id.toString('hex'),
+                entry.since,
+            ]);
+        expect(await since()).toEqual([[mine!.keyId.toString('hex'), false]]);
 
         // Her second one: the first entry stays the one that counts, and the key it ended is kept beside the other.
         await older(family, third, carol.userId);
         await walked(third, carol.userId);
         const twice = await keptOf(start.id);
         expect(twice.entries.find((row) => row.keyId.equals(mine!.keyId))).toEqual(once.entries[0]);
+        // That of the key her first one closed was hers as well.
+        const hers = buffer(await historyKeyId(second.key)).toString('hex');
+        expect(new Map((await since()) as [string, boolean][])).toEqual(
+            new Map([
+                [mine!.keyId.toString('hex'), false],
+                [hers, true],
+            ]),
+        );
         const opened = await family.keysFrom(
             (await family.replaced([start.id])).items[0]!.replaced.keys,
             (await family.replaced([start.id])).replacedSteps,

@@ -868,6 +868,8 @@ type BaseRequests = {
         workspaceId: string;
         nodeId: string;
         keyEpoch: number;
+        /* As for driveSealMetadata, but refused (ITEM_CHANGED) where that isn't the key the session holds. */
+        row: SeenRow | undefined;
         version: DriveVersionEnvelope;
         versionId: string;
         signAs: SignatureForm;
@@ -4494,7 +4496,13 @@ export function createCryptoSession() {
                 requireWritable(workspaceId);
                 const node = writableNodeKey(workspaceId, nodeId);
                 if (!node) throw new CryptoError('Open the containing folder first.');
-                if (node.epoch !== message.input.keyEpoch) throw new CryptoError(ITEM_CHANGED);
+                const { keyEpoch, row } = message.input;
+                if (
+                    node.epoch !== keyEpoch ||
+                    (row &&
+                        !(await ledger.holdsKeyOf(workspaceId, { id: nodeId, keyEpoch, ...row })))
+                )
+                    throw new CryptoError(ITEM_CHANGED);
                 if (!identityKey) throw new CryptoError('Open your identity first.');
                 const { objectId } = version;
                 const opened = await openVersionUnder(node.key, workspaceId, nodeId, version);
