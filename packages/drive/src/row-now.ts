@@ -59,9 +59,18 @@ export function checkedAsShown(shown: DriveNode, now: DriveNode, self: string | 
 }
 
 /*
+ * What a version's content key is sealed in: an earlier one's record stays as it is in a key change, and the
+ * past key it is under is sealed again.
+ */
+const envelopes = ({ currentVersion: version }: DriveNode) => {
+    const { pastKey } = (version ?? {}) as { pastKey?: { keyEnvelope: string | null } };
+    return `${version?.contentKeyEnvelope}/${pastKey?.keyEnvelope}`;
+};
+
+/*
  * `read` from the row, and from the row as the server has it now where its content key doesn't open:
- * only while that brings another envelope of the same version. Otherwise what the row says is what is
- * said. `rowNow` answers only a row that may stand for the one shown (`checkedAsShown`).
+ * only while that brings another envelope of the same version, or of the past key it is under.
+ * Otherwise what the row says is what is said. `rowNow` answers only a row that may stand for the one shown (`checkedAsShown`).
  */
 export async function fromRowNow<T>(
     node: DriveNode,
@@ -76,12 +85,10 @@ export async function fromRowNow<T>(
             const unopened = error instanceof Error && error.message === KEY_UNOPENED;
             if (!unopened || looks === LOOKS) throw error;
             const now = await rowNow(row, looks).catch(() => undefined);
-            const sealed = now?.currentVersion;
-            const tried = row.currentVersion;
             if (
                 !now ||
-                sealed?.id !== tried?.id ||
-                sealed?.contentKeyEnvelope === tried?.contentKeyEnvelope
+                now.currentVersion?.id !== row.currentVersion?.id ||
+                envelopes(now) === envelopes(row)
             )
                 throw error;
             row = now;

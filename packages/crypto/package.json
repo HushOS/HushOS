@@ -24,6 +24,7 @@
         "./drive": "./src/drive/drive.ts",
         "./history": "./src/drive/history.ts",
         "./ring": "./src/drive/ring.ts",
+        "./replaced-history": "./src/drive/replaced-history.ts",
         "./made": "./src/drive/made.ts",
         "./short-text": "./src/drive/short-text.ts",
         "./photo": "./src/drive/photo.ts",

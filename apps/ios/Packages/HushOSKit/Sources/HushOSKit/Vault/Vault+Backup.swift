@@ -49,7 +49,7 @@ extension Vault {
         var folders: [BackupQuestion.Folder] = []
         var seen: [BackupChange] = []
         for spot in spots {
-            let sharing = try await backupSharing(spot)
+            let sharing = try await folderSharing(spot)
             let everyone = try sharing.openers(of: spot.into)
             let open = everyone.filter { !kept.hasAnswer(about: $0, at: spot.place, shown) }
             switch reading.check(place: spot.place, open: open.map(\.viewer)) {
@@ -86,7 +86,7 @@ extension Vault {
     /* Who can open a folder before this phone backs up to it; nil for one nobody else can. */
     public func backupQuestion(adding place: BackupPlace) async throws -> BackupQuestion? {
         let reading = try await readBackup()
-        let who = try await backupSharing(BackupSpot(place: place)).openers(of: place.folder)
+        let who = try await folderSharing(BackupSpot(place: place)).openers(of: place.folder)
         guard !who.isEmpty else { return nil }
         return BackupQuestion(folders: [.init(place: place, who: who)], asked: reading.asked(), first: false)
     }
@@ -276,7 +276,7 @@ extension Vault {
      * The sharing of `spot`'s folder and of everything above it, as the server says now, and by this phone's own sealed
      * list beside it: a server that leaves somebody out must not make the list shorter. Thrown where it can't be told.
      */
-    private func backupSharing(_ spot: BackupSpot) async throws -> FolderSharing {
+    func folderSharing(_ spot: BackupSpot) async throws -> FolderSharing {
         let space = spot.place.space
         let page = try await api.children(of: spot.into, workspaceId: space, after: nil)
         let rows = page.ancestors + [page.folder]

@@ -16,7 +16,13 @@ import {
 import { CornerCheck, type Modifiers } from '@/components/drive/file-list';
 import { useHoldFirstPaint, useMarkFirstRows } from '@/components/drive/first-paint';
 import { NodeContextMenuItems, type MenuEntry } from '@/components/drive/node-actions';
-import { selectionRoom, useRangeDrag } from '@/components/drive/range-drag';
+import {
+    onEachPress,
+    remNow,
+    selectionRoom,
+    TOP_BAR_REM,
+    useRangeDrag,
+} from '@/components/drive/range-drag';
 import {
     offsetOf,
     scrollerOf,
@@ -63,9 +69,6 @@ const ASK_MS = 120;
 
 /* What of the list the screen shows, in the list's own heights. */
 type Seen = { top: number; height: number };
-/* A phone's top bar lies over the page it scrolls with (routes/_authenticated/app/route.tsx). */
-const TOP_BAR_REM = 3.5;
-const remNow = () => Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 function seenOf(list: HTMLElement, scroller: Scroller, rem: number): Seen {
     const cover = scroller === window ? TOP_BAR_REM * rem : 0;
     return {
@@ -178,7 +181,7 @@ export function PhotoGrid({
             setActive(photo);
             look(scrollerOf(element), photo);
         };
-        const press = ({ target }: PointerEvent) => {
+        const press = ({ target }: Event) => {
             // By its check too, which isn't in the photo's own button.
             const tile = (target as Element).closest('[data-tile]');
             const id = tile?.querySelector<HTMLElement>('[data-photo]')!.dataset.photo ?? null;
@@ -187,12 +190,12 @@ export function PhotoGrid({
         };
         const release = () => void (pressed.current = null);
         element.addEventListener('focusin', onFocus);
-        element.addEventListener('pointerdown', press);
+        const unpress = onEachPress(element, press);
         window.addEventListener('pointerup', release);
         window.addEventListener('pointercancel', release);
         return () => {
             element.removeEventListener('focusin', onFocus);
-            element.removeEventListener('pointerdown', press);
+            unpress();
             window.removeEventListener('pointerup', release);
             window.removeEventListener('pointercancel', release);
         };
@@ -395,10 +398,7 @@ export function PhotoGrid({
             const { left, top } = list.current!.getBoundingClientRect();
             return photos.idAt(photoNear(layout, x - left, y - top));
         },
-        onBegin(under) {
-            // The one that was pressed: others may have come in since, and moved it along its row.
-            const { id: down } = pressed.current ?? {};
-            const id = down && photos.indexOf(down) >= 0 ? down : under;
+        onBegin(id) {
             // Kept drawn while it scrolls away: a finger's drag is its check's.
             setActive(id);
             selection.setDragging(true);
@@ -415,7 +415,6 @@ export function PhotoGrid({
             selection.setDragging(false);
             if (photos.indexOf(id) >= 0) focusOn(id);
         },
-        cover: () => TOP_BAR_REM * (layout?.rem ?? 16),
     });
 
     // As they are now, without a tile being drawn again for each.

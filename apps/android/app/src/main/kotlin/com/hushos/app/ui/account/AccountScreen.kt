@@ -48,14 +48,12 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -96,10 +94,12 @@ import com.hushos.app.data.account.SignupRules
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
 import com.hushos.app.ui.Appearance
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.Frame
 import com.hushos.app.ui.OfflineCapsule
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.TrashScreen
@@ -107,6 +107,7 @@ import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.formatQuota
 import com.hushos.app.ui.drive.formatSpace
+import com.hushos.app.ui.families.FamilyFolderScreen
 import com.hushos.app.ui.families.FamilyPage
 import com.hushos.app.ui.families.FamilyPart
 import com.hushos.app.ui.families.FamilyRoute
@@ -160,7 +161,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     // What opened the app names a page: it stands on Settings itself, whatever was open there, so Back leads to Settings.
     val land = { to: Page ->
         showingPeople = false
-        (FamilyRoute.of(familyRoute) as? FamilyRoute.Settings)?.let { model.families.dropOpening(it.groupId) }
+        FamilyRoute.of(familyRoute)?.let { model.families.dropOpening(it.groupId) }
         familyRoute = null
         page = to
         model.clearRequest()
@@ -177,7 +178,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
                 families.openLetIn(opening.groupId, opening.waiting)
                 showingPeople = false
                 page = Page.MAIN
-                landing.groupId?.let { group -> familyRoute = FamilyRoute.Settings(group).save() }
+                landing.groupId?.let { group -> familyRoute = FamilyRoute.People(group).save() }
             }
             model.clearRequest()
         }
@@ -224,11 +225,13 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         Page.ABOUT -> { AboutScreen(state, back); return }
         Page.MAIN -> {}
     }
-    // A family's settings; its folders are in Files.
-    (FamilyRoute.of(familyRoute) as? FamilyRoute.Settings)?.let { route ->
+    // A family's page, at its people, and a folder opened from it: Back from the folder is the page at its folders.
+    FamilyRoute.of(familyRoute)?.let { route ->
         // Left before a notice's Let them in could open (its list not read): it doesn't open on a later visit.
         val leave = { model.families.dropOpening(route.groupId); familyRoute = null }
-        FamilyPage(model, route.groupId, FamilyPart.SETTINGS, onLeft = leave, onBack = leave)
+        if (route is FamilyRoute.Folder) FamilyFolderScreen(model, state, route.groupId, route.rootId, route.workspaceId) { familyRoute = FamilyRoute.Folders(route.groupId).save() }
+        else FamilyPage(model, route.groupId, if (route is FamilyRoute.Folders) FamilyPart.FOLDERS else FamilyPart.PEOPLE, onLeft = leave,
+            openFolder = { familyRoute = FamilyRoute.Folder(route.groupId, it.id, it.workspaceId).save() }, onBack = leave)
         return
     }
     val scroll = androidx.compose.material3.TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -262,7 +265,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
                 SettingsRow("Trash", if (model.families.trashFamily != null || model.families.served == null) null else state.storage?.let { trashSummary(it.trashItems, it.trashBytes) }, Icons.Outlined.Delete) { page = Page.TRASH }
             }
             SettingsGroup {
-                FamilySettingsRows(model) { familyRoute = FamilyRoute.Settings(it).save() }
+                FamilySettingsRows(model) { familyRoute = FamilyRoute.People(it).save() }
                 SettingsRow("Contacts", count(state.contactCount), Icons.Outlined.Contacts) { showingPeople = true }
             }
             SettingsGroup {
@@ -284,8 +287,8 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         }
     }
     if (showingPeople) PeopleSheet(model, state) { showingPeople = false }
-    // Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss.
-    val keptHere = signingOut && remember(signingOut) { com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
+    // Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss, said also when it can't be told whether there are any.
+    val keptHere = signingOut && remember(signingOut) { !com.hushos.app.data.drive.Offline.isKnown(context) || com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || state.unopened.unnamed.isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
     if (signingOut) AlertDialog(
         onDismissRequest = { signingOut = false },
         title = { Text("Sign out of HushOS?") },
@@ -550,9 +553,9 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, onDone: () -> Unit) {
                     // One filled button a screen: while the check below is offered, it is that one.
                     val checkOffered = fresh || !current.confirmed
                     Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                        if (checkOffered) OutlinedButton(onClick = { shareKit(context, model.state.value.user, current) }) { Text("Save the kit") }
+                        if (checkOffered) SecondButton(onClick = { shareKit(context, model.state.value.user, current) }) { Text("Save the kit") }
                         else Button(onClick = { shareKit(context, model.state.value.user, current) }) { Text("Save the kit") }
-                        OutlinedButton(onClick = {
+                        SecondButton(onClick = {
                             SensitiveClipboard.copy(context, "Recovery phrase", current.phrase)
                             model.notify("Copied. Paste it somewhere private, then clear your clipboard.")
                         }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
@@ -769,8 +772,8 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
             if (state !is PhraseCheck.State.Shown) { PhraseAsk(check, state); return@Column }
             PhraseWords(phrase)
             Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                OutlinedButton(onClick = { shareKit(context, held.email, held.userId, kit) }) { Text("Save the kit") }
-                OutlinedButton(onClick = {
+                SecondButton(onClick = { shareKit(context, held.email, held.userId, kit) }) { Text("Save the kit") }
+                SecondButton(onClick = {
                     SensitiveClipboard.copy(context, "Recovery phrase", phrase)
                     model.notify("Copied. Paste it somewhere private, then clear your clipboard.")
                 }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
@@ -824,7 +827,7 @@ fun AccountDeletedScreen(onDone: () -> Unit) {
     val alpine = Alpine.colors
     Column(Modifier.fillMaxSize().background(alpine.ground).padding(AlpineSpace.S6), verticalArrangement = Arrangement.Center) {
         Text("Your account is deleted", style = MaterialTheme.typography.headlineLarge)
-        Text("Your files, shares, links and account are gone.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted,
+        Text("Your account and your own files, shares and links are gone.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted,
             modifier = Modifier.padding(top = AlpineSpace.S3, bottom = AlpineSpace.S6))
         Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Done") }
     }

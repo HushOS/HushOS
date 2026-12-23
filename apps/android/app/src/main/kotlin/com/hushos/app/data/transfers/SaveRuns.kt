@@ -30,6 +30,8 @@ import com.hushos.app.data.vault.familyTarget
 import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.openListed
 import com.hushos.app.data.vault.writing
+import com.hushos.core.CoreException
+import com.hushos.core.FreeNames
 import com.hushos.core.Integrity
 import com.hushos.core.Made
 import com.hushos.core.MadeItem
@@ -484,9 +486,11 @@ object SaveRuns {
     const val UNRECORDED = "This device couldn’t keep a record of this save."
     /*
      * A failure's reason as the person reads it: the app's or the server's own sentence (written for people), never an
-     * exception's raw text (a path, a parser's words), which is null here and said as the run's own words.
+     * exception's raw text (a path, a parser's words), which is null here and said as the run's own words. A family folder's
+     * key change this device hasn't followed yet is said as the wait it is.
      */
     fun reason(error: Throwable): String? = when (error) {
+        is CoreException -> if (FamilyUploads.keyChange(error.message)) FamilyWords.KEY_CHANGE_WAIT else null
         is ApiError, is NotFound, is Unreachable, is NotAuthenticated, is FamilyFailure, is SaveRefused, is SaveRunRefusal, is SaveRunStopped, is SaveStale,
         is SaveRecordNotUpdated, is RunBusy, is SaveUnchecked -> error.message
         else -> null
@@ -969,7 +973,7 @@ class SaveRun private constructor(
     internal val journalEpoch: SaveRunJournal.Epoch get() = journal.epoch
     private val lock = Any()
     private val madeFolders = HashSet<String>()
-    private val claimed = HashMap<String, MutableSet<String>>()
+    private val claimed = HashMap<String, FreeNames>()
     private val settledUploads = HashSet<String>()
     private val versionUploads = HashSet<String>()
     /* Uploads whose completion was sent: only these can land after a stop that got no answer. */
@@ -1145,11 +1149,11 @@ class SaveRun private constructor(
 
     private fun claim(name: String, folder: Opened): String {
         val listed = synchronized(lock) { claimed[folder.id] == null && folder.id !in madeFolders }
-        val names = if (listed) writer.names(folder).map { it.lowercase() } else emptyList()
+        val names = if (listed) writer.names(folder) else emptyList()
         return synchronized(lock) {
-            val taken = claimed.getOrPut(folder.id) { HashSet() }
-            taken.addAll(names)
-            UploadNames.freeName(name, taken).also { taken.add(it.lowercase()) }
+            val taken = claimed.getOrPut(folder.id) { FreeNames(emptyList()) }
+            if (names.isNotEmpty()) taken.hold(names)
+            taken.next(name)
         }
     }
 
@@ -1301,7 +1305,7 @@ class SaveRun private constructor(
         }
         synchronized(lock) {
             madeFolders.add(made.id)
-            claimed[made.id] = HashSet()
+            claimed[made.id] = FreeNames(emptyList())
         }
         return made
     }
@@ -1779,6 +1783,30 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
             after = if (found == null) page.nextCursor else null
         } while (after != null)
         return folder!! to found
+    }
+
+    /*
+     * The same for a save, null when the server itself says that folder isn't there for this person: their share ended, or it is
+     * gone or in the Trash. A failure that isn't its own answer throws. A family's folder that isn't there never answers null, as
+     * the family may have let them go, and what was written there isn't carried out of it; one in the Trash still knows them.
+     */
+    fun editTargetIfThere(file: Opened, destination: TextEditing.Destination?): Pair<Opened, Opened?>? = try {
+        editTarget(file, destination)
+    } catch (gone: NotFound) {
+        if (!gone.said || vault.isFamilyWorkspace(file.node.workspaceId)) throw gone
+        null
+    } catch (trashed: ApiError) {
+        if (trashed.status != 409 || trashed.code != "trashed") throw trashed
+        null
+    }
+
+    /* The top of the person's own files, as the server lists it now: where an edited file goes once its share ended. */
+    fun myFiles(): Opened {
+        val own = vault.ownWorkspaceId ?: throw Unreachable()
+        val root = vault.rootId
+        val folder = vault.api.children(root, own, null).folder
+        if (folder.id != root || !folder.workspaceId.equals(own, ignoreCase = true)) throw TextEditing.WrongFolder()
+        return openServed(folder)
     }
 
     /* What a copy of `file` is signed with: its records' verdicts as a copy takes them, so an Unverified file's copy stays so. */

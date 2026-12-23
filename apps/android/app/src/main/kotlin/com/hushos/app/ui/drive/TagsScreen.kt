@@ -1,7 +1,6 @@
 package com.hushos.app.ui.drive
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,13 +27,10 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +65,10 @@ import com.hushos.app.data.drive.NameOrder
 import com.hushos.app.data.drive.Tag
 import com.hushos.app.data.drive.TagRegistry
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.ui.AddButton
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.ColourDialog
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
@@ -101,7 +100,8 @@ private fun items(count: Int) = if (count == 1) "1 item" else "$count items"
 /*
  * Tags: every tag this phone can open in one list, My files' and then each family folder's, each saying where it is used
  * once there is more than one place, with a filter for whose. A tap shows what a tag is on; its ⋮ renames, recolours and
- * removes it, where this phone may write. `browse` is off over an item's own sheet, where a tap would lead away from it.
+ * removes it, where this phone may write and once that place's list was read. `browse` is off over an item's own sheet,
+ * where a tap would lead away from it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,15 +127,16 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     }
     val shown = places.filter { !several || whose == 0 || (whose == 1) == (it.workspace == null) }
     val tags = shown.flatMap(::placed)
-    val loading = shown.any { if (it.workspace == null) state.tagsRead == null else registryOf(it) == null && failedIn(it) == null }
+    val loading = shown.any { if (it.workspace == null) state.tagsRead == null && state.tags.tags.isEmpty() else registryOf(it) == null && failedIn(it) == null }
     // My files' own reason is in the message every page shows; a family folder's is said here.
     val failed: List<Pair<TagsPlace, String?>> = shown.mapNotNull { place ->
-        if (place.workspace == null) (place to null).takeIf { state.tagsRead == false } else failedIn(place)?.let { place to it.words }
+        // Offline with this phone's copy listed, the line above says it: only the changes wait.
+        if (place.workspace == null) (place to null).takeIf { state.tagsRead == false && !(state.unreachable && state.tags.tags.isNotEmpty()) } else failedIn(place)?.let { place to it.words }
     }
     Scaffold(
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         topBar = { DestinationBar("Tags", onBack = onBack) },
-        floatingActionButton = { NewTagButton { creating = true } },
+        floatingActionButton = { AddButton("New tag", Icons.Outlined.Add) { creating = true } },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (state.unreachable) OfflineCapsule()
@@ -174,23 +175,10 @@ fun TagsScreen(model: DriveViewModel, state: DriveState, browse: Boolean = true,
     }
 }
 
-/* The page's one way to add: Files' round button, with its words. */
-@Composable
-private fun NewTagButton(onClick: () -> Unit) {
-    val alpine = Alpine.colors
-    val shape = RoundedCornerShape(16.dp)
-    ExtendedFloatingActionButton(
-        onClick = onClick, shape = shape, containerColor = alpine.tint, contentColor = alpine.onTint,
-        elevation = if (alpine.high) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else FloatingActionButtonDefaults.elevation(),
-        // The name is the icon's: the button hides its text from TalkBack.
-        icon = { Icon(Icons.Outlined.Add, "New tag") }, text = { Text("New tag") },
-        modifier = Modifier.padding(bottom = LocalFootBars.current).then(if (alpine.high) Modifier.border(2.dp, alpine.edge, shape) else Modifier),
-    )
-}
-
 @Composable
 private fun TagRow(model: DriveViewModel, state: DriveState, placed: PlacedTag, where: String?, onOpen: (() -> Unit)?) {
     val alpine = Alpine.colors
+    val changes = placed.place.writable && model.tagsRead(placed.place.workspace)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)
             .padding(start = AlpineSpace.S4, end = AlpineSpace.S1),
@@ -205,12 +193,12 @@ private fun TagRow(model: DriveViewModel, state: DriveState, placed: PlacedTag, 
         }
         // Said in full to TalkBack; the bare number is enough beside the name.
         Text("${placed.count}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
-            modifier = Modifier.semantics { contentDescription = items(placed.count) }.padding(end = if (placed.place.writable) 0.dp else AlpineSpace.S3))
-        if (placed.place.writable) TagMenu(model, state, placed, where)
+            modifier = Modifier.semantics { contentDescription = items(placed.count) }.padding(end = if (changes) 0.dp else AlpineSpace.S3))
+        if (changes) TagMenu(model, state, placed, where)
     }
 }
 
-/* A tag's ⋮ and what it asks: Rename, Colour, Remove tag. Only where this phone may write its list. `where` is its place, read aloud where tags of several are listed. */
+/* A tag's ⋮ and what it asks: Rename, Colour, Remove tag. Only where this phone may write its list, once it was read. `where` is its place, read aloud where tags of several are listed. */
 @Composable
 private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag, where: String? = null) {
     val alpine = Alpine.colors
@@ -232,18 +220,20 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag,
             var draft by retain { mutableStateOf(tag.name) }
             val others = (if (place.workspace == null) state.tags else state.tagsIn(place.workspace))?.tags.orEmpty().filter { it.id != tag.id }
             val problem = nameProblem(draft, others)
+            // Held by the button and the keyboard's tick alike, and only while the list is the server's.
+            val ready = draft.isNotBlank() && problem == null && model.tagsRead(place.workspace)
+            val save: () -> Unit = { done(); model.changeTag(place.workspace) { it.rename(tag.id, draft) } }
             AlertDialog(
                 onDismissRequest = done,
                 title = { Text("Rename tag") },
                 text = {
-                    OutlinedTextField(value = draft, onValueChange = { draft = it }, singleLine = true, label = { Text("Name") },
-                        isError = problem != null, supportingText = problem?.let { { Text(it) } })
+                    NameField(draft, { draft = it }, problem, canSave = ready, onSave = save)
                 },
-                confirmButton = { TextButton(enabled = draft.isNotBlank() && problem == null, onClick = { done(); model.editTags(place.workspace) { it.rename(tag.id, draft) } }) { Text("Rename") } },
+                confirmButton = { TextButton(enabled = ready, onClick = save) { Text("Rename") } },
                 dismissButton = { TextButton(onClick = done) { Text("Cancel") } },
             )
         }
-        Asked.COLOUR -> ColourDialog(tag.name, current = tag.colour, onPick = { colour -> done(); model.editTags(place.workspace) { it.recolour(tag.id, colour) } }, onDismiss = done)
+        Asked.COLOUR -> ColourDialog(tag.name, current = tag.colour, onPick = { colour -> done(); model.changeTag(place.workspace) { it.recolour(tag.id, colour) } }, onDismiss = done)
         Asked.REMOVE -> AlertDialog(
             onDismissRequest = done,
             title = { Text("Remove “${tag.name}”?") },
@@ -251,7 +241,7 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag,
                 val list = if (place.workspace == null) "your list" else "the family’s list"
                 Text(if (placed.count == 0) "It leaves $list." else "It comes off ${items(placed.count)} and leaves $list.")
             },
-            confirmButton = { TextButton(onClick = { done(); model.editTags(place.workspace) { it.remove(tag.id) } }) { Text("Remove tag", color = alpine.danger) } },
+            confirmButton = { TextButton(onClick = { done(); model.removeTag(place.workspace, tag.id, placed.count) }) { Text("Remove tag", color = alpine.danger) } },
             dismissButton = { TextButton(onClick = done) { Text("Cancel") } },
         )
         null -> {}
@@ -340,7 +330,7 @@ private fun TagItemsScreen(model: DriveViewModel, state: DriveState, placed: Pla
     LaunchedEffect(found?.map { it.id to it.node.changeSeq }) { found?.let { model.families.showing(it); model.families.judge(it) } }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { model.families.showing(emptyList()) } }
     Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
-        DestinationBar(placed.tag.name, onBack = onBack, leading = { TagDot(placed.tag.colour, 14.dp) }) { if (placed.place.writable) TagMenu(model, state, placed) }
+        DestinationBar(placed.tag.name, onBack = onBack, leading = { TagDot(placed.tag.colour, 14.dp) }) { if (placed.place.writable && model.tagsRead(placed.place.workspace)) TagMenu(model, state, placed) }
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (state.unreachable) OfflineCapsule()
@@ -350,7 +340,7 @@ private fun TagItemsScreen(model: DriveViewModel, state: DriveState, placed: Pla
                 items(found.orEmpty(), key = { it.id }) { item ->
                     val away = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                     NodeRow(model, state, item, away = away, recent = true,
-                        onClick = { if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, found.orEmpty())) scope.launch { model.downloadOpened(item)?.let { (uri, file) -> openWith(context, uri, mimeOf(file), model, file.name, file.id, file.node.workspaceId) } } },
+                        onClick = { if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, found.orEmpty())) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } } },
                         onLongClick = { selected = item }, onMore = { selected = item })
                 }
             }

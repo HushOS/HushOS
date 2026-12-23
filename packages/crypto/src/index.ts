@@ -111,3 +111,4 @@ export type {
     FamilyListEntry,
 } from './groups/family-shares';
 export type { RosterPolicy, SharingPolicy } from './groups/policies';
+export type { Listed, PastKey } from './drive/past-versions';

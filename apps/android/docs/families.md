@@ -146,8 +146,8 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
     - the invitation and member-check sheets `Main` draws, so they outlive their screen.
 - `ui/families/Families.kt`:
     - the family's row at the top of Files (`FamilyPlaceRow`, over the sort button), and its row in Settings (`FamilySettingsRows`);
-    - `FamilyPage`, one family as two pages (`FamilyPart`) that share its check and its join: its folders, which Files' row opens, and its settings, with members and Verified/Not verified, which the folders' gear and Settings' row open. Both show the hard warning;
-    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`: folders, settings, a folder opened) and one in Settings (the settings only). A `family:` request (a join) opens the folders in Files, a `letin:` one the settings in Settings; a leave goes back to the tab's own page (`onLeft`);
+    - `FamilyPage`, one family as one page in four parts (`FamilyPart`): Folders, People, Sharing, and Plan and storage (gone only once the server said there is nothing in it, `FamilyPlanShown`). Files' row opens it at its folders, Settings' row at its people; the hard warning and what else is wrong or under way stand above every part. The part's way to add is the button at the foot (`AddButton`), a manager's only; Rename family, Technical details and Leave family are in the bar's menu (`PageMenu`). A member's row says Verified, "Account changed", or "Couldn’t check"; "Not verified" is in its menu;
+    - `FamilyRoute`, one saved value in Files (`FilesScreen` in `ui/drive/FilesScreen.kt`) and one in Settings: the page at its folders, the page at its people, or a folder opened. A `family:` request (a join) opens the folders in Files, a `letin:` one the people in Settings, and a page already open goes to its people (`letInOpening`); a leave goes back to the tab's own page (`onLeft`);
     - the count on Files' row: who waits to be let in (`waitingIn`), read once a minute while Files' top is on screen (`countWaiting`), a manager's only;
     - the folder through `BrowseScreen`, its offers from `FolderCapabilities` as any folder's. A removed folder says so, with no search.
 - `ui/families/FamilyJoin.kt` (`InvitationSheet`, `JoinContent`) and `ui/families/FamilyCheck.kt` (`MemberCheckSheet`).
@@ -204,7 +204,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 
 [The rules](../../../docs/families-clients.md#leaving) are shared. Here:
 
-- Leave family (`GroupsApi.leave`) sits under Leaving on the family page, held back by `FamilySync.leaveBlocker`.
+- Leave family (`GroupsApi.leave`) is in the family page's menu, held back by `FamilySync.leaveBlocker`, whose reason stands under it. It is off until the member list is read.
 - A refusal says the web's words (`leaveWords`; the payer's in the server's own). The plans' words are `FamilyLapsedPlan.endsWhenYouLeave`.
 - A leave that lands runs `removedNow`:
     - keys, device record, rows, opened/family copies, kept files (no notice: the dialog says they go when there are any, `Offline.keepsOf`);
@@ -219,9 +219,9 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
 
 - The record (`Offline.Entry`, `Offline.Folder`) carries `family` (group id, and its name for the notice) and `seq`, how far the folder's feed had been read when it was kept. A record without them reads as before.
     - Records are looked up, replaced and removed by family, workspace and node (`Offline.Key`), never by a node's id alone: `via`, failures, list keys, job names (`TransferQueue.keepWork`) and the screens' marks too. A share of a family's kept file is a second record with a copy of its own.
-    - A row's key is `Vault.keepKey`: a family's only when that family's ledger opened the row. `Vault.keptCopy(item)` is the row's way to a copy, `Offline.file(entry)` On this phone's.
-    - The bytes are under `offline/family/<group>/<workspace>/<node>/<version>/`. Every id in a path is checked to be a UUID where the path is built (`folderOf`, `versionFolder`, `familyFolder`); the server picks them. The file's name is one leaf (`leaf`).
-    - A rename moves the copy as it is recorded (`remember`); a copy under its old name is still found (`whole`), so a stop between the two loses nothing.
+    - A row's key is `Vault.keepKey`: a family's only when that family's ledger opened the row. `Vault.keptCopy(item)` is the row's way to a copy, `Offline.kept(context, entry)` On this phone's.
+    - The bytes are sealed under `kept/family/<group>/<workspace>/<node>/<version>/` (`KeptPlace`), or still readable under `offline/family/…` with the same ids until `KeptReadable` has sealed them. Every id in a path is checked to be a UUID where the path is built; the server picks them.
+    - A rename changes the record alone.
     - Two keeps of one file may overlap: `remember` replaces nothing for a version whose copy isn't there, nor for one whose `seq` is behind the record's.
 - The bytes come through the family's ledger only: `keptFor` wants the folder's area open and the row opened by the ledger, as a preview does.
     - `KeepWorker` opens the family in its own vault first (`FamilyKeeps.run`, `FamilyUploads.open`). No answer and a refused family both end in `Result.retry()`: it waits, with no failed row, and deletes nothing.
@@ -232,7 +232,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
     - A check that got no answer, was refused, or never got route 2 takes the standing away, whatever the screens still show (`indexable` goes on listing after no answer; that is for browsing). Nothing is fetched meanwhile either.
     - One family folder route 25 no longer lists takes its copies when that same check ends accepted (`FamilySync.acceptedNow`), never as the folders are read, and without a notice, as a folder deleted in My files does.
 - Kept current by the family folder's feed, never by the own catalogue: `DriveViewModel.refreshKeptFamilies` after a pull that changed something, and once a minute on a quiet feed (a fetch that failed changes nothing in it); `Vault.refreshOffline` for loose files, the folder's job for a folder (`familyFolderStale`: a version or a name that differs).
-- It goes in the wipe that forgets the family's keys (`FamilySync.wipe`), whichever vault finds the removal. `data/drive/KeptRemovals.kt` is the one journal (`offline/removals.json`, the account's own), for a family and for one folder:
+- It goes in the wipe that forgets the family's keys (`FamilySync.wipe`), whichever vault finds the removal. `data/drive/KeptRemovals.kt` is the one journal (`offline/removals.json`, the account's own; not written while the last account's files there are still owed), for a family and for one folder:
     - Noted before the core forgets the family (taken back when the core keeps it: its guard not stored), whether or not anything is kept yet: a first keep may be on its way. While a note stands, what it covers is listed nowhere and nothing new of it is recorded. A wipe holds its note until the folders' counts moved (`holding`), and no other cleanup finishes it before.
     - A disk that takes no note (a full one) has the bytes moved aside or deleted at once instead; when that fails too, the core keeps the family and the next check tries again.
     - Then the folders' invalidation counts move, and `letGoOfKept` finishes it: the notice, the bytes moved aside (`offline/gone/<note>`) and the records in one step under `FamilyCopies.LOCK`, the bytes deleted outside it, the note last, once they are gone. Every step holds the account's generation and reads the note again, so a late cleanup never takes what was kept after a rejoin.
@@ -336,7 +336,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
 
 ### Manager screens
 
-- The family page shows Invite someone and Waiting to join to a manager (`FamiliesModel.manages`: own entry with `members`), and Invitations under the members.
+- The family page's People shows Invite someone and Waiting to join to a manager (`FamiliesModel.manages`: own entry with `members`), and Invitations under the members, who sent each in its menu.
 - The invite, turn-down and cancel dialogs are the model's (`InviteAsk`, `turningDown`, `cancelling`).
 - The invite dialog has a Let them manage the family switch row (`InviteAsk.manages`, `inviteManages`), with "They’ll manage the family once they’re in." under it when on.
 - Let them in on a waiting row asks once (`LetInAsk`, `askLetIn`/`confirmLetIn`/`dismissLetIn`, `LetInDialog`): "Let {first} in?", "{Name} ({email}) joins {family} and gets the family folders.", plus "{first} will manage the family." only when `invitedRoles` gives `members`. It shows once that check answered (`LetInAsk.roles`). A check that fails (route 6 or the core) shows "HushOS couldn’t check this invitation right now." with Try again (`failed`, `retryLetIn`), and Let them in stays disabled until a check answers. Cancel / Let them in.
@@ -457,7 +457,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
     - Disabled, with the web's removeBlocker words, for the only billing holder.
 - `RemoveDialog` is one dialog through confirm, the plan's confirm, the steps and the outcome (held, with Stop managing, then remove; changed; pending; failed).
 - A family folder row's menu has Delete family folder (`DeleteFolderDialog`, snackbar `“<name>” is deleted`).
-- A manager's Family folders section ends with a New family folder row (`NewFolderDialog`: Name, Create, as Drive's New folder; snackbar `“<name>” is ready. Everyone in <family> can open it.`). The name is trimmed and checked as a new folder's (`typedName`); a refusal stays on the dialog. Once staged (the outbox holds its entry), anything thrown while sending is said as kept (`FolderEnd.Pending`), never offered as a fresh Create; a kept one another manager's change overtakes is said until read (`sayEnd`, `ChainRoute.Areas`). Sign-out clears the dialog (`reset`).
+- A manager's Folders part has New family folder at its foot (`NewFolderDialog`: Name, Create, as Drive's New folder; snackbar `“<name>” is ready. Everyone in <family> can open it.`). The name is trimmed and checked as a new folder's (`typedName`); a refusal stays on the dialog. Once staged (the outbox holds its entry), anything thrown while sending is said as kept (`FolderEnd.Pending`), never offered as a fresh Create; a kept one another manager's change overtakes is said until read (`sayEnd`, `ChainRoute.Areas`). Sign-out clears the dialog (`reset`).
 - The left-due notice (`due.markLeft`, names from route 3's members whatever their state) says the phone is finishing it (`dueRunning`), or will at the next check.
 
 ## The family outbox
@@ -723,8 +723,8 @@ Code: `files/ProviderFamilies.kt`.
 ## Plan on the family page
 
 - `ui/families/FamilyPlan.kt`, `data/families/FamilyPlan.kt`, `GET /api/billing/groups/:id`.
-- It shows the plan's tier and the pool's size, Used, Paid by (only as the server names the payer), and "Billing is managed on the web."
-- Nothing while billing is off.
+- The page's Plan and storage: what is free (this account's own allowance, uploads in flight taken off), who stores how much, the plan's tier with the pool's size, places, Paid by (only as the server names the payer), and "Billing is managed on the web." Each person's storage shows only as the server sent it, never 0 for a figure it left out. What is free comes from the same round as the plan, and is said only with a used figure. Each person's use, and who pays, also go with this account's role (`roles` of the list and of the member list), not with the next answer. Only the newest question's answer counts (`planReads`).
+- No such part once the server said billing is off, or that there is no pool, no plan and none that lapsed; while it is read or couldn't be, the part says so.
 - Test: `FamilyPlanTest`, including a source scan: no family or account screen links to billing.
 
 ## Save to HushOS into a family folder

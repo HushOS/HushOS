@@ -110,6 +110,10 @@ public enum Resumable {
         progress: (Double) -> Void = { _ in },
         /* Every write only while the session (and a family item's family) stands (FamilyCopyGate). */
         gate: FamilyCopyGate? = nil,
+        /* False leaves the whole file at its `.part`: whoever asked looks at it before it goes anywhere (KeptStore.place). */
+        finish: Bool = true,
+        /* How many whole chunks a `.part` holds; all of them means that nothing is missing, whatever its length. */
+        held: ((URL) throws -> UInt64)? = nil,
         fetch: (UInt64) async throws -> Data
     ) async throws {
         let files = FileManager.default
@@ -120,11 +124,11 @@ public enum Resumable {
             if !files.fileExists(atPath: partial.path) { files.createFile(atPath: partial.path, contents: nil) }
         }
         let existing = (try? files.attributesOfItem(atPath: partial.path)[.size] as? UInt64) ?? 0
-        let kept = min(existing / chunkBytes, count)
+        let kept = min(try held?(partial) ?? existing / chunkBytes, count)
         let handle = try FileHandle(forWritingTo: partial)
         do {
             // Whatever came after the last whole chunk may be cut short: drop it and fetch that chunk again.
-            try handle.truncate(atOffset: kept * chunkBytes)
+            if kept < count { try handle.truncate(atOffset: kept * chunkBytes) }
             try handle.seekToEnd()
             var index = kept
             while index < count {
@@ -140,10 +144,10 @@ public enum Resumable {
             try? handle.close()
             throw error
         }
-        try guarded {
+        if finish { try guarded {
             if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
             try files.moveItem(at: partial, to: destination)
-        }
+        } }
     }
 }
 

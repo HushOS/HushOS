@@ -1,6 +1,21 @@
 package com.hushos.app.ui.families
 
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
+import com.hushos.app.ui.account.SettingsGroup
+import com.hushos.app.ui.EmptyState
+import com.hushos.app.ui.LocalFootBars
+import com.hushos.app.ui.NameField
+import com.hushos.app.ui.AddButton
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.key
+import androidx.compose.material3.Tab
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Group
 import com.hushos.app.ui.account.SettingsRow
 import com.hushos.app.ui.account.settingsRow
@@ -29,7 +44,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -56,7 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,7 +89,6 @@ import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.families.memberStandings
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
-import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.drive.BrowseScreen
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -90,21 +102,22 @@ import kotlinx.coroutines.launch
 
 /*
  * Families on the phone (docs/groups-mobile-plan.md, Android 1, 3 and 5's members; iOS's Families.swift): a row per family
- * in Settings, the family's page (the hard warning, Couldn't check, a removal, its folders, its members with Verified or
- * Not verified and Check it's Sam, Technical details), and each family folder as the Files list, read only. Every family
+ * in Settings, the family's page (the hard warning, Couldn't check, a removal, over its folders, people, sharing, and plan
+ * and storage), and each family folder as the Files list, read only. Every family
  * is checked on this phone first (FamilySync); the words are the web's.
  */
 
-/* Where Files and Account go in a family, by value in one place (each one's `familyRoute`): its folders, its settings, or one of its folders opened. */
+/* Where Files and Account go in a family, by value in one place (each one's `familyRoute`): its page at its folders or its people, or one of its folders opened. */
 sealed interface FamilyRoute {
-    data class Folders(val groupId: String) : FamilyRoute
-    data class Settings(val groupId: String) : FamilyRoute
+    val groupId: String
+    data class Folders(override val groupId: String) : FamilyRoute
+    data class People(override val groupId: String) : FamilyRoute
     /* A family's top folder, by its workspace too: a personal or shared row with the same id never stands in for it. */
-    data class Folder(val groupId: String, val rootId: String, val workspaceId: String? = null) : FamilyRoute
+    data class Folder(override val groupId: String, val rootId: String, val workspaceId: String? = null) : FamilyRoute
 
     fun save(): String = when (this) {
         is Folders -> "folders:$groupId"
-        is Settings -> "settings:$groupId"
+        is People -> "people:$groupId"
         is Folder -> "folder:$groupId:$rootId:${workspaceId.orEmpty()}"
     }
 
@@ -112,7 +125,7 @@ sealed interface FamilyRoute {
         fun of(saved: String?): FamilyRoute? = saved?.split(':')?.let { parts ->
             when {
                 parts.size == 2 && parts[0] == "folders" -> Folders(parts[1])
-                parts.size == 2 && parts[0] == "settings" -> Settings(parts[1])
+                parts.size == 2 && parts[0] == "people" -> People(parts[1])
                 parts.size == 3 && parts[0] == "folder" -> Folder(parts[1], parts[2])
                 parts.size == 4 && parts[0] == "folder" -> Folder(parts[1], parts[2], parts[3].ifEmpty { null })
                 else -> null
@@ -157,7 +170,7 @@ private fun FamilyStateLabel(model: DriveViewModel, groupId: String) {
 }
 
 /*
- * Settings' family rows: one per family, opening its settings, with what this person is in it. Somebody in none is told
+ * Settings' family rows: one per family, opening its people, with what this person is in it. Somebody in none is told
  * where one is made, with nothing to press; no row on a server without families, or before it answered.
  */
 @Composable
@@ -188,19 +201,19 @@ private fun StateLabel(text: String) {
         modifier = Modifier.background(alpine.warningSoft, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 1.dp))
 }
 
-/* The family's two pages: its folders (the web's /app/family/folders), and its settings (the web's /app/family). */
-enum class FamilyPart { FOLDERS, SETTINGS }
+/* The family page's parts, as the web's tabs. */
+enum class FamilyPart(val title: String) { FOLDERS("Folders"), PEOPLE("People"), SHARING("Sharing"), PLAN("Plan and storage") }
 
 /*
- * One family, as two pages that share its check on this phone and its join: its folders, which Files opens; and its
- * settings: who is in it with their roles and whether this person checked them, sharing, invitations, the member list's
- * technical details and leaving. While not let in (or let in with nothing on this phone or
- * account checking the family yet) the join takes the page's place, as the web's page redirects there.
+ * One family, one page in four parts: Folders, People, Sharing, and Plan and storage where there is something in it. Files
+ * opens it on its folders, Settings on its people (`part`). What this phone's check of the family found (the hard warning,
+ * Couldn't check, a removal, what is being finished) stands over every part. The part's one way to add is the button at the
+ * foot, and the bar's menu has Rename family, Technical details and Leave family. While not let in (or let in with nothing on
+ * this phone or account checking the family yet) the join takes the page's place, as the web's page redirects there.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft: () -> Unit, openFolder: (com.hushos.app.data.drive.NodeView) -> Unit = {},
-    openSettings: () -> Unit = {}, onBack: () -> Unit) {
+fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft: () -> Unit, openFolder: (com.hushos.app.data.drive.NodeView) -> Unit = {}, onBack: () -> Unit) {
     val alpine = Alpine.colors
     val families = model.families
     val name = families.name(groupId)
@@ -211,6 +224,9 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         ?: (state as? FamilyState.Failed)?.takeIf { it.words == com.hushos.app.data.families.FamilyWords.NO_ANSWER }?.let { families.shown[groupId] }
     val joining = state == FamilyState.Waiting || state == FamilyState.Unchecked || (state == null && summary?.state == "accepted")
     var waitTitle by remember { mutableStateOf<String?>(null) }
+    // The part asked for last; `showing`, below, is what the page can show of it.
+    var asked by rememberSaveable(groupId, part) { mutableStateOf(part) }
+    var technical by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     BackHandler(onBack = onBack)
     LaunchedEffect(groupId) {
@@ -223,6 +239,8 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
     val organizer = view?.members?.firstOrNull { "billing" in it.roles && !it.userId.equals(me, ignoreCase = true) }?.let { served(it.userId) }?.let { firstNameOf(it.name) }
     // Who this person checked, on this phone (3.8): read again after every finished check of the family and every trust change.
     var standings by remember { mutableStateOf<Map<String, MemberStanding>?>(null) }
+    // It couldn't be read here: said on each row, where no label would now look like "not verified".
+    var unread by remember { mutableStateOf(false) }
     var checkedWith by remember { mutableStateOf<String?>(null) }
     // Observed, not read once: a trust change must start the read again. Derived, so other state changes
     // (transfer progress) don't recompose the page.
@@ -234,6 +252,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         val read = view?.let { shown -> families.run(session) { it.memberStandings(shown) } ?: return@LaunchedEffect }
         val with = families.run(session) { it.checkedFamilyWith(groupId) } ?: return@LaunchedEffect
         standings = read?.getOrNull()
+        unread = read?.isFailure == true
         checkedWith = with.getOrNull()
     }
     /*
@@ -256,6 +275,24 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         }
         families.loadManaged(groupId, session)
     }
+    val active = summary?.state == "active" && state != FamilyState.Wiped
+    // The plan, with this account's own figures for what is free: again after every finished check of the family.
+    LaunchedEffect(groupId, active, families.refreshed[groupId]) {
+        if (active) families.loadPlan(groupId, families.begin() ?: return@LaunchedEffect)
+    }
+    // Who is in the family, read here even when its check didn't accept it (a fork, a failed check after a cold start), so the
+    // menu says up front what the server would refuse.
+    val unloaded = active && state != null && families.details[groupId] == null
+    LaunchedEffect(groupId, unloaded, families.refreshed[groupId]) {
+        if (unloaded) families.loadMembers(groupId, families.begin() ?: return@LaunchedEffect)
+    }
+    // A tapped "waiting to join" notice, with the page already open at another part.
+    LaunchedEffect(families.letInOpening) { if (families.letInOpening?.groupId.equals(groupId, ignoreCase = true)) asked = FamilyPart.PEOPLE }
+    val plan = FamilyPlanShown.of(families.plans[groupId]) { read ->
+        read.plan?.let { FamilyPlanLines.of(it, groupId, me, summary?.roles.orEmpty(), families.details[groupId]?.members, families.details[groupId]?.seats, read.allowance) }
+    }
+    val parts = FamilyPart.entries.filter { it != FamilyPart.PLAN || plan != FamilyPlanShown.Nothing }
+    val showing = asked.takeIf { it in parts } ?: FamilyPart.FOLDERS
     families.inviting?.takeIf { it.groupId == groupId }?.let { InviteDialog(model, it) }
     families.turningDown?.takeIf { it.first == groupId }?.let { (_, person) -> TurnDownDialog(model, groupId, person, name) }
     families.cancelling?.takeIf { it.first == groupId }?.let { (_, invitation) -> CancelInvitationDialog(model, groupId, invitation) }
@@ -277,20 +314,37 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         }
     }
     families.renamingFamily?.takeIf { it.groupId == groupId }?.let { RenameFamilyDialog(model, it) }
+    if (technical && view != null) TechnicalDialog(view) { technical = false }
+    val adds = !joining && manages && view != null
     Scaffold(contentWindowInsets = WindowInsets(0), containerColor = alpine.ground, topBar = {
-        DestinationBar(if (joining) waitTitle ?: "Join $name" else name, onBack = onBack) {
-            // Who is in it, inviting and leaving: the web's Family settings. Also for a family that couldn't be checked.
-            if (part == FamilyPart.FOLDERS) {
-                if (!joining && state != FamilyState.Wiped && summary != null) IconButton(onClick = openSettings) { Icon(Icons.Outlined.Settings, "Family settings", tint = alpine.inkMuted) }
+        Column {
+            DestinationBar(if (joining) waitTitle ?: "Join $name" else name, onBack = onBack) {
+                if (!joining && (active || view != null)) PageMenu(name,
+                    rename = if (adds) ({ families.askRenameFamily(groupId, name) }) else null,
+                    technical = if (view != null) ({ technical = true }) else null,
+                    leave = if (active) ({ families.askLeave(groupId) }) else null,
+                    // The server's own rule, on the member list it sent. Not before that list is here: the dialog couldn't say
+                    // that the last one out ends the family.
+                    leavable = families.details[groupId] != null,
+                    cantLeave = families.details[groupId]?.members?.let { FamilySync.leaveBlocker(me, it) })
             }
-            // A manager's: Rename family, beside the name (the web's pencil).
-            else if (manages && !joining && view != null) IconButton(onClick = { families.askRenameFamily(groupId, name) }) {
-                Icon(Icons.Outlined.Edit, "Rename family", tint = alpine.inkMuted)
+            if (!joining && view != null) PrimaryScrollableTabRow(selectedTabIndex = parts.indexOf(showing), containerColor = alpine.ground, contentColor = alpine.primary, edgePadding = AlpineSpace.S1,
+                divider = { HorizontalDivider(color = alpine.rule) }) {
+                for (each in parts) Tab(selected = each == showing, onClick = { asked = each }, selectedContentColor = alpine.primary, unselectedContentColor = alpine.inkMuted,
+                    text = { Text(each.title, maxLines = 1) })
             }
+        }
+    }, floatingActionButton = {
+        if (adds) when (showing) {
+            FamilyPart.FOLDERS -> AddButton("New family folder", Icons.Outlined.CreateNewFolder) { families.askNewFolder(groupId) }
+            FamilyPart.PEOPLE -> AddButton("Invite someone", Icons.Outlined.PersonAdd) { families.askInvite(groupId) }
+            else -> {}
         }
     }) { padding ->
         PullToRefreshBox(isRefreshing = families.syncing[groupId] == true, onRefresh = { scope.launch { families.refreshPage(groupId) } }, modifier = Modifier.padding(padding).fillMaxSize()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S8)) {
+            // Each part keeps its own place in its list, also while another is shown.
+            val places = FamilyPart.entries.map { key(it) { rememberScrollState() } }
+            Column(Modifier.fillMaxSize().verticalScroll(places[showing.ordinal]).padding(top = AlpineSpace.S2, bottom = 88.dp + LocalFootBars.current)) {
                 when {
                     joining -> JoinContent(model, groupId, name, title = { waitTitle = it }, onJoined = {})
                     view != null -> {
@@ -300,67 +354,105 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
                             // Named as route 3 names them, whatever their state now (they left): the web's firstNames.
                             val everyone = families.details[groupId]?.members.orEmpty()
                             val who = gone.map { id -> everyone.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.name?.let(::firstNameOf) ?: "Someone" }
-                            Notice("${namesInWords(who)} left the family. A manager needs to finish that before anyone can join or roles change.",
+                            Notice("${namesInWords(who)} left the family. A manager must finish that before anyone joins or roles change.",
                                 if (families.dueRunning[groupId] == true) "HushOS is finishing it on this device now."
                                 else "HushOS tries again by itself.")
                         }
-                        KeyChanges(model, groupId, name, view)
+                        KeyChanges(model, groupId, view)
                         // What a key change did with the folders' shares and links, for the managers to look over.
                         if (manages) for ((_, report) in families.carryReports.filterValues { it.first == groupId }) {
                             Info("Shared outside the family", carryReportLines(report.second))
                         }
-                        if (part == FamilyPart.FOLDERS) {
-                            WaitingNotice(families.waitingIn(groupId), openSettings)
-                            Folders(model, view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
-                                rename = if (manages) { area, root, name -> families.askRenameFolder(groupId, area.workspaceId, root.id, name) } else null,
-                                writable = families::writable, create = if (manages) { { families.askNewFolder(groupId) } } else null)
-                        } else {
-                            // A manager's: Invite someone, and who waits to be let in (6.8).
-                            if (manages) { InviteRow(model, groupId); ManagedError(model, groupId); Waiting(model, groupId, name) }
-                            // A handover left half done (billing given, not yet let go of here): the page offers its last step.
-                            if (manages) com.hushos.app.data.families.handoverToFinish(view, me)?.let { other ->
-                                served(other)?.let { who -> FinishHandover(model, groupId, FamilyMemberRef(other, who.email.orEmpty(), who.name)) }
+                        when (showing) {
+                            FamilyPart.FOLDERS -> {
+                                Spacer(Modifier.height(AlpineSpace.S2))
+                                if (manages) WaitingNotice(families.waiting[groupId].orEmpty().filter { !it.inFamily }) { asked = FamilyPart.PEOPLE }
+                                Folders(model, view, openFolder, delete = if (manages) { area -> families.askDeleteFolder(groupId, area.workspaceId, area.name ?: "Family folder") } else null,
+                                    rename = if (manages) { area, root, name -> families.askRenameFolder(groupId, area.workspaceId, root.id, name) } else null,
+                                    writable = families::writable)
                             }
-                            Subheader("Members")
-                            val iAmOrganizer = view.members.any { it.userId.equals(me, ignoreCase = true) && "billing" in it.roles }
-                            for (member in view.members) {
-                                val who = served(member.userId)
-                                val you = member.userId.equals(me, ignoreCase = true)
-                                val standing = standings?.get(member.userId.lowercase())
-                                val ref = FamilyMemberRef(member.userId, who?.email.orEmpty(), who?.name ?: "Someone")
-                                // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
-                                // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
-                                val roles = if (!manages || you || who == null) emptyList() else buildList {
-                                    if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP)) })
-                                    else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE)) })
-                                    // Not while a handover is left half done: Finish handing over is the way on from there.
-                                    if (iAmOrganizer && "billing" !in member.roles && com.hushos.app.data.families.handoverToFinish(view, me) == null)
-                                        add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER)) })
+                            FamilyPart.PEOPLE -> {
+                                // Who waits to be let in (6.8).
+                                if (manages) { ManagedError(model, groupId); Waiting(model, groupId) }
+                                // A handover left half done (billing given, not yet let go of here): the page offers its last step.
+                                if (manages) com.hushos.app.data.families.handoverToFinish(view, me)?.let { other ->
+                                    served(other)?.let { who -> FinishHandover(model, groupId, FamilyMemberRef(other, who.email.orEmpty(), who.name)) }
                                 }
-                                // Last on a manager's menu (the web's MemberList): Remove from family, or why it can't be done yet.
-                                val remove = if (!manages || you || who == null) null
-                                    else RemoveItem(removeBlocker(member.userId, firstNameOf(who.name), named)) { families.askRemove(groupId, ref, member) }
-                                MemberRow(who?.name ?: "Someone", who?.email, member.userId, FamilySync.rolesLine(member.roles), you, standing, roles,
-                                    busy = families.roleBusy != null, remove = remove) { _ -> startCheck(ref, standing) }
+                                val iAmOrganizer = view.members.any { it.userId.equals(me, ignoreCase = true) && "billing" in it.roles }
+                                SettingsGroup("Members") {
+                                    // The organizer first, then everyone in the list's own order, as on the web.
+                                    for (member in view.members.sortedBy { "billing" !in it.roles }) key(member.userId) {
+                                        val who = served(member.userId)
+                                        val you = member.userId.equals(me, ignoreCase = true)
+                                        val standing = standings?.get(member.userId.lowercase())
+                                        val ref = FamilyMemberRef(member.userId, who?.email.orEmpty(), who?.name ?: "Someone")
+                                        // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
+                                        // Confirmed once each, never after a check first (the manager rule was dropped 2026-12-01).
+                                        val roles = if (!manages || you || who == null) emptyList() else buildList {
+                                            if ("members" in member.roles) add("Stop them managing the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.STOP)) })
+                                            else add("Let them manage the family" to { families.askRole(RoleAsk(groupId, ref, RoleKind.MANAGE)) })
+                                            // Not while a handover is left half done: Finish handing over is the way on from there.
+                                            if (iAmOrganizer && "billing" !in member.roles && com.hushos.app.data.families.handoverToFinish(view, me) == null)
+                                                add("Make them the organizer" to { families.askRole(RoleAsk(groupId, ref, RoleKind.ORGANIZER)) })
+                                        }
+                                        // Last on a manager's menu (the web's MemberList): Remove from family, or why it can't be done yet.
+                                        val remove = if (!manages || you || who == null) null
+                                            else RemoveItem(removeBlocker(member.userId, firstNameOf(who.name), named)) { families.askRemove(groupId, ref, member) }
+                                        MemberRow(who?.name ?: "Someone", who?.email, member.userId, FamilySync.rolesLine(member.roles), you, standing, unread, roles,
+                                            busy = families.roleBusy != null, remove = remove) { startCheck(ref, standing) }
+                                    }
+                                }
+                                if (manages) Invitations(model, groupId)
                             }
-                            if (manages) Invitations(model, groupId)
-                            // Sharing from the family's folders: the setting, and a manager's list of what is shared outside it.
-                            SharingSetting(model, groupId, view, manages)
-                            if (manages) SharedOutside(model, groupId, view)
-                            FamilyPlanSection(model, groupId)
-                            TechnicalDetailsRow(view)
-                            Leaving(model, groupId, me)
+                            FamilyPart.SHARING -> {
+                                Spacer(Modifier.height(AlpineSpace.S2))
+                                SharingSetting(model, groupId, view, manages)
+                                if (manages) SharedOutside(model, groupId, view)
+                            }
+                            FamilyPart.PLAN -> {
+                                Spacer(Modifier.height(AlpineSpace.S2))
+                                FamilyPlanPart(plan) { scope.launch { families.begin()?.let { families.loadPlan(groupId, it) } } }
+                            }
                         }
                     }
                     else -> {
                         Alerts(model, groupId, name, state, organizer)
                         if (state == null || families.syncing[groupId] == true) Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { LoadingIndicator() }
-                        // A family this phone couldn't check (or found shown differently) can still be left, as on the web.
-                        else if (part == FamilyPart.SETTINGS && summary?.state == "active" && state != FamilyState.Wiped) Leaving(model, groupId, me)
                     }
                 }
             }
         }
+    }
+}
+
+/*
+ * What is done to the family itself: Rename family for those who manage it, Technical details, and Leave family, held back
+ * with the reason when the member list already shows the server would refuse it (the organizer, the last manager). A family
+ * this phone couldn't check, or found shown differently, can still be left, as on the web.
+ */
+@Composable
+private fun PageMenu(name: String, rename: (() -> Unit)?, technical: (() -> Unit)?, leave: (() -> Unit)?, leavable: Boolean, cantLeave: String?) {
+    val alpine = Alpine.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, "More for $name", tint = alpine.inkMuted) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+            rename?.let { DropdownMenuItem(text = { Text("Rename family") }, onClick = { open = false; it() }) }
+            technical?.let { DropdownMenuItem(text = { Text("Technical details") }, onClick = { open = false; it() }) }
+            leave?.let {
+                DropdownMenuItem(text = { WithReason("Leave family", cantLeave, leavable && cantLeave == null) }, enabled = leavable && cantLeave == null, onClick = { open = false; it() })
+            }
+        }
+    }
+}
+
+/* A menu's action that takes something away, or, off, why it can't be done yet under it. */
+@Composable
+private fun WithReason(action: String, reason: String?, enabled: Boolean) {
+    val alpine = Alpine.colors
+    Column(if (reason != null) Modifier.padding(vertical = AlpineSpace.S1) else Modifier) {
+        Text(action, color = if (enabled) alpine.danger else alpine.inkMuted)
+        reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
     }
 }
 
@@ -371,7 +463,7 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
  * (FamilyUploads.waitingOutKeyChanges), as the web's notice says.
  */
 @Composable
-private fun KeyChanges(model: DriveViewModel, groupId: String, family: String, view: FamilyView) {
+private fun KeyChanges(model: DriveViewModel, groupId: String, view: FamilyView) {
     val running = view.areas.filter { it.rotating }
     val walks = model.families.walks.filterValues { it.groupId == groupId }
     fun nameOf(workspaceId: String) = view.areas.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }?.name ?: "A family folder"
@@ -381,25 +473,21 @@ private fun KeyChanges(model: DriveViewModel, groupId: String, family: String, v
         val progress = if (done > 0) " $done ${if (done == 1) "item" else "items"} done so far." else ""
         // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
         val waiting = walks.entries.sortedBy { it.key }.firstNotNullOfOrNull { it.value.waiting }?.let { " $it" } ?: ""
-        Info("Replacing keys in the family folders", "$what$progress Everything stays readable meanwhile; an upload to a folder waits until its new keys reach it.$waiting")
+        Info("Replacing keys in the family folders", "$what$progress You can still open everything; uploads wait until it’s done.$waiting")
     }
     for ((workspaceId, walk) in walks) {
         val error = walk.error ?: continue
         // Nothing is promised where only an update helps.
-        Notice("Replacing keys in ${nameOf(workspaceId)} stopped", if (error == com.hushos.app.data.families.WALK_OUTDATED) error else "$error HushOS tries again the next time it checks $family.")
+        Notice("Replacing keys in ${nameOf(workspaceId)} stopped", if (error == com.hushos.app.data.families.WALK_OUTDATED) error else "$error HushOS tries again by itself.")
     }
 }
 
-/* What the family's count in Files stands for, said where it leads (the web's notice): its settings say who. */
+/* What the family's count in Files stands for, said where the page opens: who waits, and People, where they are let in. */
 @Composable
-private fun WaitingNotice(waiting: Int, open: () -> Unit) {
-    if (waiting == 0) return
-    val alpine = Alpine.colors
-    Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2).clip(RoundedCornerShape(12.dp)).background(alpine.tint)
-        .clickable(onClick = open).heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (waiting == 1) "Someone is waiting for you" else "$waiting people are waiting for you", style = MaterialTheme.typography.titleSmall, color = alpine.ink, modifier = Modifier.weight(1f))
-        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
-    }
+private fun WaitingNotice(people: List<com.hushos.app.data.families.PendingPerson>, open: () -> Unit) {
+    val first = people.firstOrNull() ?: return
+    if (people.size == 1) SettingsGroup { SettingsRow("${com.hushos.app.data.trust.lineName(first.name, first.email) ?: "Someone"} is waiting to join", leading = { PersonAvatar(first.name, first.userId, 36.dp) }, onClick = open) }
+    else SettingsGroup { SettingsRow("${people.size} people are waiting to join", icon = Icons.Outlined.Group, onClick = open) }
 }
 
 /* A notice in the calm colours, for what is under way rather than wrong (the web's info alert). */
@@ -414,35 +502,9 @@ private fun Info(title: String, body: String) {
 }
 
 /*
- * Leaving (route 20, the web's Leaving setting and LeaveDialog): Leave family, disabled with the reason when the member list
- * already shows the server would refuse (the organizer, the last manager), asked once, then this phone forgets the family.
- * The server stays the judge: its refusal shows in the dialog, and lapsed plans it names are said and confirmed by id.
- */
-@Composable
-private fun Leaving(model: DriveViewModel, groupId: String, me: String) {
-    val alpine = Alpine.colors
-    val families = model.families
-    val members = families.details[groupId]?.members
-    LaunchedEffect(groupId, members == null) {
-        if (members != null) return@LaunchedEffect
-        val session = families.begin() ?: return@LaunchedEffect
-        families.loadMembers(groupId, session)
-    }
-    val blocker = members?.let { FamilySync.leaveBlocker(me, it) }
-    Subheader("Leaving")
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2, top = AlpineSpace.S2, bottom = AlpineSpace.S2),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(blocker ?: "You’ll lose the family folders. Your own files stay yours.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
-            modifier = Modifier.weight(1f))
-        TextButton(onClick = { families.askLeave(groupId) }, enabled = members != null && blocker == null, modifier = Modifier.heightIn(min = 44.dp)) {
-            Text("Leave family", color = if (members != null && blocker == null) alpine.danger else alpine.inkMuted)
-        }
-    }
-}
-
-/*
- * The leave dialog, drawn by the family page from the model's LeaveAsk (so a rotation or a fold redraws it with its
- * request, plans and words), never from the screen's own state.
+ * Leaving (route 20, the web's LeaveDialog): asked once, then this phone forgets the family. The server stays the judge: its
+ * refusal shows here, and lapsed plans it names are said and confirmed by id. Drawn by the family page from the model's
+ * LeaveAsk (so a rotation or a fold redraws it with its request, plans and words), never from the screen's own state.
  */
 @Composable
 private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
@@ -454,6 +516,8 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
     val alone = families.details[ask.groupId]?.members?.count { it.state == "active" } == 1
     val busy = ask.busy
     val plans = ask.plans
+    // What was sent through their own links into its folders and isn't added yet: nobody else can open it.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(ask.groupId) { model.addLinks.lossOfFamily(ask.groupId) }
     val error = ask.error
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissLeave() },
@@ -463,21 +527,14 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
                 Text(if (alone) "Nobody else is in $family, so leaving ends it. You lose the family folders, not your own files."
                     else "You’ll lose the family folders. Your own files stay yours.")
                 if (kept) Text("Files from $family kept on this phone are removed.")
+                com.hushos.app.ui.sharing.LossLine(loss, "your links")
                 if (plans.isNotEmpty()) Text(com.hushos.app.data.families.FamilyLapsedPlan.endsWhenYouLeave(family, plans))
                 error?.let { Text(it, color = alpine.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { families.confirmLeave(family) }, enabled = !busy) { Text(if (busy) "Leaving" else "Leave family", color = alpine.danger) } },
+        confirmButton = { TextButton(onClick = { families.confirmLeave(family) }, enabled = !busy && loss.known) { Text(if (busy) "Leaving" else "Leave family", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
         dismissButton = { TextButton(onClick = { families.dismissLeave() }, enabled = !busy) { Text("Cancel") } },
     )
-}
-
-/* Invite someone: the page's one blue button for a manager (the web's header button). */
-@Composable
-private fun InviteRow(model: DriveViewModel, groupId: String) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-        androidx.compose.material3.Button(onClick = { model.families.askInvite(groupId) }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Invite someone") }
-    }
 }
 
 /* Who waits or the invitations didn't load: why, with Try again; the rows last read stay below. */
@@ -497,46 +554,53 @@ private fun ManagedError(model: DriveViewModel, groupId: String) {
  * changed is said, with Drop it and let them in.
  */
 @Composable
-private fun Waiting(model: DriveViewModel, groupId: String, family: String) {
+private fun Waiting(model: DriveViewModel, groupId: String) {
     val alpine = Alpine.colors
     val families = model.families
     val people = families.waiting[groupId].orEmpty()
     if (people.isEmpty()) return
-    Subheader("Waiting to join")
-    for (person in people) {
-        val row = families.waitingRow(groupId, person.userId)
-        val first = firstNameOf(person.name)
-        Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PersonAvatar(person.name, person.userId)
-                Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-                    Text(person.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(person.email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (person.inFamily) Text("Already in a family", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+    SettingsGroup("Waiting to join") {
+        for (person in people) key(person.userId) {
+            val row = families.waitingRow(groupId, person.userId)
+            val first = firstNameOf(person.name)
+            Column(Modifier.settingsRow().padding(vertical = AlpineSpace.S1), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
+                Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                    PersonAvatar(person.name, person.userId)
+                    Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
+                        Text(person.name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(person.email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        if (person.inFamily) Text("Already in a family", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    }
                 }
+                if (row.keptOther) Column(Modifier.fillMaxWidth().background(alpine.warningSoft, RoundedCornerShape(12.dp)).padding(AlpineSpace.S3), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+                    Text("$first’s account changed before this was sent. Drop it and let $first in again.",
+                        style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
+                    com.hushos.app.ui.SecondButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+                        Text("Drop it and let them in")
+                    }
+                }
+                if (!person.inFamily) {
+                    val notNow = @Composable { wide: Modifier ->
+                        com.hushos.app.ui.SecondButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = wide.heightIn(min = 44.dp)) {
+                            Text(if (row.busy == "decline") "Turning down" else "Not now", textAlign = TextAlign.Center)
+                        }
+                    }
+                    val letIn = @Composable { wide: Modifier ->
+                        com.hushos.app.ui.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = wide.heightIn(min = 44.dp)) {
+                            Text(if (row.busy == "send") "Letting them in" else "Let them in", textAlign = TextAlign.Center)
+                        }
+                    }
+                    // Side by side, or one over the other where large text wouldn't fit half the width.
+                    if (LocalDensity.current.fontScale > 1.4f) Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) { notNow(Modifier.fillMaxWidth()); letIn(Modifier.fillMaxWidth()) }
+                    else Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) { notNow(Modifier.weight(1f)); letIn(Modifier.weight(1f)) }
+                }
+                row.error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.danger) }
             }
-            if (!person.inFamily) Row(Modifier.fillMaxWidth().padding(start = 56.dp, top = AlpineSpace.S2), horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                androidx.compose.material3.OutlinedButton(onClick = { families.askTurnDown(groupId, person) }, enabled = row.busy == null, modifier = Modifier.heightIn(min = 44.dp)) {
-                    Text(if (row.busy == "decline") "Turning down" else "Not now")
-                }
-                androidx.compose.material3.Button(onClick = { families.askLetIn(groupId, person) }, enabled = row.busy == null && !row.keptOther, modifier = Modifier.heightIn(min = 44.dp)) {
-                    Text(if (row.busy == "send") "Letting them in" else "Let them in")
-                }
-            }
-            if (row.keptOther) Column(Modifier.fillMaxWidth().padding(start = 56.dp, top = AlpineSpace.S2).background(alpine.warningSoft, RoundedCornerShape(12.dp)).padding(AlpineSpace.S3),
-                verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                Text("$first’s account changed before this was sent. Drop it and let $first in again.",
-                    style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
-                androidx.compose.material3.OutlinedButton(onClick = { families.dropAndLetIn(groupId, person) }, enabled = row.busy == null, modifier = Modifier.heightIn(min = 44.dp)) {
-                    Text("Drop it and let them in")
-                }
-            }
-            row.error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.danger, modifier = Modifier.padding(start = 56.dp, top = AlpineSpace.S1)) }
         }
     }
 }
 
-/* The invitations still open (the web's InvitationList): who, until when, by whom, and Cancel invitation. */
+/* The invitations still open (the web's InvitationList): who and until when; who sent it and Cancel invitation in its menu. */
 @Composable
 private fun Invitations(model: DriveViewModel, groupId: String) {
     val alpine = Alpine.colors
@@ -545,25 +609,34 @@ private fun Invitations(model: DriveViewModel, groupId: String) {
     if (open.isEmpty()) return
     val members = families.details[groupId]?.members.orEmpty()
     fun inviter(id: String?) = members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.let { m -> m.name + (m.email?.let { " ($it)" } ?: "") } ?: "a manager"
-    Subheader("Invitations")
-    for (invitation in open) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = AlpineSpace.S4, end = AlpineSpace.S2, top = AlpineSpace.S2, bottom = AlpineSpace.S2),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(invitation.email ?: "Someone invited", style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Open until ${dayOf(invitation.expiresAt)}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                Text("Invited by ${inviter(invitation.invitedBy)}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+    SettingsGroup("Invitations") {
+        for (invitation in open) key(invitation.id) {
+            val email = invitation.email ?: "Someone invited"
+            Row(Modifier.settingsRow(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                    Text(email, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    Text("Open until ${dayOf(invitation.expiresAt)}", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                }
+                Box {
+                    var menu by remember { mutableStateOf(false) }
+                    // The dots end where the members' do; the button around them is reach.
+                    IconButton(onClick = { menu = true }, modifier = Modifier.offset(x = 12.dp)) { Icon(Icons.Outlined.MoreVert, "More for $email", tint = alpine.inkMuted) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
+                        Text("Invited by ${inviter(invitation.invitedBy)}", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted,
+                            modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = AlpineSpace.S2))
+                        DropdownMenuItem(text = { Text("Cancel invitation", color = alpine.danger) }, onClick = { menu = false; families.askCancel(groupId, invitation) })
+                    }
+                }
             }
-            TextButton(onClick = { families.askCancel(groupId, invitation) }, modifier = Modifier.heightIn(min = 44.dp)) { Text("Cancel invitation", color = alpine.danger) }
         }
     }
 }
 
-/* "4 Nov", or "4 Nov 2027" in another year, as the web's formatDay. */
+/* "29 December", or "29 December 2027" in another year. */
 private fun dayOf(iso: String): String = runCatching {
     val at = java.time.Instant.parse(iso).atZone(java.time.ZoneId.systemDefault())
-    val pattern = if (at.year == java.time.LocalDate.now().year) "d MMM" else "d MMM yyyy"
-    java.time.format.DateTimeFormatter.ofPattern(pattern).format(at)
+    val pattern = if (at.year == java.time.LocalDate.now().year) "d MMMM" else "d MMMM yyyy"
+    java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.UK).format(at)
 }.getOrDefault(iso)
 
 /* Invite someone (the web's InviteDialog), drawn from the model's InviteAsk. */
@@ -602,7 +675,7 @@ private fun FinishHandover(model: DriveViewModel, groupId: String, member: Famil
     val who = firstNameOf(member.name)
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Text("$who is an organizer now, and so are you still.", style = MaterialTheme.typography.bodyMedium)
-        androidx.compose.material3.Button(onClick = { model.families.finishHandingOver(groupId, member) }, enabled = model.families.roleBusy == null,
+        com.hushos.app.ui.Button(onClick = { model.families.finishHandingOver(groupId, member) }, enabled = model.families.roleBusy == null,
             modifier = Modifier.heightIn(min = 44.dp)) { Text("Finish handing over to $who") }
     }
 }
@@ -676,46 +749,49 @@ private fun CancelInvitationDialog(model: DriveViewModel, groupId: String, invit
     )
 }
 
-/* A member: avatar, name, address, role, "Account changed"; Verified or Not verified at the right; the row's menu checks them. */
+/*
+ * A member: avatar, name and address, the role at the row's end (under the name where both don't fit), and what this phone's
+ * check says where it matters: Verified, "Account changed", or that it couldn't be read. "Not verified" is in the menu, beside
+ * Check it's Sam: on the row it read as a warning about somebody just invited.
+ */
 @Composable
-private fun MemberRow(name: String, email: String?, userId: String, roles: String, you: Boolean, standing: MemberStanding?,
-    roleItems: List<Pair<String, () -> Unit>> = emptyList(), busy: Boolean = false, remove: RemoveItem? = null, check: (personal: Boolean) -> Unit) {
+private fun MemberRow(name: String, email: String?, userId: String, role: String, you: Boolean, standing: MemberStanding?, unread: Boolean,
+    roleItems: List<Pair<String, () -> Unit>>, busy: Boolean, remove: RemoveItem?, check: () -> Unit) {
     val alpine = Alpine.colors
     var menu by remember { mutableStateOf(false) }
     val checkable = !you && !email.isNullOrEmpty()
-    Box(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 72.dp).then(if (checkable) Modifier.clickable { menu = true } else Modifier)
-                .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2).semantics(mergeDescendants = true) {},
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    val acts = checkable || roleItems.isNotEmpty() || remove != null
+    Box {
+        Row(Modifier.settingsRow(if (acts) Modifier.clickable(onClickLabel = "More for $name") { menu = true } else Modifier.semantics(mergeDescendants = true) {}),
+            verticalAlignment = Alignment.CenterVertically) {
             PersonAvatar(name, userId)
             Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
-                Text(if (you) "$name (you)" else name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!email.isNullOrEmpty()) Text(email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(roles, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                if (standing == MemberStanding.CHANGED) Text("Account changed", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (you) "$name (you)" else name, style = MaterialTheme.typography.bodyLarge, color = alpine.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = AlpineSpace.S3))
+                    Text(role, style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
+                }
+                if (!email.isNullOrEmpty()) Text(email, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                if (!you) when {
+                    standing == MemberStanding.CHANGED -> Text("Account changed", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    standing == MemberStanding.VERIFIED -> VerifiedLabel(true)
+                    unread -> Text("Couldn’t check", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                }
             }
-            if (!you && standing != null && standing != MemberStanding.CHANGED) VerifiedLabel(standing == MemberStanding.VERIFIED, Modifier.padding(start = AlpineSpace.S2))
+            if (acts) Icon(Icons.Outlined.MoreVert, null, tint = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S2))
         }
         // Anchored at the row's end, under it, as the other menus on a row open, never over the next member.
         Box(Modifier.align(Alignment.BottomEnd)) { DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-            val first = firstNameOf(name)
-            DropdownMenuItem(text = { Text(if (standing == MemberStanding.VERIFIED) "Check again" else "Check it’s $first") }, onClick = {
-                menu = false
-                check(standing == MemberStanding.CHANGED)
-            })
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(if (standing == MemberStanding.VERIFIED) "Check again" else "Check it’s ${firstNameOf(name)}")
+                        if (standing == MemberStanding.NOT_VERIFIED) Text("Not verified", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
+                    }
+                }, enabled = checkable, onClick = { menu = false; check() },
+            )
             for ((label, act) in roleItems) DropdownMenuItem(text = { Text(label) }, enabled = !busy, onClick = { menu = false; act() })
             remove?.let { item ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text("Remove from family", color = if (item.blocked == null) alpine.danger else alpine.inkMuted)
-                            item.blocked?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
-                        }
-                    },
-                    enabled = item.blocked == null && !busy, onClick = { menu = false; item.act() },
-                )
+                DropdownMenuItem(text = { WithReason("Remove from family", item.blocked, item.blocked == null && !busy) }, enabled = item.blocked == null && !busy, onClick = { menu = false; item.act() })
             }
         } }
     }
@@ -725,13 +801,10 @@ private fun MemberRow(name: String, email: String?, userId: String, roles: Strin
 @Composable
 private fun Folders(model: DriveViewModel, view: FamilyView, open: (com.hushos.app.data.drive.NodeView) -> Unit, delete: ((com.hushos.app.data.families.FamilyArea) -> Unit)? = null,
     rename: ((com.hushos.app.data.families.FamilyArea, com.hushos.app.data.drive.NodeView, String) -> Unit)? = null,
-    writable: (String) -> Boolean = { false }, create: (() -> Unit)? = null) {
+    writable: (String) -> Boolean = { false }) {
     val alpine = Alpine.colors
-    // A manager makes one from the row below, so the empty line names only who can.
-    if (view.areas.isEmpty()) Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-        Text("No family folders yet", style = MaterialTheme.typography.bodyLarge)
-        if (create == null) Text("Someone who manages the family can make one.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-    }
+    // A manager makes one from the button at the foot, so the empty line names only who can.
+    if (view.areas.isEmpty()) EmptyState("No family folders yet", if (delete == null) "Someone who manages the family can make one." else null, Modifier.padding(top = 64.dp))
     for (area in view.areas.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() })) {
         val root = area.root?.takeIf { area.openable }
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).then(if (root != null) Modifier.clickable { open(root) } else Modifier)
@@ -761,12 +834,6 @@ private fun Folders(model: DriveViewModel, view: FamilyView, open: (com.hushos.a
             } else if (root != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = alpine.inkMuted)
         }
     }
-    // A manager's: New family folder, last in the list (the web's header button; Invite someone stays the page's blue one).
-    if (create != null) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClickLabel = "New family folder", onClick = create)
-        .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.CreateNewFolder, null, tint = alpine.primary) }
-        Text("New family folder", style = MaterialTheme.typography.bodyLarge, color = alpine.primary, modifier = Modifier.padding(start = AlpineSpace.S4))
-    }
 }
 
 /* Keep on this phone for a whole family folder, as any folder's sheet offers it (ItemActions). */
@@ -778,7 +845,7 @@ private fun KeepFolderItem(model: DriveViewModel, top: com.hushos.app.data.vault
         (state.queued + state.transfers).any { it.kind == "keep" && it.node == top.id && !it.done } ->
             DropdownMenuItem(text = { Text("Keeping on this phone…") }, enabled = false, onClick = {})
         state.keptFolders.any(model.keepKey(top)::names) -> DropdownMenuItem(text = { Text("Remove from this phone") }, onClick = {
-            close(); model.setKeptDownloaded(top, false); model.notify("Off this phone, still in HushOS.")
+            close(); model.setKeptDownloaded(top, false)
         })
         else -> DropdownMenuItem(text = { Text("Keep on this phone") }, onClick = { close(); model.setKeptDownloaded(top, true) })
     }
@@ -808,18 +875,16 @@ private fun NewFolderDialog(model: DriveViewModel, ask: NewFolderAsk, family: St
 /* The web's RenameFamilyDialog: the name prefilled, Save; its refusal stays on it. */
 @Composable
 private fun RenameFamilyDialog(model: DriveViewModel, ask: FamilyRenameAsk) {
-    val alpine = Alpine.colors
     val families = model.families
+    val ready = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissRenameFamily() },
         title = { Text("Rename family") },
         text = {
-            androidx.compose.material3.OutlinedTextField(value = ask.name, onValueChange = { families.typeRenameFamily(it) }, singleLine = true,
-                label = { Text("Name") }, isError = ask.error != null, enabled = !ask.busy,
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words),
-                supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+            NameField(ask.name, { families.typeRenameFamily(it) }, ask.error, canSave = ready, onSave = { families.confirmRenameFamily() },
+                enabled = !ask.busy, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words)
         },
-        confirmButton = { TextButton(onClick = { families.confirmRenameFamily() }, enabled = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was) { Text(if (ask.busy) "Saving" else "Save") } },
+        confirmButton = { TextButton(onClick = { families.confirmRenameFamily() }, enabled = ready) { Text(if (ask.busy) "Saving" else "Save") } },
         dismissButton = { TextButton(onClick = { families.dismissRenameFamily() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
@@ -827,18 +892,16 @@ private fun RenameFamilyDialog(model: DriveViewModel, ask: FamilyRenameAsk) {
 /* The web's RenameFamilyFolderDialog: the name prefilled, Save; its refusal stays on it. */
 @Composable
 private fun RenameFolderDialog(model: DriveViewModel, ask: FolderRenameAsk) {
-    val alpine = Alpine.colors
     val families = model.families
+    val ready = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissRenameFolder() },
         title = { Text("Rename family folder") },
         text = {
-            androidx.compose.material3.OutlinedTextField(value = ask.name, onValueChange = { families.typeRenameFolder(it) }, singleLine = true,
-                label = { Text("Name") }, isError = ask.error != null, enabled = !ask.busy,
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
-                supportingText = ask.error?.let { words -> { Text(words, color = alpine.danger) } })
+            NameField(ask.name, { families.typeRenameFolder(it) }, ask.error, canSave = ready, onSave = { families.confirmRenameFolder() },
+                enabled = !ask.busy, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences)
         },
-        confirmButton = { TextButton(onClick = { families.confirmRenameFolder() }, enabled = !ask.busy && ask.name.isNotBlank() && ask.name.trim() != ask.was) { Text(if (ask.busy) "Saving" else "Save") } },
+        confirmButton = { TextButton(onClick = { families.confirmRenameFolder() }, enabled = ready) { Text(if (ask.busy) "Saving" else "Save") } },
         dismissButton = { TextButton(onClick = { families.dismissRenameFolder() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
@@ -962,16 +1025,19 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
 private fun DeleteFolderDialog(model: DriveViewModel, ask: FolderAsk, family: String) {
     val alpine = Alpine.colors
     val families = model.families
+    // What was sent through this person's links into it and isn't added yet.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(ask.workspaceId) { model.addLinks.lossOfFolder(ask.workspaceId) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissDeleteFolder() },
         title = { Text("Delete “${ask.name}”?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 Text("Everyone in $family loses it now, and it can’t be restored. Copies people kept stay with them.")
+                com.hushos.app.ui.sharing.LossLine(loss, "your links")
                 ask.error?.let { Text(it, color = alpine.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { families.confirmDeleteFolder() }, enabled = !ask.busy) { Text("Delete", color = if (ask.busy) alpine.inkMuted else alpine.danger) } },
+        confirmButton = { TextButton(onClick = { families.confirmDeleteFolder() }, enabled = !ask.busy && loss.known) { Text("Delete", color = if (ask.busy || !loss.known) alpine.inkMuted else alpine.danger) } },
         dismissButton = { TextButton(onClick = { families.dismissDeleteFolder() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }
@@ -1049,17 +1115,25 @@ fun ForkAlert(name: String, fork: FamilyFork, organizer: String?) {
     }
 }
 
+/* What the family's member list and key are on this phone, to compare with someone else's: from the page's menu. */
 @Composable
-private fun TechnicalDetailsRow(view: FamilyView) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2)) {
-        TechnicalDetails {
-            Text("Member list version ${view.rosterVersion}", style = MaterialTheme.typography.bodySmall)
-            Text("Member list digest", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
-            Text(view.rosterDigest, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-            Text("Family key version ${view.groupKeyVersion}", style = MaterialTheme.typography.bodySmall)
-            Text("Family folders ${view.areas.size}", style = MaterialTheme.typography.bodySmall)
-        }
-    }
+private fun TechnicalDialog(view: FamilyView, close: () -> Unit) {
+    val alpine = Alpine.colors
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Technical details") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
+                for ((label, value) in listOf("Member list version" to "${view.rosterVersion}", "Member list digest" to view.rosterDigest,
+                    "Family key version" to "${view.groupKeyVersion}", "Family folders" to "${view.areas.size}")) Column(Modifier.semantics(mergeDescendants = true) {}) {
+                    Text(label, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    if (value == view.rosterDigest) androidx.compose.foundation.text.selection.SelectionContainer { Text(value, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = alpine.ink) }
+                    else Text(value, style = MaterialTheme.typography.bodyLarge, color = alpine.ink)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Done") } },
+    )
 }
 
 /*

@@ -47,6 +47,8 @@ class FamilySessionState internal constructor(val userId: String) {
     /* Route 2 itself got no answer: no family was checked. */
     internal fun noneChecked() = accepted.clear()
     internal fun acceptedCheck(groupId: String): Long? = accepted[groupId.lowercase()]
+    /* Family folders refused whose count and mark the mirror couldn't move yet (`refusalsKept`): their sealed rows stay. Under FamilyCopies.LOCK. */
+    internal val refusalsOwed = HashSet<String>()
     /* Families this account is leaving now: a check that still finds it a member says nothing about a leave on its way. */
     internal val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Ids whose copies a family's proof deleted, until the screens drop them. */

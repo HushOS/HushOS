@@ -1,5 +1,7 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.ui.Button
+import com.hushos.app.ui.sendFiles
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.ui.semantics.selected
@@ -11,8 +13,12 @@ import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.selection.selectable
+import com.hushos.app.data.vault.mayReportSent
+import com.hushos.app.data.vault.sentBy
 import com.hushos.app.ui.AccessText
+import com.hushos.app.data.transfers.UploadNames
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.FieldHeight
 import com.hushos.app.ui.LocalInfo
@@ -111,7 +117,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -288,7 +293,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         } else if (arrived) SheetRow("Kept with “${keptWith.name}”", Icons.Outlined.Smartphone, enabled = false) {}
                         else SheetRow("Keeping with “${keptWith.name}”…", Icons.Outlined.DownloadForOffline, enabled = false) {}
                         SheetRow("Remove “${keptWith.name}” from this phone", Icons.Outlined.RemoveCircleOutline) {
-                            model.forgetKeptFolder(keptWith); model.notify("Off this phone, still in HushOS."); dismiss()
+                            model.forgetKeptFolder(keptWith); dismiss()
                         }
                     }
                     fetching != null -> {
@@ -297,16 +302,16 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
                         fetching.cancel?.let { cancel -> SheetRow("Stop downloading", Icons.Outlined.StopCircle) { cancel(); dismiss() } }
                     }
                     item.isFolder && state.keptFolders.any(key::names) -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        model.setKeptDownloaded(item, false); dismiss()
                     }
                     mine != null -> SheetRow("Remove from this phone", Icons.Outlined.RemoveCircleOutline) {
-                        // The file stays in HushOS, so this acts at once and says so.
-                        model.setKeptDownloaded(item, false); model.notify("Off this phone, still in HushOS."); dismiss()
+                        // The file stays in HushOS, so this acts at once.
+                        model.setKeptDownloaded(item, false); dismiss()
                     }
                     else -> SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { model.setKeptDownloaded(item, true); dismiss() }
                 }
             }
-            if (can.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { model.saveCopy(listOf(item)); dismiss() }
+            if (can.saveCopy) SheetRow("Save a copy to My files", Icons.Outlined.LibraryAdd) { model.saveCopy(listOf(item)); dismiss() }
             SheetDivider()
             // Text and code, and the file tools whose results land beside the source: for whoever may add there. Never a
             // file shared on its own: its folder can't be listed, and a save needs it.
@@ -331,7 +336,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             SheetDivider()
             if (can.versions && !item.isFolder) SheetRow("Versions", Icons.Outlined.History) { sheet = ItemSheet.VERSIONS }
             if (can.info) SheetRow("Info", Icons.Outlined.Info) { sheet = ItemSheet.INFO }
-            if (can.report) {
+            if (can.report || item.mayReportSent) {
                 SheetDivider()
                 SheetRow("Report", Icons.Outlined.Flag) { sheet = ItemSheet.REPORT }
             }
@@ -356,7 +361,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
         // Main shows Info: beside the list when the window has room, otherwise as this same sheet.
         ItemSheet.INFO -> LocalInfo.current?.let { host -> LaunchedEffect(item.id) { host.open(item); dismiss() } }
             ?: InfoSheet(model, state, item, onShare = { sheet = ItemSheet.SHARE }, onTags = { sheet = ItemSheet.TAGS }, dismiss = dismiss)
-        ItemSheet.REPORT -> ReportSheet(item, model.reportsGoTo(state), dismiss) { category, reason, email -> model.report(item, category, reason, email) }
+        ItemSheet.REPORT -> ReportSheet(item, model.reportsGoTo(state), dismiss, from = if (item.mayReportSent) "Whoever sent it" else null) { category, reason, email -> model.report(item, category, reason, email) }
     }
 }
 
@@ -412,11 +417,12 @@ fun FolderColourDialog(folders: List<Opened>, onPick: (String?) -> Unit, onDismi
 /* Rename: one field, the same clash message as iOS and the web. */
 @Composable
 fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf(item.name) }
+    // Names stay in memory: saved state is written outside the app.
+    var name by retain { mutableStateOf(item.name) }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val clean = name.trim()
     val siblings = item.node.parentId?.let { state.folders[it] }.orEmpty()
-    val taken = clean != item.name && siblings.any { it.id != item.id && it.name.equals(clean, ignoreCase = true) }
+    val taken = clean != item.name && siblings.any { it.id != item.id && UploadNames.key(it.name) == UploadNames.key(clean) }
     val error = when { clean.isEmpty() -> "Enter a name."; taken -> "“$clean” is already in this folder. Try another name."; else -> null }
     val save = {
         // The dialog goes with the keyboard: left up, it covers the list the new name lands in.
@@ -426,11 +432,7 @@ fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss
         onDismissRequest = dismiss,
         title = { Text("Rename") },
         text = {
-            OutlinedTextField(
-                value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }, isError = error != null,
-                supportingText = error?.let { { Text(it) } },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { if (error == null) save() }),
-            )
+            NameField(name, { name = it }, error, canSave = error == null, onSave = save, isFile = !item.isFolder)
         },
         confirmButton = { TextButton(enabled = error == null, onClick = save) { Text("Rename") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
@@ -637,16 +639,16 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
         failed = null
         done = 0
         job = scope.launch {
-            val uris = ArrayList<Uri>()
+            // One that came through a link and can run is asked about before any is fetched.
+            if (!model.addLinks.mayLeave(items.map { it.leaving() }, com.hushos.app.ui.sharing.RunAsk.Way.SEND)) { dismiss(); return@launch }
             // The rows the copies were made from: a file replaced meanwhile is sent as the type and name it is now.
-            val sent = ArrayList<Opened>()
+            val sent = ArrayList<Pair<Uri, Leaving>>()
             for (item in items) {
-                val (uri, opened) = model.downloadOpened(item, quiet = true) ?: run { failed = item; return@launch }
-                uris.add(uri)
-                sent.add(opened)
+                val copy = model.downloadOpened(item, quiet = true) ?: run { failed = item; return@launch }
+                sent.add(copy.uri to copy.file)
                 done++
             }
-            send(context, sent, uris)
+            sendFiles(context, sent, model)
             dismiss()
         }
     }
@@ -674,14 +676,6 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
         confirmButton = {},
         dismissButton = { TextButton(onClick = { job?.cancel(); dismiss() }) { Text("Cancel") } },
     )
-}
-
-private fun send(context: Context, items: List<Opened>, uris: List<Uri>) {
-    val intent = if (uris.size == 1) Intent(Intent.ACTION_SEND).setType(mimeOf(items[0]) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uris[0])
-    else Intent(Intent.ACTION_SEND_MULTIPLE).setType(if (items.map { mimeOf(it)?.substringBefore('/') }.distinct().size == 1) "${mimeOf(items[0])?.substringBefore('/')}/*" else "*/*")
-        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(shareChooser(context, intent, if (items.size == 1) items[0].name else "${items.size} files"))
 }
 
 /*
@@ -742,7 +736,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.download(current, v)?.let { openWith(context, it, mimeOf(item), model, item.name, item.id, item.node.workspaceId) } }
+                                scope.launch { model.downloadOpened(current, v)?.let { openWith(context, it, model) } }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id
@@ -776,7 +770,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     }
     sending?.let { v ->
         LaunchedEffect(v.id) {
-            model.download(current, v)?.let { send(context, listOf(item), listOf(it)) }
+            if (model.addLinks.mayLeave(listOf(current.leaving(v.id)), com.hushos.app.ui.sharing.RunAsk.Way.SEND)) model.downloadOpened(current, v)?.let { sendFiles(context, listOf(it.uri to it.file), model) }
             sending = null
         }
     }
@@ -854,7 +848,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                 // A copy saved from a link: no mark, only who saved it and what that can't say, in plain muted words.
                 val saved = remember(item.node, state.trust) { savedLineOf(item.node, state.trust) }
                 model.restoredLine(item, state)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
-                saved?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
+                saved?.takeIf { item.sentBy == null }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
                 // A family folder's item as its family's member list reads it (the web's Info): "Verified by Lindqvist family" when every record verified on its word.
                 familyVerdict?.verifiedBy?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
                 familyVerdict?.replacedBy?.forEach { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
@@ -863,6 +857,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             item.size?.let { Fact("Size", formatBytes(it)) }
             whenText(item.modifiedMillis)?.let { Fact("Changed", it) }
             created?.let { Fact("Added", it) }
+            // Who sent it through a link, as they typed it.
+            item.sentBy?.let { Fact("Added by", it.words) }
             // What Recent goes by (a rename, a move), said only when neither date above is it.
             whenText(item.recentMillis ?: item.changedMillis)?.takeIf { it != whenText(item.modifiedMillis) && it != created }?.let { Fact("Changed in HushOS", it) }
             folder?.let { Fact("Folder", it, primary = true) }
@@ -876,11 +872,11 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                 val me = model.currentVault?.api?.session?.userId.orEmpty()
                 // Named with the address the family serves (D10), so two members named alike are told apart.
                 val named = writerName(familySeen.name, familySeen.email)
-                AddedBy(model, com.hushos.app.data.trust.SeenBy(familySeen.name, familySeen.userId, familySeen.email), named) {
+                AddedBy(model, com.hushos.app.data.trust.SeenBy(familySeen.name, familySeen.userId, familySeen.email), named, title = writtenAs(item)) {
                     groupId?.let { model.families.memberCheck(it, familySeen.userId, me) }?.let { model.families.checking = it }
                         ?: familySeen.email?.let { model.contactStep = ContactStep.Check(it, familySeen.name) }
                 }
-            } else if (familyName == null) remember(item.node, state.trust) { model.seenBy(item, state) }?.let { seen -> AddedBy(model, seen) }
+            } else if (familyName == null) remember(item.node, state.trust) { model.seenBy(item, state) }?.let { seen -> AddedBy(model, seen, title = writtenAs(item)) }
             SheetDivider()
             // Who can open it, in words (never "Same as folder"), once it is known; it opens the share sheet.
             // Who can open it, as a whole sentence with you first; it opens the share sheet.
@@ -907,6 +903,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                 }
             }
             else whoCanOpenSentence(model, state, item)?.let { who -> Fact("Who can open", who, onClick = if (can.share) onShare else null) }
+            if (item.isFolder && familyName != null && !can.share) com.hushos.app.ui.sharing.ManageAddLinksRow(model, state, item)
             // A family folder's tags show wherever it opens; only where this phone may write there do they change.
             val tags = state.tagsOf(item)
             if (can.tags || (familyName != null && tags.isNotEmpty())) {
@@ -924,17 +921,20 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
     }
 }
 
+/* What a link brought was added by whoever sent it: its writer changed it since. */
+private fun writtenAs(item: Opened) = if (item.sentBy == null) "Added by" else "Changed by"
+
 /*
  * Info's "Added by" for a writer first seen and not checked (docs/optional-verification.md 6.4): their name, then "Not
  * verified" in muted text with Check it's Maya, which the app shows (Main) so it outlives Info's own state.
  */
 @Composable
-private fun AddedBy(model: DriveViewModel, seen: com.hushos.app.data.trust.SeenBy, label: String = writerName(seen.name, seen.email.takeIf { shownName(seen.name) == null }), check: (() -> Unit)? = null) {
+private fun AddedBy(model: DriveViewModel, seen: com.hushos.app.data.trust.SeenBy, label: String = writerName(seen.name, seen.email.takeIf { shownName(seen.name) == null }), title: String, check: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     val first = com.hushos.app.data.trust.firstNameOf(shownName(seen.name) ?: label)
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
         // The label keeps its width; a long name with its address wraps in the value's column, never the label.
-        Text("Added by", style = MaterialTheme.typography.bodyLarge)
+        Text(title, style = MaterialTheme.typography.bodyLarge)
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.End)
             // Never beside what leaves it no room: the way to check goes under it first.
@@ -994,6 +994,8 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
     val family = workspaceId?.takeIf { model.families.isFamilyWorkspace(it) }?.let { model.families.familyNameOf(it) }
     // Null while a family folder's list loads or when it didn't open: nothing is offered then, never another place's list.
     val read = if (workspaceId == null) state.tags else state.tagsIn(workspaceId)
+    // Ticked, added to and saved only once the server gave it: until then this phone's copy is looked at.
+    val settled = read != null && model.tagsRead(workspaceId)
     val failed = workspaceId?.let { state.familyTags[it.lowercase()] } as? FamilyTags.Unavailable
     val registry = read ?: com.hushos.app.data.drive.TagRegistry.empty()
     val carried = { tagId: String -> items.count { tagId in registry.tagsOf(it.id).map { t -> t.id } } }
@@ -1007,9 +1009,9 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
     val typed = query.trim()
     val shown = registry.tags.filter { it.name.contains(typed, ignoreCase = true) }
     val add = {
-        if (typed.isNotEmpty() && read != null) {
+        if (typed.isNotEmpty() && settled) {
             val name = typed; query = ""
-            model.editTags(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
+            model.changeTag(workspaceId) { list -> val tag = list.add(name, colour); choice = choice + (tag.id to true) }
         }
     }
     if (managing) { Sheet(onDismissRequest = { managing = false }, full = true) { TagsScreen(model, state, browse = false) { managing = false } }; return }
@@ -1024,29 +1026,29 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { add() }),
                     fill = alpine.fill, modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(enabled = typed.isNotEmpty() && read != null, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
+                FilledTonalButton(enabled = typed.isNotEmpty() && settled, onClick = add, modifier = Modifier.padding(start = AlpineSpace.S2).height(FieldHeight)) { Text("Add") }
             }
             // The colour a new tag gets. The swatches' own 5dp inset spaces them, so eight 44dp targets fit one line on a phone.
             FlowRow(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2)) {
                 for (c in OFFERED_TAG_COLOURS) Swatch(c, selected = colour == c) { colour = c }
             }
             // My files' own reason is in the message every page shows; a family folder's is said here.
-            val unread = failed != null || (family == null && state.tagsRead == false)
+            val unread = failed != null || (family == null && state.tagsRead == false && registry.tags.isEmpty())
             if (unread) Column(Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3)) {
                 val place = model.families.tagPlaces().firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }
                 Text(if (place == null) "Your tags couldn’t be opened" else "The tags in ${place.name} couldn’t be opened", style = MaterialTheme.typography.bodyLarge)
                 failed?.let { Text(it.words, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
-            } else if (read == null) com.hushos.app.ui.SkeletonRows(2)
-            if (read != null && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
+            } else if (!settled && registry.tags.isEmpty()) com.hushos.app.ui.SkeletonRows(2)
+            if (settled && shown.none { it.name.equals(typed, ignoreCase = true) } && typed.isNotEmpty()) SheetRow("Add “$typed”", Icons.Outlined.Add) { add() }
             for (tag in shown) {
                 val on = stateOf(tag.id)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).background(if (on == ToggleableState.On) alpine.tint else Color.Transparent)
-                        .clickable(role = Role.Checkbox) { choice = choice + (tag.id to (on != ToggleableState.On)) }.padding(horizontal = AlpineSpace.S6),
+                        .clickable(enabled = settled, role = Role.Checkbox) { choice = choice + (tag.id to (on != ToggleableState.On)) }.padding(horizontal = AlpineSpace.S6),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // The box is the control and the dot belongs to the name: a list's 16dp between them, 8dp from dot to name.
-                    androidx.compose.material3.TriStateCheckbox(state = on, onClick = null)
+                    androidx.compose.material3.TriStateCheckbox(state = on, onClick = null, enabled = settled)
                     Spacer(Modifier.width(AlpineSpace.S4))
                     TagDot(tag.colour, 10.dp)
                     Text(tag.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(start = AlpineSpace.S2))
@@ -1059,9 +1061,9 @@ fun ItemTagsSheet(model: DriveViewModel, state: DriveState, items: List<Opened>,
                 TextButton(onClick = { managing = true }) { Text("Manage tags") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = dismiss) { Text("Cancel") }
-                Button(enabled = read != null, onClick = {
+                Button(enabled = settled, onClick = {
                     val changes = choice.filterValues { it != null }
-                    if (changes.isNotEmpty()) model.editTags(workspaceId) { list ->
+                    if (changes.isNotEmpty()) model.changeTag(workspaceId) { list ->
                         for (item in items) {
                             val now = list.tagsOf(item.id).map { it.id }.toMutableSet()
                             for ((id, on) in changes) if (on == true) now.add(id) else now.remove(id)

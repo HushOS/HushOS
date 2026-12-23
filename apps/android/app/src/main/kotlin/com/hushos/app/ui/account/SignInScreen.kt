@@ -28,11 +28,9 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,9 +58,11 @@ import androidx.compose.ui.unit.dp
 import com.hushos.app.R
 import com.hushos.app.data.account.Auth
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.defaultOrigin
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.openWebPage
 import com.hushos.app.ui.privacyUrl
 import com.hushos.app.ui.termsUrl
@@ -164,7 +164,7 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
         // Sign-up runs here in the app, against the server above (SignupScreen); nothing on the way names plans or prices.
         // From a file picker it and recovery run in the app's own screens, where their emailed links open and the new words are shown.
         val signUpInApp = LocalSignUpInApp.current
-        OutlinedButton(onClick = signUpInApp ?: model::startSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        SecondButton(onClick = signUpInApp ?: model::startSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (signUpInApp == null) "Create an account" else "Create an account in the HushOS app")
         }
         val recoverInApp = LocalRecoverInApp.current

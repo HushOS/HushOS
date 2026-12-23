@@ -306,9 +306,22 @@ struct SendCopySheet: View {
     @State private var failed = false
     @State private var attempt = 0
 
+    /* It came through a link and can run on a computer: asked before anything of it is fetched. */
+    private var leaving: Leaving { Leaving(item, version: version?.id) }
+    private var asks: Bool { store.runAgreed.asks(leaving) }
+
     var body: some View {
         Group {
-            if failed {
+            if asks {
+                VStack(spacing: Alpine.Space.s3) {
+                    EmptyStateView(title: WayOut.send.title(item.name), message: RunAgreed.words(leaving))
+                    HStack(spacing: Alpine.Space.s2) {
+                        Button("Cancel") { dismiss() }.buttonStyle(SecondaryCapsuleStyle())
+                        Button("Send a copy") { store.runAgreed.agree(leaving); attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
+                    }
+                }
+                .padding(Alpine.Space.s4)
+            } else if failed {
                 VStack(spacing: Alpine.Space.s3) {
                     EmptyStateView(title: "Couldn’t prepare “\(item.name)”", message: "Check your connection and try again.")
                     HStack(spacing: Alpine.Space.s2) {
@@ -333,8 +346,12 @@ struct SendCopySheet: View {
         .background(Alpine.ground)
         .presentationDetents([.height(300)])
         .task(id: attempt) {
+            guard !asks else { return }
             do {
-                let ready = try await store.fetch(item, version: version)
+                // The row the copy is of, which may be another by now: it is asked about as it goes.
+                var item = item
+                let ready = try await store.fetch(item, version: version, adopted: { item = $0 })
+                let going = Leaving(item, version: version?.id, file: ready)
                 url = ready
                 // The system share sheet on its own, once this one has gone, rather than a sheet inside a sheet.
                 dismiss()
@@ -344,9 +361,7 @@ struct SendCopySheet: View {
                         try? await Task.sleep(for: .milliseconds(100))
                         if let top = TextPrompt.topController(), !top.isBeingDismissed, !top.isBeingPresented, !(top.presentingViewController != nil && top.view.window == nil) { break }
                     }
-                    // Checked again after the wait: a family let go of meanwhile took its copy with it, and nothing is handed on.
-                    guard FileManager.default.fileExists(atPath: ready.path) else { return }
-                    TextPrompt.topController()?.present(UIActivityViewController(activityItems: [ready], applicationActivities: nil), animated: true)
+                    store.sendCopy(ready, as: going)
                 }
             } catch {
                 failed = true
@@ -596,7 +611,7 @@ struct InfoSheet: View {
                     } footer: {
                         Text(provenance.explanation).foregroundStyle(Alpine.inkMuted)
                     }
-                } else if let saved = store.savedCopy(of: item) {
+                } else if item.sentBy == nil, let saved = store.savedCopy(of: item) {
                     // Kept on purpose from a link: said plainly, without a mark or a warning's colour.
                     Section {
                         Text(saved.line).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.vertical, Alpine.Space.s2).alpineRow()
@@ -618,6 +633,7 @@ struct InfoSheet: View {
                     // What Recent goes by (a rename, a move), said only when neither date above is it.
                     if let when = changedLabel(item.recentAt ?? item.changed), when != changedLabel(item.modified), when != added { fact("Changed in HushOS", when) }
                     // Written by someone this person's devices first saw and nobody checked (6.4): no mark, and the way to check.
+                    if let sent = item.sentBy { sentence("Added by", value: sent.words, chevron: false).alpineRow() }
                     if let seen = store.seenBy(of: item) { addedBy(seen) }
                     // A family folder's item: who wrote it and who vouched, as the web's Info says (details-panel.tsx).
                     if let verdict = store.familyVerdict(of: item) {
@@ -649,6 +665,7 @@ struct InfoSheet: View {
                     if familyWho == .incomplete {
                         Button("Try again") { familyWho = nil; familyTries += 1 }.foregroundStyle(Alpine.primary).alpineRow()
                     }
+                    if item.isFolder, store.isFamily(item), !can.share { ManageAddLinksRow(folder: item) }
                     let tags = store.tagRegistry(of: item).tags(of: item.id)
                     if can.tags {
                         Button { dismiss(); open(.tags(item)) } label: {
@@ -759,7 +776,7 @@ struct InfoSheet: View {
         let pin = store.pins[seen.id.lowercased()]
         let email = seen.email ?? pin?.email
         return HStack(alignment: .firstTextBaseline) {
-            Text("Added by").foregroundStyle(Alpine.ink)
+            Text(item.sentBy == nil ? "Added by" : "Changed by").foregroundStyle(Alpine.ink)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(seen.shown).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.trailing)
@@ -845,14 +862,14 @@ struct ItemTagsSheet: View {
                         .background(Alpine.surface, in: Capsule())
                         .highContrastEdge(Capsule())
                         Button("Add", action: create).buttonStyle(PrimaryCapsuleStyle())
-                            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(read == nil || query.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                     .textCase(nil)
                     .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s2, trailing: 0))
                 }
                 Section {
                     if loaded && shown.isEmpty {
-                        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        if read == nil || query.trimmingCharacters(in: .whitespaces).isEmpty {
                             Text(store.tagsRead(in: workspace) ? "No tags yet" : unread).foregroundStyle(Alpine.inkMuted).alpineRow()
                         } else {
                             Button { create() } label: {
@@ -862,8 +879,10 @@ struct ItemTagsSheet: View {
                         }
                     }
                     ForEach(shown) { tag in
-                        let on = selected.contains(tag.id)
+                        // Before the list is read: what this phone kept, to look at.
+                        let on = read == nil ? registry.tags(of: item.id).contains { $0.id == tag.id } : selected.contains(tag.id)
                         Button {
+                            guard read != nil else { return }
                             if on { selected.remove(tag.id) } else { selected.insert(tag.id) }
                         } label: {
                             HStack(spacing: Alpine.Space.s3) {
@@ -907,7 +926,7 @@ struct ItemTagsSheet: View {
                         dismiss()
                         let workspace = workspace
                         // Only what was turned on or off here, onto the list as the save reads it: another member's tag stays.
-                        Task { await store.editTags(in: workspace) { registry in try registry.applyChoice(to: nodeId, read: before, chosen: chosen) } }
+                        Task { await store.changeTag(in: workspace) { registry in try registry.applyChoice(to: nodeId, read: before, chosen: chosen) } }
                     }
                     .disabled(read == nil)
                 }
@@ -935,14 +954,14 @@ struct ItemTagsSheet: View {
 
     private func create() {
         let name = query.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
+        guard read != nil, !name.isEmpty else { return }
         query = ""
         if let existing = registry.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             selected.insert(existing.id)
             return
         }
         Task {
-            await store.editTags(in: workspace) { registry in _ = try registry.add(name: name) }
+            await store.changeTag(in: workspace) { registry in _ = try registry.add(name: name) }
             if let created = registry.tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { selected.insert(created.id) }
         }
     }

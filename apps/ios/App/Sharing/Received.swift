@@ -16,10 +16,14 @@ struct SharedView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var byMe = false
     @State private var mine: [SharedByMe] = []
+    /* Those of their links that let people add files, where the server has them. */
+    @State private var adding: [MyAddLinkEntry] = []
     @State private var mineLoaded = false
     @State private var mineError: String?
     @State private var pasting = false
     @State private var openingLink: String?
+    /* The folders open over the list. */
+    @State private var path = NavigationPath()
     /* Shared has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
     @State private var showingPeople = false
@@ -35,6 +39,9 @@ struct SharedView: View {
         let item: Opened
         var share: ShareView?
         var link: LinkView?
+        var addLink: TitledAddLink?
+        /* What tells it from the folder's others just like it. */
+        var among: [TitledAddLink] = []
         /* Set with `share`: a link opens it too, and goes on doing so. */
         var linked = false
     }
@@ -44,7 +51,7 @@ struct SharedView: View {
     init(visible: Bool = true) { self.visible = visible }
 
     /* What the load is for, and the session it runs in: a load a new session's adoption dropped starts again. */
-    private var loadKey: String { "\(visible ? (byMe ? store.sharingVersion : -1) : -2)-\(store.sessionKey.hashValue)" }
+    private var loadKey: String { "\(visible ? (byMe ? store.sharingVersion + store.addLinkChanges : -1) : -2)-\(store.sessionKey.hashValue)" }
 
     private func handle(_ link: AppLink?) {
         guard onScreen else { return }
@@ -52,6 +59,8 @@ struct SharedView: View {
         case .shared(let mine):
             store.route = nil
             openingLink = nil
+            // The list itself, not the folder left open over it.
+            path = NavigationPath()
             byMe = mine
         case .share(let url):
             store.route = nil
@@ -68,7 +77,7 @@ struct SharedView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 // The picker over the list's first card, at the list's own first-section margin, the same gap under the
                 // title as the other tabs' first card.
@@ -96,7 +105,7 @@ struct SharedView: View {
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
             .alert(stopTitle, isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } })) {
                 Button("Cancel", role: .cancel) { stopping = nil }
-                Button(stopping?.link != nil ? "Turn off link" : "Stop sharing", role: .destructive) { stop() }
+                Button(stopping?.share == nil ? "Turn off link" : "Stop sharing", role: .destructive) { stop() }
             } message: {
                 Text(stopMessage)
             }
@@ -215,7 +224,7 @@ struct SharedView: View {
                         KeepItems(item: root, store: store)
                     }
                     if can.item.saveCopy {
-                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
+                        Button("Save a copy to My files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
                     }
                     if can.item.change {
                         Section {
@@ -290,19 +299,19 @@ struct SharedView: View {
     /* MARK: By me */
 
     @ViewBuilder private var sharedByMe: some View {
-        if let mineError, mine.isEmpty {
+        if let mineError, mine.isEmpty, adding.isEmpty {
             EmptyStateView(title: "Couldn’t load what’s shared", message: "Check your connection and try again.") {
                 Button("Try again") { Task { await load() } }.buttonStyle(PrimaryCapsuleStyle())
             }
             .bareRow(top: Alpine.Space.s8)
             .accessibilityHint(mineError)
-        } else if mineLoaded && mine.isEmpty {
+        } else if mineLoaded && mine.isEmpty && adding.isEmpty {
             EmptyStateView(title: "You haven’t shared anything yet")
                 .bareRow(top: Alpine.Space.s8)
         } else if !mineLoaded {
             ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
         } else {
-            Section { ForEach(Outgoing.items(mine)) { row in outgoing(row) } }
+            Section { ForEach(Outgoing.items(mine, adding: adding)) { row in outgoing(row) } }
         }
     }
 
@@ -318,7 +327,7 @@ struct SharedView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(row.item?.name ?? "Item outside this drive").foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         // Never cut short at the largest text sizes: this is who can see it.
-                        AccessText.line(row.sharedWith(day: day), link: row.linked).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        AccessText.line(row.sharedWith(day: day), link: row.anyLink).font(Theme.Text.footnote).lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                     }
                     Spacer(minLength: 0)
                     if ending { Underway(turningOff ? "Turning off" : "Stopping") }
@@ -345,6 +354,9 @@ struct SharedView: View {
                 ForEach(row.links) { link in
                     Button(row.links.count == 1 ? "Copy link" : "Copy link · \(linkIs(link))", systemImage: "doc.on.doc") { copy(link, of: item) }
                 }
+                ForEach(row.adding) { entry in
+                    Button("Copy link\(addsWith(entry, of: row))", systemImage: "doc.on.doc") { copy(entry, of: item) }
+                }
                 Button("Who can open", systemImage: "person.2") { action = .share(item) }
                 if !item.isFolder { Button("Send a copy", systemImage: "square.and.arrow.up") { action = .sendCopy(item) } }
                 Divider()
@@ -356,6 +368,9 @@ struct SharedView: View {
                     Button(row.links.count == 1 ? "Turn off link" : "Turn off link · \(linkIs(link))", systemImage: "minus.circle", role: .destructive) { stopping = Stopping(item: item, link: link) }
                         .disabled(store.keyChanges.ending.contains(link.id))
                 }
+                ForEach(row.adding) { entry in
+                    Button("Turn off link\(addsWith(entry, of: row))", systemImage: "minus.circle", role: .destructive) { stopping = Stopping(item: item, addLink: entry, among: row.adding) }
+                }
             }.menuItems()
         }
     }
@@ -364,6 +379,26 @@ struct SharedView: View {
     private func linkIs(_ link: LinkView) -> String {
         let words = describeLink(link)
         return words.prefix(1).lowercased() + words.dropFirst()
+    }
+
+    /* " “Photos”", or " · can add files · not used yet · ends 22 Jan": which of them, where the item has another or it has a title. */
+    private func addsWith(_ entry: TitledAddLink, of row: Outgoing) -> String {
+        if let title = entry.title, !title.isEmpty, row.adding.count(where: { $0.title == title }) == 1 { return " “\(title)”" }
+        if row.links.count + row.adding.count == 1 { return "" }
+        let words = AddLinkWords.describe(entry.link, titled: true, AddLinkWords.tellApart(entry, among: row.adding))
+        return " · " + words.prefix(1).lowercased() + words.dropFirst()
+    }
+
+    private func copy(_ entry: TitledAddLink, of item: Opened) {
+        Task {
+            do {
+                let url = try await store.vault.addLinkURL(entry.link, in: item.node.workspaceId)
+                UIPasteboard.general.setItems([["public.url": url]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+                store.notify("Link copied")
+            } catch {
+                if let words = ErrorWords.say(error, otherwise: "Try again.") { store.notify("Couldn’t copy the link. " + words) }
+            }
+        }
     }
 
     private func copy(_ link: LinkView, of item: Opened) {
@@ -379,13 +414,17 @@ struct SharedView: View {
 
     private var stopTitle: String {
         guard let stopping else { return "" }
-        if stopping.link != nil { return "Turn off this link?" }
+        if stopping.share == nil { return "Turn off this link?" }
         return "Stop sharing “\(stopping.item.name)”?"
     }
 
     private var stopMessage: String {
         guard let stopping else { return "" }
         if stopping.link != nil { return "It stops working for everyone who has it." }
+        if let entry = stopping.addLink {
+            let which = AddLinkWords.which(entry.title, AddLinkWords.tellApart(entry, among: stopping.among))
+            return "Nobody can add files to “\(stopping.item.name)” with \(which) any more. What it brought stays."
+        }
         let who = stopping.share.map { $0.grantee.name.isEmpty ? $0.grantee.email : $0.grantee.name } ?? ""
         if stopping.linked { return "Anyone with the link can still open it, \(who) too. Turn off the link to stop that." }
         return "\(who) can’t open it any more. Copies they downloaded stay with them."
@@ -404,6 +443,11 @@ struct SharedView: View {
                 } else if let link = row.link {
                     try await store.turnOffLink(link, for: item)
                     store.notify("Link turned off")
+                } else if let entry = row.addLink {
+                    // What it brought stays: to undo that too is offered in the folder's sheet, also after this.
+                    try await store.vault.stopAddLink(entry.id, in: item.node.workspaceId)
+                    store.addLinkChanges += 1
+                    store.notify("Link turned off")
                 }
             } catch let partly as any WholeSentence {
                 // Stopped, or it may be: it says what is left and whose that is.
@@ -411,7 +455,7 @@ struct SharedView: View {
             } catch {
                 // A refusal in the server's words, as the share sheet says it; the connection only when nothing answered.
                 if let words = ErrorWords.say(error, otherwise: "Try again.") {
-                    store.notify((row.link != nil ? "Couldn’t turn the link off. " : "Couldn’t stop sharing. ") + words)
+                    store.notify((row.share == nil ? "Couldn’t turn the link off. " : "Couldn’t stop sharing. ") + words)
                 }
             }
             // By me reads its list again when the answer changed (`loadKey`).
@@ -422,7 +466,11 @@ struct SharedView: View {
     private func load() async {
         if byMe {
             do {
-                mine = try await store.vault.sharedByMe()
+                let vault = store.vault
+                let offered = try await vault.addLinksOffered()
+                let adds = offered ? try await vault.myAddLinks() : []
+                mine = try await vault.sharedByMe()
+                adding = adds
                 store.showing(byMe: mine)
                 mineError = nil
             } catch {
@@ -556,7 +604,7 @@ struct LinkBrowserView: View {
                         let count = children.count + unreadable.count
                         AccessText.line("Opened from a link\(current.isFolder && loaded ? " · \(count == 1 ? "1 item" : "\(count) items")" : "")", link: true)
                             .font(Theme.Text.footnote)
-                        Button { save() } label: { Label("Save a copy to my files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
+                        Button { save() } label: { Label("Save a copy to My files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                             .buttonStyle(PrimaryCapsuleStyle())
                     }
                     .padding(.horizontal, Alpine.Space.s1)
@@ -593,7 +641,7 @@ struct LinkBrowserView: View {
             if current != nil {
                 Menu {
                     Group {
-                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { save() }
+                        Button("Save a copy to My files", systemImage: "plus.square.on.square") { save() }
                         Divider()
                         Button("Report", systemImage: "flag") { reporting = true }
                     }.menuItems()
@@ -700,7 +748,7 @@ struct LinkBrowserView: View {
                             TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
                         }
                     }
-                    Button("Save a copy to my files", systemImage: "plus.square.on.square") {
+                    Button("Save a copy to My files", systemImage: "plus.square.on.square") {
                         if let linkVault { Task { await store.saveCopy(item, from: linkVault) } }
                     }
                 }.menuItems()
@@ -808,6 +856,11 @@ struct ReportSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: Opened
     var from: String?
+    /* By their first name; somebody no name is known of, as they are. */
+    private var teller: String {
+        guard let from else { return "Whoever shared it" }
+        return from == "Whoever sent it" ? from : from.split(separator: " ").first.map(String.init) ?? from
+    }
     let submit: (String, String, String?) async throws -> Bool
 
     static let categories: [(id: String, label: String)] = [
@@ -845,7 +898,7 @@ struct ReportSheet: View {
                     }
                 } else {
                     Section {} header: {
-                        Text("If you report it, the people who run this HushOS can open \(item.isFolder ? "this folder, everything in it and anything added later" : "this file and its earlier versions"). \(from.map { "\($0.split(separator: " ").first.map(String.init) ?? $0)" } ?? "Whoever shared it") isn’t told.")
+                        Text("If you report it, the people who run this HushOS can open \(item.isFolder ? "this folder, everything in it and anything added later" : "this file and its earlier versions"). \(teller) isn’t told.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).textCase(nil)
                     }
                     Section {

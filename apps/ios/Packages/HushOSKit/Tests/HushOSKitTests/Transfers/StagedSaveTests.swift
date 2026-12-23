@@ -54,4 +54,13 @@ struct StagedSaveTests {
         #expect(try Data(contentsOf: directory.appendingPathComponent("content")) == Data("the shared photo".utf8))
         #expect(!FileManager.default.fileExists(atPath: copy.path))
     }
+
+    /* Two shared files, one from an app that brings it down first: Save may not go ahead with the one that is here. */
+    @Test func nothingIsSavedWhileAFileIsStillBeingRead() {
+        let photo = URL(filePath: "/staged/photo"), video = URL(filePath: "/staged/video")
+        #expect(StagedSave.ready([.here(photo), .reading]) == nil)
+        #expect(StagedSave.ready([.here(photo), .unreadable, .reading]) == nil)
+        #expect(StagedSave.ready([.here(photo), .here(video)]) == [photo, video])
+        #expect(StagedSave.ready([.unreadable, .here(video)]) == [video], "a file that can't be read held up the other")
+    }
 }

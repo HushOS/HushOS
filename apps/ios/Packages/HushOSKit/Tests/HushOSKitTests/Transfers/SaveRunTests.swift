@@ -410,6 +410,19 @@ let own = SaveSources.ownWriting
         #expect(uploads.allSatisfy { $0.replacing == nil })
     }
 
+    /* Both list the folder before either has its name: the second reads a list the first one's name isn't in. */
+    @Test func twoResultsAtOnceNeverTakeOneName() async throws {
+        let writer = FakeWriter()
+        await writer.set(names: ["report.pdf"])
+        let both = Meeting(of: 2)
+        await writer.set(listing: { await both.arrive() })
+        let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
+        async let one = run.file(Data([1]), name: "report.pdf", mime: nil, sources: own)
+        async let other = run.file(Data([2]), name: "report.pdf", mime: nil, sources: own)
+        _ = try await (one, other)
+        #expect(Set(await writer.uploads.map(\.name)) == ["report (2).pdf", "report (3).pdf"])
+    }
+
     @Test func aStreamedResultLandsAsItCameAndOneWhoseStreamFailsLandsNothing() async throws {
         let writer = FakeWriter()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [.known(size: 10, thumbnail: false)], journal: journal())
@@ -2079,6 +2092,23 @@ final class SignedInBox: @unchecked Sendable {
     var value: AccountOwner? {
         get { lock.withLock { held } }
         set { lock.withLock { held = newValue } }
+    }
+}
+
+/* Nobody goes on before all of them are there. */
+private actor Meeting {
+    private var missing: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    init(of people: Int) { missing = people }
+
+    func arrive() async {
+        missing -= 1
+        guard missing > 0 else {
+            waiting.forEach { $0.resume() }
+            waiting = []
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
     }
 }
 

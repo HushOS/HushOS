@@ -1018,8 +1018,8 @@ struct RemoveMethodSheet: View {
                 Section {
                     Button { submit() } label: {
                         Text(action).font(.body.weight(.semibold))
-                            .foregroundStyle(pending ? Alpine.inkMuted : Alpine.onFill).frame(maxWidth: .infinity, minHeight: Theme.control)
-                            .background(pending ? Alpine.ink.opacity(0.08) : Alpine.dangerFill, in: Capsule())
+                            .foregroundStyle(pending ? Theme.offInk : Alpine.onFill).frame(maxWidth: .infinity, minHeight: Theme.control)
+                            .background(pending ? Theme.quiet : Alpine.dangerFill, in: Capsule())
                     }
                     .buttonStyle(.plain).disabled(pending)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
@@ -1469,8 +1469,9 @@ struct RenameKeySheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Security key", text: Binding(get: { name }, set: { name = $0; error = "" }))
-                        .autocorrectionDisabled().disabled(pending).submitLabel(.done).onSubmit { save() }.alpineRow()
+                    PromptField(text: Binding(get: { name }, set: { name = $0; error = "" }), original: method.name ?? "",
+                                placeholder: "Security key", selectStem: false, invalid: !error.isEmpty, submit: save)
+                        .disabled(pending).alpineRow()
                 } header: {
                     FieldLabel("Name")
                 } footer: {

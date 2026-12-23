@@ -162,6 +162,15 @@ extension OnFakeDrive {
         #expect(try await record(ofF.id, server, vault).attributes == FakeDrive.attributes["f.txt"])
     }
 
+    // What Paste asks before the first copy lands: two files of one name side by side can't be told apart.
+    @Test func copiesAreNamedByWhatTheFolderHoldsNow() async throws {
+        let server = try FakeDrive(attributed: true)
+        let vault = try await readyVault(server)
+        #expect(try await vault.copyNames(["g.txt", "f.txt"], in: server.a) == ["g.txt", "f (copy).txt"])
+        _ = try await vault.copy(server.g, to: server.a)
+        #expect(try await vault.copyNames(["G.txt", "G.mov"], in: server.a) == ["G (copy).txt", "G (copy).mov"])
+    }
+
     @Test func aRotationReSealsEveryRecordWithItsAttributes() async throws {
         let server = try FakeDrive(attributed: true)
         let vault = try await readyVault(server)

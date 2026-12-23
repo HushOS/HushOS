@@ -13,10 +13,12 @@ import { saveCopy, saveVersion } from '@/lib/editor/text-save';
 import type { TextInk } from './edit-marks';
 import { editedName, type EditOp } from './edit-ops';
 import {
+    attemptOf,
     behind,
     copyAfterStale,
     knownOpened,
     knownSaved,
+    newFileName,
     nextStep,
     purgeEarlierVersions,
     shownBy,
@@ -508,6 +510,8 @@ function bench() {
     const deleted: string[] = [];
     const versions: VersionsClient & {
         refuse: Set<string>;
+        /* How many lists of the versions this account is told all of, before it may only read the file. */
+        whole: number;
         onDelete?: () => void;
         /*
          * A server from before held deletes: its 501 `unsupported` for a Drive route it doesn't define, or
@@ -519,9 +523,11 @@ function bench() {
         asked: string[];
     } = {
         refuse: new Set(),
+        whole: Infinity,
         loseAnswer: new Set(),
         asked: [],
-        async versions(node) {
+        async versionsNow(node) {
+            if (versions.whole-- <= 0) return null;
             const list = files.get(node.id)!.versions;
             return list
                 .map((version, index) => ({ id: version.id, current: index === list.length - 1 }))
@@ -769,7 +775,7 @@ describe('Replace and delete against what the server does', () => {
         b.versions.onDelete = () => (signedIn = false);
         // Its answer lost too, which otherwise has the history read again.
         b.versions.loseAnswer.add(file.currentVersion!.id).add('v-a');
-        const read = vi.spyOn(b.versions, 'versions');
+        const read = vi.spyOn(b.versions, 'versionsNow');
         expect(await purgeEarlierVersions(b.versions, file, 'v-saved', () => signedIn)).toEqual({
             status: 'over',
         });
@@ -779,6 +785,19 @@ describe('Replace and delete against what the server does', () => {
         // Over before it begins (the save landed as the sign-out started): nothing is asked at all.
         await purgeEarlierVersions(b.versions, file, 'v-saved', () => false);
         expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    test('nothing is called deleted by somebody who isn’t told of every version', async () => {
+        const { b, id, file } = threeVersions();
+        b.versions.whole = 0;
+        const purge = () => purgeEarlierVersions(b.versions, file, 'v-saved', here);
+        expect(await purge()).toEqual({ status: 'unknown' });
+        expect(b.versions.asked).toEqual([]);
+        // Nor once that is so half way: one delete has no answer, and what is left can't be told.
+        b.versions.whole = 1;
+        b.versions.refuse.add('v-a');
+        expect(await purge()).toEqual({ status: 'partial', deleted: 1, left: 1 });
+        expect(b.files.get(id)!.versions).toHaveLength(2);
     });
 
     test('a delete that landed but lost its answer counts, once the history shows it gone', async () => {
@@ -829,5 +848,18 @@ describe('after someone else saved first', () => {
             mark: 'none',
             asCopy: true,
         });
+    });
+
+    test('a HEIC’s first save, refused as its folder is gone, keeps its new file’s name into My files', () => {
+        const photo = { name: 'IMG_0001.heic', heic: true };
+        const again = (how: { mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }) =>
+            newFileName(photo, photo.name, copyAfterStale(attemptOf({ mode: 'file', ...how })));
+        expect(again({ mark: 'none', asCopy: false })).toBe('IMG_0001.jpg');
+        expect(again({ mark: 'redacted' })).toBe('IMG_0001 (redacted).jpg');
+        expect(again({ mark: 'no-location' })).toBe('IMG_0001 (no location).jpg');
+        // Once the editor writes a file of its own, a copy takes that one's name, renamed or not.
+        expect(
+            newFileName(photo, 'Boats.jpg', copyAfterStale(attemptOf({ mode: 'version' }))),
+        ).toBe('Boats.jpg');
     });
 });

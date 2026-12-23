@@ -69,6 +69,8 @@ struct DeleteFolderAsk: Identifiable, Equatable {
     let workspaceId: String
     let name: String
     let family: String
+    /* What was sent through this person's links into it and isn't added yet, read as it was asked. */
+    var loss: WaitingLoss = .known(0)
     var id: String { "\(groupId)|\(workspaceId)" }
 }
 
@@ -748,11 +750,11 @@ extension DriveStore {
             switch FamilySync.waitingLanding(groupId, families: familyList ?? []) {
             case .letIn(let id):
                 letInOpening = LetInOpening(groupId: id, waiting: waiting)
-                familyToOpen = .settings(id)
+                familyToOpen = .people(id)
                 // The page may be on screen already, its list read: read again, so the ask is answered either way.
                 if manages(id) { await reloadManaged(id) }
             case .family(let id):
-                familyToOpen = .settings(id)
+                familyToOpen = .people(id)
             case .account:
                 break
             }
@@ -831,10 +833,6 @@ struct FamilyManageSections: View {
     private var groupId: String { summary.id }
 
     var body: some View {
-        Section {
-            Button { store.askInvite(groupId) } label: { Label("Invite someone", systemImage: "person.badge.plus") }
-                .foregroundStyle(Alpine.primary).alpineRow()
-        }
         if let error = store.managedErrors[groupId] {
             Section {
                 Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow()
@@ -853,39 +851,47 @@ struct FamilyManageSections: View {
     @ViewBuilder private func waitingRow(_ person: PendingPerson) -> some View {
         let row = store.waitingRows[DriveStore.waitingKey(groupId, person.userId)] ?? WaitingRow()
         let first = firstName(person.name)
-        VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(person.name).font(Theme.Text.body).foregroundStyle(Alpine.ink)
-                Text(person.email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
+        VStack(alignment: .leading, spacing: Alpine.Space.s3) {
+            HStack(spacing: Alpine.Space.s3) {
+                PersonAvatar(name: person.name, seed: person.userId)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(person.name).font(Theme.Text.body).foregroundStyle(Alpine.ink)
+                    Text(person.email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
+                    if person.inFamily { Text("Already in a family").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
+                }
             }
-            if person.inFamily {
-                Text("Already in a family").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-            } else {
+            .accessibilityElement(children: .combine)
+            if !person.inFamily {
                 if let shown = row.keptOther {
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                         Text("\(first)’s account changed before this was sent. Drop it and let \(first) in again.")
                             .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
-                        Button("Drop it and let them in") { store.letIn(summary, person, expected: shown, dropKept: true) }
-                            .font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
+                        Button { store.letIn(summary, person, expected: shown, dropKept: true) } label: { Text("Drop it and let them in").frame(maxWidth: .infinity) }
+                            .buttonStyle(SecondaryCapsuleStyle()).disabled(row.busy != nil)
                     }
-                    .padding(Alpine.Space.s2)
+                    .padding(Alpine.Space.s3)
                     .background(Alpine.warningSoft, in: RoundedRectangle(cornerRadius: 10))
                 }
-                HStack(spacing: Alpine.Space.s4) {
-                    Button(row.busy == .decline ? "Turning down" : "Not now") {
-                        store.turningDown = TurnDownAsk(groupId: groupId, family: summary.name, person: person)
-                    }
-                    .foregroundStyle(Alpine.ink).buttonStyle(.borderless).disabled(row.busy != nil)
-                    Button(row.busy == .send ? "Letting them in" : "Let them in") { store.askLetIn(summary, person) }
-                        .fontWeight(.semibold).foregroundStyle(Alpine.primary).buttonStyle(.borderless)
-                        .disabled(row.busy != nil || row.keptOther != nil)
+                // Side by side while both fit whole, else one over the other (the largest text sizes).
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Alpine.Space.s2) { answers(person, row) }
+                    VStack(spacing: Alpine.Space.s2) { answers(person, row) }
                 }
-                .font(Theme.Text.callout)
             }
             if let error = row.error { Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger) }
         }
         .padding(.vertical, Alpine.Space.s1)
         .alpineRow()
+    }
+
+    /* Not now and Let them in, each as wide as the other. */
+    @ViewBuilder private func answers(_ person: PendingPerson, _ row: WaitingRow) -> some View {
+        Button { store.turningDown = TurnDownAsk(groupId: groupId, family: summary.name, person: person) } label: {
+            Text(row.busy == .decline ? "Turning down" : "Not now").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(SecondaryCapsuleStyle()).disabled(row.busy != nil)
+        Button { store.askLetIn(summary, person) } label: { Text(row.busy == .send ? "Letting them in" : "Let them in").frame(maxWidth: .infinity) }
+            .buttonStyle(PrimaryCapsuleStyle()).disabled(row.busy != nil || row.keptOther != nil)
     }
 }
 
@@ -898,18 +904,34 @@ struct FamilyInvitationsSection: View {
         if let invitations = store.familyInvitations[groupId], !invitations.isEmpty {
             Section {
                 ForEach(invitations) { invitation in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(invitation.email.isEmpty ? "Someone invited" : invitation.email).font(Theme.Text.body).foregroundStyle(Alpine.ink)
-                            .lineLimit(1).truncationMode(.middle)
-                        if let until = Self.until(invitation.expiresAt) {
-                            Text("Open until \(until)").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                    let email = invitation.email.isEmpty ? "Someone invited" : invitation.email
+                    HStack(spacing: Alpine.Space.s1) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(email).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1).truncationMode(.middle)
+                            if let until = Self.until(invitation.expiresAt) {
+                                Text("Open until \(until)").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                            }
                         }
-                        Text("Invited by \(Self.inviter(invitation, among: store.familyDetails[groupId]?.members ?? []))").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
-                        Button("Cancel invitation") { store.cancellingInvitation = CancelInvitationAsk(groupId: groupId, invitation: invitation) }
-                            .font(Theme.Text.callout).foregroundStyle(Alpine.danger).buttonStyle(.borderless).padding(.top, Alpine.Space.s1)
+                        .accessibilityElement(children: .combine)
+                        Spacer(minLength: Alpine.Space.s2)
+                        Menu {
+                            Section("Invited by \(Self.inviter(invitation, among: store.familyDetails[groupId]?.members ?? []))") {
+                                Button("Cancel invitation", systemImage: "xmark.circle", role: .destructive) {
+                                    store.cancellingInvitation = CancelInvitationAsk(groupId: groupId, invitation: invitation)
+                                }
+                            }
+                            .menuItems()
+                        } label: {
+                            Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("More for \(email)")
+                        // The dots end where the other rows' do; the 44pt around them is reach.
+                        .padding(.trailing, -Alpine.Space.s3)
                     }
                     .padding(.vertical, Alpine.Space.s1)
-                    .alpineRow()
+                    .frame(minHeight: Theme.row)
+                    .itemRow()
                 }
             } header: {
                 SectionTitle("Invitations")
@@ -924,15 +946,15 @@ struct FamilyInvitationsSection: View {
         return member.email.flatMap { $0.isEmpty ? nil : "\(member.name) (\($0))" } ?? member.name
     }
 
-    /* "12 Nov", or "12 Nov 2027" in another year, as the web says it. */
+    /* "29 December", or "29 December 2027" in another year. */
     static func until(_ iso: String) -> String? {
         let parse = ISO8601DateFormatter()
         parse.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         guard let date = parse.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return nil }
         if Calendar.current.isDate(date, equalTo: .now, toGranularity: .year) {
-            return date.formatted(.dateTime.day().month(.abbreviated).locale(.dayMonth))
+            return date.formatted(.dateTime.day().month(.wide).locale(.dayMonth))
         }
-        return date.formatted(.dateTime.day().month(.abbreviated).year().locale(.dayMonth))
+        return date.formatted(.dateTime.day().month(.wide).year().locale(.dayMonth))
     }
 }
 
@@ -1118,24 +1140,20 @@ struct LetInDialog: ViewModifier {
 struct FamilyManageDialogs: ViewModifier {
     @Environment(DriveStore.self) private var store
     let groupId: String
-    let part: FamilyPage.Part
     /* Whether the page is the one on screen: only it presents (FamilyPage.shown). */
     let shown: Bool
 
-    private var folders: Bool { shown && part == .folders }
-    private var settings: Bool { shown && part == .settings }
-
     func body(content: Self.Content) -> some View {
         content
-            .modifier(LetInDialog(groupId: groupId, shown: settings))
-            .sheet(isPresented: Binding(get: { settings && store.inviting?.groupId == groupId }, set: { if !$0 { store.dismissInvite() } })) {
+            .modifier(LetInDialog(groupId: groupId, shown: shown))
+            .sheet(isPresented: Binding(get: { shown && store.inviting?.groupId == groupId }, set: { if !$0 { store.dismissInvite() } })) {
                 InviteSheet().environment(store)
             }
-            .sheet(isPresented: Binding(get: { folders && store.creatingFolder?.groupId == groupId }, set: { if !$0 { store.dismissNewFolder() } })) {
+            .sheet(isPresented: Binding(get: { shown && store.creatingFolder?.groupId == groupId }, set: { if !$0 { store.dismissNewFolder() } })) {
                 NewFamilyFolderSheet(family: store.familyList?.first(where: { $0.id == groupId })?.name ?? "the family").environment(store)
             }
             .alert(store.turningDown.map { "Turn \(firstName($0.person.name)) down?" } ?? "",
-                   isPresented: Binding(get: { settings && store.turningDown?.groupId == groupId }, set: { if !$0 { store.turningDown = nil } }),
+                   isPresented: Binding(get: { shown && store.turningDown?.groupId == groupId }, set: { if !$0 { store.turningDown = nil } }),
                    presenting: store.turningDown) { ask in
                 Button("Turn down", role: .destructive) { store.turnDown(ask) }
                 Button("Cancel", role: .cancel) {}
@@ -1143,22 +1161,24 @@ struct FamilyManageDialogs: ViewModifier {
                 Text("They’ll need a new invitation to join \(ask.family).")
             }
             .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
-                   isPresented: Binding(get: { folders && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
+                   isPresented: Binding(get: { shown && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
                    presenting: store.deletingFolder) { ask in
-                Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+                if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else {
+                    Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
-                Text("Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.")
+                Text(["Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.", ask.loss.words("your links")].compactMap(\.self).joined(separator: " "))
             }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
-                   isPresented: Binding(get: { settings && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),
+                   isPresented: Binding(get: { shown && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),
                    presenting: store.cancellingInvitation) { ask in
                 Button("Cancel invitation", role: .destructive) { store.cancelInvitation(ask) }
                 Button("Keep invitation", role: .cancel) {}
             } message: { _ in
                 Text("The link in their email stops working.")
             }
-            .sheet(item: Binding(get: { settings ? store.manageChange : nil }, set: { store.manageChange = $0 })) { ask in
+            .sheet(item: Binding(get: { shown ? store.manageChange : nil }, set: { store.manageChange = $0 })) { ask in
                 NavigationStack {
                     // Resolved (Continue, or checked): Let them in goes on for them. Closing only closes.
                     ContactStepView(step: .changed(ask.change), resolved: { store.letIn(ask.summary, ask.person, expected: ask.expected) }, presented: true) { store.manageChange = nil }

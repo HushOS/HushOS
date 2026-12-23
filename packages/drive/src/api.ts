@@ -419,6 +419,8 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
             plaintextSize: string | null;
             contentNonce: string;
             unopened?: true;
+            /* Not the file's present one. */
+            earlier?: true;
         } & SignedRecordView)[];
         replaced: {
             keys: {
@@ -435,6 +437,28 @@ export type ReplacedPage = Omit<KeptPage, 'items'> & {
                 envelope: string;
                 replacedBy: Signer[];
             } & SignedRecordView)[];
+        };
+        /*
+         * A file's past keys, where it has any (docs/drive-design.md, "What a member's batch replaced"): each entry
+         * with its list and who signed that, `kept`, the first of each a batch replaced (`since`: made since the file
+         * was last confirmed as well), and which of `versions` are earlier ones whose key such a batch named, or
+         * nobody has. `rest`, of an entry that waits: the lines of the versions under it that aren't among those.
+         */
+        past?: {
+            entries: {
+                keyId: string;
+                keyEnvelope: string | null;
+                keyEpoch: number;
+                ofEpoch: number | null;
+                waits: boolean;
+                listed: string;
+                signerId: string;
+                signerKeyVersion: number;
+                signature: string;
+                rest: string | null;
+            }[];
+            kept: { keyId: string; keyEnvelope: string; keyEpoch: number; since?: true }[];
+            versions: { id: string; keyId: string | null }[];
         };
     })[];
     replacedSteps: KeptPage['steps'];
@@ -874,15 +898,18 @@ export type HistoryPage = {
         keyEpoch: number;
         /* The digests of the versions there were when the key ended, and who signed for them. */
         listed: string;
-        signer: Signer;
+        signer: Signer & { keyVersion: number };
         signature: string;
     }[];
     nextCursor: string | null;
+    /* False where this account isn't told of every version: that one isn't listed says nothing then. */
+    whole: boolean;
 };
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {
     nodeId: string;
-    changeSeq: number;
+    /* The file's key as the row had it (NodeView keyEnvelope), which the record is sealed under. */
+    keyEnvelope: string;
     fromVersionId: string;
     expectedVersionId: string;
     versionId: string;
@@ -907,7 +934,13 @@ export type RestoreVersionRefusal =
     | 'conflict';
 export type RestoreVersionResult =
     | { id: string; status: 'restored'; node: NodeView }
-    | { id: string; status: 'refused'; reason: RestoreVersionRefusal; message: string };
+    | {
+          id: string;
+          status: 'refused';
+          reason: RestoreVersionRefusal;
+          code: DriveErrorCode;
+          message: string;
+      };
 
 export type CopyInput = {
     sourceVersionId: string;

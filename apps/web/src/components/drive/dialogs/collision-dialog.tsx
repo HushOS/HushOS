@@ -1,4 +1,5 @@
 import { checkName } from '@hushos/drive/client';
+import { nameKey } from '@hushos/drive/protocol';
 import { cn } from 'cn';
 import { useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -54,7 +55,7 @@ function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
     const [name, setName] = useState(prompt.suggested);
     const [all, setAll] = useState(false);
     const trimmed = name.trim();
-    const taken = new Set(Array.from(prompt.taken, (entry) => entry.toLowerCase()));
+    const taken = new Set(Array.from(prompt.taken, nameKey));
     const nameError = (() => {
         if (!trimmed) return 'Enter a name.';
         try {
@@ -62,7 +63,7 @@ function CollisionForm({ prompt }: { prompt: CollisionPrompt }) {
         } catch (error) {
             return error instanceof Error ? error.message : 'Choose another name.';
         }
-        return taken.has(trimmed.toLowerCase())
+        return taken.has(nameKey(trimmed))
             ? `“${trimmed}” is already here too. Try another name.`
             : '';
     })();

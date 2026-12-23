@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde_json::json;
 use zeroize::Zeroizing;
 
+use crate::drive::free_name::split_name;
 use crate::drive::photo::{
     photo_open_tagged, photo_tag_key, OpenedPhoto, PhotoContext, PhotoDetails, PhotoKind, PhotoOwner,
     PhotoPair, PhotoSpot, PhotoTaken,
@@ -70,7 +71,6 @@ const LIVE_VIDEO: u8 = 3;
 const RAW: u8 = 4;
 const RAW_JPEG: u8 = 5;
 
-const NAME_MAX: usize = 255;
 /*
  * What a camera writes, by name or by type: JPEG, HEIC and RAW. Those are in the timeline as they are; any
  * other picture, also of a format nobody here has heard of, only once it says when it was taken.
@@ -375,14 +375,6 @@ fn is_cameras(name: &str, mime: &str) -> bool {
         || (parts.next() == Some("image") && listed(CAMERA_TYPES, parts.next().unwrap_or_default()))
 }
 
-/* A name before its ending. An ending so long that little would be left of the name is none. */
-fn stem_of(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 && name[dot..].chars().count() * 2 < NAME_MAX => &name[..dot],
-        _ => name,
-    }
-}
-
 impl Row {
     /* `None` for what is neither a picture nor a video. */
     fn of(row: &PhotoRow, walk: u32) -> CoreResult<(Id, Option<Self>)> {
@@ -401,7 +393,7 @@ impl Row {
             changed_at: row.changed_at,
             thumbnail: row.thumbnail,
             folder: id_of(&row.folder_id, "folder id")?,
-            stem: stem_of(&row.name).to_lowercase().into(),
+            stem: split_name(&row.name).0.to_lowercase().into(),
             camera: is_cameras(&row.name, &mime),
             backed_up: row.backed_up,
             asked: false,

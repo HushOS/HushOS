@@ -333,6 +333,45 @@ describe('a record that opens and says something else', () => {
         expect(reads.length).toBeGreaterThan(asks);
     });
 
+    test('what one left is asked again once this device knows somebody by other keys, and not before', async () => {
+        const file = await swapped();
+        f.stored.delete(file.objectKey);
+        const browser = await opened();
+        /* Somebody as this device has them pinned, or not yet, and whose own word of a new key it has or hasn't. */
+        const somebody = (userId: string, signingPublicKey?: string, links: [] | null = null) => ({
+            userId,
+            pinned: signingPublicKey
+                ? {
+                      keyVersion: 1,
+                      encryptionPublicKey: 'A',
+                      signingPublicKey,
+                      mlDsaPublicKeyHash: 'A',
+                      trustedVia: null,
+                  }
+                : null,
+            served: null,
+            links,
+            personal: null,
+        });
+        const [bob, carol] = [f.member.userId, randomUUID()];
+        browser.hooks.writers = [somebody(bob, 'B'), somebody(carol)];
+        const first = await passOf(browser);
+        const known = { items: first.leftAt, reach: first.reach };
+        /* Whether a pass that knows what the first left reads the file again. */
+        const looks = async (writers: typeof browser.hooks.writers) => {
+            browser.hooks.writers = writers;
+            const asks = reads.length;
+            await passOf(browser, { known });
+            return reads.length > asks;
+        };
+        expect(await looks([somebody(bob, 'B'), somebody(carol)])).toBe(false);
+        // Nor for the same people in another order.
+        expect(await looks([somebody(carol), somebody(bob, 'B')])).toBe(false);
+        expect(await looks([somebody(bob, 'C'), somebody(carol)])).toBe(true);
+        expect(await looks([somebody(bob), somebody(carol)])).toBe(true);
+        expect(await looks([somebody(bob, 'B'), somebody(carol, undefined, [])])).toBe(true);
+    });
+
     test('none is read once the pass is to rest', async () => {
         await swapped();
         const browser = await opened();

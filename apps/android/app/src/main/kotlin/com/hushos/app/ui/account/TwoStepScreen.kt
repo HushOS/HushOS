@@ -35,11 +35,9 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -102,9 +100,12 @@ import com.hushos.app.data.account.shortName
 import com.hushos.app.data.account.title
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.Button
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.drive.DriveViewModel
@@ -561,25 +562,23 @@ internal fun RenameKeyDialog(model: DriveViewModel, key: TwoStepStatus.Method, o
     var name by remember(key.id) { mutableStateOf(key.name.orEmpty()) }
     var error by remember(key.id) { mutableStateOf<String?>(null) }
     var saving by remember(key.id) { mutableStateOf(false) }
+    val save: () -> Unit = {
+        val problem = KeyName.problem(name)
+        if (problem != null) error = problem else {
+            saving = true
+            model.renameTwoStepMethod(key.id, name.trim()) { failure ->
+                saving = false
+                if (failure == null) onClose() else error = failure
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = { if (!saving) onClose() },
         title = { Text("Rename passkey or security key") },
         text = {
-            Column {
-                OutlinedTextField(value = name, onValueChange = { name = it; error = null }, singleLine = true, label = { Text("Name") }, enabled = !saving,
-                    isError = error != null, supportingText = error?.let { { Text(it) } })
-            }
+            NameField(name, { name = it; error = null }, error, canSave = !saving, onSave = save, enabled = !saving)
         },
-        confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                KeyName.problem(name)?.let { error = it; return@TextButton }
-                saving = true
-                model.renameTwoStepMethod(key.id, name.trim()) { failure ->
-                    saving = false
-                    if (failure == null) onClose() else error = failure
-                }
-            }) { Text(if (saving) "Saving" else "Save name") }
-        },
+        confirmButton = { TextButton(enabled = !saving, onClick = save) { Text(if (saving) "Saving" else "Save name") } },
         dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } },
     )
 }
@@ -627,7 +626,7 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
             // Kept once an app is picked for them: a share sheet that only opened has saved nothing.
             context.startActivity(shareChooser(context, send, "Save your backup codes", picked = taken))
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Save the codes") }
-        OutlinedButton(onClick = {
+        SecondButton(onClick = {
             // Marked sensitive and cleared two minutes later, as the recovery phrase's copy is (SensitiveClipboard).
             SensitiveClipboard.copy(context, "Backup codes", codes.joinToString("\n"))
             onKept()
@@ -698,7 +697,7 @@ internal fun AuthenticatorScreen(model: DriveViewModel, setup: AppSetup, onBack:
             AccountPage(if (replacing) "Add your new authenticator app" else "Add your authenticator app", onBack = if (pending) null else onBack) {
                 FormBody {
                     enrolment.link?.let { link ->
-                        OutlinedButton(onClick = {
+                        SecondButton(onClick = {
                             try {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             } catch (missing: ActivityNotFoundException) {
