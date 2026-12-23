@@ -2173,7 +2173,7 @@ describe('a tree’s checks, batch after batch', () => {
         const s = server();
         s.folder('root', null);
         for (let index = 0; index < 1_900; index++) s.file(`f${index}`, 'root');
-        const answers = gated<void>();
+        let answers = gated<void>();
         const checks: { signers: unknown; rows: number }[] = [];
         let trusted = 'as it was';
         const client = createDriveClient(
@@ -2193,11 +2193,19 @@ describe('a tree’s checks, batch after batch', () => {
             { mirror: createMemoryMirror(), signers: async () => trusted as never },
         );
         const count = () => client.localListing('root')?.children.length ?? 0;
-        return { client, checks, answers, count, trust: (now: string) => (trusted = now) };
+        return {
+            client,
+            checks,
+            count,
+            trust: (now: string) => (trusted = now),
+            release: () => answers.release(),
+            /* Those asked from now on wait again. */
+            hold: () => (answers = gated<void>()),
+        };
     }
 
     test('two are with the workers at a time, and the rows open meanwhile; each goes by who is trusted then', async () => {
-        const { client, checks, answers, count, trust } = large();
+        const { client, checks, release, count, trust } = large();
         const building = client.buildCatalogue(WS);
         await expect.poll(count).toBe(1_900);
         expect(checks).toHaveLength(2);
@@ -2206,7 +2214,7 @@ describe('a tree’s checks, batch after batch', () => {
 
         // Somebody removed while the rest wait vouches for none of them.
         trust('one less');
-        answers.release();
+        release();
         await building;
         expect(checks.map(({ signers }) => signers)).toEqual([
             'as it was',
@@ -2218,6 +2226,36 @@ describe('a tree’s checks, batch after batch', () => {
             true,
         );
     });
+
+    test.each(['checked to the end', 'locked with some still waiting'])(
+        'after a tree %s, the next one has two with the workers again, and is checked whole',
+        async (ended) => {
+            const { client, checks, release, hold, count } = large();
+            const first = client.buildCatalogue(WS).catch(() => {});
+            await expect.poll(count).toBe(1_900);
+            if (ended === 'checked to the end') {
+                release();
+                await first;
+                client.close();
+            } else {
+                client.close();
+                release();
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+
+            hold();
+            const before = checks.length;
+            const second = client.buildCatalogue(WS);
+            await expect.poll(count).toBe(1_900);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            expect(checks.length - before).toBe(2);
+            release();
+            await second;
+            expect(
+                client.localListing('root')!.children.every(({ id }) => client.rowSettled(id)),
+            ).toBe(true);
+        },
+    );
 
     test('what the rows and their photos say is asked as part of it, so neither waits for the checks', async () => {
         const s = server();
@@ -2247,11 +2285,11 @@ describe('a tree’s checks, batch after batch', () => {
     });
 
     test('a lock drops those that wait: none goes to the next session', async () => {
-        const { client, checks, answers, count } = large();
+        const { client, checks, release, count } = large();
         void client.buildCatalogue(WS).catch(() => {});
         await expect.poll(count).toBe(1_900);
         client.close();
-        answers.release();
+        release();
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(checks).toHaveLength(2);
         // Nor do they leave the next one's own without a place.
