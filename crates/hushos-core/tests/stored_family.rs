@@ -138,13 +138,16 @@ fn only_a_later_accepted_check_ends_a_refusal_and_a_leave_the_server_refused_end
 
 #[test]
 fn a_check_that_ends_after_the_family_was_refused_writes_nothing() {
-    let mut phone = Phone::checked(4);
-    let other = guard_of(&phone.shared["guards"]["list 3, another history"]);
-    assert!(serve(&phone.ledger, &phone.shared, 4, &other).is_err());
-    phone.change(FamilyChange::Suspended);
-    let late = FamilyChange::Accepted { known: vec![] };
-    assert!(phone.ledger.change_family(phone.group(), phone.row.clone(), late).is_err());
-    assert!(phone.standing().unwrap().suspended);
+    // Another history than the guard's, and one that stops before it.
+    for (list, guard) in [(4, "list 3, another history"), (5, "list 6")] {
+        let mut phone = Phone::checked(4);
+        let guard = guard_of(&phone.shared["guards"][guard]);
+        assert!(serve(&phone.ledger, &phone.shared, list, &guard).is_err());
+        phone.change(FamilyChange::Suspended);
+        let late = FamilyChange::Accepted { known: vec![] };
+        assert!(phone.ledger.change_family(phone.group(), phone.row.clone(), late).is_err(), "{list}");
+        assert!(phone.standing().unwrap().suspended, "{list}");
+    }
 }
 
 #[test]

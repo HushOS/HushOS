@@ -96,6 +96,7 @@ pub fn serve(ledger: &AreaLedger, cases: &Value, list: usize, guard: &GroupPin) 
     let me = OwnIdentities { user_id: user, identities };
     match ledger.accept_served(me, group, None, chain, guard, CHECKED.into())? {
         ServedAcceptance::Accepted { record, .. } => Ok(record),
+        ServedAcceptance::Fork { .. } => Err(CoreError::Input("two histories".into())),
         other => panic!("accepted or refused: {other:?}"),
     }
 }
