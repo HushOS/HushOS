@@ -1,5 +1,6 @@
 import { cn } from 'cn';
 import {
+    lastChanged,
     recolourTag,
     removeTag,
     renameTag,
@@ -377,7 +378,7 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                                             'text-[13px] text-muted-foreground tabular-nums',
                                         )}
                                     >
-                                        {formatWhen(node.metadata?.modified ?? node.updatedAt)}
+                                        {formatWhen(lastChanged(node))}
                                     </td>
                                     <td
                                         className={cn(

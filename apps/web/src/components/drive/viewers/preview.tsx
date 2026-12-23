@@ -1,4 +1,4 @@
-import type { DriveNode } from '@hushos/drive/client';
+import { lastChanged, type DriveNode } from '@hushos/drive/client';
 import { OFFICE_LIMIT, officeKind } from '@/lib/viewers/office';
 import type { FileReader } from '@hushos/drive/downloads';
 import { useHotkey } from '@tanstack/react-hotkeys';
@@ -454,9 +454,7 @@ export function Preview({
                                         ? version.meta
                                         : [
                                               formatBytes(nodeSize(shown)),
-                                              formatWhen(
-                                                  shown.metadata?.modified ?? shown.updatedAt,
-                                              ),
+                                              formatWhen(lastChanged(shown)),
                                               files.length > 1 && !editing
                                                   ? `${index + 1} of ${files.length}`
                                                   : null,
