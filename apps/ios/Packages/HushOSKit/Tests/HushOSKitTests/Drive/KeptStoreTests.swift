@@ -1804,8 +1804,9 @@ extension OnFakeDrive {
     @Suite struct KeepWantedTests {
         /*
          * Removed or cancelled while what came down is put together: it is recorded nowhere and nothing of it stays, and the version
-         * kept before is still the one that opens. Wanted, the same lands. Fails if a keep is recorded without asking (what somebody
-         * removed was back), or if what it had put in its place outlives it.
+         * kept before is still the one that opens. Wanted, the same lands. Fails if a keep is put in its place or recorded without
+         * asking (what somebody removed was back, after a stop in between too), or if what it had put together outlives it: also
+         * where its pieces went under it.
          */
         @Test(arguments: [false, true]) func aKeepNobodyWantsAnyMoreLeavesNothing(keptBefore: Bool) async throws {
             let server = try FakeDrive()
@@ -1824,9 +1825,20 @@ extension OnFakeDrive {
                 try chunkEncrypt(content: try await vault.openVersion(item).content, index: 0, plaintext: words).write(to: came.appendingPathComponent("chunk-0"))
 
                 let before = phone.files()
-                await #expect(throws: Offline.KeepEnded.self) { try await vault.assembleKeep(plan, from: came) { false } }
-                #expect(Offline.entries().map(Offline.bytes) == (keptBefore ? [Data("version one".utf8)] : []))
-                #expect(phone.files() == before)
+                func gone(_ from: URL, _ wanted: @escaping @Sendable () -> Bool, _ sourceLocation: SourceLocation = #_sourceLocation) async {
+                    await #expect(throws: Offline.KeepEnded.self, sourceLocation: sourceLocation) { try await vault.assembleKeep(plan, from: from, wanted: wanted) }
+                    #expect(Offline.entries().map(Offline.bytes) == (keptBefore ? [Data("version one".utf8)] : []), sourceLocation: sourceLocation)
+                    #expect(phone.files() == before, sourceLocation: sourceLocation)
+                }
+                // Before it is in its place, which is where it is asked first.
+                let card = phone.file(try #require(KeptPlace(item, family: nil)), "card"), placed = OSAllocatedUnfairLock(initialState: false)
+                await gone(came) { placed.withLock { $0 = $0 || FileManager.default.fileExists(atPath: card.path) }; return false }
+                #expect(!placed.withLock { $0 })
+                // In its place, not yet recorded.
+                let asked = OSAllocatedUnfairLock(initialState: 0)
+                await gone(came) { asked.withLock { $0 += 1; return $0 == 1 } }
+                // Its pieces taken under it.
+                await gone(phone.home.appendingPathComponent("nothing", isDirectory: true)) { false }
                 try await vault.assembleKeep(plan, from: came) { true }
                 #expect(Offline.entries().map(Offline.bytes) == [words])
             }

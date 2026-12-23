@@ -333,6 +333,15 @@ final class BackgroundTransfers {
     func cancel(_ id: UUID) async {
         guard let record = records.first(where: { $0.id == id }) else { return }
         sealing.removeValue(forKey: id)?.cancel()
+        // A keep has nothing at the server. Its record goes before anything is waited for: one being put together asks for it.
+        if record.kind == .keep {
+            let cancelled = cancelKeeps { $0.id == id }
+            inFlight[id] = nil
+            endMark(id)
+            await cancelled?.value
+            await dropUnfinished([record])?.value
+            return
+        }
         for task in await allTasks() where task.taskDescription?.hasPrefix(id.uuidString) == true { task.cancel() }
         // Aborted only under the session of the account that began it; another account's session never names its upload.
         if let upload = record.familyUpload, TransferOwnership.of(record.owner, signedIn: AccountOwner.signedIn) == .run, let vault = currentVault(),

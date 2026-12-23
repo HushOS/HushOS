@@ -1049,10 +1049,11 @@ extension Vault {
 
     /*
      * The fetched `chunk-N` files in `directory` put together into the kept file, and recorded; a replaced file is refused.
-     * `wanted`: whether the keep still stands, from any thread. One removed or cancelled meanwhile is recorded nowhere, and what was
-     * put together goes; the version kept before, if it is still listed, stays.
+     * `wanted`: whether the keep still stands, from any thread: asked as it is put in its place and as it is recorded. One removed
+     * or cancelled meanwhile is in neither, and what was put together goes, also where that ended it (its pieces went); the version
+     * kept before, if it is still listed, stays.
      */
-    public func assembleKeep(_ plan: KeepPlan, from directory: URL, folder: String? = nil, wanted: @Sendable () -> Bool) async throws {
+    public func assembleKeep(_ plan: KeepPlan, from directory: URL, folder: String? = nil, wanted: @escaping @Sendable () -> Bool) async throws {
         // The session's: a sign-out while it is put together leaves nothing kept.
         let gate = copyGate(familyWorkspace: nil)
         let item = try await resolve(plan.nodeId)
@@ -1060,10 +1061,15 @@ extension Vault {
         guard item.node.currentVersion?.id == plan.versionId, let place = KeptPlace(item, family: nil) else { throw changed(plan) }
         let content = try openVersion(item).content
         let key = try await keepable()
-        if !Offline.hasSealed(place) { try await Self.putSealed(item, content, at: place, key, userId: session.userId, gate: gate, fetched: directory, check: {}) }
-        do { try recordKept(item, folder: folder, gate: gate, wanted: wanted) } catch let ended as Offline.KeepEnded {
+        do {
+            if !Offline.hasSealed(place) {
+                try await Self.putSealed(item, content, at: place, key, userId: session.userId, gate: gate, fetched: directory) { if !wanted() { throw Offline.KeepEnded() } }
+            }
+            try recordKept(item, folder: folder, gate: gate, wanted: wanted)
+        } catch {
+            guard !wanted() else { throw error }
             Offline.dropUnfinished(Offline.KeptID(item, family: nil))
-            throw ended
+            throw Offline.KeepEnded()
         }
     }
 
