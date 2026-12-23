@@ -13,3 +13,7 @@ export function useUnmounted(): RefObject<boolean> {
     }, []);
     return gone;
 }
+
+/* Whether a page is one of Drive's, so what stands with its shell stands over it still. */
+export const keepsDrive = ({ routeId }: { routeId: string }) =>
+    routeId.startsWith('/_authenticated/app/_drive/');

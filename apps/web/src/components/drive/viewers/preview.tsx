@@ -233,7 +233,7 @@ export function Preview({
                   session: ++sessions,
                   start: resume.target.file,
                   target: resume.target.file,
-                  read: { row: resume.target.file, versionId: resume.target.startedFrom },
+                  read: resume.read,
                   kind: 'image',
               }
             : null,
@@ -695,6 +695,7 @@ export function Preview({
                                         actions={actions}
                                         guard={guard}
                                         ended={editingEnded}
+                                        read={editing.read}
                                         resume={resume}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
