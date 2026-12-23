@@ -1,0 +1,21 @@
+packages/drive/src/client.grants.test.ts
+  s_4677cab5ae2f49::t_9885276cad6644 96-97,191,202,208
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_ecfb7b92bb4239 44,69-70,178,205,208-209,251,322,351
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1efbd8136d311b2e8c8f6fcc11456f0dc7459abc",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
