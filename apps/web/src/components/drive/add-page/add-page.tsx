@@ -25,7 +25,7 @@ import {
     useLinkSecret,
 } from '@/components/drive/link-page';
 import { Brand } from '@/components/marks/brand';
-import { SiteFooter } from '@/components/site/site-header';
+import { ShortFooter } from '@/components/site/site-header';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -128,7 +128,7 @@ function AtAddress({ token, secret }: { token: string; secret: string | null | u
                         <LinkOpening />
                     )}
                 </main>
-                <SiteFooter />
+                <ShortFooter />
             </div>
             {!opened && !gone && hasPassword && secret && <LinkPanel word="SEND" />}
         </div>
@@ -301,7 +301,7 @@ function Adding({ sender, choices, opener }: Opened) {
                     </h1>
                     <p className="text-[15px] leading-relaxed text-pretty text-muted-foreground">
                         People with access to the folder can open what you send and see your name.
-                        HushOS isn’t asking for it.
+                        This request isn’t from HushOS.
                     </p>
                 </div>
                 {!gone && (
