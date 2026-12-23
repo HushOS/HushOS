@@ -761,10 +761,12 @@ describe('a key change that goes on failing on a page left open', () => {
                 throw new RotationUnopenedError([{ id: 'a', parentId: 'a', what: 'key' }]);
             };
             await vi.advanceTimersByTimeAsync(MINUTE);
+            // What it says is worked out in real time, whatever the clock here shows.
+            await rotationSettled();
             clients.personal.resumeRotation = resume;
             server.served = true;
             resumePendingRotation(client);
-            await vi.advanceTimersByTimeAsync(MINUTE);
+            await rotationSettled();
             expect(server).toMatchObject({ started: 2, rekeyed: 2 });
         });
     });
