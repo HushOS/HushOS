@@ -306,9 +306,21 @@ struct SendCopySheet: View {
     @State private var failed = false
     @State private var attempt = 0
 
+    /* It came through a link and can run on a computer: asked before anything of it is fetched. */
+    private var asks: Bool { store.runAgreed.asks(item, version: version?.id) }
+
     var body: some View {
         Group {
-            if failed {
+            if asks {
+                VStack(spacing: Alpine.Space.s3) {
+                    EmptyStateView(title: "Send a copy of “\(item.name)”?", message: RunAgreed.words)
+                    HStack(spacing: Alpine.Space.s2) {
+                        Button("Cancel") { dismiss() }.buttonStyle(SecondaryCapsuleStyle())
+                        Button("Send a copy") { store.runAgreed.agree(item, version: version?.id); attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
+                    }
+                }
+                .padding(Alpine.Space.s4)
+            } else if failed {
                 VStack(spacing: Alpine.Space.s3) {
                     EmptyStateView(title: "Couldn’t prepare “\(item.name)”", message: "Check your connection and try again.")
                     HStack(spacing: Alpine.Space.s2) {
@@ -333,6 +345,7 @@ struct SendCopySheet: View {
         .background(Alpine.ground)
         .presentationDetents([.height(300)])
         .task(id: attempt) {
+            guard !asks else { return }
             do {
                 let ready = try await store.fetch(item, version: version)
                 url = ready
@@ -596,7 +609,7 @@ struct InfoSheet: View {
                     } footer: {
                         Text(provenance.explanation).foregroundStyle(Alpine.inkMuted)
                     }
-                } else if let saved = store.savedCopy(of: item) {
+                } else if item.sentBy == nil, let saved = store.savedCopy(of: item) {
                     // Kept on purpose from a link: said plainly, without a mark or a warning's colour.
                     Section {
                         Text(saved.line).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).padding(.vertical, Alpine.Space.s2).alpineRow()
@@ -618,6 +631,7 @@ struct InfoSheet: View {
                     // What Recent goes by (a rename, a move), said only when neither date above is it.
                     if let when = changedLabel(item.recentAt ?? item.changed), when != changedLabel(item.modified), when != added { fact("Changed in HushOS", when) }
                     // Written by someone this person's devices first saw and nobody checked (6.4): no mark, and the way to check.
+                    if let sent = item.sentBy { sentence("Added by", value: sent.words, chevron: false).alpineRow() }
                     if let seen = store.seenBy(of: item) { addedBy(seen) }
                     // A family folder's item: who wrote it and who vouched, as the web's Info says (details-panel.tsx).
                     if let verdict = store.familyVerdict(of: item) {
@@ -649,6 +663,7 @@ struct InfoSheet: View {
                     if familyWho == .incomplete {
                         Button("Try again") { familyWho = nil; familyTries += 1 }.foregroundStyle(Alpine.primary).alpineRow()
                     }
+                    if item.isFolder, store.isFamily(item), !can.share { ManageAddLinksRow(folder: item) }
                     let tags = store.tagRegistry(of: item).tags(of: item.id)
                     if can.tags {
                         Button { dismiss(); open(.tags(item)) } label: {
@@ -759,7 +774,7 @@ struct InfoSheet: View {
         let pin = store.pins[seen.id.lowercased()]
         let email = seen.email ?? pin?.email
         return HStack(alignment: .firstTextBaseline) {
-            Text("Added by").foregroundStyle(Alpine.ink)
+            Text(item.sentBy == nil ? "Added by" : "Changed by").foregroundStyle(Alpine.ink)
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text(seen.shown).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.trailing)

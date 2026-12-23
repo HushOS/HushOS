@@ -87,7 +87,11 @@ struct FileVerdict: View {
     var namedBelow: String?
 
     var body: some View {
-        line
+        VStack(spacing: 0) {
+            // Who sent it through a link, as they typed it.
+            if version == nil, let sent = item.sentBy { quiet(Text(sent.words).lineLimit(1).truncationMode(.middle)) }
+            line
+        }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Alpine.Space.s4)
             .background(Alpine.ground)
@@ -99,7 +103,7 @@ struct FileVerdict: View {
         } else if let version, store.familyVersions.isRechecking(item.ref, version.id) {
             // It had a warning, and is being judged again: never shown as if it had none.
             quiet(Text("Checking"))
-        } else if let saved = version.map({ store.savedCopy(of: $0, in: item) }) ?? store.savedCopy(of: item) {
+        } else if version != nil || item.sentBy == nil, let saved = version.map({ store.savedCopy(of: $0, in: item) }) ?? store.savedCopy(of: item) {
             quiet(VStack(spacing: 0) {
                 Text(saved.saved).lineLimit(2).truncationMode(.middle)
                 Text(SavedCopy.unconfirmed)
@@ -107,9 +111,9 @@ struct FileVerdict: View {
             .accessibilityElement(children: .combine))
         } else if version == nil, let seen = store.seenBy(of: item), seen.id.lowercased() != namedBelow?.lowercased() {
             quiet(ViewThatFits(in: .horizontal) {
-                Text("Added by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
+                Text("\(item.sentBy == nil ? "Added" : "Changed") by \(seen.shown) · \(SeenWriter.notVerified)").lineLimit(1)
                 VStack(spacing: 0) {
-                    Text("Added by \(seen.shown)").lineLimit(2).truncationMode(.middle)
+                    Text("\(item.sentBy == nil ? "Added" : "Changed") by \(seen.shown)").lineLimit(2).truncationMode(.middle)
                     Text(SeenWriter.notVerified).fixedSize()
                 }
             }

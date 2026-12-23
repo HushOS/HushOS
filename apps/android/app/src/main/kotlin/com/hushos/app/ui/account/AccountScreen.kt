@@ -824,7 +824,7 @@ fun AccountDeletedScreen(onDone: () -> Unit) {
     val alpine = Alpine.colors
     Column(Modifier.fillMaxSize().background(alpine.ground).padding(AlpineSpace.S6), verticalArrangement = Arrangement.Center) {
         Text("Your account is deleted", style = MaterialTheme.typography.headlineLarge)
-        Text("Your files, shares, links and account are gone.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted,
+        Text("Your account and your own files, shares and links are gone.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted,
             modifier = Modifier.padding(top = AlpineSpace.S3, bottom = AlpineSpace.S6))
         Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Done") }
     }

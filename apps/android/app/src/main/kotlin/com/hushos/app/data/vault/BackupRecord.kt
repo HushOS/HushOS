@@ -28,7 +28,11 @@ data class BackupSpot(val place: BackupPlace, val into: String = place.folder)
  * audience spells them (`person:<account>`, `link:<link>`, `family:<group>`). `shares`: a person's live ones, as the server
  * names them. `email`: by the server's word. `served`: the server lets them in as well, so an upload has to name them.
  */
-data class BackupOpener(val who: String, val shares: List<String> = emptyList(), val email: String? = null, val served: Boolean = false) {
+data class BackupOpener(
+    val who: String, val shares: List<String> = emptyList(), val email: String? = null, val served: Boolean = false,
+    /* One of this account's devices let them in: its own sealed list has them. */
+    val noted: Boolean = false,
+) {
     internal val viewer get() = BackupViewer(who, shares)
 
     /*
@@ -108,7 +112,7 @@ internal class FolderSharing(
         }
         for (entry in noted) if (entry.nodeId.lowercase() in over) {
             val grantee = entry.grantee.lowercase()
-            add(if (grantee.startsWith("link:")) grantee else "person:$grantee")
+            add(if (grantee.startsWith("link:")) grantee else "person:$grantee") { it.copy(noted = true) }
         }
         return found.values.toList()
     }

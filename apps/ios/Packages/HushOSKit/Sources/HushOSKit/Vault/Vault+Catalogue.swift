@@ -323,6 +323,9 @@ extension Vault {
         return false
     }
 
+    /* The own drive's rows are all here and were pulled to the server's head since: what isn't among them isn't in the drive. */
+    var catalogueStandsWhole: Bool { catalogueStands() && catalogueWhole && catalogueCaughtUp && !catalogueOpening && catalogueFeed != nil }
+
     /*
      * What an error of the drive's two routes, its workspace and its feed, says of the drive. They refuse it with a 404 alone:
      * a 403 there is about the session (a second step that is due), and takes nothing.

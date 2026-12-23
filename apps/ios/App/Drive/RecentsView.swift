@@ -98,6 +98,7 @@ struct HomeView: View {
                         ApprovalRow(text: StepWords.approvalWaiting) { ApprovalInbox.shared.answer(asked) }
                     }
                 }
+                if ArrivalsLine.shown(store, in: nil) { ArrivalsLine(folderId: nil).bareRow(top: 0) }
                 if firstRun(kept) {
                     Section {
                         EmptyStateView(title: "Nothing here yet") {
@@ -335,6 +336,8 @@ struct TrashView: View {
     @State private var selecting = false
     @State private var selection: Set<String> = []
     @State private var confirmDelete = false
+    /* What the question on screen would take of what came through links and isn't added yet: read before it is asked. */
+    @State private var loss: WaitingLoss = .known(0)
     /* One row's Delete forever, asked first (swipe and menu alike). */
     @State private var deleting: TrashRow?
     /* The row tapped: its sheet with Restore and Delete forever. */
@@ -376,6 +379,33 @@ struct TrashView: View {
     /* "Restore", or "Restore to Files" when its own folder is in the Trash too. */
     private func restoreTitle(_ row: TrashRow) -> String { row.parentTrashed ? "Restore to \(store.trashTop(row).name)" : "Restore" }
 
+    private enum Question { case one(TrashRow), picked([TrashRow]), all }
+
+    /* Asks, once what waits for these folders is known. */
+    private func ask(_ question: Question) {
+        let place = place, session = store.sessionKey
+        // The whole of one's own is emptied by the server, with what this list doesn't show.
+        let rows: [TrashRow]? = switch question {
+        case .one(let row): [row]
+        case .picked(let rows): rows
+        case .all: place == .mine ? nil : plan.going
+        }
+        Task {
+            let found = await store.waitingLoss(trash: rows)
+            guard place == self.place, session == store.sessionKey else { return }
+            loss = found
+            switch question {
+            case .one(let row): deleting = row
+            case .picked: confirmDelete = !selection.isEmpty
+            case .all: confirmEmpty = true
+            }
+        }
+    }
+
+    private func words(_ said: String, _ rows: Int?) -> String {
+        [said, loss.words(rows == 1 ? "its link" : "their links")].compactMap(\.self).joined(separator: " ")
+    }
+
     private func restore(_ row: TrashRow) {
         let place = place
         Task { await store.restore([row], in: place) }
@@ -401,7 +431,7 @@ struct TrashView: View {
             ForEach(state.list.rows) { row in trashRow(row, state) }
             // Nothing listed to select, yet something in it: what doesn't open here, which Empty Trash takes.
             if plan.changeable.isEmpty, state.emptying == nil, TrashWords.empties(plan, in: place) {
-                asking(Button("Empty Trash", role: .destructive) { confirmEmpty = true }.foregroundStyle(Alpine.danger), plan)
+                asking(Button("Empty Trash", role: .destructive) { ask(.all) }.foregroundStyle(Alpine.danger), plan)
             }
         }
         .alpineRow() } header: {
@@ -442,13 +472,15 @@ struct TrashView: View {
         .toolbar { if selecting { selectionBar(state, plan) } }
         .alert(deleting.map { "Delete “\($0.item.name)” forever?" } ?? "", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Cancel", role: .cancel) { deleting = nil }
-            Button("Delete forever", role: .destructive) {
-                let place = place
-                if let row = deleting { Task { await store.purge([row], in: place) } }
-                deleting = nil
+            if loss == .failed { Button("Try again") { if let row = deleting { ask(.one(row)) } } } else {
+                Button("Delete forever", role: .destructive) {
+                    let place = place
+                    if let row = deleting { Task { await store.purge([row], in: place) } }
+                    deleting = nil
+                }
             }
         } message: {
-            Text(deleting.map { TrashWords.delete([$0], in: place) } ?? "")
+            Text(deleting.map { words(TrashWords.delete([$0], in: place), 1) } ?? "")
         }
         .sheet(item: $opened) { row in
             TrashItemSheet(row: row, title: restoreTitle(row), detail: restoreDetail(row)) {
@@ -456,7 +488,7 @@ struct TrashView: View {
                 restore(row)
             } delete: {
                 opened = nil
-                deleting = row
+                ask(.one(row))
             }
             .environment(store)
         }
@@ -550,7 +582,7 @@ struct TrashView: View {
                 SwipeAction("Restore", symbol: "arrow.uturn.backward") { restore(row) }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if row.mayDelete { SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { deleting = row } }
+                if row.mayDelete { SwipeAction("Delete forever", symbol: "trash.slash", fill: Alpine.dangerFill) { ask(.one(row)) } }
             }
             .contextMenu {
                 Group {
@@ -561,7 +593,7 @@ struct TrashView: View {
                             Text(restoreDetail(row) ?? "")
                         } icon: { Image(systemName: "arrow.uturn.backward") }
                     }
-                    if row.mayDelete { Button("Delete forever", systemImage: "trash.slash", role: .destructive) { deleting = row } }
+                    if row.mayDelete { Button("Delete forever", systemImage: "trash.slash", role: .destructive) { ask(.one(row)) } }
                 }.menuItems()
             }
             .itemRow()
@@ -571,13 +603,15 @@ struct TrashView: View {
     /* The button that empties the Trash, with what it asks first. */
     private func asking(_ button: some View, _ plan: EmptyTrashPlan) -> some View {
         button.confirmationDialog(TrashWords.emptyTitle(plan, in: place), isPresented: $confirmEmpty, titleVisibility: .visible) {
-            Button("Empty Trash", role: .destructive) {
-                let place = place
-                endSelecting()
-                Task { await store.emptyTrash(in: place) }
+            if loss == .failed { Button("Try again") { ask(.all) } } else {
+                Button("Empty Trash", role: .destructive) {
+                    let place = place
+                    endSelecting()
+                    Task { await store.emptyTrash(in: place) }
+                }
             }
         } message: {
-            Text(TrashWords.emptying(plan, in: place))
+            Text(words(TrashWords.emptying(plan, in: place), plan.going.count))
         }
     }
 
@@ -602,20 +636,22 @@ struct TrashView: View {
         ToolbarSpacer(.flexible, placement: .bottomBar)
         if all ? TrashWords.empties(plan, in: place) : !deletable.isEmpty { ToolbarItem(placement: .bottomBar) {
             asking(Button(all ? "Empty Trash" : "Delete forever", role: .destructive) {
-                if all { confirmEmpty = true } else { confirmDelete = true }
+                ask(all ? .all : .picked(deletable))
             }.tint(Alpine.danger), plan)
             // On the button, so iOS 26's popover points at it, not at the top of the list.
             .confirmationDialog(
                 deletable.count == 1 ? "Delete this item forever?" : "Delete \(deletable.count) items forever?",
                 isPresented: $confirmDelete, titleVisibility: .visible
             ) {
-                Button("Delete forever", role: .destructive) {
-                    let place = place
-                    endSelecting()
-                    Task { await store.purge(deletable, in: place) }
+                if loss == .failed { Button("Try again") { ask(.picked(deletable)) } } else {
+                    Button("Delete forever", role: .destructive) {
+                        let place = place
+                        endSelecting()
+                        Task { await store.purge(deletable, in: place) }
+                    }
                 }
             } message: {
-                Text(TrashWords.delete(picked: picked, in: place))
+                Text(words(TrashWords.delete(picked: picked, in: place), deletable.count))
             }
             .disabled(off)
         } }

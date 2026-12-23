@@ -30,6 +30,8 @@ public struct BackupOpener: Hashable, Sendable {
     public var email: String?
     /* The server lets them in as well, so an upload has to name them. */
     public var served = false
+    /* One of this account's devices let them in: its own sealed list has them. */
+    var noted = false
 
     var viewer: BackupViewer { BackupViewer(who: who, shares: shares) }
     /*
@@ -146,7 +148,7 @@ struct FolderSharing: Sendable {
         let over = Set(folders)
         for entry in noted where over.contains(entry.nodeId.lowercased()) {
             let grantee = entry.grantee.lowercased()
-            add(grantee.hasPrefix("link:") ? grantee : "person:\(grantee)")
+            add(grantee.hasPrefix("link:") ? grantee : "person:\(grantee)") { $0.noted = true }
         }
         return order.compactMap { found[$0] }
     }

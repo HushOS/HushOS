@@ -179,6 +179,7 @@ struct MainView: View {
                     case let .letIn(groupId, waiting):
                         PhonePush.shared.opening = nil
                         store.whenEditorAllows { tab = .settings; store.openLetIn(groupId, waiting: waiting) }
+                    case let .folder(id): PhonePush.shared.opening = nil; store.route = .node(id: id)
                     case .app: PhonePush.shared.opening = nil
                     case nil: break
                     }

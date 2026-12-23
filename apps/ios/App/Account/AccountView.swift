@@ -391,6 +391,9 @@ struct StorageFullSheet: View {
     @State private var billing: BillingSummary?
     @State private var breakdown: StorageBreakdown?
     @State private var busy: String?
+    /* What emptying the Trash would take of what came through links to it. Nil until known. */
+    @State private var loss: WaitingLoss?
+    @State private var tries = 0
 
     private var waiting: [TransferRowModel] { rows.filter(\.noRoom) }
     private var versions: Int64 { Int64(breakdown?.supersededBytes ?? "0") ?? 0 }
@@ -405,7 +408,8 @@ struct StorageFullSheet: View {
                 Section {
                     if trash > 0 {
                         Button { free("trash") } label: { option("trash", "Empty trash", busy == "trash" ? "Emptying…" : "Frees \(formatSpace(trash))") }
-                            .disabled(busy != nil).alpineRow()
+                            .disabled(busy != nil || loss == nil || loss == .failed).alpineRow()
+                        if let loss, loss != .known(0) { WaitingLossLine(loss: loss, through: "links to what’s in the Trash") { tries += 1 }.alpineRow() }
                     }
                     if versions > 0 {
                         Button { free("versions") } label: { option("clock.arrow.circlepath", "Remove earlier versions", busy == "versions" ? "Removing…" : "Frees \(formatSpace(versions))") }
@@ -422,6 +426,10 @@ struct StorageFullSheet: View {
             .navigationTitle("Not enough room")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Not now") { dismiss() } } }
+            .task(id: tries) {
+                loss = nil
+                loss = await store.waitingLoss(trash: nil)
+            }
             // Separate tasks, so a slow billing answer never holds back the ways to free room.
             .task { allowance = try? await Auth.storage() }
             .task { billing = try? await Auth.billing() }

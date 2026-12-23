@@ -120,7 +120,7 @@ private struct NodeActionSheets: ViewModifier {
                 case .compress(let items): CompressSheet(items: items).environment(store)
                 case .info(let item): InfoSheet(item: item, open: { next in action = next }).environment(store)
                 case .report(let item):
-                    ReportSheet(item: item, from: store.mounts.first { $0.share.workspaceId == item.node.workspaceId }?.share.granter.name) { category, reason, email in
+                    ReportSheet(item: item, from: item.mayReportSent ? item.sentBy?.name ?? "Whoever sent it" : store.mounts.first { $0.share.workspaceId == item.node.workspaceId }?.share.granter.name) { category, reason, email in
                         try await store.vault.report(item, category: category, reason: reason, email: email)
                     }
                 }
@@ -235,7 +235,7 @@ struct NodeMenu: View {
             if !item.isFolder && can.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(item) } }
             if can.info { Button("Info", systemImage: "info.circle") { action = .info(item) } }
         }
-        if can.report {
+        if can.report || item.mayReportSent {
             Section { Button("Report", systemImage: "flag") { action = .report(item) } }
         }
         if list.trash {
@@ -554,6 +554,17 @@ enum OpenIn {
     private static var controller: UIDocumentInteractionController?
 
     static func present(_ item: Opened, store: DriveStore) {
+        guard !store.runAgreed.asks(item) else {
+            // It came through a link and can run on a computer: asked before anything of it is fetched.
+            let question = UIAlertController(title: "Open “\(item.name)” in another app?", message: RunAgreed.words, preferredStyle: .alert)
+            question.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            question.addAction(UIAlertAction(title: "Open", style: .default) { _ in
+                store.runAgreed.agree(item)
+                present(item, store: store)
+            })
+            TextPrompt.topController()?.present(question, animated: true)
+            return
+        }
         Task {
             let file: URL
             // The row the copy is of: a newer version may have come down instead (a replacement can rename or retype it).

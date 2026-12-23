@@ -516,13 +516,14 @@ struct FolderView: View {
 
     /* Whether `header` has anything to show (it is the offline line, who can open the folder and the tag filter). */
     private var headerShown: Bool {
-        store.offline || (!searching && (banner != nil || store.receivedSentence(for: folderId) != nil)) || tagList.tags.contains { $0.id == tagFilter }
+        store.offline || ArrivalsLine.shown(store, in: folderId) || (!searching && (banner != nil || store.receivedSentence(for: folderId) != nil)) || tagList.tags.contains { $0.id == tagFilter }
     }
 
     /* The title and its actions, then search, offline, who can open it and the tag filter: the same over rows and tiles. */
     private var header: some View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
             if store.offline { OfflineCapsule() }
+            if ArrivalsLine.shown(store, in: folderId) { ArrivalsLine(folderId: folderId) }
             if let banner, !searching {
                 AccessBanner(text: banner.text, link: banner.link) {
                     if let folder = store.known(banner.folder) { action = .share(folder) }

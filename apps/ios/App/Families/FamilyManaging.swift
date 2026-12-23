@@ -69,6 +69,8 @@ struct DeleteFolderAsk: Identifiable, Equatable {
     let workspaceId: String
     let name: String
     let family: String
+    /* What was sent through this person's links into it and isn't added yet, read as it was asked. */
+    var loss: WaitingLoss = .known(0)
     var id: String { "\(groupId)|\(workspaceId)" }
 }
 
@@ -1145,10 +1147,12 @@ struct FamilyManageDialogs: ViewModifier {
             .alert(store.deletingFolder.map { "Delete “\($0.name)”?" } ?? "",
                    isPresented: Binding(get: { folders && store.deletingFolder?.groupId == groupId }, set: { if !$0 { store.deletingFolder = nil } }),
                    presenting: store.deletingFolder) { ask in
-                Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+                if ask.loss == .failed { Button("Try again") { store.askDeleteFolder(ask) } } else {
+                    Button("Delete", role: .destructive) { store.deleteFamilyFolder(ask) }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: { ask in
-                Text("Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.")
+                Text(["Everyone in \(ask.family) loses it now, and it can’t be restored. Copies people kept stay with them.", ask.loss.words("your links")].compactMap(\.self).joined(separator: " "))
             }
             .alert(store.cancellingInvitation.map { $0.invitation.email.isEmpty ? "Cancel this invitation?" : "Cancel the invitation to \($0.invitation.email)?" } ?? "",
                    isPresented: Binding(get: { settings && store.cancellingInvitation?.groupId == groupId }, set: { if !$0 { store.cancellingInvitation = nil } }),

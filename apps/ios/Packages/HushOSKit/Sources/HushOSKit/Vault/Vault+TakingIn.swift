@@ -1,0 +1,313 @@
+import Foundation
+import HushOSCore
+
+/*
+ * Taking in what came through this account's links (docs/editable-links-design.md 3): what waits, opened with each link's
+ * keys, the proof of its sizes, and the files made of it. The rounds and what the person is asked are Drive/TakingIn.swift.
+ */
+
+/* A file that waits: what its sender says of it, or why it can't be added. Nobody has checked any of it. */
+public struct WaitingFile: Sendable {
+    public struct Said: Sendable {
+        public let details: DropDetails
+        let content: ContentKey
+        public var size: UInt64 { content.plaintextSize }
+    }
+    public enum Opened: Sendable {
+        case said(Said)
+        /* The link's keys don't open on this phone, which says nothing of the file. */
+        case link
+        case damaged
+    }
+
+    let file: WaitingPage.File
+    public let workspaceId: String
+    public let opened: Opened
+
+    /* Its object's id is unique among all the drives. */
+    public var id: String { file.objectId.lowercased() }
+    public var said: Said? { if case .said(let said) = opened { said } else { nil } }
+}
+
+/* A file a link brought, as its record says it: `name` is what its sender typed, and proves nothing. */
+public struct SentBy: Equatable, Hashable, Sendable {
+    static let link = "sent-link"
+    static let name = "sent-name"
+
+    public let name: String?
+
+    /* Whoever may change the file could have written anything there. */
+    public init?(_ attributes: [String: String]) {
+        guard attributes[Self.link]?.isEmpty == false else { return nil }
+        self.init(typed: attributes[Self.name])
+    }
+    public init(typed: String?) { name = typed.flatMap { shownName(name: $0) } }
+
+    public var words: String { name.map { "\($0), by link" } ?? "Someone with the link" }
+}
+
+extension Opened {
+    public var sentBy: SentBy? { SentBy(metadata.attributes) }
+    /* A stranger sent it and it can run: asked about before it is saved. */
+    public var sentToRun: Bool { !isFolder && sentBy != nil && nameCanRun(name: name) }
+    /* Whose drive it is in may report one while what it holds is what was sent, as the server has it. */
+    public var mayReportSent: Bool { !isFolder && node.currentVersion?.byLink == true }
+}
+
+/* How many files wait for one link, for what is said before something goes that takes them with it. */
+public struct WaitingCount: Sendable, Equatable {
+    public let workspaceId: String
+    public let nodeId: String
+    /* Its folder and those above it, and as many of them as are in the Trash. */
+    public let path: [String]
+    public let trashed: [String]
+    public var files: Int
+}
+
+/* What the server was asked to take in and never said what came of: sent again as it was, until it says. */
+struct TakenAsk {
+    let input: [String: Any]
+    let workspaceId: String
+    let nodeId: String
+    let nodeKey: Data
+    let metadata: NodeMetadata
+}
+
+/* A folder as the server has it now, for files to go in. */
+public struct FolderForSent: Sendable {
+    let folder: NodeView
+    /* Whether it and everything above it open here. */
+    let opens: Bool
+    let names: [String]
+}
+
+extension Vault {
+    // MARK: What waits
+
+    /* A page of it, each file opened with its link's keys. */
+    func waitingFiles(after: String?) async throws -> (page: WaitingPage, files: [WaitingFile]) {
+        let page = try await api.waitingFiles(after: after)
+        guard !page.files.isEmpty else { return (page, []) }
+        guard let key = try await marksKey(kept: nil, create: false)?.key else { throw DriveAPIError.server(500, "Your settings key couldn’t be read. Try again.") }
+        var found: [String: WaitingFile] = [:]
+        for link in page.links {
+            let mine = MyAddLink(userId: session.userId, workspaceId: link.workspaceId.lowercased(), nodeId: link.nodeId.lowercased(), linkId: link.id.lowercased(),
+                                 generation: link.generation, record: link.record)
+            let files = page.files.filter { $0.linkId == link.id }
+            // A size that isn't a number is no size: 0 matches no object, so the core says damaged.
+            let sent = files.map { SentFile(id: $0.id.lowercased(), objectId: $0.objectId.lowercased(), keyEnvelope: $0.keyEnvelope, body: $0.body,
+                                            contentSuite: $0.contentSuite, chunkCount: $0.chunkCount, ciphertextSize: UInt64($0.ciphertextSize) ?? 0) }
+            let opened = try? sentFilesOpen(link: mine, settingsKey: key, files: sent)
+            for (index, file) in files.enumerated() {
+                let said: WaitingFile.Opened = switch opened?[index] {
+                case .opened(let content, let details): .said(.init(details: details, content: content))
+                case .damaged: .damaged
+                case nil: .link
+                }
+                found[file.objectId] = WaitingFile(file: file, workspaceId: link.workspaceId.lowercased(), opened: said)
+            }
+        }
+        return (page, page.files.compactMap { found[$0.objectId] })
+    }
+
+    /* How many wait for each of this account's links, none opened; none where the server has no such links. */
+    public func waitingCounts() async throws -> [WaitingCount] {
+        guard try await addLinksOffered() else { return [] }
+        var counts: [String: WaitingCount] = [:]
+        var after: String?
+        repeat {
+            let page = try await api.waitingFiles(after: after)
+            for link in page.links where counts[link.id] == nil {
+                counts[link.id] = WaitingCount(workspaceId: link.workspaceId.lowercased(), nodeId: link.nodeId.lowercased(), path: link.path.map { $0.lowercased() },
+                                               trashed: link.trashed.map { $0.lowercased() }, files: 0)
+            }
+            for file in page.files { counts[file.linkId]?.files += 1 }
+            after = page.after
+        } while after != nil
+        return Array(counts.values)
+    }
+
+    /*
+     * Reads the last chunk of a file that waits, which proves the sizes its sender gave: without it the file isn't taken in.
+     * False for a damaged one; thrown where it couldn't be told.
+     */
+    func proveWaiting(_ file: WaitingFile) async throws -> Bool {
+        guard let said = file.said, file.file.chunkCount > 0, let url = URL(string: file.file.url) else { return false }
+        if sentProven.contains(file.id) { return true }
+        guard let nonce = try? base64urlDecode(value: file.file.contentNonce) else { return false }
+        let content = Content(workspaceId: file.workspaceId, objectId: file.id, suite: contentSuite(), key: said.content.key, nonce: nonce,
+                              plaintextSize: said.content.plaintextSize, thumbnailBytes: said.content.thumbnailBytes)
+        let last = file.file.chunkCount - 1
+        let range = try chunkRange(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes, index: last)
+        let sealed = try await api.range(url, range)
+        do { _ = try chunkDecrypt(content: content, index: last, ciphertext: sealed) } catch is CoreError { return false }
+        sentProven.insert(file.id)
+        return true
+    }
+
+    // MARK: Where it goes
+
+    func folderForSent(_ folderId: String, in workspaceId: String) async throws -> FolderForSent {
+        let found = try await openListing(of: folderId, in: workspaceId)
+        let above = found.listing.ancestors + [found.listing.folder]
+        // One whose name doesn't open here still has it: the server can't tell, and neither can this phone, that it is free.
+        let names = found.listing.children.compactMap { opened[$0.ref]?.name }
+        return FolderForSent(folder: found.listing.folder, opens: above.allSatisfy { opened[$0.ref] != nil }, names: names)
+    }
+
+    /* Everyone who can open what lands in it, by the server and by this account's own list. */
+    func openersOfSent(_ folder: NodeView) async throws -> [BackupOpener] {
+        let place = BackupPlace(space: folder.workspaceId.lowercased(), folder: folder.id.lowercased())
+        return try await folderSharing(BackupSpot(place: place)).openers(of: place.folder)
+    }
+
+    /*
+     * Whether this phone may add to that drive now: what was taken in before is known only once its copy of the drive is
+     * whole, and a family's folder has to be open and changeable here.
+     */
+    func takesSent(_ workspaceId: String) -> Bool {
+        let id = workspaceId.lowercased()
+        if isFamilyWorkspace(id) { return (try? areaLedger.requireWritable(workspaceId: id)) != nil && areaIndexes[id]?.pulled == true }
+        return id == workspace?.workspaceId.lowercased() && catalogueStandsWhole
+    }
+
+    /* The item each object of the drive is the current version of, the Trash included, by this phone's own copy. */
+    private func filed(in workspaceId: String) async throws -> [String: String] {
+        let id = workspaceId.lowercased()
+        // A family's folder is read to its head first: the own drive is, by the write's turn.
+        if isFamilyWorkspace(id) { _ = try await pullArea(id) }
+        guard takesSent(id) else { throw DriveAPIError.stale("This changed meanwhile. Try again.") }
+        var found: [String: String] = [:]
+        func add(_ node: NodeView) { if let object = node.currentVersion?.objectId { found[object.lowercased()] = node.id.lowercased() } }
+        for row in opened.values(in: id).values { add(row.node) }
+        for (ref, row) in catalogueClosed where ref.workspaceId == id { add(row.node) }
+        for row in (areaIndexes[id]?.waiting ?? [:]).values { add(row) }
+        return found
+    }
+
+    // MARK: Taking in
+
+    enum TakenIn: Sendable, Equatable {
+        /* A file of the folder now, or one of the drive already, wherever it is; or gone, taken in or deleted by another device. */
+        case done(added: Bool)
+        case refused(code: String)
+        /* This phone couldn't make a file of it, where it could of others beside it. */
+        case unsealed
+    }
+
+    /*
+     * Makes files of `folder` out of proven ones, in the drive their link is in, up to a page of them. `audience` says who can
+     * open the folder, as the person knows it: where somebody else can, that file is refused. One whose object the drive has is
+     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever folder and name are asked
+     * for now: under new ids the server couldn't tell that it had done it. `beforeSend` throws to send nothing, asked as the
+     * request leaves. Answers in the order given.
+     */
+    func takeIn(_ files: [(file: WaitingFile, name: String)], into folder: NodeView, audience: [String],
+                beforeSend: @Sendable () async throws -> Void) async throws -> [TakenIn] {
+        try await writing {
+            let workspaceId = folder.workspaceId.lowercased()
+            let family = try await familyTarget(workspaceId)
+            let filed = try await filed(in: workspaceId)
+            for id in Array(sentAsked.keys) where filed[id] != nil { sentAsked[id] = nil }
+            let digest = uploadAudienceDigest(audience: audience)
+            var asks: [String: TakenAsk] = sentAsked.filter { entry in entry.value.workspaceId == workspaceId && files.contains { $0.file.id == entry.key } }
+            let fresh = files.filter { filed[$0.file.id] == nil && asks[$0.file.id] == nil }
+            var landed: Set<String> = []
+            // A family key made for one the server never took goes from the ledger again.
+            defer { if family { for (id, ask) in asks where !landed.contains(id) && sentAsked[id] == nil { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) } } }
+            if !fresh.isEmpty {
+                guard let parent = opened[folder.ref], parent.node.keyEpoch == folder.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
+                let own = !family && workspaceId == (try await loadWorkspace()).workspaceId.lowercased()
+                let from = own ? nil : try await api.allocateEpochs(workspaceId: workspaceId, count: fresh.count).from
+                var failure: (any Error)?
+                for (at, one) in fresh.enumerated() {
+                    do {
+                        asks[one.file.id] = try await sealSent(one.file, name: one.name, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family, audience: digest)
+                    } catch let error where !(error is CancellationError) && !endsSession(error) {
+                        failure = error
+                    }
+                }
+                // None can: that is no file's doing.
+                if let failure, asks.isEmpty { throw failure }
+            }
+            let sending = files.map(\.file.id).filter { asks[$0] != nil }
+            var answers: [String: TakenInAnswer] = [:]
+            if !sending.isEmpty {
+                try await sendingIntoFamily(workspaceId)
+                try await beforeSend()
+                do {
+                    let results = try await api.takeIn(sending.compactMap { asks[$0]?.input }, workspaceId: workspaceId)
+                    guard results.count == sending.count else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+                    answers = Dictionary(uniqueKeysWithValues: zip(sending, results))
+                } catch {
+                    // Of these it isn't known what came. Refused outright, nothing did, but of one sent before it may have.
+                    if Self.endMayHaveLanded(error) { for id in sending { sentAsked[id] = asks[id] } }
+                    throw error
+                }
+            }
+            return files.map { one in
+                let id = one.file.id
+                if filed[id] != nil { return .done(added: false) }
+                guard let ask = asks[id], let answer = answers[id] else { return .unsealed }
+                sentAsked[id] = nil
+                switch answer.status {
+                case "taken":
+                    // The answer names the file made here, or it is none of these.
+                    if let node = answer.node, node.id.lowercased() == ask.nodeId, (try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)) != nil {
+                        landed.insert(id)
+                    }
+                    return .done(added: true)
+                case "refused": return .refused(code: answer.code ?? "")
+                default: return .done(added: false)
+                }
+            }
+        }
+    }
+
+    private func sealSent(_ file: WaitingFile, name: String, under parent: HushOSKit.Opened, keyEpoch: UInt64, family: Bool, audience: String) async throws -> TakenAsk {
+        guard let said = file.said, sentProven.contains(file.id) else { throw DriveAPIError.server(500, "This file can’t be added yet. Try again.") }
+        let workspaceId = file.workspaceId
+        guard workspaceId == parent.node.workspaceId.lowercased() else { throw DriveAPIError.server(400, "This file belongs to another drive.") }
+        let made = try mint(.node, in: workspaceId)
+        let version = try mint(.version, in: workspaceId)
+        let (key, wrapped) = try await newKey(made.id, under: parent, keyEpoch: keyEpoch, family: family)
+        do {
+            // Its own date isn't read: nothing of what a stranger sent is parsed here.
+            var photo = photoUnread(name: name, mime: said.details.mime)
+            photo.fingerprint = nil
+            var attributes = [SentBy.link: file.file.linkId.lowercased(),
+                              photoAttribute(): try photoValue(photo, contentKey: said.content.key, workspaceId: workspaceId, objectId: file.id)]
+            if let from = said.details.from { attributes[SentBy.name] = from }
+            let metadata = NodeMetadata(name: try checkName(name: name), mime: said.details.mime, size: said.size, modified: said.details.modified, attributes: attributes)
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspaceId, nodeId: made.id, metadataVersion: 1), nodeKey: key, metadata: metadata)
+            let suite = contentSuite()
+            let content = try versionReseal(ctx: VersionContext(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id),
+                                            suite: suite, nodeKey: key, content: said.content)
+            // Signed as saved from a link, so that nobody reads them as this person's own writing.
+            let input: [String: Any] = [
+                "linkId": file.file.linkId, "id": file.file.id, "audience": audience,
+                "node": ["id": made.id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
+                         "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed),
+                         "metadataSignature": try await signMetadata(workspaceId: workspaceId, nodeId: made.id, kind: .file, version: 1, envelope: sealed, signing: .savedFromLink)],
+                "versionId": version.id, "versionIdSeed": version.seed, "contentKeyEnvelope": base64urlEncode(bytes: content),
+                "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
+                                                          signing: .savedFromLink),
+            ]
+            return TakenAsk(input: input, workspaceId: workspaceId, nodeId: made.id.lowercased(), nodeKey: key, metadata: metadata)
+        } catch {
+            if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: made.id) }
+            throw error
+        }
+    }
+
+    /* Deletes one that waits, for good. */
+    func deleteWaiting(_ file: WaitingFile, beforeSend: @Sendable () async throws -> Void) async throws {
+        try await writing {
+            _ = try await familyTarget(file.workspaceId)
+            try await sendingIntoFamily(file.workspaceId)
+            try await beforeSend()
+            try await api.deleteWaiting(file.file.id, of: file.file.linkId, workspaceId: file.workspaceId)
+        }
+        sentAsked[file.id] = nil
+    }
+}

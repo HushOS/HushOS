@@ -89,6 +89,9 @@ public actor Vault {
     private var accountKey: Data?
     /* What a waiting upload's file was found to say (`sealUpload`), by where the file is; dropped once it is sealed. */
     var photosRead: [URL: PhotoSaid] = [:]
+    /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (Vault+TakingIn.swift). */
+    var sentProven: Set<String> = []
+    var sentAsked: [String: TakenAsk] = [:]
     /* The workspace as the server last answered for it (or, out of reach at the start, as kept here): what writes and keys use. */
     var workspace: WorkspaceView? {
         didSet { nodeKeys.own = shownWorkspace?.workspaceId; opened.own = shownWorkspace?.workspaceId }

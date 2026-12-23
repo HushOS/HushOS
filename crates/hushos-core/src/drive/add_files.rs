@@ -335,6 +335,7 @@ pub fn maker_record_open(
 
 /// What the sender's device says of the file. Nobody has checked any of it.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DropDetails {
     /// Opened, `None` when it can't be a file's name, so that the file can still be added.
     pub name: Option<String>,

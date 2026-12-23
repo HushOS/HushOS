@@ -410,6 +410,9 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
+    /* What came through this person's links, taken into their folders (Arrivals.swift), and what they agreed to of files that can run. */
+    let takingIn = TakingIn()
+    var runAgreed = RunAgreed()
     /* Items this phone put right after someone's move or rename, said on their rows and in Info until they are looked at. */
     private(set) var restoredMarks: RestoredMarks
     @ObservationIgnored private var loadingSigners: Session?
@@ -2925,6 +2928,7 @@ final class DriveStore {
             // Retried while the list hasn't loaded (offline, a 5xx at launch); only a server that said it has no
             // families (404/501) is left alone.
             if tick % 6 == 0, familiesServed != false { await refreshFamilies() }
+            if tick % 6 == 0 { lookForArrivals() }
             // A link's place that couldn't be found for want of an answer is looked for again now there may be one.
             if !offline { looksAgain += 1 }
             // A share's kept folders aren't in this drive's feed: they are listed again every half minute.
