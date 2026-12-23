@@ -19,6 +19,8 @@ enum class Appearance(val words: String) {
     companion object {
         private const val PREFS = "appearance"
         private const val CHOSEN = "chosen"
+        /* The choice the system was last told, from Android 12. Neither leaves the phone: the app is in no backup. */
+        private const val TOLD = "told"
 
         private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -30,14 +32,17 @@ enum class Appearance(val words: String) {
         }
 
         @RequiresApi(31)
-        private fun tell(context: Context, chosen: Appearance) = context.getSystemService(UiModeManager::class.java).setApplicationNightMode(
-            when (chosen) {
-                LIGHT -> UiModeManager.MODE_NIGHT_NO
-                DARK -> UiModeManager.MODE_NIGHT_YES
-                // For one app, "auto" is whatever the phone is, not the time of day.
-                PHONE -> UiModeManager.MODE_NIGHT_AUTO
-            },
-        )
+        private fun tell(context: Context, chosen: Appearance) {
+            context.getSystemService(UiModeManager::class.java).setApplicationNightMode(
+                when (chosen) {
+                    LIGHT -> UiModeManager.MODE_NIGHT_NO
+                    DARK -> UiModeManager.MODE_NIGHT_YES
+                    // For one app, "auto" is whatever the phone is, not the time of day.
+                    PHONE -> UiModeManager.MODE_NIGHT_AUTO
+                },
+            )
+            prefs(context).edit().putString(TOLD, chosen.name).apply()
+        }
 
         private fun night(context: Context) = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
 
@@ -46,8 +51,9 @@ enum class Appearance(val words: String) {
             val chosen = of(activity)
             val night = when (chosen) { LIGHT -> Configuration.UI_MODE_NIGHT_NO; DARK -> Configuration.UI_MODE_NIGHT_YES; PHONE -> return }
             if (Build.VERSION.SDK_INT >= 31) {
-                // Chosen before the phone's Android could keep it (its update to 12, a backup from another phone): told now.
-                if (night(activity) != night) tell(activity, chosen)
+                // Chosen before the phone's Android could keep it (its update to 12): told now, once, whatever the phone
+                // shows. Looking the same today says nothing of tomorrow, when the phone changes and the app is closed.
+                if (prefs(activity).getString(TOLD, null) != chosen.name || night(activity) != night) tell(activity, chosen)
                 return
             }
             // Only the night bits are said: zero leaves the rest, the text size among it, as the phone has them.
