@@ -499,6 +499,8 @@ struct FileViewer: View {
             case nil: return Text("")
             }
         }
+        // Not known yet whose it is: nothing, never "Only you" about someone else's file.
+        guard store.owner(of: current) != .unknown else { return Text("") }
         guard store.isOwn(current) else {
             return Text("Shared with you").foregroundStyle(Alpine.inkMuted)
         }
