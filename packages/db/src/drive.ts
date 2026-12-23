@@ -1619,7 +1619,7 @@ export async function moveNode(input: {
      * The node key epoch `keyEnvelope` wraps. A key from before a rotation, wrapped under the new
      * parent, would replace the envelope of the node's current key, and the node and everything
      * below it would never open again: refused as stale, naming the node as it is. The phone apps
-     * up to 1.15.0 send none; required once the released apps all send it.
+     * up to 1.15.0 send none: taken in a person's own drive, refused in a family's folder (`unnamed`).
      */
     keyEpoch?: number;
     /*
@@ -1636,6 +1636,8 @@ export async function moveNode(input: {
         if (!changeable(chain, input.workspaceId)) return { status: 'not-found' as const };
         if (chain.node.parent_id === null) return { status: 'root' as const };
         if (chain.trashed) return { status: 'trashed' as const };
+        if (input.keyEpoch === undefined && (await isFamilys(tx, input.workspaceId)))
+            return { status: 'unnamed' as const };
         // Which is also why a kept key from before a key change is never put back.
         if (
             !asSeen(chain, input.changeSeq) ||
@@ -2102,8 +2104,8 @@ export async function restoreNode(input: {
     nodeId: string;
     /*
      * `keyEpoch` as moveNode's: the node key epoch `keyEnvelope` wraps, refused as stale when the
-     * node has another by now. The phone apps up to 1.15.0 send none; required once the released
-     * apps all send it. `changeSeq` and `sameKey` as moveNode's.
+     * node has another by now, and `unnamed` without one in a family's folder. `changeSeq` and
+     * `sameKey` as moveNode's.
      */
     toRoot?: {
         parentKeyEpoch: number;
@@ -2128,6 +2130,8 @@ export async function restoreNode(input: {
         };
         if (parentTrashed) {
             if (!input.toRoot) return { status: 'parent-trashed' as const };
+            if (input.toRoot.keyEpoch === undefined && (await isFamilys(tx, input.workspaceId)))
+                return { status: 'unnamed' as const };
             // Under the workspace's lock, as a rotation's batch takes it: nothing re-keys the node
             // between this and the envelope's write.
             if (
