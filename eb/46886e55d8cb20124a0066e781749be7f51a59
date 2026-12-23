@@ -1,0 +1,105 @@
+apps/web/src/lib/trust/contacts.upgrade.test.ts
+  s_4677cab5ae2f49::t_cc4cb02caf2a35 25-30,245,296,299-300,439-499
+packages/drive/src/trust.test.ts
+  s_4677cab5ae2f49::t_ee49fc0f022eea 4,215-226
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_abd197d0cc6204 838-842,978,1396,1445
+apps/web/src/lib/families/share-list.db.test.ts
+  s_4677cab5ae2f49::t_8bfe898dcf9d6f 409
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_c1d041bbde23e6 2,245-246
+packages/drive/src/client.family-rotation.test.ts
+  s_4677cab5ae2f49::t_75ee44b388f022 455
+packages/drive/src/client.shares.test.ts
+  s_90668c95291a20::t_e9b0f15c5c6521 3,179,189-191,193,211,214,237-238,241
+  s_4677cab5ae2f49::t_d3f595e9175dc0 113-115,209-210,212-213,215-216
+packages/crypto/src/drive/share-form.ts
+  s_4677cab5ae2f49::t_81cc6d28ab3472 1-61,63-121
+  s_4677cab5ae2f49::t_3ea18a29857ffa 62
+packages/crypto/src/session.store.test.ts
+  s_4677cab5ae2f49::t_c7e198f8efed63 201,213
+packages/drive/src/client.grants.test.ts
+  s_4677cab5ae2f49::t_a794777914a155 34,42,95-98,127,178-222
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_9474a4a554a13e 356-358,360-363,366-371
+packages/crypto/src/groups/rotation-testkit.ts
+  s_4677cab5ae2f49::t_aab15be089d04d 730
+packages/crypto/src/groups/succession.test.ts
+  s_4677cab5ae2f49::t_eef39cb9bf6bef 507,590,618
+packages/drive/src/people.test.ts
+  s_4677cab5ae2f49::t_daf96516573f55 1-81
+apps/web/src/lib/groups/rotations.ts
+  s_4677cab5ae2f49::t_c107ce897d3bc9 115
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_d9ba45949549ce 395-396,399-403,411-416,829-833,4372,4374,4378-4391,4451,4463,4511-4512,4562,4599,6159,6188,6841-6843,6850-6853,6931-6932
+packages/crypto/src/groups/rotation-records.ts
+  s_4677cab5ae2f49::t_6532e97a487131 29,123-124,288,293,934-935,937-940,948
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_fc7e944c6fb8e2 560-565,583,642,687-689
+packages/crypto/src/drive/shares.test.ts
+  s_4677cab5ae2f49::t_60699a771125c7 21,23-24,533-665
+  s_4677cab5ae2f49::t_802693e6a5117f 445,458,467
+e2e/editing-image-marks.spec.ts
+  s_4677cab5ae2f49::t_ddce1c65af7dd0 639
+packages/crypto/src/drive/report-form.ts
+  s_4677cab5ae2f49::t_81f1988b12e521 1-72
+packages/crypto/src/drive/report-form.test.ts
+  s_4677cab5ae2f49::t_7b93e71613601b 1-70
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_0276a030a8d7fd 115-116,123,1908-1928,1945-1954
+  s_4677cab5ae2f49::t_167244578b246e 1973
+e2e/editing-image-sharing.spec.ts
+  s_4677cab5ae2f49::t_84b4899f3b6943 190-191,204,207
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_c8f356cbdfbf39 72-77,97,132-133,379-380,395-397,399,402,445,508,515,1505-1506,1632,2163-2168,3073-3086,3091,3102-3103,3123-3128,3132,3140,3219,3223-3228,3240,3242,3450,3455-3469
+  s_4677cab5ae2f49::t_67c52652c5146b 365
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_69801a8c203a4c 149
+  s_4677cab5ae2f49::t_32707a12ca8908 146,725,732
+packages/drive/src/client.rotation.test.ts
+  s_4677cab5ae2f49::t_8bc25342e4fac0 1262
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_376bee5a579060 2938-2943
+packages/drive/package.json
+  s_4677cab5ae2f49::t_2e5f3b9b620c81 26
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_42b60de96e8995 237
+packages/crypto/src/drive/share-form.test.ts
+  s_4677cab5ae2f49::t_29f835f0dc9011 1-193
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_526cf0ae97e3ba 3149,3198,3359
+  s_90668c95291a20::t_2e22d4366172f8 23,3201-3216
+packages/crypto/src/session.rotation.test.ts
+  s_4677cab5ae2f49::t_a3549a516c66f1 4-5,173-176,216-222,311-341
+  s_4677cab5ae2f49::t_f57da323e1d736 155,479
+packages/drive/src/people.ts
+  s_4677cab5ae2f49::t_15f808c8389f64 1-63
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_084339b35302ed 288
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_8c6ce8f5223a45 1495
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eb46886e55d8cb20124a0066e781749be7f51a59",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_90668c95291a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "06f74081-08cc-466c-88b0-2e68e00b4931",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
