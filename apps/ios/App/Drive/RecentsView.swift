@@ -660,7 +660,8 @@ struct OnThisPhoneView: View {
     /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. */
     private var entries: [Offline.Entry] {
         _ = store.offlineVersion
-        let folders = Offline.keptFolders().map(\.keptID).filter { !closed.contains($0) }
+        // While the app waits for an update no folder opens (UpdateView): its files are listed here themselves.
+        let folders = store.updateOwed ? [] : Offline.keptFolders().map(\.keptID).filter { !closed.contains($0) }
         return Offline.entries().filter { entry in
             guard let folder = entry.folderId.map({ Offline.KeptID(id: $0, workspaceId: entry.workspaceId, family: entry.groupId) }) else { return true }
             return !folders.contains { $0.isSame(folder) }
@@ -696,6 +697,7 @@ struct OnThisPhoneView: View {
                     Section {
                         ForEach(keptFolders, id: \.keptID) { folder in
                             Button {
+                                guard !store.updateOwed else { return }
                                 Task { if let opened = await store.vault.row(of: folder.keptID) ?? store.known(folder.id, in: folder.workspaceId) { showing = opened } }
                             } label: {
                                 HStack(spacing: Alpine.Space.s3) {
@@ -707,7 +709,7 @@ struct OnThisPhoneView: View {
                                     }
                                     Spacer(minLength: 0)
                                     if case .fetching = store.keptState(folder.keptID) { ProgressView().controlSize(.small) }
-                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                                    if !store.updateOwed { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted) }
                                 }
                                 .frame(minHeight: Theme.row).contentShape(Rectangle())
                             }
@@ -734,8 +736,8 @@ struct OnThisPhoneView: View {
                             .contextMenu {
                                 Group {
                                     // A kept file is still a file: the whole item menu, plus the way to its folder.
-                                    if let item = items[entry.keptID] {
-                                        if let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
+                                    if let item = items[entry.keptID], !store.updateOwed || item.node.currentVersion?.id == entry.versionId {
+                                        if !store.updateOwed, let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
                                             Button("Show in folder", systemImage: "folder") { showing = folder }
                                             Divider()
                                         }
@@ -780,6 +782,11 @@ struct OnThisPhoneView: View {
 
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         Button {
+            // Nothing but the copy here opens then.
+            guard !store.updateOwed else {
+                KeptOpener.open(entry, store: store)
+                return
+            }
             Task {
                 // Looked up again: a share's file its owner replaced changes neither version the rows are read by, and would
                 // open here as if the copy kept were the newest.

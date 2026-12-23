@@ -128,7 +128,7 @@ class UploadWorkerTest {
     private fun waitingForTheUpdate(n: Int, kind: String = TransferQueue.UPLOAD): List<FailedTransfer> = List(n) {
         val id = UUID.randomUUID()
         FailedTransfer(id.toString(), kind, "Notes $it.txt", com.hushos.app.data.platform.Problems.UPDATE, 1L, staged(id).path, "text/plain", server.root,
-            node = family.rootId.takeIf { kind == TransferQueue.KEEP }).also(FailedTransfers.of(app)::record)
+            node = family.rootId.takeIf { kind == TransferQueue.KEEP }, waits = kind == TransferQueue.UPLOAD).also(FailedTransfers.of(app)::record)
     }
     private fun jobs(row: FailedTransfer) = WorkManager.getInstance(app).getWorkInfosByTag("ledger:${row.ledgerKey}").get()
 
@@ -160,13 +160,67 @@ class UploadWorkerTest {
         assertEquals(1, rows.sumOf { jobs(it).size })
     }
 
-    /* A kept file's look was refused for the update. Fails if the app keeps it again by itself: it may have been taken off this phone since. */
+    /*
+     * Rows with the update's words that nothing said to send again: a kept file's look, which may have been taken off this phone
+     * since, and an upload 1.16.0 gave up on, whose line has no mark. Fails if either goes by itself, or the upload loses its Retry.
+     */
     @Test
-    fun aKeptFileIsNotKeptAgainUnasked() {
-        val row = waitingForTheUpdate(1, TransferQueue.KEEP).single()
+    fun onlyWhatWaitsForTheUpdateGoesOnByItself() {
+        val (kept, old) = listOf(waitingForTheUpdate(1, TransferQueue.KEEP).single(), waitingForTheUpdate(1).single())
+        val list = File(app.filesDir, FailedTransfers.FILE)
+        list.writeText(list.readLines().joinToString("\n") { if (old.id in it) it.substringBeforeLast("\t") else it })
         TransferQueue.goOn(app)
-        assertTrue(FailedTransfers.of(app).has(row.id))
+        assertEquals(listOf(kept.id, old.id), FailedTransfers.of(app).all().map { it.id })
         assertEquals(0, WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().size)
+        assertTrue(TransferQueue.retry(app, FailedTransfers.of(app).all().last()))
+        assertEquals(1, jobs(old).size)
+    }
+
+    /*
+     * The process dies after a waiting upload's row is written and before WorkManager hears that its job failed, so that job runs
+     * again. Fails if the app's next look at what waits, or a press on Retry, puts a second one beside it, or if the row is still
+     * there once the job sent the file.
+     */
+    @Test
+    fun aJobThatRunsAgainIsTheOnlyOneToSendItsFile() {
+        val row = waitingForTheUpdate(1).single()
+        val request = TransferQueue.uploadRequest(UUID.fromString(row.id), File(row.file!!), row.mime, row.folder!!, null, session = TransferQueue.accountTag(Shared.session(app)!!))
+        WorkManager.getInstance(app).enqueue(request)
+        TransferQueue.goOn(app)
+        assertTrue(TransferQueue.retry(app, row))
+        assertEquals(listOf(row.id), jobs(row).map { it.id.toString() })
+        fun looked(state: WorkInfo.State) = TransferQueue.recordUnrecordedFailures(app, listOf(WorkInfo(request.id, state, request.tags)), emptySet(), Reservations.generation) { row.name }
+        looked(WorkInfo.State.RUNNING)
+        assertTrue("gone before the job said how it goes", FailedTransfers.of(app).has(row.id))
+        looked(WorkInfo.State.SUCCEEDED)
+        assertFalse("sent, and still listed as failed", FailedTransfers.of(app).has(row.id))
+        FailedTransfers.of(app).record(row)
+        assertEquals(ListenableWorker.Result.success()::class, run(worker(request.id, File(row.file!!)))::class)
+        assertFalse("sent, and still listed as failed", FailedTransfers.of(app).has(row.id))
+    }
+
+    /*
+     * The server stops serving this version after it listed the families and before this upload's own was read. Fails if the file
+     * is given up on, where any other upload waits for the update.
+     */
+    @Test
+    fun aFamilysUploadRefusedOnTheWayWaitsForTheUpdateToo() {
+        com.hushos.app.data.platform.AppUpdate.load(app)
+        val inner = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.size > 1 && segments[0] == "groups") {
+                server.tooOld = true
+                426 to org.json.JSONObject().put("message", "Update HushOS.").put("code", "unsupported")
+            } else inner(method, segments, query, body)
+        }
+        val id = UUID.randomUUID()
+        run(worker(id, staged(id)))
+        server.extraRoutes = inner
+        server.tooOld = false
+        assertEquals(listOf(id.toString() to true), FailedTransfers.of(app).all().map { it.id to it.waits })
+        com.hushos.app.data.platform.AppUpdate.ask(Shared.session(app)!!.origin)
+        TransferQueue.goOn(app)
+        assertEquals(1, WorkManager.getInstance(app).getWorkInfosByTag("ledger:$id").get().size)
     }
 
     /*

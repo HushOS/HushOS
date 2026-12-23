@@ -68,14 +68,20 @@ import Testing
         #expect(!AppUpdate.owed(here), "the families' code for it")
     }
 
-    /* Fails if the updated app opens on the screen that asks for the update. */
+    /*
+     * Fails if the updated app opens on the screen that asks for the update, or keeps what was said of the last version; or if
+     * the server's address is in the settings a backup takes.
+     */
     @Test func theUpdatedAppOwesNothing() async {
         let here = origin()
         AnswerProtocol.answers.set(here, Self.refusal)
         _ = try? await api(here).workspace()
         #expect(AppUpdate.owed(here))
-        AppGroup.defaults.set("ios/0.0.1", forKey: "update-owed:\(here)")
+        #expect(!AppGroup.defaults.dictionaryRepresentation().keys.contains { $0.contains(here) })
+        AppUpdate.lock.withLock { _ = Unbacked.write(AppUpdate.kept().merging([here: "ios/0.0.1"]) { $1 }, AppUpdate.file) }
         #expect(!AppUpdate.owed(here))
+        await ask(here, nil)
+        #expect(AppUpdate.kept()[here] == nil)
     }
 }
 

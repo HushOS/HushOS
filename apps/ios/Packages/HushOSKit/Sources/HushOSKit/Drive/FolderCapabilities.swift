@@ -87,9 +87,19 @@ public struct FolderCapabilities: Sendable, Equatable {
     /* Select, for the selection bar: offered while anything it holds may be copied or changed. */
     public var select: Bool { copy || change }
 
-    public init(_ place: FolderPlace) {
+    /*
+     * `updateOwed`: the server serves this version no more (AppUpdate), so only what is on this phone works, wherever it is
+     * from: a kept file opens, goes to another app, and comes off the phone.
+     */
+    public init(_ place: FolderPlace, updateOwed: Bool = false) {
         open = true
-        info = true
+        info = !updateOwed
+        if updateOwed {
+            keepOffline = true
+            (versions, copy, change, upload, newFolder, editTools) = (false, false, false, false, false, false)
+            (tags, share, saveCopy, report, restore, whoCanOpen) = (false, false, false, false, false, false)
+            return
+        }
         switch place {
         case .mine:
             versions = true

@@ -284,14 +284,20 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         }
     }
     if (showingPeople) PeopleSheet(model, state) { showingPeople = false }
-    // Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss.
-    val keptHere = signingOut && remember(signingOut) { com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
-    if (signingOut) AlertDialog(
-        onDismissRequest = { signingOut = false },
+    if (signingOut) SignOutQuestion(model) { signingOut = false }
+}
+
+/* Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss. */
+@Composable
+fun SignOutQuestion(model: DriveViewModel, close: () -> Unit) {
+    val context = LocalContext.current
+    val keptHere = remember { com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
+    AlertDialog(
+        onDismissRequest = close,
         title = { Text("Sign out of HushOS?") },
         text = { Text(if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.") },
-        confirmButton = { TextButton(onClick = { signingOut = false; model.signOut() }) { Text("Sign out", color = alpine.danger) } },
-        dismissButton = { TextButton(onClick = { signingOut = false }) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = { close(); model.signOut() }) { Text("Sign out", color = Alpine.colors.danger) } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )
 }
 

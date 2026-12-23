@@ -56,6 +56,17 @@ import Testing
         }
     }
 
+    /*
+     * The server serves this version no more: only what is on the phone works, wherever it is from. Fails if a menu offers what
+     * can only be refused, or takes away opening a kept file, sending it or removing it from the phone.
+     */
+    @Test func onlyWhatIsOnThePhoneIsOfferedWhileAnUpdateIsOwed() {
+        for place in Self.places {
+            let can = FolderCapabilities(place, updateOwed: true)
+            #expect(Self.table.filter { $0.read(can) }.map(\.action) == ["open", "keepOffline"], "\(place)")
+        }
+    }
+
     // MARK: What changed for family folders
 
     /* Versions: hidden in every family folder before; now listed whether or not this device may write there. */

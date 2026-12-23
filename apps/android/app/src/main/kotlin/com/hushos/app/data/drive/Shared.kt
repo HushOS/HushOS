@@ -28,6 +28,7 @@ object Shared {
     private const val PUSH = "push-registration"
     private const val PUSH_PENDING = "push-pending-deletions"
     private const val STEP_ADVERTS = "step-adverts"
+    private const val UPDATES_OWED = "updates-owed"
 
     /*
      * `email`: for the Files app's root, which names the account; empty for a session saved before it was kept.
@@ -185,6 +186,14 @@ object Shared {
     fun writeStepAdvert(context: Context, origin: String, kept: Any) = synchronized(this) {
         runCatching { write(context, STEP_ADVERTS, (read(context, STEP_ADVERTS) ?: JSONObject()).put(origin, kept)) }
         Unit
+    }
+
+    /* Which servers stopped serving this app, each with the version it said it of (AppUpdate). */
+    fun updatesOwed(context: Context): Map<String, String> =
+        read(context, UPDATES_OWED)?.let { all -> all.keys().asSequence().associateWith { all.getString(it) } }.orEmpty()
+
+    fun writeUpdatesOwed(context: Context, all: Map<String, String>) {
+        runCatching { write(context, UPDATES_OWED, JSONObject(all)) }
     }
 
     fun origin(context: Context): String? = read(context, CONFIG)?.optString("origin")?.takeIf { it.isNotEmpty() }

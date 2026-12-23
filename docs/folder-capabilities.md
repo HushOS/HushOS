@@ -67,4 +67,6 @@ Shared with me lists the top of each share received, with nothing of its owner's
 - iOS: `HushOSKit` `FolderCapabilities` (or the app's `Drive/FolderCapabilities.swift`), Swift Testing suite beside it.
 - Android: `ui/drive/FolderCapabilities.kt`, JVM test beside it.
 
+While the server no longer serves the installed version (`AppUpdate`), the phones offer less than the table in every place: a file kept on the phone opens, goes to another app and comes off the phone, and nothing else is offered.
+
 All three take the same inputs (where the item is, whether this device may write there, whether a key change is pending, whether the family's setting lets this person share, whether the person is an editor of a share) and give the same answers, cell for cell.

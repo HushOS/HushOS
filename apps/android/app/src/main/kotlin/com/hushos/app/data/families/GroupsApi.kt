@@ -349,8 +349,8 @@ class GroupsApi(private val session: Shared.Session) {
             throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         }
         if (status == 401) throw NotAuthenticated()
-        if (status == 426 && method == "GET") com.hushos.app.data.platform.AppUpdate.heard(session.origin, text)
         if (status !in 200..299) throw GroupsApiError.refusal(status, text, read = method == "GET")
+            .also { if (it.outdated) com.hushos.app.data.platform.AppUpdate.heard(session.origin, it.code) }
         return if (text.isEmpty()) JSONObject() else JSONObject(text)
     }
 

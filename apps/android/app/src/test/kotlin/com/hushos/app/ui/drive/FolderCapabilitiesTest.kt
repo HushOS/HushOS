@@ -35,6 +35,17 @@ class FolderCapabilitiesTest {
         expect(FolderPlace.Mine(), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore", "whoCanOpen")
     }
 
+    /*
+     * The server serves this version no more: only what is on the phone works, wherever it is from. Fails if a menu offers what
+     * can only be refused, or takes away opening a kept file, sending it or removing it from the phone.
+     */
+    @Test
+    fun onlyWhatIsOnThePhoneIsOfferedWhileAnUpdateIsOwed() {
+        for (place in listOf(FolderPlace.Mine(), FolderPlace.Mine(known = false), FolderPlace.Family(writable = true, waiting = false, mayShare = true),
+            FolderPlace.Family(writable = false, waiting = false), FolderPlace.Shared(editor = true)))
+            assertEquals("$place", listOf("open", "keepOffline"), rows.zip(cells(FolderCapabilities.of(place, updateOwed = true))).filter { it.second }.map { it.first })
+    }
+
     /* Before this account's own workspace is loaded, nothing is written beside an item taken for its own. */
     @Test
     fun myFilesBeforeTheOwnDriveIsKnownTakeNoTools() {

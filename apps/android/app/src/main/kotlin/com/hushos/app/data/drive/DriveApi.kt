@@ -91,6 +91,19 @@ class RangeCall internal constructor(private val connection: HttpURLConnection) 
         closers.execute { runCatching { connection.disconnect() } }
     }
 
+    /* The body, up to `most` bytes; stops at a cut. */
+    internal fun text(body: java.io.InputStream, most: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val read = body.read(buffer)
+            if (isCut) throw Unreachable()
+            if (read < 0) return out.toString(Charsets.UTF_8.name())
+            if (out.size() + read > most) throw ApiError(connection.responseCode, "The answer was too long.")
+            out.write(buffer, 0, read)
+        }
+    }
+
     private companion object {
         val closers: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newCachedThreadPool { task ->
             Thread(task, "range-cut").apply { isDaemon = true }
@@ -341,18 +354,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             text = when {
                 stream == null -> ""
                 call == null -> stream.bufferedReader().use { it.readText() }
-                else -> stream.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(8 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (call.isCut) throw Unreachable()
-                        if (read < 0) break
-                        if (out.size() + read > CUT_BODY_MAX) throw ApiError(status, "The answer was too long.")
-                        out.write(buffer, 0, read)
-                    }
-                    out.toString(Charsets.UTF_8.name())
-                }
+                else -> stream.use { call.text(it, CUT_BODY_MAX) }
             }
         } catch (error: java.io.IOException) {
             throw Unreachable()
@@ -368,7 +370,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String)
             if (code == "bad-signature") onBadSignature()
-            if (status == 426) com.hushos.app.data.platform.AppUpdate.heard(origin, text)
+            // A guarded request's is asked about after it, under a guard of its own (versionUrl).
+            if (status == 426 && call == null) com.hushos.app.data.platform.AppUpdate.heard(origin, code)
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
         }
         return text
@@ -450,11 +453,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun versionUrl(
         versionId: String,
         workspaceId: String,
-        guard: (RangeCall, () -> JSONObject) -> JSONObject = { _, request -> request() },
+        guard: com.hushos.app.data.platform.Guard = { _, request -> request() },
     ): String {
         val connection = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
         val call = RangeCall(connection)
-        return guard(call) { finish(connection, call) }.getString("url")
+        return try {
+            guard(call) { finish(connection, call) }.getString("url")
+        } catch (error: ApiError) {
+            if (error.status == 426) com.hushos.app.data.platform.AppUpdate.heard(origin, error.code, guard)
+            throw error
+        }
     }
 
     fun versions(nodeId: String, workspaceId: String): List<VersionListView> =

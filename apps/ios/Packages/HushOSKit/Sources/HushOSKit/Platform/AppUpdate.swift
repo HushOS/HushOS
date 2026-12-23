@@ -21,10 +21,11 @@ public enum AppUpdate {
     }
 
     /*
-     * Whether the server at `origin` stopped serving this version. Any process's 426 says so (`heard`), so it is kept in the app
-     * group, for the next start too, and with the version it was said of: once updated, the app owes nothing.
+     * Whether the server at `origin` stopped serving this version. Any process's 426 says so (`heard`), so it is kept where the app
+     * and its extensions both read, for the next start too, and with the version it was said of: once updated, the app owes
+     * nothing. By server, so out of backups, and gone with the account.
      */
-    public static func owed(_ origin: String) -> Bool { AppGroup.defaults.string(forKey: key(origin)) == DriveAPI.clientHeader }
+    public static func owed(_ origin: String) -> Bool { kept()[origin] == DriveAPI.clientHeader }
     /* Posted when `owed` changed in this process. */
     public static let changed = Notification.Name("com.hushos.app.update-owed")
 
@@ -34,12 +35,16 @@ public enum AppUpdate {
      */
     static func heard(_ body: Data, _ origin: String, transport: URLSessionConfiguration) async {
         guard !owed(origin), refuses(426, answer(body)), await serves(origin, transport) == false else { return }
-        keep(origin, DriveAPI.clientHeader)
+        keep { $0.merging([origin: DriveAPI.clientHeader]) { $1 } }
     }
 
     /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. */
     public static func ask(_ origin: String, transport: URLSessionConfiguration = .ephemeral) async {
-        if owed(origin), await serves(origin, transport) == true { keep(origin, nil) }
+        if !owed(origin) {
+            keep { $0 }
+        } else if await serves(origin, transport) == true {
+            keep { $0.filter { $0.key != origin } }
+        }
     }
 
     /*
@@ -64,12 +69,18 @@ public enum AppUpdate {
     /* The server's own refusal: a proxy's 426 carries no code of its own. */
     private static func refuses(_ status: Int, _ said: [String: Any]?) -> Bool { status == 426 && said?["code"] as? String == "unsupported" }
 
-    private static func key(_ origin: String) -> String { "update-owed:\(origin)" }
+    static let file = "updates-owed.json"
+    static let lock = NSLock()
+    static func kept() -> [String: String] { Unbacked.read([String: String].self, file) ?? [:] }
     private static func answer(_ body: Data) -> [String: Any]? { try? JSONSerialization.jsonObject(with: body) as? [String: Any] }
-    private static func keep(_ origin: String, _ version: String?) {
-        guard AppGroup.defaults.string(forKey: key(origin)) != version else { return }
-        AppGroup.defaults.set(version, forKey: key(origin))
-        NotificationCenter.default.post(name: changed, object: nil)
+    /* What was said of another version of the app goes with it. */
+    private static func keep(_ change: ([String: String]) -> [String: String]) {
+        let moved = lock.withLock {
+            let before = kept(), now = change(before.filter { $0.value == DriveAPI.clientHeader })
+            if now != before { Unbacked.write(now.isEmpty ? nil : now, file) }
+            return now != before
+        }
+        if moved { NotificationCenter.default.post(name: changed, object: nil) }
     }
 
     public static func needed(_ error: any Error) -> Bool {

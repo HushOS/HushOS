@@ -27,10 +27,12 @@ final class UpdateOwed {
 
 /*
  * The whole app while the server no longer serves this version of it: the way to the update, and to what is kept on this phone.
- * Nobody is signed out, and nothing kept or waiting to upload is touched. It goes once the app is updated or the server answers.
+ * Nobody is signed out unasked, and nothing kept or waiting to upload is touched. It goes once the app is updated or the server answers.
  */
 struct UpdateView: View {
     @Environment(DriveStore.self) private var store
+    @Environment(AppModel.self) private var model
+    @State private var signingOut = false
 
     private var waiting: Int { BackgroundTransfers.shared.records.count { $0.kind == .upload && $0.state != .done && $0.state != .failed } }
     private var kept: Bool {
@@ -51,18 +53,19 @@ struct UpdateView: View {
                 Spacer()
                 Button { UIApplication.shared.open(AppUpdate.page) } label: { Text("Update").frame(maxWidth: .infinity) }
                     .buttonStyle(PrimaryCapsuleStyle())
-                if kept {
-                    NavigationLink { OnThisPhoneView() } label: {
-                        Text("On this phone").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary)
-                            .frame(maxWidth: .infinity, minHeight: Theme.control).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+                if kept { NavigationLink { OnThisPhoneView() } label: { quiet("On this phone") }.buttonStyle(.plain) }
+                Button { signingOut = true } label: { quiet("Sign out") }.buttonStyle(.plain)
             }
+            .signOutQuestion($signingOut, model: model)
             .padding(.horizontal, Alpine.Space.s8).padding(.bottom, Alpine.Space.s8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(Alpine.ground.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
         }
+    }
+
+    private func quiet(_ words: LocalizedStringKey) -> some View {
+        Text(words).font(.body.weight(.semibold)).foregroundStyle(Alpine.primary)
+            .frame(maxWidth: .infinity, minHeight: Theme.control).contentShape(Rectangle())
     }
 }

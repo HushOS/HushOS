@@ -179,6 +179,8 @@ data class TransferItem(
     val retry: (() -> Unit)? = null,
     /* The node a keep is fetching, so its menu can say so. */
     val node: String? = null,
+    /* An upload that failed only because the app needs an update, and goes on by itself after it (TransferQueue.goOn). */
+    val waitsForUpdate: Boolean = false,
 ) {
     /* Refused for want of room: the sheet offers Make room, not Retry. */
     val noRoom: Boolean get() = failed && com.hushos.app.data.TransferQueue.isNoRoom(message)
@@ -833,19 +835,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val generation = owner?.ledgerGeneration
                 withContext(Dispatchers.IO) {
                     if (generation != null) com.hushos.app.data.TransferQueue.recordUnrecordedFailures(context, infos, hidden, generation, nameOf)
+                    // One that began to wait for an update just as the server served this version again, its job over since.
+                    runCatching { com.hushos.app.data.TransferQueue.goOn(context) }
                     com.hushos.app.data.TransferQueue.sweep(context, infos)
                     jobNames.retain(infos.map { it.id.toString() }.toSet())
                 }
                 // Failed rows come from the app's own record, which outlives WorkManager's; its FAILED jobs are not shown twice.
                 // Whether each row's file is still there, read off the main thread (a slot's look reads the disk).
-                val failedRows = withContext(Dispatchers.IO) { records.all().map { it to it.sourceGone() } }.map { (failed, gone) ->
+                // One whose job runs again (TransferQueue.underWay) is that job's row until it ends.
+                val going = infos.filter { !it.state.isFinished }.mapTo(HashSet()) { it.id.toString() }
+                val failedRows = withContext(Dispatchers.IO) { records.all().filter { it.id !in going }.map { it to it.sourceGone() } }.map { (failed, gone) ->
                     TransferItem(
                         id = failed.id, kind = failed.kind, name = failed.name, fraction = 0f, done = true, failed = true,
                         // A family upload a removal ended says so (its copy went with it), never "pick it again".
                         message = if (gone && failed.reason != com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) "The file isn’t there any more. Pick it again." else failed.reason,
                         dismiss = { viewModelScope.launch(Dispatchers.IO) { com.hushos.app.data.TransferQueue.dismiss(context, failed); failedChanged.value++ } },
                         retry = if (gone || failed.cancelled) null else ({ retryRecorded(failed) }),
-                        node = failed.node, folder = failed.isFolder,
+                        node = failed.node, folder = failed.isFolder, waitsForUpdate = failed.waits && !gone,
                     )
                 }
                 val shown = infos.filter { it.state != androidx.work.WorkInfo.State.CANCELLED && it.state != androidx.work.WorkInfo.State.FAILED && it.id !in hidden }
@@ -2219,6 +2225,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         closeRemovedReading()
         notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
     }
+
+    /*
+     * This version is no longer served (AppUpdate): only what is on this phone works.
+     */
+    val updateOwed: Boolean get() = vault?.api?.session?.origin?.let(com.hushos.app.data.platform.AppUpdate::owed) == true
 
     /*
      * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that

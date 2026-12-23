@@ -85,7 +85,7 @@ class AppUpdateTest {
     @Test
     fun itStaysUntilTheServerAnswersThisVersion() {
         val here = server()
-        AppUpdate.heard(here.origin, refusal.second)
+        AppUpdate.heard(here.origin, "unsupported")
         for ((next, stays) in listOf(refusal to true, (503 to """{"message":"Unavailable"}""") to true, (401 to "<html>Sign in to the Wi-Fi</html>") to true,
             (401 to """{"message":"Unauthorized"}""") to true,
             (200 to "<html></html>") to true, served to false)) {
@@ -95,13 +95,13 @@ class AppUpdateTest {
             assertEquals(null, cookie)
         }
         answer = refusal
-        AppUpdate.heard(here.origin, refusal.second)
+        AppUpdate.heard(here.origin, "unsupported")
         assertTrue(AppUpdate.owed(here.origin))
         answer = 401 to served.second.replace("forbidden", "signed-out")
         AppUpdate.ask(here.origin)
         assertFalse("the families' code for it", AppUpdate.owed(here.origin))
         answer = refusal
-        AppUpdate.heard(here.origin, refusal.second)
+        AppUpdate.heard(here.origin, "unsupported")
         here.stop(0)
         AppUpdate.ask(here.origin)
         assertTrue("no answer", AppUpdate.owed(here.origin))
@@ -112,10 +112,48 @@ class AppUpdateTest {
     fun aRestartKeepsItAndTheUpdatedAppOwesNothing() {
         val app = RuntimeEnvironment.getApplication()
         val here = server().origin
-        AppUpdate.heard(here, refusal.second)
+        AppUpdate.heard(here, "unsupported")
         AppUpdate.load(app)
         assertTrue(AppUpdate.owed(here))
-        app.getSharedPreferences("app-update", android.content.Context.MODE_PRIVATE).edit().putString(here, "android/0.0.1").commit()
+        Shared.writeUpdatesOwed(app, mapOf(here to "android/0.0.1"))
+        AppUpdate.load(app)
         assertFalse(AppUpdate.owed(here))
+        AppUpdate.ask(here)
+        assertEquals("what was said of the last version is kept", emptyMap<String, String>(), Shared.updatesOwed(app))
+    }
+
+    /*
+     * A file is read while the server starts to refuse this version, and its answer to the second question never ends. Fails if
+     * that holds a run the person stopped, or is read for as long as it comes.
+     */
+    @Test
+    fun theSecondQuestionEndsWithTheRunAndAtALimit() {
+        for ((stopped, piece, pause) in listOf(Triple(true, 1, 20L), Triple(false, 8 * 1024, 0L))) {
+            val endless = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+                createContext("/") { exchange ->
+                    if (exchange.requestURI.path.endsWith("/url")) {
+                        exchange.sendResponseHeaders(refusal.first, refusal.second.toByteArray().size.toLong())
+                        exchange.responseBody.use { it.write(refusal.second.toByteArray()) }
+                    } else {
+                        exchange.sendResponseHeaders(426, 0)
+                        runCatching { while (true) { exchange.responseBody.write(ByteArray(piece) { ' '.code.toByte() }); exchange.responseBody.flush(); Thread.sleep(pause) } }
+                    }
+                }
+                start()
+                servers.add(this)
+            }
+            var asked = 0
+            val guard: Guard = { call, request ->
+                if (++asked == 2 && stopped) kotlin.concurrent.thread { Thread.sleep(200); call.cut() }
+                request()
+            }
+            var refused: Throwable? = null
+            val run = kotlin.concurrent.thread(isDaemon = true) { refused = runCatching { DriveApi(session(endless.origin)).versionUrl("v", "w", guard) }.exceptionOrNull() }
+            run.join(15_000)
+            assertFalse("still asking, stopped: $stopped", run.isAlive)
+            assertEquals(426, (refused as com.hushos.app.data.drive.ApiError).status)
+            assertFalse(AppUpdate.owed(endless.origin))
+        }
     }
 }

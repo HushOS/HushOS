@@ -459,13 +459,15 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
     // Its row when the file was replaced since it was kept: that opens as any other row does.
     fun replaced(entry: Offline.Entry): Opened? = rowOf(entry.key)?.takeIf { row -> row.node.currentVersion?.id.let { it != null && it != entry.versionId } }
+    // Nothing but what is here opens while the app waits for an update (UpdateScreen): a folder as its kept files, a file as kept.
+    val onlyHere = model.updateOwed
     val open = { entry: Offline.Entry ->
         val file = Offline.file(context, entry)
-        val now = replaced(entry)
+        val now = if (onlyHere) null else replaced(entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
         if (now != null) model.openReplaced(now)
-        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { onlyHere || replaced(it) == null })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {
@@ -485,7 +487,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 val files = state.offline.filter(kept.key::brought)
                 // The failure count is added by the row itself, in red.
                 val note = listOfNotNull(if (files.size == 1) "1 file" else "${files.size} files", files.mapNotNull { it.size }.takeIf { it.isNotEmpty() }?.let { formatBytes(it.sum()) }).joinToString(" · ")
-                val folder = rowOf(kept.key)
+                val folder = if (onlyHere) null else rowOf(kept.key)
                 if (folder != null) NodeRow(model, state, folder, note = note, onClick = { browsing = folder }, onLongClick = { removingFolder = kept }, onMore = { selected = folder })
                 else Row(
                     // A kept folder this session cannot open in the tree yet: its name and what it holds; its files open as kept.
@@ -501,7 +503,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
                 }
             }
             items(looseFiles, key = { it.key.text }) { entry ->
-                val item = rowOf(entry.key)
+                val item = rowOf(entry.key).takeUnless { onlyHere && replaced(entry) != null }
                 val size = entry.size?.let { formatBytes(it) } ?: item?.size?.let { formatBytes(it) }
                 val remove = { removing = entry }.takeIf { state.removedAlone(entry) }
                 if (item != null) NodeRow(model, state, item, note = size ?: "", onClick = { open(entry) }, onLongClick = remove ?: { selected = item }, onMore = { selected = item })

@@ -26,15 +26,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.TransferQueue
-import com.hushos.app.data.platform.Problems
 import com.hushos.tokens.AlpineSpace
+import com.hushos.app.ui.account.SignOutQuestion
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.OnThisPhoneScreen
 
 /*
  * The whole app while the server no longer serves this version of it (AppUpdate): the way to the update, and to what is kept on
- * this phone. Nobody is signed out, and nothing kept or waiting to upload is touched. It goes once the app is updated or the
+ * this phone. Nobody is signed out unasked, and nothing kept or waiting to upload is touched. It goes once the app is updated or the
  * server answers.
  */
 @Composable
@@ -46,7 +46,8 @@ fun UpdateScreen(model: DriveViewModel, state: DriveState) {
         return
     }
     LaunchedEffect(Unit) { model.refreshOffline() }
-    val waiting = state.queued.count { it.kind == TransferQueue.UPLOAD && (!it.done || it.message == Problems.UPDATE) }
+    var signingOut by rememberSaveable { mutableStateOf(false) }
+    val waiting = state.queued.count { it.kind == TransferQueue.UPLOAD && (!it.done || it.waitsForUpdate) }
     Column(Modifier.fillMaxSize().background(alpine.ground).safeDrawingPadding().readableWidth(Frame.Form).verticalScroll(rememberScrollState()).padding(AlpineSpace.S6),
         verticalArrangement = Arrangement.Center) {
         Text("Update HushOS", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
@@ -56,5 +57,7 @@ fun UpdateScreen(model: DriveViewModel, state: DriveState) {
         Button(onClick = model::openStore, modifier = Modifier.padding(top = AlpineSpace.S6).fillMaxWidth().height(48.dp)) { Text("Update") }
         if (state.offline.isNotEmpty() || state.keptFolders.isNotEmpty())
             TextButton(onClick = { phone = true }, modifier = Modifier.padding(top = AlpineSpace.S1).fillMaxWidth().height(48.dp)) { Text("On this phone") }
+        TextButton(onClick = { signingOut = true }, modifier = Modifier.padding(top = AlpineSpace.S1).fillMaxWidth().height(48.dp)) { Text("Sign out") }
     }
+    if (signingOut) SignOutQuestion(model) { signingOut = false }
 }
