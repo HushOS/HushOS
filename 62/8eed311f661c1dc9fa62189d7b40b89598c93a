@@ -1,0 +1,37 @@
+crates/hushos-core/docs/families.md
+  s_4677cab5ae2f49::t_4481ce9fe34de6 591-592
+crates/hushos-core/fixtures/device-ledger-cases.json
+  s_4677cab5ae2f49::t_e4f2ff4503f980 359-399
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_8ae6b6d5795763 398-402,765,794,3127,3134
+crates/hushos-core/src/groups/device_ledger.rs
+  s_4677cab5ae2f49::t_6105717efb92c5 157,354-367
+crates/hushos-core/tests/common/device_ledger.rs
+  s_4677cab5ae2f49::t_55aef64382b3d6 67-68,95,97-108
+crates/hushos-core/tests/device_ledger_cases.rs
+  s_4677cab5ae2f49::t_79904c02c9a7a6 28-33
+docs/family-fast-open-design.md
+  s_4677cab5ae2f49::t_35801e534e604d 374
+packages/crypto/scripts/device-ledger-cases.ts
+  s_4677cab5ae2f49::t_ecd76ce9c6289c 281-285,381-401
+packages/crypto/src/groups/device-ledger-cases.test.ts
+  s_4677cab5ae2f49::t_8ea1afc24460af 5,7-12,14-22,35-40,49,84-91,111-162,165-172,174
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_aebd573a3905bf 2011-2015,2103,2126,2172,4625,4686
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "628eed311f661c1dc9fa62189d7b40b89598c93a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
