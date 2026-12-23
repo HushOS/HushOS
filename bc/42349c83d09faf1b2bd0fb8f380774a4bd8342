@@ -1,0 +1,57 @@
+crates/hushos-core/fixtures/make_photo_cases.py
+  s_4677cab5ae2f49::t_6b350ce5eadf8a 300-303
+crates/hushos-core/fixtures/make_photo_index_cases.py
+  s_b52aa99b48e1fb::t_626c235f3623c0 1-284
+crates/hushos-core/fixtures/photo-index-cases.json
+  s_4677cab5ae2f49::t_e99ff25e9603e4 1-1321
+crates/hushos-core/fixtures/photo-index-cases.md
+  s_4677cab5ae2f49::t_b6120744695d70 1-64
+docs/photos-design.md
+  s_4677cab5ae2f49::t_76b52524bbc81f 372,374-375,386-397
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_743b2c60e4bcb7 30,68
+packages/crypto/src/drive/photo-index-seal.ts
+  s_4677cab5ae2f49::t_7077a85ea6bd17 1-76
+packages/crypto/src/drive/photo-index.test.ts
+  s_b52aa99b48e1fb::t_016d898de78f0c 1-240
+packages/crypto/src/drive/photo-index.ts
+  s_4677cab5ae2f49::t_f418dbd2fad85f 1-360
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_7824b301037330 72,1018-1023,1352-1353,4948-4957
+packages/drive/package.json
+  s_4677cab5ae2f49::t_5c59449c5d752f 28
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_3f5932705b69a9 19,46,1807-1808,1832,4106-4120,4122-4123,4125-4137,7297,7390-7392,7445-7448
+packages/drive/src/mirror.test.ts
+  s_4677cab5ae2f49::t_04e172ccf99d12 2,203-258
+packages/drive/src/mirror.ts
+  s_4677cab5ae2f49::t_e379ba7cfc8d3a 98-105,132-133,155-156,200,352-373,384,439,445,461-469
+packages/drive/src/photos.test.ts
+  s_4677cab5ae2f49::t_cf7734ccbf342b 1-780
+packages/drive/src/photos.ts
+  s_4677cab5ae2f49::t_73ab20a5533a57 1-424
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc42349c83d09faf1b2bd0fb8f380774a4bd8342",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_b52aa99b48e1fb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a1e6-ba69-7e01-b788-9e8acca350d5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
