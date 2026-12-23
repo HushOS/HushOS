@@ -67,6 +67,7 @@ import { invalidateFolders, nodeSize, refuseChange } from '@/lib/drive/drive';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { authClient } from '@/lib/auth/auth-client';
 import { saveFailure } from '@/lib/editor/save-failure';
+import { useUnmounted } from '@/lib/editor/leave-guard';
 import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { flushBeforeLock } from '@/lib/editor/draft-flush';
 import {
@@ -1258,11 +1259,13 @@ export function TextEditor({
     }, [onFinishing, waitForSave]);
 
     // So does a move within the app (Back, a link), wherever it leads; a lock or a sign-out never waits.
+    const unmounted = useUnmounted();
     const blocker = useBlocker({
         // Wherever it goes (a public page included); only a lock or a sign-out isn't held up. Decided
         // at once, so the router holds the move (Back included) until the person answers below.
         // A move let through ends the session: Back that drops the viewer's address closes it.
         shouldBlockFn: () => {
+            if (unmounted.current) return false;
             if (
                 (!changedNow() && !savingNow.current) ||
                 guard.current.discarded ||

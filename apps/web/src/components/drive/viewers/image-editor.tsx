@@ -61,6 +61,7 @@ import { sessionKeys } from '@/lib/auth/session';
 import { clientFor, invalidateFolders, nodeSize, driveClient } from '@/lib/drive/drive';
 import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { saveFailure } from '@/lib/editor/save-failure';
+import { useUnmounted } from '@/lib/editor/leave-guard';
 import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
@@ -631,8 +632,12 @@ export function ImageEditor({
     // Closing mid-render stops the render: nothing it made is kept (the upload path cleans up its own).
     useEffect(() => () => running.current?.cancel(), []);
 
+    const unmounted = useUnmounted();
     const blocker = useBlocker({
-        shouldBlockFn: () => {
+        shouldBlockFn: ({ action }) => {
+            // Taken up after its page went, it stands over whatever page comes: a page moving on by itself
+            // (REPLACE) neither asks nor ends it. Back still does.
+            if (unmounted.current || (resume && action === 'REPLACE')) return false;
             if (
                 (!dirtyNow.current && !savingNow.current) ||
                 guard.current.discarded ||

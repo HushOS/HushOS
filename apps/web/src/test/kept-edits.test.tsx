@@ -7,7 +7,14 @@ import type * as EditRun from '@/lib/images/edit-run';
 import type * as Previews from '@/lib/viewers/previews';
 import type * as TextSave from '@/lib/editor/text-save';
 
-vi.mock('@tanstack/react-router', () => ({ useBlocker: () => ({ status: 'idle' }) }));
+/* What the router asks of the editor drawn last, before it moves on. */
+const asked = vi.hoisted(() => ({ holds: (_move: { action: string }): boolean => false }));
+vi.mock('@tanstack/react-router', () => ({
+    useBlocker: ({ shouldBlockFn }: { shouldBlockFn: typeof asked.holds }) => {
+        asked.holds = shouldBlockFn;
+        return { status: 'idle' };
+    },
+}));
 vi.mock('@/components/drive/drive-shell', () => ({
     useDrive: () => ({ userId: 'maya', workspaceId: 'mine', rootId: 'top' }),
 }));
@@ -135,6 +142,21 @@ test('changes to a file of one’s own are back, unsaved, once the page under th
     expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+});
+
+/*
+ * The page under it goes on to the Family page as it closes, then or a moment later. Fails if an editor
+ * that is gone holds that up, leaving a blank page, or the one taken up asks to discard over it.
+ */
+test('neither the editor that went nor the one taken up holds the page as it moves on', async () => {
+    const { familyLetsGo } = await editing(true);
+    const left = asked.holds;
+    expect(left({ action: 'REPLACE' })).toBe(true);
+    await familyLetsGo();
+    expect(left({ action: 'REPLACE' })).toBe(false);
+    await screen.findByText('The photo');
+    expect(asked.holds({ action: 'REPLACE' })).toBe(false);
+    expect(asked.holds({ action: 'BACK' })).toBe(true);
 });
 
 /* What is unsaved in the family's own file stays with the family, whoever it was that turned it. */
