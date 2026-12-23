@@ -609,7 +609,10 @@ class DriveViewModelTest {
         DriveViewModel::class.java.getDeclaredMethod("signedIn", SessionUser::class.java).apply { isAccessible = true }.invoke(model, SessionUser(server.userId, "", "", 0uL))
         val now = model.state.value
         assertEquals(server.userId, now.user?.id)
-        assertEquals(emptyList<String>(), filled.filter { (field, value) -> field.get(now) == value }.map { it.key.name })
+        fun carried(state: DriveState) = filled.filter { (field, value) -> field.get(state) == value }.map { it.key.name }
+        assertEquals(emptyList<String>(), carried(theirs.before(SessionUser(server.userId, "", "", 0uL))))
+        // Their own list of kept files is read by now, and that it was says the same as the other's did.
+        assertEquals(emptyList<String>(), carried(now) - "offlineRead")
         model.loadRoot()
         eventually("their own drive opens") { model.state.value.rootId == server.root }
     }
