@@ -608,7 +608,7 @@ export function sortNodes(nodes: DriveNode[]) {
 }
 
 // Lives in lib/platform/format, which public pages load without the drive client; re-exported here.
-export { copyName, nextName } from '@/lib/drive/free-name';
+export { nextName } from '@/lib/drive/free-name';
 export { formatBytes } from '@/lib/platform/format';
 export { isNetworkFailure, OFFLINE_WORDS };
 

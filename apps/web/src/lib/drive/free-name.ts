@@ -8,30 +8,41 @@ export function splitName(name: string): [string, string] {
     return ends ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
 }
 
+type Mark = { first: number; of: (n: number) => string };
+const COPY: Mark = { first: 1, of: (n) => (n > 1 ? ` (copy ${n})` : ' (copy)') };
+const NEXT: Mark = { first: 2, of: (n) => ` (${n})` };
+const lowered = (taken: Iterable<string>) => {
+    const held = new Set<string>();
+    for (const name of taken) held.add(name.toLowerCase());
+    return held;
+};
+
 /*
- * `name` with `mark(n)` before its ending, for the first n that isn't among `taken`: the name itself
- * is cut where the two would be longer than a name may be.
+ * `name` with a mark before its ending, for the first number from `from` on that is free: the name itself
+ * is cut where the two would be longer than a name may be. `held`: what is taken, in lower case. Taken with
+ * one of `endings` is taken with all of them. 0 stands for the name as it is.
  */
-function marked(name: string, taken: Set<string>, first: number, mark: (n: number) => string) {
-    const lower = new Set(Array.from(taken, (entry) => entry.toLowerCase()));
-    if (!lower.has(name.toLowerCase())) return name;
-    const [base, ext] = splitName(name);
-    for (let n = first; ; n++) {
-        const end = `${mark(n)}${ext}`;
-        const room = NAME_MAX_CODE_POINTS - Array.from(end).length;
-        const candidate = `${Array.from(base).slice(0, room).join('')}${end}`;
-        if (!lower.has(candidate.toLowerCase())) return candidate;
+function free(name: string, held: ReadonlySet<string>, endings: string[], mark: Mark, from = 0) {
+    const [base, ending] = splitName(name);
+    const letters = Array.from(base);
+    const room = NAME_MAX_CODE_POINTS - Array.from(ending).length;
+    for (let n = from; ; n = Math.max(n + 1, mark.first)) {
+        const end = n ? mark.of(n) : '';
+        const stem = n ? `${letters.slice(0, room - end.length).join('')}${end}` : base;
+        const lower = stem.toLowerCase();
+        if (!endings.some((other) => held.has(lower + other))) return { name: stem + ending, n };
     }
 }
-/* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */
-export const copyName = (name: string, taken: Set<string>) =>
-    marked(name, taken, 1, (n) => (n > 1 ? ` (copy ${n})` : ' (copy)'));
+
 /*
- * The names copies of these take, in that order. Neighbours that differ in their ending alone (a Live
- * Photo's picture and video) go on doing so: their name is how a folder tells whose video it is.
+ * The names copies of these take, in that order: the original, else "name (copy)", "name (copy 2)", and so
+ * on. Neighbours that differ in their ending alone (a Live Photo's picture and video) go on doing so: their
+ * name is how a folder tells whose video it is. Tens of thousands may be named in one go, so what is taken
+ * is gone through once, and a number that was taken isn't tried again.
  */
-export function copyNames(names: readonly string[], taken: ReadonlySet<string>) {
-    const all = new Set(taken);
+export function copyNames(names: readonly string[], taken: Iterable<string>) {
+    const held = lowered(taken);
+    const reached = new Map<string, number>();
     const given: string[] = [];
     while (given.length < names.length) {
         const [base, ending] = splitName(names[given.length]!.toLowerCase());
@@ -42,21 +53,20 @@ export function copyNames(names: readonly string[], taken: ReadonlySet<string>) 
             if (stem !== base || endings.includes(end!)) break;
             endings.push(end!);
         }
-        // A name that is taken with one of the endings is with all of them.
-        const held = new Set(all);
-        if (endings.length > 1)
-            for (const name of all) {
-                const [stem, end] = splitName(name.toLowerCase());
-                if (endings.includes(end)) for (const other of endings) held.add(stem + other);
-            }
-        const run = names.slice(given.length, given.length + endings.length);
-        for (const name of run.map((one) => copyName(one, held))) {
+        // Each by what was taken before them all.
+        const run = names.slice(given.length, given.length + endings.length).map((name) => {
+            const key = [name.toLowerCase(), ...endings].join('/');
+            const found = free(name, held, endings, COPY, reached.get(key));
+            reached.set(key, found.n);
+            return found.name;
+        });
+        for (const name of run) {
             given.push(name);
-            all.add(name);
+            held.add(name.toLowerCase());
         }
     }
     return given;
 }
 /* The name a second upload takes beside an existing one: "name (2).ext", "name (3).ext", and so on. */
-export const nextName = (name: string, taken: Set<string>) =>
-    marked(name, taken, 2, (n) => ` (${n})`);
+export const nextName = (name: string, taken: Iterable<string>) =>
+    free(name, lowered(taken), [splitName(name)[1].toLowerCase()], NEXT).name;
