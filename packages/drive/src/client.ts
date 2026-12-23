@@ -952,7 +952,11 @@ export class RotationWaitsError extends Error {
  */
 export class RotationUnopenedError extends Error {
     override name = 'RotationUnopenedError';
-    constructor(readonly items: readonly UnopenedItem[]) {
+    constructor(
+        readonly items: readonly UnopenedItem[],
+        /* The item whose keys the change is of: not always the one somebody was stopped on (`rotateSince`). */
+        readonly nodeId: string,
+    ) {
         super('Some items don’t open, so this can’t finish yet.');
     }
 }
@@ -963,7 +967,11 @@ export class RotationUnopenedError extends Error {
  */
 export class RotationOutdatedError extends Error {
     override name = 'RotationOutdatedError';
-    constructor() {
+    constructor(
+        /* The change it is of: not always the one asked for (`rotateSince`). */
+        readonly nodeId: string,
+        readonly targetEpoch: number,
+    ) {
         super('Some keys haven’t changed yet. Reload the page to update HushOS.');
     }
 }
@@ -1594,9 +1602,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     /*
      * The workspace as the server serves it, opened in the worker, its root made on a first open:
      * what writes, documents, rotations and shares use (rule 9), asked once per session and again
-     * after a failure. Kept on the device for the next load. When it differs from the copy drawn
-     * from, what was drawn is drawn again (`redraw`); when the server refuses it, the copy and
-     * everything drawn from it are withdrawn.
+     * after a failure, or before a key change is taken up again. Kept on the device for the next
+     * load. When it differs from the copy drawn from, what was drawn is drawn again (`redraw`); when
+     * the server refuses it, the copy and everything drawn from it are withdrawn.
      */
     function confirm() {
         if (workspace) return Promise.resolve(workspace);
@@ -1634,7 +1642,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // An account's own workspace never changes: another one served in place of the one drawn is
         // a reset (another account's copy left here, or a server that misbehaves), never a
         // confirmation. Everything drawn is withdrawn, and the drive opens again from the server.
-        if (kept && view.workspaceId !== kept.workspaceId) {
+        const held = workspace ?? kept;
+        if (held && view.workspaceId !== held.workspaceId) {
             const error = new Error('This isn’t the drive this browser kept. Opening it again.');
             await refused(userId, error);
             throw error;
@@ -1690,7 +1699,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         ended();
         const confirmed = { ...view, root };
-        const drawn = kept;
+        const drawn = workspace ?? kept;
         workspace = confirmed;
         // Where the server's feed stood as it answered: writes wait until this catalogue has filed it.
         if (confirmed.workspaceId === catalogueWorkspace) owe(confirmed.changeSeq);
@@ -1710,8 +1719,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // Whatever is waiting for a confirmation (`ready`) is refused with this one; and what was
         // asked of the drive drawn is never let through to whichever is confirmed next.
         confirmations++;
+        const drawn = workspace ?? kept;
         workspace = undefined;
-        const drawn = kept;
         kept = undefined;
         if (drawn) retired.add(drawn.workspaceId);
         const startedIn = session;
@@ -6682,7 +6691,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             !owed.size &&
             updateFinishes(await left(), unsupported)
         )
-            throw new RotationOutdatedError();
+            throw new RotationOutdatedError(rootId, targetEpoch);
         if (pages.end() === 'late')
             throw new Error(
                 shared
@@ -6693,7 +6702,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
-        if (pages.end()) throw new RotationUnopenedError(pages.unopened());
+        if (pages.end()) throw new RotationUnopenedError(pages.unopened(), rootId);
         if (owed.size)
             throw new RotationUnopenedError(
                 [...owed].map(([id, { within }]) => ({
@@ -6701,6 +6710,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     parentId: within[0] ?? null,
                     what: 'key',
                 })),
+                rootId,
             );
         return { rotated: done };
     }
@@ -6854,8 +6864,51 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const pending = workspace?.rotation;
         if (!pending || !workspace) return null;
         const result = await walkRotation(pending, onProgress);
-        workspace = { ...workspace, rotation: null };
+        // Not if the drive was confirmed anew meanwhile (a lock and an unlock, say): that answer stands.
+        if (workspace?.rotation === pending) workspace = { ...workspace, rotation: null };
         return result;
+    }
+    /*
+     * This item's key change, taken up again as the server names it now. Null when it runs no more:
+     * another tab or device finished it, and starting over would re-key everything once more.
+     */
+    async function resumeRotationOf(workspaceId: string, nodeId: string) {
+        const running = await runningNow(workspaceId);
+        return running?.nodeId === nodeId ? resumeRotation() : null;
+    }
+    /*
+     * The change of an item's keys that a stop of someone's access owes. Only one that started after
+     * the stop landed is it: one running by then may have given the item's new key to them already,
+     * so that one is finished first and a new one follows, as on the phones. So is another item's,
+     * left half-way by a tab that closed: the server starts none beside it. `started` is set once the
+     * server has the one of this stop, and kept by the caller until it is through. Null when that one
+     * runs no more: another tab or device finished it.
+     */
+    async function rotateSince(
+        node: Pick<DriveNode, 'id' | 'workspaceId' | 'kind' | 'parentId'>,
+        stop: { started: boolean },
+    ) {
+        const startedIn = session;
+        const running = await runningNow(node.workspaceId);
+        // One change runs at a time: of this item, it is the stop's own by now, or a later one.
+        if (stop.started) return running?.nodeId === node.id ? resumeRotation() : null;
+        if (running) await resumeRotation();
+        // Locked meanwhile: nothing is started for whoever comes next.
+        if (session !== startedIn) throw new Error('Unlock your account first.');
+        // What the server named of the drive just now is filed first: the write gate starts nothing before.
+        await admitQueued(node.workspaceId);
+        return rotate(node, undefined, () => (stop.started = true));
+    }
+    /*
+     * The key change running in this account's own drive, asked now, as the drive was first confirmed:
+     * a refusal withdraws it, and writes wait for the changes it names. An item of another drive, a
+     * family folder's say, is refused: this one's answer would call its change finished.
+     */
+    async function runningNow(workspaceId: string) {
+        await ready();
+        if (!ownDrive || workspace?.workspaceId !== workspaceId)
+            throw new Error('Open Drive first.');
+        return (await confirmNow()).rotation;
     }
     /*
      * Walks a rotation running in this workspace to its end, from what the
@@ -7591,6 +7644,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         resealReport,
         rotate,
         resumeRotation,
+        resumeRotationOf,
+        rotateSince,
         walkRotation,
         pendingRotation,
         changesSince,

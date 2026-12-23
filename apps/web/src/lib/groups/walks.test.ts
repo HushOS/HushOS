@@ -449,7 +449,7 @@ describe('familyWalks', () => {
 
     test('a run only an update can finish is walked again only once something in its folder changed', async () => {
         const { h, walks } = harness();
-        const outdated = () => Promise.reject(new RotationOutdatedError());
+        const outdated = () => Promise.reject(new RotationOutdatedError('item', 2));
         h.outcomes.push(outdated, outdated);
         const { view } = state;
         const found = (over: object) =>
@@ -476,7 +476,7 @@ describe('familyWalks', () => {
 
     test('a run only an update can finish isn’t left for good where the server gives no change number', async () => {
         const { h, walks } = harness();
-        const outdated = () => Promise.reject(new RotationOutdatedError());
+        const outdated = () => Promise.reject(new RotationOutdatedError('item', 2));
         h.outcomes.push(outdated, outdated);
         const found = () =>
             walks.pending('u1', GROUP, [
