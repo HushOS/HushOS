@@ -97,9 +97,11 @@ test('the owner’s device adds the file, byte for byte, with the name its sende
     await expect(file).toBeVisible({ timeout: 120_000 });
     await expect(file).toContainText('Maya, by link');
     await file.locator('button').first().click(grip);
+    await owner.getByRole('button', { name: 'Download', exact: true }).first().click();
+    // A computer may run a .bin, and nobody vouches for who sent it: asked once, before it is saved.
     const [download] = await Promise.all([
         owner.waitForEvent('download'),
-        owner.getByRole('button', { name: 'Download', exact: true }).first().click(),
+        owner.getByRole('alertdialog').getByRole('button', { name: 'Download' }).click(),
     ]);
     expect(sha256(readFileSync((await download.path())!))).toBe(
         sha256(readFileSync(samples.files.binary)),
