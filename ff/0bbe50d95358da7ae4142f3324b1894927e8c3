@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_bf17cd4e0f31ed 259
+apps/ios/App/Photos/PhotoGrid.swift
+  s_62a0397772eefb::t_3c83744771bea8 20,27-28,32,77-78,91,93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ff0bbe50d95358da7ae4142f3324b1894927e8c3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_62a0397772eefb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6cd72303-e70f-4f02-9056-f1f68214c951",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
