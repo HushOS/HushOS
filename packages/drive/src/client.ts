@@ -894,6 +894,17 @@ export class RotationUnopenedError extends Error {
 }
 
 /*
+ * A key change that gave new keys to everything but what the server doesn't take from this version of
+ * the app. It stays open on the server for a newer one: trying again from here finds the same.
+ */
+export class RotationOutdatedError extends Error {
+    override name = 'RotationOutdatedError';
+    constructor() {
+        super('Some keys haven’t changed yet. Reload the page to update HushOS.');
+    }
+}
+
+/*
  * A share or link the server made whose note in the owner's sharing ledger then failed: it opens
  * now, but a later rotation won't seal it again, so it closes then. Carries what was made, which a
  * caller must treat as granted (a cleaned copy shared this way is never deleted again).
@@ -5578,6 +5589,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const againAt = new Map<string, { epoch: number; before: boolean; changeSeq: number }>();
         /* Those the server took none for, each as the look had it: not given one again unless it changed. */
         const notGiven = new Map<string, number>();
+        /*
+         * What the server doesn't take from this version of the app (`unsupported`), as it was sent: left out
+         * of the batches until nothing else is left to do, then tried once more.
+         */
+        const untaken = new Map<string, number>();
+        let triedOnceMore = false;
         /* How a kept name put back is signed. */
         const putBackAs = new Map<string, SignatureForm>();
         /* Folders to give a key again: no work, so asked for by themselves and sent first. */
@@ -6012,6 +6029,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             listed.clear();
             return true;
         }
+        function onceMore() {
+            if (triedOnceMore || !untaken.size) return false;
+            triedOnceMore = true;
+            untaken.clear();
+            pages = createWalkPages(rootId);
+            listed.clear();
+            return true;
+        }
         async function withKept() {
             if (keptOpened) return false;
             keptOpened = true;
@@ -6051,7 +6076,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 pages
                     .worthTrying(work.nodes)
                     .filter(
-                        (n) => (n.envelopeSuite ?? DRIVE_ENVELOPE_SUITE) === DRIVE_ENVELOPE_SUITE,
+                        (n) =>
+                            (n.envelopeSuite ?? DRIVE_ENVELOPE_SUITE) === DRIVE_ENVELOPE_SUITE &&
+                            untaken.get(n.id) !== (n.changeSeq ?? 0),
                     ),
             );
             let open = deferChildren(work.nodes).filter((n) => tried.has(n));
@@ -6107,7 +6134,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 letGo(giving);
                 if ((await lookedAgain()) || giving.length) continue;
                 pages.walked(work, new Set());
-                if (pages.end() && !(await withKept()) && !(await setAside())) break;
+                if (pages.end() && !(await withKept()) && !(await setAside()) && !onceMore()) break;
                 continue;
             }
             let held: ListWaits = null;
@@ -6398,6 +6425,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
                         else refused.add(r.id);
+                    for (const { id, status } of results)
+                        // One that something was to go back of is sent again without that first.
+                        if (status === 'unsupported' && !putting.has(id))
+                            untaken.set(id, part.find((n) => n.id === id)!.changeSeq);
                     applied = kept.size;
                 }
             } catch (error) {
@@ -6482,11 +6513,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             letGo(giving);
             if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);
-            if (pages.end() && !(await withKept()) && !(await setAside())) break;
+            if (pages.end() && !(await withKept()) && !(await setAside()) && !onceMore()) break;
         }
         // Or a shared folder given a key again waits, and what is in it was passed over as shut.
         if (pages.end() && waits && !shared && !notCarried)
             throw new RotationWaitsError(waits === 'here');
+        const left = pages.end() === 'late' ? [...pages.left()] : [];
+        if (left.length && left.every((id) => untaken.has(id))) throw new RotationOutdatedError();
         if (pages.end() === 'late')
             throw new Error(
                 shared

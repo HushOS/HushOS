@@ -21,6 +21,7 @@ import { DriveApiError } from './api';
 import {
     createDriveClient,
     restBetweenLooks,
+    RotationOutdatedError,
     RotationUnopenedError,
     type DriveClientOptions,
     type Rpc,
@@ -491,6 +492,125 @@ describe('an item that fails otherwise', () => {
                 items: [{ id: report.id, parentId: shared.id, what }],
             });
         }
+    });
+});
+
+describe('an item the server doesn’t take from this version of the app', () => {
+    /* `ids` go out in a form the server takes in no drive of one's own, the first `times` times. */
+    function outdated(
+        { api, hooks }: Awaited<ReturnType<typeof browser>>,
+        ids: string[],
+        times = Infinity,
+    ) {
+        const sent: string[] = [];
+        const batches: string[][] = [];
+        hooks.beforeBatch = async (batch) => void batches.push(batch);
+        const rotate = api.rotateNodes.bind(api);
+        api.rotateNodes = (ws, id, nodes) =>
+            rotate(
+                ws,
+                id,
+                nodes.map((node) => {
+                    if (!ids.includes(node.id) || !node.rotated) return node;
+                    sent.push(node.id);
+                    if (sent.filter((each) => each === node.id).length > times) return node;
+                    const { metadataSignature: signature, ...rotated } = node.rotated;
+                    const metadataRekey = {
+                        originKeyEnvelope: node.keyEnvelope,
+                        signature: signature!,
+                    };
+                    return { ...node, rotated: { ...rotated, metadataRekey } } as typeof node;
+                }),
+            );
+        return { sent, batches };
+    }
+
+    test('is sent twice in a walk, and said to wait for an update, not to be shut', async () => {
+        const refused = await folder(shared, 'Refused');
+        const inside = await folder(refused, 'Inside');
+        const deep = await folder(inside, 'Deep');
+        const others = await Promise.all(['A', 'B', 'C'].map((name) => folder(shared, name)));
+        const here = await browser(await unlocked(), { look: true });
+        const { sent, batches } = outdated(here, [refused.id]);
+
+        const stopped = await changeKeys(here.client);
+
+        expect(stopped).toBeInstanceOf(RotationOutdatedError);
+        expect(await rekeyed(shared, ...others)).toEqual(['Project', 'A', 'B', 'C']);
+        expect(sent).toEqual([refused.id, refused.id]);
+        // Nothing in it goes out either, and no batch is made of nothing but what was refused till the last one.
+        expect(batches.flat()).not.toContain(inside.id);
+        expect(batches.at(-1)).toEqual([refused.id]);
+        // Set aside by nobody: it opens.
+        expect(here.requests.map(({ what }) => what)).not.toContain('freeze');
+        // It is all still there to be opened, on a device that saw nothing of this.
+        const fresh = await browser(await unlocked());
+        for (const [at, child] of [
+            [shared, refused],
+            [refused, inside],
+            [inside, deep],
+        ] as const) {
+            const { children } = await fresh.client.listFolder(at.id);
+            const row = children.find(({ id }) => id === child.id);
+            expect(row?.openError).toBeFalsy();
+        }
+    });
+
+    test('taken at the last try, the change finishes with everything in it', async () => {
+        const refused = await folder(shared, 'Refused');
+        const inside = await folder(refused, 'Inside');
+        const here = await browser(await unlocked(), { look: true });
+        const { sent } = outdated(here, [refused.id], 1);
+        expect(await changeKeys(here.client)).toMatchObject({ rotated: 3 });
+        expect(sent).toHaveLength(2);
+        expect(await rekeyed(shared, refused, inside)).toEqual(['Project', 'Refused', 'Inside']);
+    });
+
+    test('changed meanwhile, it is tried as any other', async () => {
+        const refused = await folder(shared, 'Refused');
+        const here = await browser(await unlocked(), { look: true });
+        const { sent } = outdated(here, [refused.id], 1);
+        const work = here.api.rotationWork.bind(here.api);
+        let renamed = false;
+        here.api.rotationWork = async (...args) => {
+            if (sent.length === 1 && !renamed) {
+                renamed = true;
+                await db.$client.query(
+                    `with next as (
+                         update workspaces set change_seq = change_seq + 1
+                         where id = (select workspace_id from drive_nodes where id = $1)
+                         returning change_seq
+                     )
+                     update drive_nodes set change_seq = next.change_seq from next where id = $1`,
+                    [refused.id],
+                );
+            }
+            return work(...args);
+        };
+        expect(await changeKeys(here.client)).toMatchObject({ rotated: 2 });
+        // Not after idle rounds: in the very next one.
+        expect(here.requests.filter(({ what }) => what === 'work').length).toBeLessThanOrEqual(5);
+    });
+
+    test('beside one that nothing here can seal, the walk isn’t said to wait for an update', async () => {
+        const refused = await folder(shared, 'Refused');
+        const other = await folder(shared, 'Other');
+        const here = await browser(await unlocked(), { look: true });
+        outdated(here, [refused.id]);
+        const { answer } = here.worker;
+        here.worker.answer = async (operation, input) => {
+            const result = (await answer(operation, input)) as { nodes: { id: string }[] };
+            if (operation !== 'driveRotateNodes') return result;
+            const failed = { id: other.id, error: 'This item could not be rotated.' };
+            return {
+                ...result,
+                nodes: result.nodes.map((node) => (node.id === other.id ? failed : node)),
+            };
+        };
+        const stopped = await changeKeys(here.client);
+        expect(stopped).toBeInstanceOf(Error);
+        expect(stopped).not.toBeInstanceOf(RotationOutdatedError);
+        expect(stopped).not.toBeInstanceOf(RotationUnopenedError);
     });
 });
 

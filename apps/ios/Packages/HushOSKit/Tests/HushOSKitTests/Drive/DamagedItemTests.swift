@@ -213,6 +213,28 @@ extension OnFakeDrive {
         #expect(try server.record(server.f) == "f.txt")
     }
 
+    /*
+     * A file the server takes only from a newer version of the app, first in the work: the other file gets its new key, it is sent
+     * twice in the walk and no more, and what is said is that an update finishes it. Taken at the second, the change ends. Fails if
+     * it is sent round after round, or if it is said not to open here.
+     */
+    @Test(arguments: [nil, 1]) func aFileOnlyANewerAppCanSendIsTriedOnceMore(batch: Int?) async throws {
+        let server = try FakeDrive(sibling: true)
+        let vault = try await vault(server)
+        let (refused, good) = pair(server)
+        server.batchSize = batch
+        server.untaken[refused] = .max
+        await #expect(throws: RotationError.outdated) { _ = try await vault.rotate(try #require(await vault.item(server.a))) }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[good]?.keyEpoch == 2 && server.nodes[refused]?.keyEpoch == 1)
+        #expect(server.rotationBatches.filter { $0.contains(refused) }.count == 2)
+        #expect(server.freezes.isEmpty)
+        #expect(try await vault.contents(of: server.a).items.map(\.id).sorted() == [refused, good].sorted())
+
+        server.untaken[refused] = 1
+        _ = try await vault.rotate(try #require(await vault.item(server.a)))
+        #expect(server.nodes[refused]?.keyEpoch == 2)
+    }
+
     /* A row in a later format waits for a newer app, though its bytes would open. Fails if it is sealed again as this app's format. */
     @Test func aLaterFormatIsNeverSealedAgain() async throws {
         let server = try FakeDrive(sibling: true)

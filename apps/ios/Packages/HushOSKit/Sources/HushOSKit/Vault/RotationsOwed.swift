@@ -117,7 +117,8 @@ struct RotationsOwed {
 /*
  * When work this device owes is tried again: at once when the server next answers, then after the web's pauses
  * (rotation.ts RETRY_DELAYS_MS), the last one for as long as it stays owed. What an answer from the server won't mend gets
- * one more try after the longest pause, and what doesn't open here none: both wait for the next launch then.
+ * one more try after the longest pause, and what doesn't open here, or takes a newer version of the app, none: they wait for the
+ * next launch then.
  */
 public struct OwedRetry: Sendable {
     static let pauses: [TimeInterval] = [0, 30, 120, 600]
@@ -139,7 +140,8 @@ public struct OwedRetry: Sendable {
         if Self.passes(error) {
             next = now.addingTimeInterval(Self.pauses[min(failures, Self.pauses.count - 1)])
         } else {
-            next = failures == 0 && (error as? RotationError) != .stuck ? now.addingTimeInterval(Self.pauses.last!) : .distantFuture
+            let last = [.stuck, .outdated].contains(error as? RotationError)
+            next = failures == 0 && !last ? now.addingTimeInterval(Self.pauses.last!) : .distantFuture
         }
         failures += 1
     }
@@ -202,6 +204,7 @@ public struct KeysStillToChange: WholeSentence {
         // Nothing is promised that another try can't bring.
         switch reason {
         case RotationError.stuck: return "\(over), but some of its keys couldn’t change: not all of it opens here."
+        case RotationError.outdated: return "\(over), but some keys haven’t changed yet. \(AppUpdate.toFinish)"
         case RotationError.blocked: return "\(over), but its keys wait for another key change to finish."
         case let old where kept && AppUpdate.isServerTooOld(old): return "\(over), but its keys haven’t changed yet. This HushOS server needs an update first."
         case let refused where kept && AppUpdate.needed(refused): return "\(over), but its keys haven’t changed yet. \(AppUpdate.toFinish)"
@@ -305,7 +308,7 @@ public enum KeyChange: Sendable {
             }
             retries[root.id, default: OwedRetry()].failed(why, now)
             // Out of reach: said when it was stopped, and another answer from the server tries it again.
-            let tooOld = kept && AppUpdate.needed(why) && !AppUpdate.isServerTooOld(why)
+            let tooOld = why as? RotationError == .outdated || kept && AppUpdate.needed(why) && !AppUpdate.isServerTooOld(why)
             guard !OwedRetry.passes(why), root.name != nil || tooOld, await vault.owedForAStop(root), told.insert(root.id).inserted else { continue }
             say(KeysStillToChange(stopped: .earlier, item: root.id, name: root.name, reason: why, kept: kept))
         }

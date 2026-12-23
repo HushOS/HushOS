@@ -36,6 +36,10 @@ export function createWalkPages(rootId: string) {
     /* Each shut item with its change number when it failed, or null for one inside another shut one. */
     const shut = new Map<string, { changeSeq: number; item: UnopenedItem } | null>();
     let late = new Set<string>();
+    /* The late items of the round being read that aren't inside another late one. */
+    let waiting = new Set<string>();
+    /* Those of the round the walk ended with. */
+    let left: ReadonlySet<string> = new Set();
     /* This round's pages with a late item. */
     let again: Cursor[] = [];
     /* The pages this round still has to read; null while it reads the whole work. */
@@ -53,6 +57,8 @@ export function createWalkPages(rootId: string) {
         round++;
         idle = moved ? 0 : idle + 1;
         late = new Set();
+        left = waiting;
+        waiting = new Set();
         if (again.length) {
             if (idle > IDLE_ROUNDS) end = 'late';
             [ahead, again] = [again, []];
@@ -73,6 +79,8 @@ export function createWalkPages(rootId: string) {
         end: () => (shut.has(rootId) ? 'shut' : end),
         /* The items that don't open themselves, those inside them left out. */
         unopened: () => [...shut.values()].flatMap((failed) => (failed ? [failed.item] : [])),
+        /* The late items a walk ended with, those inside another left out. */
+        left: () => left,
         /* An item whose envelope failed its authentication, and the folders below it on the way to another. */
         shut(
             node: WorkNode,
@@ -116,20 +124,23 @@ export function createWalkPages(rootId: string) {
             page: { nodes: readonly WorkNode[]; nextCursor: Cursor },
             applied: ReadonlySet<string>,
         ) {
-            const left: string[] = [];
+            const passed: WorkNode[] = [];
             let ready = false;
             for (const node of page.nodes) {
                 if (applied.has(node.id) || shut.has(node.id)) continue;
                 if (inside(node, shut)) shut.set(node.id, null);
-                else left.push(node.id);
+                else passed.push(node);
                 ready ||= inside(node, applied);
             }
             moved ||= applied.size > 0;
             // Held back for their parents, which have their new keys now: the same page again.
             if (ready) return;
-            for (const id of left) late.add(id);
+            for (const node of passed) {
+                if (!inside(node, late)) waiting.add(node.id);
+                late.add(node.id);
+            }
             // Empty from the very top, yet the server doesn't call it done: asked again.
-            if (left.length || (!page.nodes.length && cursor === null)) again.push(cursor);
+            if (passed.length || (!page.nodes.length && cursor === null)) again.push(cursor);
             const next: Cursor | undefined =
                 ahead === null ? (page.nextCursor ?? undefined) : ahead.shift();
             if (next === undefined) nextRound();

@@ -454,6 +454,9 @@ extension OnFakeDrive {
         #expect(offline.said.isEmpty)
         let stuck = await tries(RotationError.stuck)
         #expect(stuck.at == [0] && stuck.said.count == 1)
+        // The next launch may be of a newer version: this one is left alone till then.
+        let outdated = await tries(RotationError.outdated)
+        #expect(outdated.at == [0] && outdated.said == ["A share or link of “A” was stopped, but some keys haven’t changed yet. Update HushOS to finish it."])
         let blocked = await tries(RotationError.blocked)
         #expect(blocked.at == [0, 600] && blocked.said.count == 1)
 
@@ -464,6 +467,7 @@ extension OnFakeDrive {
         await vault.rotationsOwed.remove(Set(named.map(\.token)))
         let unread = await vault.rotationsOwed.add(UUID().uuidString.lowercased(), in: server.workspace)
         #expect(await tries(update).said == ["Some keys haven’t changed yet. Update HushOS to finish it."])
+        #expect(await tries(RotationError.outdated).said == ["Some keys haven’t changed yet. Update HushOS to finish it."])
         #expect(await tries(RotationError.stuck).said.isEmpty)
         await vault.rotationsOwed.remove([unread])
         let token = await vault.rotationsOwed.add(server.a, in: server.workspace)
@@ -563,12 +567,12 @@ extension OnFakeDrive {
         func words(_ stopped: Stopped, _ reason: any Error) -> String { KeysStillToChange(stopped: stopped, item: "a", name: "Trip", reason: reason, kept: true).localizedDescription }
         #expect(words(.link, CatchingUp()).hasPrefix("The link to “Trip” is turned off") && words(.link, CatchingUp()).contains("tries again shortly"))
         // Short enough to read at a glance: the names, and at most ninety characters around them.
-        for text in [words(.person("Maya"), CatchingUp()), words(.person("Maya"), RotationError.stuck), words(.person("Maya"), RotationError.blocked),
+        for text in [words(.person("Maya"), CatchingUp()), words(.person("Maya"), RotationError.stuck), words(.person("Maya"), RotationError.blocked), words(.person("Maya"), RotationError.outdated),
                      StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription] {
             #expect(text.count - "MayaTrip".count <= 90, "\(text.count): \(text)")
         }
         #expect(words(.person("Maya"), CatchingUp()).hasPrefix("Maya can’t open “Trip” any more"))
-        for reason in [RotationError.stuck, .blocked] { #expect(!words(.link, reason).contains("tries again")) }
+        for reason in [RotationError.stuck, .blocked, .outdated] { #expect(!words(.link, reason).contains("tries again")) }
         // The server takes no key change from this version: only an update brings it.
         #expect(words(.earlier, DriveAPIError.server(426, AppUpdate.words)) == "A share or link of “Trip” was stopped, but its keys haven’t changed yet. Update HushOS to finish it.")
         #expect(StopUnanswered(stopped: .person("Maya"), item: "a", name: "Trip").localizedDescription.contains("Maya may still be able to open “Trip”"))

@@ -116,6 +116,30 @@ extension OnFakeDrive {
         }
 
         /*
+         * A folder the server takes only from a newer version of the app: everything beside it gets its new key, nothing in it goes
+         * out before it, it is sent twice and no more, never set aside, and the walk says that an update finishes it.
+         */
+        @Test(arguments: [nil, 1]) func aWalkGoesOnPastWhatOnlyANewerAppCanSend(batch: Int?) async throws {
+            let (family, server, deep) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            server.lock.withLock { server.rotations.untaken = [family.docs.id]; server.rotations.rotationBatch = batch }
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target) }
+            for id in [family.rootId, family.fileId, family.photo.id] { #expect(server.node(id)?.keyEpoch == 100, "\(id) wasn't re-keyed") }
+            #expect(server.rotationBatches.filter { $0.contains(family.docs.id) }.count == 2)
+            #expect(!server.rotationBatches.contains { $0.contains(deep.id) })
+            #expect(server.lock.withLock { server.rotations.freezes }.isEmpty && server.running(family.rootId))
+
+            server.lock.withLock { server.rotations.untaken = [] }
+            _ = try await phone.sync.walk(family.groupId, target)
+            #expect(server.node(deep.id)?.keyEpoch == 100 && !server.running(family.rootId))
+        }
+
+        /*
          * A photo's name an earlier key change took along since nothing opened it: the photo gets its new key with the rest, and its name
          * goes along as it is, still marked. Fails if the walk waits for it, or if the name is sealed again, here where it happens to open.
          */

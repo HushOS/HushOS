@@ -47,6 +47,8 @@ final class RotationStub: @unchecked Sendable {
     var beforeRotationSend: (@Sendable ([String]) -> Void)?
     /* Answered `stale` in every batch, with nothing about it changed. */
     var refuses: Set<String> = []
+    /* Taken only from a newer version of the app: `unsupported`. */
+    var untaken: Set<String> = []
     /* What every item to be set aside is answered, with nothing set aside. */
     var freezeAnswer: String?
     /*
@@ -439,6 +441,10 @@ extension FamilyServer {
                 }
                 if setAside(id, but: run.frozen ? runRoot : nil) {
                     results.append(["id": id, "status": "stale"])
+                    continue
+                }
+                if rotations.untaken.contains(id) {
+                    results.append(["id": id, "status": "unsupported"])
                     continue
                 }
                 let rotated = wire["rotated"] as? [String: Any]

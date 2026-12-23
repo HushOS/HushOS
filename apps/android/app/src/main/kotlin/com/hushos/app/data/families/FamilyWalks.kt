@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
+import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.vault.KeptSpares
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
@@ -109,6 +110,10 @@ const val LIST_UNREADABLE_WORDS = "This folder’s sharing couldn’t be checked
 
 /* A walk that stopped short of its end, in the web's words for why. */
 open class WalkStopped(message: String) : Exception(message)
+
+/* A walk that gave new keys to everything but what the server takes only from a newer version of the app. */
+class WalkOutdated : WalkStopped(WALK_OUTDATED)
+const val WALK_OUTDATED = "Some keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
 
 /*
  * A walk that gave new keys to everything but items with a share or link, which wait for the folder's list of shares to be
@@ -290,7 +295,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
     val refusedNow = HashSet<String>()
     var newer = false
     fun stop(): Nothing =
-        throw listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
+        throw if (look.untaken.explain(cursor.left)) WalkOutdated() else listWait.stop(shared || notCarried) ?: if (newer && !shared && !notCarried) NewerFormat() else WalkStopped(
             when {
                 shared -> "An item in this family folder has shares or links the key change can’t judge, so its keys weren’t changed. The key change can finish once they’re ended."
                 notCarried -> "One item in this folder can’t take the new keys. A manager can move it to Trash and delete it forever, then the key change finishes."
@@ -298,7 +303,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
             },
         )
     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
-    fun passed() { if (setOwnItemAside(look)) cursor = WorkCursor() else stop() }
+    fun passed() { if (setOwnItemAside(look) || look.untaken.onceMore()) cursor = WorkCursor() else stop() }
     while (true) {
         checkStop()
         requireFamilyEpoch(ws, began)
@@ -326,6 +331,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         }
         if (work.nodes.any { !it.node.workspaceId.equals(ws, ignoreCase = true) }) throw ApiError(502, "HushOS answered with nodes of another drive.")
         for (entry in work.nodes) if (entry.node.envelopeSuite != ENVELOPE_SUITE) { refusedNow.add(entry.node.id); newer = true }
+        refusedNow.addAll(look.untaken.among(work.nodes))
         // Parents not opened at the target here (a resumed walk, a deep folder): listing a parent opens it through the
         // ledger, and mid-rotation its previous key too.
         val inBatch = work.nodes.map { it.node.id }.toSet()
@@ -439,6 +445,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
                     // One that was to go back goes on without: sent so again, it would be refused again.
                     val without = look.walk.backRefused(outcomes.filter { it.second != "ok" && it.second != "already" }.mapNotNull { goingBack[it.first] }).toSet()
                     if (outcomes.any { it.second == "bad-signature" && it.first !in without }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
+                    look.untaken.note(outcomes.filter { it.first !in without }, sending)
                     outcomes.filter { it.second == "ok" || it.second == "already" }.forEach { kept.add(it.first) }
                 }
                 look.walk.landed(kept.toList())

@@ -18,6 +18,7 @@ struct WalkLook {
     var extra: [RotationWorkNode] = []
     /* The change's own item was set aside. */
     var ownAside = false
+    var untaken = UntakenItems()
 
     init(in workspaceId: String, of rootId: String, to targetEpoch: UInt64) {
         (self.workspaceId, self.rootId, self.targetEpoch) = (workspaceId.lowercased(), rootId.lowercased(), targetEpoch)
@@ -155,6 +156,12 @@ extension Vault {
         guard let own, own.keyEpoch < look.targetEpoch else { return false }
         look.ownAside = try await setAside([ItemAt(id: own.id, changeSeq: UInt64(own.changeSeq ?? 0))], of: look.rootId, in: look.workspaceId).first?.done == true
         return look.ownAside
+    }
+
+    /* With nothing more that can take new keys, whether the work is worth reading from its top all the same. */
+    func goesOn(_ look: inout WalkLook) async throws -> Bool {
+        if try await setOwnItemAside(&look) { return true }
+        return look.untaken.onceMore()
     }
 
     /*

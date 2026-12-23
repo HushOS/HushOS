@@ -39,6 +39,7 @@ internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: UL
     val extra = ArrayList<RotationWorkNode>()
     /* The change's own item was set aside. */
     var ownAside = false
+    val untaken = UntakenItems()
 
     /* The walk couldn't re-key it. Whether a look at it is still to come. */
     fun failed(node: NodeView): Boolean = walk.failed(node.id, (node.changeSeq ?: 0).toULong())
@@ -295,6 +296,8 @@ fun Vault.tryAgain(node: NodeView): TriedAgain {
     } catch (error: ApiError) {
         if (error.code == "rotating") TriedAgain.BUSY else throw error
     } catch (_: RotationStuck) {
+        TriedAgain.UNSURE
+    } catch (_: RotationOutdated) {
         TriedAgain.UNSURE
     } catch (_: com.hushos.app.data.families.WalkStopped) {
         TriedAgain.UNSURE

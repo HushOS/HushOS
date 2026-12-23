@@ -70,6 +70,9 @@ class StopUnanswered(cause: Exception) : Exception(cause.message, cause)
 
 class RotationStuck : Exception("The rotation could not finish. Try again.")
 
+/* Everything else has its new keys: what is left the server takes only from a newer version of the app. */
+class RotationOutdated : Exception(com.hushos.app.data.families.WALK_OUTDATED)
+
 /*
  * How many nodes a rotation re-sealed, and the people it left out with why, to be said rather than dropped quietly. `aside`: the
  * item itself was set aside: nothing opens it, and it has no new keys.
@@ -178,10 +181,17 @@ internal class WorkCursor {
         private set
     private var idle = 0
     private var moved = false
+    /* What this round of the work left as it was, and the tops of it: the ones not inside another. */
+    private val passed = HashSet<String>()
+    val left = HashSet<String>()
 
     /* `settled`: each node of the page was applied, or doesn't open. False once the walk can't finish. */
     fun next(page: RotationWork, applied: Int, settled: Boolean): Boolean {
-        if (applied > 0) moved = true
+        if (after == null) { passed.clear(); left.clear() }
+        if (applied > 0) moved = true else for (entry in page.nodes) {
+            if (entry.node.parentId !in passed) left.add(entry.node.id)
+            passed.add(entry.node.id)
+        }
         // A page that names itself as the next one is the last.
         after = if (page.nodes.isEmpty() || (applied > 0 && !settled)) null else page.nextCursor?.takeIf { it != after }
         if (after != null) return true
@@ -192,10 +202,41 @@ internal class WorkCursor {
 }
 
 /*
- * The keys of `names` wait for a later version of the app: the server takes no key change from this one. Null for an item this
- * phone can't open. `finished`: how many others went through.
+ * The keys of `names` wait for a later version of the app: the server takes no key change from this one, or not every item's.
+ * Null for an item this phone can't open, and for one of which some keys did change. `finished`: how many others went through.
  */
 internal class KeysNeedUpdate(val names: List<String?>, val finished: Int, refusal: Exception) : Exception(refusal.message, refusal)
+
+/*
+ * What the server doesn't take from this version of the app (`unsupported`), each at the change number it was sent at, as the
+ * iPhone's UntakenItems: left out of the batches, with what is inside it, until nothing else can take new keys, then tried once more.
+ */
+internal class UntakenItems {
+    private val at = HashMap<String, Int>()
+    private val inside = HashSet<String>()
+    private var triedOnceMore = false
+
+    fun note(outcomes: List<Pair<String, String>>, sent: List<RotationWorkNode>) {
+        for ((id, status) in outcomes) if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.let { at[id] = it.node.changeSeq ?: 0 }
+    }
+
+    /* Those of `nodes` (parents first, as the work lists them) to go without. */
+    fun among(nodes: List<RotationWorkNode>): Set<String> = nodes.map { it.node }.filter { node ->
+        (at[node.id] == (node.changeSeq ?: 0) || node.parentId in inside).also { if (it) inside.add(node.id) else inside.remove(node.id) }
+    }.map { it.id }.toSet()
+
+    /* Whether they are to be tried again: once in a walk, with nothing else left to do. */
+    fun onceMore(): Boolean {
+        if (triedOnceMore || at.isEmpty()) return false
+        triedOnceMore = true
+        at.clear()
+        inside.clear()
+        return true
+    }
+
+    /* Whether they alone are why the walk can't finish. */
+    fun explain(left: Set<String>): Boolean = left.isNotEmpty() && left.all { it in at }
+}
 
 /*
  * Subtree rotation, as the web does it after a share is revoked: every node
@@ -439,7 +480,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
 
     // Nothing more can take new keys: the change's own item set aside where a folder above it is why, else the walk can't finish.
     fun passed() {
-        if (!setOwnItemAside(look)) throw if (newer) NewerFormat() else RotationStuck()
+        if (!setOwnItemAside(look) && !look.untaken.onceMore())
+            throw if (look.untaken.explain(cursor.left)) RotationOutdated() else if (newer) NewerFormat() else RotationStuck()
         cursor = WorkCursor()
     }
 
@@ -456,7 +498,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
             for (entry in work.nodes) if (entry.node.envelopeSuite != ENVELOPE_SUITE) { damaged.add(entry.node.id); newer = true }
             // Parents come first in the work, so what is below a damaged one is marked with it, however deep.
             for (entry in work.nodes) if (entry.node.id !in damaged && entry.node.parentId in damaged) damaged.add(entry.node.id)
-            val ready = deferChildren(work.nodes).filter { it.node.id !in damaged }
+            val without = look.untaken.among(work.nodes)
+            val ready = deferChildren(work.nodes).filter { it.node.id !in damaged && it.node.id !in without }
             for (parentId in ready.mapNotNull { it.node.parentId }.toSet()) {
                 if (nodes.row(ws, parentId) == null && parentId !in epochs) {
                     for (row in runCatching { openWalkChain(parentId, ws) }.getOrDefault(emptyList())) {
@@ -640,6 +683,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     for (part in rotationParts(ws, batch, rotationPartBytes)) {
                         val ids = (0 until part.length()).map { part.getJSONObject(it).getString("id") }
                         val outcomes = api.rotateNodes(ws, rootId, part)
+                        look.untaken.note(outcomes, ready)
                         // A signature the server could not verify is a bug here, not a race: trying again would loop until stuck.
                         if (outcomes.any { it.second == "bad-signature" }) throw ApiError(400, "This wasn’t signed by your keys. Sign in again and retry.")
                         val kept = outcomes.filter { it.second == "ok" || it.second == "already" }.map { it.first }.toSet()
@@ -684,7 +728,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
             // for a page still to be read: the others have their keys, and the change goes on from here once it is.
             if (look.walk.wanted()) throw LookWanted()
             if (spares.wanted) throw KeptWanted()
-            if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in landed })) passed()
+            if (!cursor.next(work, applied, settled = work.nodes.all { it.node.id in damaged || it.node.id in without || it.node.id in landed })) passed()
         }
     } catch (error: Exception) {
         // Refused as no key change running (404), or no answer at all: another device (the web, say) may have walked this one to

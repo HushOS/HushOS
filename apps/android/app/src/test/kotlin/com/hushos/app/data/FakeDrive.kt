@@ -760,6 +760,8 @@ class FakeDrive : AutoCloseable {
 
     /* Answered `stale` in every batch, with nothing about it changed. */
     @Volatile var refuses: Set<String> = emptySet()
+    /* Taken only from a newer version of the app (`unsupported`), and for how many more sends. */
+    val untaken = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /* Whether the run from `nodeId` is still running (route 25 names it). */
     fun running(nodeId: String): Boolean = synchronized(lock) { rotations[nodeId]?.finished == false }
@@ -1340,6 +1342,8 @@ class FakeDrive : AutoCloseable {
                     }
                     fun answer(status: String) = results.put(JSONObject().put("id", node.id).put("status", status))
                     if (inFrozen(node, segments[2].takeIf { rotation.frozen })) { answer("stale"); continue }
+                    val more = untaken[node.id] ?: 0
+                    if (more > 0) { untaken[node.id] = more - 1; answer("unsupported"); continue }
                     val rotated = wire.optJSONObject("rotated")
                     val sentVersions = rotated?.getJSONArray("versions")?.let { all -> (0 until all.length()).map(all::getJSONObject) }.orEmpty()
                     val putsBack = rotated != null && (!rotated.isNull("metadataFromReplaced") || sentVersions.any { it.optBoolean("fromReplaced") })

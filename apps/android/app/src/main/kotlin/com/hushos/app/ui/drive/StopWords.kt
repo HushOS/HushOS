@@ -3,6 +3,7 @@ package com.hushos.app.ui.drive
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.data.drive.NewerFormat
+import com.hushos.app.data.vault.RotationOutdated
 import com.hushos.app.data.vault.RotationStuck
 
 /*
@@ -19,6 +20,7 @@ object StopWords {
     fun keysWait(who: String?, name: String, why: Throwable?, kept: Boolean): String = over(who, name) + when {
         // Nothing is promised that another try can't bring.
         why is RotationStuck || why is NewerFormat -> ", but some of its keys couldn’t change: not all of it opens here."
+        why is RotationOutdated -> ", but some keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
         !kept -> ", but its keys haven’t changed yet, and this phone has no room to remember it."
         Problems.refusedAsOld(why) -> ", but its keys haven’t changed yet. ${Problems.UPDATE_TO_FINISH}"
         why is ApiError && why.code == "rotating" -> ", but its keys wait for another key change to finish."
