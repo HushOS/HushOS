@@ -563,7 +563,7 @@ export const keyNameSchema = bytesSchema(16);
 /* An earlier version restored as a new one: its record under the file's present key, in the suite its bytes have. */
 export const restoredVersionSchema = t.Object({
     nodeId: uuidSchema,
-    changeSeq: t.Integer({ minimum: 1 }),
+    keyEnvelope: keyEnvelopeSchema,
     fromVersionId: uuidSchema,
     expectedVersionId: uuidSchema,
     versionId: uuidSchema,
@@ -807,6 +807,7 @@ const ringSchema = t.Object({
         }),
         { maxItems: 1000 },
     ),
+    fromBefore: t.Optional(t.Literal(true)),
 });
 /* A node of a rotation batch, and a group area root's rotation. */
 export const rotatedNodeSchema = t.Object({

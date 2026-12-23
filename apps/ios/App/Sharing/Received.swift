@@ -90,7 +90,7 @@ struct SharedView: View {
             .sheet(isPresented: $pasting) { OpenLinkSheet(open: openPasted) }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             .contactSheet($step, store: store) { Task { await store.refreshMounts() } }
-            .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name) }
+            .navigationDestination(for: Opened.self) { folder in FolderView(folderId: folder.id, title: folder.name, opened: folder) }
             .navigationDestination(item: $openingLink) { url in LinkBrowserView(url: url) }
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: store.mounts.compactMap(\.root), store: store)
@@ -432,7 +432,7 @@ struct SharedView: View {
             }
             mineLoaded = true
         } else {
-            if let look = await store.refreshMounts() { await store.settleKeptShares(look) }
+            await store.refreshMounts()?.value
         }
     }
 }

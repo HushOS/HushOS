@@ -36,7 +36,7 @@ struct SettingsView: View {
 
     /* A family opened by the app (a join just finished), as its own row pushes it. */
     private func openFamily(_ route: FamilyRoute?) {
-        guard onScreen, case .settings? = route, let route else { return }
+        guard onScreen, case .people? = route, let route else { return }
         store.familyToOpen = nil
         open(route)
     }
@@ -109,7 +109,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .screenChrome(title: "Settings", root: true)
             .navigationDestination(for: SettingsRoute.self) { page($0).environment(store).environment(model) }
-            // A family's settings, pushed by value and declared at the stack's root (FamilyRoute).
+            // A family's page, pushed by value and declared at the stack's root (FamilyRoute).
             .familyDestinations(store: store) { path = NavigationPath() }
             .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
             #if DEBUG

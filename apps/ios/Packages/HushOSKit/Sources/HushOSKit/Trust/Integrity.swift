@@ -404,3 +404,17 @@ extension TrustState {
 
     public func savedCopy(of version: VersionListView, in node: NodeView) -> SavedCopy? { signers?.savedCopy(of: version, in: node) }
 }
+
+/*
+ * A person in a line about them, by the name the server serves, cleaned (the core's shown_name), or by their address where
+ * nothing of the name can be shown; nil where neither can.
+ */
+public func lineName(_ name: String, email: String?) -> String? { shownName(name: name) ?? email.flatMap { shownAddress(address: $0) } }
+
+/* The same with the address beside the name, where two people may share one. */
+public func personLine(_ name: String, email: String?) -> String {
+    let address = email.flatMap { shownAddress(address: $0) }
+    guard let shown = shownName(name: name) else { return address ?? "Someone" }
+    guard let address, address.lowercased() != shown.lowercased() else { return shown }
+    return "\(shown) (\(address))"
+}

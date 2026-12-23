@@ -1107,7 +1107,7 @@ extension OnFakeDrive {
                 ("seats", ["reason": "full"], "Every place in Lindqvist family is taken."),
                 ("no-plan", [:], "Choose a plan for Lindqvist family first, to invite people and make family folders."),
                 ("in-family", ["reason": "newcomer"], "They’ve joined another family since they accepted. They can join yours once they leave it."),
-                ("pool-full", [:], "Their files don’t fit in the family’s free space. Free up space, then let them in."),
+                ("pool-full", [:], "Their files don’t fit in the family’s space. Make room, then let them in."),
                 ("unsupported", [:], "Update HushOS to do this."),
                 ("forbidden", [:], "Only someone who manages the family can do that."),
                 ("not-pending", [:], "Grace isn’t waiting to join any more."),

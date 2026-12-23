@@ -143,8 +143,15 @@ data class GroupSummary(val id: String, val kind: String, val name: String, val 
  * Route 3: the family's members as the server names them (rosters carry no names), and the head's revision a roster call
  * is built against (0 when the server sent none).
  */
-data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null) {
+data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null, val seats: Seats? = null) {
     data class Member(val userId: String, val name: String, val email: String?, val state: String, val roles: List<String>)
+
+    /* The family's places: taken, and how many it has. */
+    data class Seats(val used: Int, val limit: Int) {
+        companion object {
+            fun from(json: JSONObject?): Seats? = json?.takeIf { it.opt("used") is Int && it.opt("limit") is Int }?.let { Seats(it.getInt("used"), it.getInt("limit")) }
+        }
+    }
 
     /*
      * What route 3 says is due, as a manager's device does it (the web's runDue): the departed to mark left, the family
@@ -174,7 +181,7 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                         val user = owed.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         Due.Owed(workspace, user)
                     })
-            })
+            }, Seats.from(json.optJSONObject("seats")))
     }
 }
 

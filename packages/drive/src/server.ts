@@ -9,6 +9,7 @@ import {
     type IdKind,
     type NameBefore,
     type NodeRow,
+    type PastPage,
     type UploadRow,
     type VersionRow,
 } from '@hushos/db';
@@ -1326,6 +1327,8 @@ export async function listHistory(
     workspaceId: string,
     nodeId: string,
     after?: string,
+    /* Whether this server keeps past keys: without them a viewer is told of every version, as listVersions does. */
+    pastKeys = false,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'viewer');
     const page = await driveRepository.listHistory({
@@ -1333,6 +1336,7 @@ export async function listHistory(
         nodeId,
         userId,
         after: after ?? null,
+        pastKeys,
     });
     if (!page) throw notFound();
     return {
@@ -1354,13 +1358,14 @@ export async function listHistory(
             signature: b64(key.signature),
         })),
         nextCursor: page.nextCursor,
+        whole: page.whole,
     } satisfies HistoryPage;
 }
 
 /* A file to restore (RestoreVersionInput in api.ts). */
 export type RestoreVersionWire = NamesKey & {
     nodeId: string;
-    changeSeq: number;
+    keyEnvelope: string;
     fromVersionId: string;
     expectedVersionId: string;
     versionId: string;
@@ -1399,15 +1404,18 @@ export async function restoreVersions(
         workspaceId,
         files.map((file) => ({ kind: 'version', id: file.versionId, seed: file.versionIdSeed })),
     );
+    const may = new Map<string, Awaited<ReturnType<typeof driveRepository.authorize>>>();
+    for (const { nodeId } of files)
+        may.set(nodeId, await driveRepository.authorize(userId, workspaceId, nodeId));
     const results = [];
     for (const file of files) {
-        const access = await driveRepository.authorize(userId, workspaceId, file.nodeId);
+        const access = may.get(file.nodeId);
         const done = access
             ? await restoreRepository.restoreAsNew({
                   workspaceId,
                   userId,
                   nodeId: file.nodeId,
-                  changeSeq: file.changeSeq,
+                  keyEnvelope: keyEnvelope(file.keyEnvelope),
                   fromVersionId: file.fromVersionId,
                   expectedVersionId: file.expectedVersionId,
                   version: {
@@ -1418,20 +1426,14 @@ export async function restoreVersions(
                   },
               })
             : { status: 'not-found' as const };
-        results.push(
-            done.status === 'ok'
-                ? {
-                      id: file.nodeId,
-                      status: 'restored' as const,
-                      node: viewFor(access!)(done.node),
-                  }
-                : {
-                      id: file.nodeId,
-                      status: 'refused' as const,
-                      reason: done.status,
-                      message: restoreVersionRefusals[done.status]().message,
-                  },
-        );
+        if (done.status === 'ok') {
+            const node = viewFor(access!)(done.node);
+            results.push({ id: file.nodeId, status: 'restored' as const, node });
+            continue;
+        }
+        const { code, message } = restoreVersionRefusals[done.status]();
+        const refused = { id: file.nodeId, status: 'refused' as const, reason: done.status };
+        results.push({ ...refused, code, message });
     }
     return { results };
 }
@@ -4156,6 +4158,7 @@ export type RingWire = {
     entries: { keyId: string; keyEnvelope: string | null }[];
     closes: { keyId: string; signature: string }[];
     named: { versionId: string; key: { id: string; epoch: number } | null }[];
+    fromBefore?: true;
 };
 const keyName = (value: string) => decodeEnvelope(value, 16);
 const ringInput = (ring: RingWire) => ({
@@ -4174,6 +4177,7 @@ const ringInput = (ring: RingWire) => ({
         versionId,
         key: key && { id: keyName(key.id), epoch: key.epoch },
     })),
+    fromBefore: ring.fromBefore === true,
 });
 export type RekeyWire = { originKeyEnvelope: string; signature: string };
 function rekeyInput(rekey: RekeyWire | null | undefined) {
@@ -4538,6 +4542,28 @@ export async function confirmKept(userId: string, workspaceId: string, items: Ke
     return { results: done.results };
 }
 
+const pastView = ({ entries, kept, versions }: PastPage) => ({
+    entries: entries.map((entry) => ({
+        keyId: b64(entry.key_id),
+        keyEnvelope: entry.key_envelope && b64(entry.key_envelope),
+        keyEpoch: entry.key_epoch,
+        ofEpoch: entry.ofEpoch,
+        waits: entry.waits,
+        listed: b64(entry.listed),
+        signerId: entry.signer_id,
+        signerKeyVersion: entry.signer_key_version,
+        signature: b64(entry.signature),
+        rest: entry.rest && b64(entry.rest),
+    })),
+    kept: kept.map((entry) => ({
+        keyId: b64(entry.key_id),
+        keyEnvelope: b64(entry.key_envelope),
+        keyEpoch: entry.key_epoch,
+        ...(entry.since ? { since: true as const } : {}),
+    })),
+    versions: versions.map(({ id, keyId }) => ({ id, keyId: keyId && b64(keyId) })),
+});
+
 /* What a batch of a key change replaced in a family folder, for a manager's device to compare (ReplacedPage in api.ts). */
 export async function replaced(
     userId: string,
@@ -4563,7 +4589,7 @@ export async function replaced(
     return {
         ...view,
         items: view.items.map((item, at) => {
-            const { versions, replaced: was } = page.items[at]!;
+            const { versions, replaced: was, past } = page.items[at]!;
             return {
                 ...item,
                 versions: versions.map((version) => ({
@@ -4574,6 +4600,7 @@ export async function replaced(
                     plaintextSize: version.plaintext_size,
                     contentNonce: b64(version.content_nonce),
                     ...signed(version),
+                    ...(version.earlier ? { earlier: true as const } : {}),
                     ...(version.unopened ? { unopened: true as const } : {}),
                 })),
                 replaced: {
@@ -4592,6 +4619,7 @@ export async function replaced(
                         ...signed(part),
                     })),
                 },
+                ...(past ? { past: pastView(past) } : {}),
             };
         }),
         replacedSteps: page.replacedSteps.map(keptStepView),
@@ -4612,6 +4640,7 @@ export async function confirmReplaced(
     userId: string,
     workspaceId: string,
     items: { id: string; changeSeq: number }[],
+    pastKeys = false,
 ) {
     if (items.length < 1 || items.length > MAX_KEPT_CONFIRM)
         throw new DriveError('invalid', `Send between 1 and ${MAX_KEPT_CONFIRM} items at a time.`);
@@ -4620,7 +4649,7 @@ export async function confirmReplaced(
     await requireMember(userId, workspaceId);
     await limitKept('confirm', userId, KEPT_CONFIRMS_PER_MINUTE);
     const done = await busyAsConflict(
-        keptRepository.confirmReplaced({ workspaceId, userId, items }),
+        keptRepository.confirmReplaced({ workspaceId, userId, items, pastKeys }),
     );
     if (done.status === 'not-holder') throw notKeptHolder();
     return { results: done.results };

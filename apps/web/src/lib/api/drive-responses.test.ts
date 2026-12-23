@@ -876,6 +876,7 @@ const cases: Record<string, Case> = {
                     },
                 ],
                 nextCursor: shareId,
+                whole: true,
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>
@@ -1462,13 +1463,14 @@ const cases: Record<string, Case> = {
                         id: rootId,
                         status: 'refused',
                         reason: 'stale',
+                        code: 'stale',
                         message: 'This file changed. Try again.',
                     },
                 ],
             } satisfies Reply<typeof drive.restoreVersions>,
         },
         stray: (v) => [...v.results, v.results[0].node],
-        required: ['results', (v) => delete v.results[1].reason],
+        required: ['results', (v) => delete v.results[1].code],
     },
     'POST /drive/workspaces/:id/purge-batch': {
         schema: purgeBatchResponse,

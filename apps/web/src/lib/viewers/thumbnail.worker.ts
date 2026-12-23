@@ -9,15 +9,20 @@
 
 import type * as Pdfjs from 'pdfjs-dist';
 import { pdfAssetOptions } from '@/lib/viewers/pdf-assets';
+import { videoLength } from '@/lib/viewers/video-length';
 
 type Job = {
     id: number;
-    kind: 'image' | 'pdf' | 'video';
+    /* `length`: how long a video is and no picture, for one the app doesn't show. */
+    kind: 'image' | 'pdf' | 'video' | 'length';
     file: Blob;
     edge: number;
     maxBytes: number;
 };
-type Reply = { id: number; blob: Blob | null; error?: string };
+/* A video's length, in seconds, comes ahead of its picture, whatever becomes of that. */
+type Reply =
+    | { id: number; length: number | null }
+    | { id: number; blob: Blob | null; error?: string };
 
 async function encode(
     source: CanvasImageSource,
@@ -95,13 +100,19 @@ async function fromPdf(job: Job) {
  * A frame about a second in, or halfway through a short clip, decoded by
  * WebCodecs from the container mediabunny demuxes; nothing is transcoded.
  */
-async function fromVideo(job: Job) {
-    if (typeof VideoDecoder === 'undefined') return null;
+async function fromVideo(job: Job, stop: AbortSignal) {
     const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import('mediabunny');
-    const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(job.file) });
+    if (stop.aborted) return null;
+    const input = new Input({
+        formats: ALL_FORMATS,
+        source: new BlobSource(job.file, { handleUnhandledError: () => {} }),
+    });
+    // Past its time nobody waits for the picture: what is still being read of the file ends here.
+    stop.addEventListener('abort', () => input.dispose());
     try {
         const track = await input.getPrimaryVideoTrack();
-        if (!track || !(await track.canDecode())) return null;
+        if (!track || typeof VideoDecoder === 'undefined' || !(await track.canDecode()))
+            return null;
         const duration = await track.computeDuration();
         const first = await track.getFirstTimestamp();
         const at = first + Math.min(1, Math.max(0, duration - first) / 2);
@@ -133,20 +144,33 @@ async function preload() {
     await import('mediabunny');
 }
 
-self.onmessage = async (event: MessageEvent<Job | { kind: 'preload' }>) => {
+/* The jobs under way, by id: each ended by a `stop` once nobody waits for it. */
+const running = new Map<number, AbortController>();
+type Asked = Job | { kind: 'preload' } | { kind: 'stop'; id: number };
+self.onmessage = async (event: MessageEvent<Asked>) => {
     if (event.data.kind === 'preload') {
         await preload().catch(() => {});
         return;
     }
+    if (event.data.kind === 'stop') {
+        running.get(event.data.id)?.abort();
+        return;
+    }
     const job = event.data;
     const reply = (message: Reply) => self.postMessage(message);
+    const stop = new AbortController();
+    running.set(job.id, stop);
     try {
+        if (job.kind === 'video' || job.kind === 'length')
+            reply({ id: job.id, length: await videoLength(job.file, stop.signal) });
         const blob =
             job.kind === 'pdf'
                 ? await fromPdf(job)
                 : job.kind === 'video'
-                  ? await fromVideo(job)
-                  : await fromImage(job);
+                  ? await fromVideo(job, stop.signal)
+                  : job.kind === 'length'
+                    ? null
+                    : await fromImage(job);
         reply({ id: job.id, blob });
     } catch (error) {
         reply({
@@ -154,5 +178,7 @@ self.onmessage = async (event: MessageEvent<Job | { kind: 'preload' }>) => {
             blob: null,
             error: error instanceof Error ? error.message : 'The thumbnail could not be rendered.',
         });
+    } finally {
+        running.delete(job.id);
     }
 };
