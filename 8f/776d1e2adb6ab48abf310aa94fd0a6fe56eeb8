@@ -1,0 +1,35 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_5e99e3843c02d6 602
+packages/db/src/history.test.ts
+  s_4677cab5ae2f49::t_faebc1dd1d891f 104,112-117,388,393,443-445
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_07fd077531c7d1 1,416-421
+packages/db/src/kept-repair.ts
+  s_4677cab5ae2f49::t_c9a6807cb145fa 14,836,847-849,857,859,875,881-882,902-904
+packages/db/test/history-device.ts
+  s_4677cab5ae2f49::t_50f98dfed8d7b9 32-33,76
+packages/db/test/kept-device.ts
+  s_4677cab5ae2f49::t_e61e4996bdaabb 295,298,309-310
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_744064fb51af75 451-452,456-460
+packages/drive/src/client.past-keys.test.ts
+  s_4677cab5ae2f49::t_d0c588da05f28a 13,23-25,227-253,255-260,308-343
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_a7acff62b38123 361-362,364-367,401-405,444,461
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8f776d1e2adb6ab48abf310aa94fd0a6fe56eeb8",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
