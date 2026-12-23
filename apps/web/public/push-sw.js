@@ -54,6 +54,46 @@ function isEventId(value) {
     );
 }
 
+/* One at a time for a tag: of several at once, each sees whether the one before it alerted. */
+const turns = new Map();
+function inTurn(tag, work) {
+    const turn = (turns.get(tag) ?? Promise.resolve()).then(work, work);
+    turns.set(tag, turn);
+    return turn;
+}
+
+/*
+ * When each tag last alerted: here, for a notice since dismissed, and on the notice itself, for when
+ * the browser has stopped this worker in between. With both gone it may alert once more in the minute.
+ */
+const alerted = new Map();
+async function lastAlert(tag) {
+    let showing = 0;
+    try {
+        const [notice] = await self.registration.getNotifications({ tag });
+        showing = notice?.data?.alertedAt ?? 0;
+    } catch {
+        // A browser that can't list them still shows the next one.
+    }
+    return Math.max(showing, alerted.get(tag) ?? 0);
+}
+async function show(tag, { title, body, url }) {
+    const last = await lastAlert(tag);
+    const now = Date.now();
+    const quiet = now - last < ALERT_AGAIN_MS;
+    const alertedAt = quiet ? last : now;
+    await self.registration.showNotification(title, {
+        body,
+        tag,
+        renotify: !quiet,
+        // Beside no notice of its tag, one that doesn't alert again would alert as new.
+        silent: quiet,
+        icon: '/android-chrome-192x192.png',
+        data: { url, alertedAt },
+    });
+    alerted.set(tag, alertedAt);
+}
+
 self.addEventListener('push', (event) => {
     event.waitUntil(
         (async () => {
@@ -74,18 +114,7 @@ self.addEventListener('push', (event) => {
             };
             // One whose words name something of its own (a sign-in, say) stands alone, by its id.
             const tag = !said ? 'activity' : typeof said.about === 'string' ? said.about : id;
-            // A browser that can't list them still shows this one.
-            const [showing] = await self.registration.getNotifications({ tag }).catch(() => []);
-            const now = Date.now();
-            const last = showing?.data?.alertedAt ?? 0;
-            const quiet = now - last < ALERT_AGAIN_MS;
-            await self.registration.showNotification(shown.title, {
-                body: shown.body,
-                tag,
-                renotify: !quiet,
-                icon: '/android-chrome-192x192.png',
-                data: { url: shown.url, alertedAt: quiet ? last : now },
-            });
+            await inTurn(tag, () => show(tag, shown));
         })(),
     );
 });
