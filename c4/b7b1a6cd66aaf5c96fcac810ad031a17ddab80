@@ -1,0 +1,18 @@
+.github/undo-kit.py
+  h_f7ba60a6997566 1-64
+.github/undo.py
+  h_f7ba60a6997566 1-61
+.github/workflows/cases.yml
+  h_f7ba60a6997566 1-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c4b7b1a6cd66aaf5c96fcac810ad031a17ddab80",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
