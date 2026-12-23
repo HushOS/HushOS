@@ -617,14 +617,14 @@ class DamagedItemTest {
         val inside = server.file(refused, "inside.txt", text("inside"))
         val good = (1..4).map { server.file(folder, "good $it.txt", text("good")) }
         vault.listChildren(server.root)
-        val old = server.node(refused).keyEpoch
+        val old = listOf(refused, inside).associateWith { server.node(it).keyEpoch }
         server.untaken[refused] = Int.MAX_VALUE
         server.rotationBatch = 2
 
         assertThrows(RotationOutdated::class.java) { vault.rotate(vault.resolve(folder)) }
         val target = server.node(folder).keyEpoch
         for (id in good) assertEquals(target, server.node(id).keyEpoch)
-        for (id in listOf(refused, inside)) assertEquals(old, server.node(id).keyEpoch)
+        for ((id, epoch) in old) assertEquals(epoch, server.node(id).keyEpoch)
         assertEquals(2, server.rotationBatches.count { refused in it })
         assertFalse(server.rotationBatches.any { inside in it })
         assertTrue(server.freezes.isEmpty())
