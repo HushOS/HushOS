@@ -2274,7 +2274,7 @@ extension OnFakeDrive {
         let drive = try await openable()
         let server = drive.feed.drive
         // Each by a vault that still holds the workspace, as each hears the refusal first.
-        func answer<T>(_ ask: (Vault) async throws -> T) async throws -> Error {
+        func answer<T>(_ ask: (Vault) async throws -> T) async throws -> Error? {
             answers(drive, refusedBy: nil)
             let vault = try await launched(drive)
             _ = try await vault.listChildren(of: server.a)
@@ -2282,7 +2282,7 @@ extension OnFakeDrive {
             let refusing = server.intercept
             server.intercept = { method, parts, body in parts.last == "workspace" ? try refusing?(method, parts, body) : Self.itemGone }
             do { _ = try await ask(vault) } catch { return error }
-            throw Unexpected()
+            return nil
         }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("new-\(UUID().uuidString).txt")
         try Data("New".utf8).write(to: file)
@@ -2302,8 +2302,9 @@ extension OnFakeDrive {
                 do { _ = try await vault.listChildren(of: server.root) } catch { throw await vault.verdict(of: error, on: nil) }
             },
         ]
-        for (number, error) in said.enumerated() {
-            #expect(!(error is DiskFolderGone) && !DiskSaver<Vault>.gone(error), "\(number): \(error)")
+        for (number, answer) in said.enumerated() {
+            guard let error = answer else { Issue.record("\(number): answered as if the drive were served"); continue }
+            #expect(!(error is DiskFolderGone) && !DiskSaver<Vault>.gone(error), "\(number)")
         }
         #expect(server.nodes[server.f]?.trashedAt == nil)
     }
