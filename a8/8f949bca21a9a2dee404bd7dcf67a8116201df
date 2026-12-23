@@ -1,0 +1,49 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_2712bc3a6161a2 344,347
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_6984f7e309f8ba 397
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_90668c95291a20::t_499fb2061100b4 1398-1405
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Invite.kt
+  s_90668c95291a20::t_6c867e6f3e0b77 1-127
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/InviteScreen.kt
+  s_90668c95291a20::t_331d1e574bb7c7 1-154
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_90668c95291a20::t_4a801c66cd0694 271-272,2900,2903-2921
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/InviteTest.kt
+  s_90668c95291a20::t_288f6bc7fb5327 1-82
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_122334d05ee2b4 275
+apps/ios/App/Account/InviteView.swift
+  s_90668c95291a20::t_967d28af588375 1-139
+apps/ios/App/Account/SettingsPages.swift
+  s_4677cab5ae2f49::t_57ec8b598c0365 12
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Invite.swift
+  s_90668c95291a20::t_69ddb7f6ab882f 1-169
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/InviteTests.swift
+  s_90668c95291a20::t_f7bc5bd2b2647a 1-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a88f949bca21a9a2dee404bd7dcf67a8116201df",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_90668c95291a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "06f74081-08cc-466c-88b0-2e68e00b4931",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
