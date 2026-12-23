@@ -360,31 +360,44 @@ fun TrashScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? 
         }
     }
     deleting?.let { entry ->
+        val loss = com.hushos.app.ui.sharing.rememberLoss(entry.item.id) { model.addLinks.lossOfTrash(listOf(entry)) }
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete “${entry.item.name}” forever?") },
-            text = { Text(TrashWords.delete(listOf(entry), place)) },
-            confirmButton = { TextButton(onClick = { model.purgeTrash(place, listOf(entry)); deleting = null }) { Text("Delete forever", color = alpine.danger) } },
+            text = { TrashQuestion(TrashWords.delete(listOf(entry), place), loss, "its link") },
+            confirmButton = { TextButton(enabled = loss.known, onClick = { model.purgeTrash(place, listOf(entry)); deleting = null }) { Text("Delete forever", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
     if (confirmMany && deletable.isNotEmpty()) {
+        val loss = com.hushos.app.ui.sharing.rememberLoss(deletable.map { it.item.id }) { model.addLinks.lossOfTrash(deletable) }
         AlertDialog(
             onDismissRequest = { confirmMany = false },
             title = { Text(if (deletable.size == 1) "Delete “${deletable[0].item.name}” forever?" else "Delete ${deletable.size} items forever?") },
-            text = { Text(TrashWords.deletePicked(chosen, place)) },
-            confirmButton = { TextButton(onClick = { model.purgeTrash(place, deletable); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = alpine.danger) } },
+            text = { TrashQuestion(TrashWords.deletePicked(chosen, place), loss, if (deletable.size == 1) "its link" else "their links") },
+            confirmButton = { TextButton(enabled = loss.known, onClick = { model.purgeTrash(place, deletable); confirmMany = false; picked = emptySet() }) { Text("Delete forever", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
             dismissButton = { TextButton(onClick = { confirmMany = false }) { Text("Cancel") } },
         )
     }
     if (confirmEmpty && TrashWords.empties(plan, place)) {
+        // The whole of one's own is emptied by the server, with what this list doesn't show.
+        val loss = com.hushos.app.ui.sharing.rememberLoss(place) { model.addLinks.lossOfTrash(if (place == TrashPlace.Mine) null else plan.going) }
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text(TrashWords.emptyTitle(place, inFamily = family != null)) },
-            text = { Text(TrashWords.emptying(plan, place, inFamily = family != null)) },
-            confirmButton = { TextButton(onClick = { model.emptyTrash(place); confirmEmpty = false }) { Text("Empty Trash", color = alpine.danger) } },
+            text = { TrashQuestion(TrashWords.emptying(plan, place, inFamily = family != null), loss, if (plan.going.size == 1) "its link" else "their links") },
+            confirmButton = { TextButton(enabled = loss.known, onClick = { model.emptyTrash(place); confirmEmpty = false }) { Text("Empty Trash", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
             dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/* What a deletion says, and what it takes of what was sent through a link and isn't added yet. */
+@Composable
+private fun TrashQuestion(words: String, loss: com.hushos.app.ui.sharing.AskedLoss, through: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+        Text(words)
+        com.hushos.app.ui.sharing.LossLine(loss, through)
     }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontStyle
+import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.vault.UNREADABLE_NAME
 import com.hushos.app.ui.Alpine
@@ -325,7 +326,9 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
              /* Put right here after someone's move or rename: said first, whole, on as many lines as that takes. */
              restored: String? = null) {
     val alpine = Alpine.colors
-    val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(place, who?.label(), time).joinToString(" · ")
+    // Who sent it through a link, as they typed it.
+    val sent = item.sentBy?.words
+    val line = state.opening[item.id]?.let { "Opening · ${(it * 100).toInt()}%" } ?: listOfNotNull(place, sent, who?.label(), time).joinToString(" · ")
     val kept = model.keptMark(item, state)
     val opening = state.opening[item.id] != null
     val linked = who == WhoCanOpen.AnyoneWithLink && !opening
@@ -339,7 +342,8 @@ fun ItemLine(model: DriveViewModel, state: DriveState, item: Opened, who: WhoCan
         if (opening) append(line) else {
             if (restored != null) { append(restored); if (line.isNotEmpty() || kept) append(" · ") }
             // Where it is comes next. A short one stays whole; a long one ("In Lindqvist family › Holiday photos") may wrap at its spaces.
-            place?.let { append(if (it.length <= WHOLE_PLACE) whole(it) else it); if (who != null || time != null || kept) append(" · ") }
+            place?.let { append(if (it.length <= WHOLE_PLACE) whole(it) else it); if (sent != null || who != null || time != null || kept) append(" · ") }
+            sent?.let { append(if (it.length <= WHOLE_PLACE) whole(it) else it); if (who != null || time != null || kept) append(" · ") }
             if (linked) { appendInlineContent("link", "\u200B"); append("\u00A0") }
             who?.label()?.let { append(whole(it)); if (time != null || kept) append(" · ") }
             if (kept) { appendInlineContent("phone", "Kept on this phone, "); append("\u00A0") }

@@ -234,6 +234,7 @@ fun HomeScreen(model: DriveViewModel, state: DriveState, screen: String, go: (St
             if (state.unreachable) OfflineCapsule()
             // Another device is asking this one to confirm it's you: said first, with the way to answer.
             ApprovalBanner(model.approvals)
+            com.hushos.app.ui.sharing.ArrivalsLine(model, state, folderId = null)
             PullToRefreshBox(isRefreshing = loading && state.recents.isNotEmpty(), onRefresh = { model.refreshRecents(pulled = true); model.refreshAccess() }, modifier = Modifier.weight(1f)) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp + LocalFootBars.current)) {
                     if (firstRun) {
@@ -444,6 +445,7 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     // A kept folder this session can't open in the tree (a family's or a share's without a connection): its files, as kept.
     var holding by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) { model.refreshOffline() }
     // A kept folder opens as a folder: what is in it opens without a connection.
@@ -465,7 +467,10 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
         if (now != null) model.openReplaced(now)
-        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null })) scope.launch {
+            // One that came through a link and can run on a computer is asked about first, as any list asks.
+            if (rowOf(entry.key)?.let { model.addLinks.mayLeave(listOf(it)) } != false) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        }
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {

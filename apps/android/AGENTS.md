@@ -662,6 +662,26 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`).
 - Test: `GrantSeenTest`.
 
+### Links that let people add files
+
+Design: `docs/editable-links-design.md`; what the phones do otherwise is in section 15, A5.
+
+| File                                                   | Role                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `data/drive/AddLinks.kt`, `AddLinkWords.kt`            | The routes' answers; every sentence about such a link                     |
+| `data/vault/VaultAddLinks.kt`                          | Making, changing, ending and undoing one; who may                         |
+| `data/drive/TakingIn.kt`                               | The rounds. Tests: `TakingInTest`                                         |
+| `data/vault/VaultTakingIn.kt`                          | What waits, opened; the proof of its sizes; the files made of it          |
+| `ui/sharing/AddLinksModel.kt`                          | Beside `DriveViewModel`: every request belongs to the session it began in |
+| `ui/sharing/AddLinksUi.kt`, `ui/sharing/ArrivalsUi.kt` | The screens                                                               |
+
+- Nothing shows, and nothing is asked, while the server doesn't offer them (`addLinks` in `GET /drive/capabilities`). The share sheet waits for that answer: a new link would otherwise be one to view, to somebody who wants to be sent files.
+- `TakingIn` decides what goes in and what is set aside, over `TakingInParts`, so its tests need no drive. What the person chose or agreed to lives as long as the app runs unlocked.
+- Whether the drive may be changed, and whether each file is still meant for that folder, is asked again as the request leaves. Keep that check last.
+- A name its sender typed proves nothing. Show it only through `SentBy.words`, which says "by link".
+- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it.
+- Anything new that lets a file leave the app asks `mayLeave` first.
+
 ### Rotation on revoke
 
 - Revoking a share rotates the subtree (`data/vault/Rotation.kt`, the same protocol as the web).

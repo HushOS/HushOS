@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.editor.DraftLookup
 import com.hushos.app.data.editor.DraftRules
@@ -1175,10 +1176,12 @@ fun EditorMarks(model: DriveViewModel, state: DriveState, row: Opened, contentUn
     val unjudged = family && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
-    if (!model.marked(row, state) && saved == null && !contentUnknown) return
+    // Who sent it through a link, as they typed it, says that already.
+    val line = row.sentBy?.words ?: saved
+    if (!model.marked(row, state) && line == null && !contentUnknown) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         UnverifiedMark(model, state, row, contentUnknown)
-        saved?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
+        line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
     }
 }
 

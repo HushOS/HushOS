@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.transfers.ArchiveWords
 import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.app.data.vault.Opened
@@ -498,10 +499,12 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
     val unjudged = model.families.familyOf(row) != null && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
-    if (!model.marked(row, state) && saved == null) return
+    // Who sent it through a link, as they typed it, says that already.
+    val line = row.sentBy?.words ?: saved
+    if (!model.marked(row, state) && line == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         com.hushos.app.ui.sharing.UnverifiedMark(model, state, row)
-        saved?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
+        line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted) }
     }
 }
 

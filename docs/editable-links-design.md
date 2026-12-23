@@ -610,7 +610,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - A quarter and a half count what came whole, waiting or taken in, not what is on its way. A file that takes a link past both says half alone.
     - "A day" is 24 hours from the notice, and the files that came within it are not told of later.
     - A push has an event's id. The device fetches the rest: the kind, and the ids of the drive, the folder and the link. No notice goes by e-mail.
-    - A phone from before A5 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
+    - A phone app from before A5 says "New activity in HushOS", as for any kind it doesn't know, and lists the others.
 
     **Reports**, as built, for operators; what a report says and what is removed don't wait for the switch.
     - A snapshot says of each file whether a link wrote what it held then, and whether anybody had renamed, moved or shared it since, or shared a folder it was in (`link_wrote`, `link_alone`). The review page and the evidence file say "Came through a link. Sender unknown."
@@ -654,6 +654,14 @@ Each fails on something a person, an operator or an attacker would notice.
 
     - **A4, switching on.** The security page, terms and roadmap, a browser spec from making a link to the file in the folder, and `DRIVE_ADD_LINKS_ENABLED` on by default. It goes out on the day of the release whose apps have A5, with everything else that is new in it. From then on older apps are told to update.
     - **A5, iPhone and Android** in one PR: making and managing, taking in, and the rest of A2 and A3. The Mac app as far as it shows these.
+
+        As built, where it differs from the web:
+        - An app looks for what waits once a minute while it is in front and unlocked. Nothing is taken in in the background.
+        - In a family folder, a link is turned off or undone only while the folder can be changed from that phone.
+        - On the iPhone, a long name that is already taken gets its number without being cut, as any upload's does there.
+        - The question before a file that can run is asked where HushOS itself opens it elsewhere, saves it or sends a copy. An app that reads it through Files asks nothing.
+        - Which names can run is one list in the core for both phones, held to the web's by `crates/hushos-core/fixtures/can-run-cases.json`.
+        - A notice on a phone names neither the link nor the folder, and a tap opens the folder.
 
     A phone app from before A5 can't show such a link or turn it off, and asks nothing before a file that can run. Accepted: it holds only until that app is updated.
 

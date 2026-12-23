@@ -870,6 +870,25 @@ See `docs/identity-pq-design.md`.
 - Writes land in the parent folder's workspace (a shared folder is the granter's).
 - The server copies within one workspace only. So the paste bar refuses a cross-drive paste, and pasting into another drive re-uploads (`copyAcross`).
 
+### Links that let people add files
+
+Design: `docs/editable-links-design.md`; what the phones do otherwise is in section 15, A5.
+
+| File                                                       | Role                                                             |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| `HushOSKit/Drive/AddLinks.swift`, `AddLinkWords.swift`     | The routes and their answers; every sentence about such a link   |
+| `HushOSKit/Vault/Vault+AddLinks.swift`                     | Making, changing, ending and undoing one; who may                |
+| `HushOSKit/Drive/TakingIn.swift`                           | The rounds. Tests: `TakingInTests`                               |
+| `HushOSKit/Vault/Vault+TakingIn.swift`                     | What waits, opened; the proof of its sizes; the files made of it |
+| `App/Sharing/AddLinks.swift`, `App/Sharing/Arrivals.swift` | The screens                                                      |
+
+- Nothing shows, and nothing is asked, while the server doesn't offer them (`addLinks` in `GET /drive/capabilities`). The share sheet waits for that answer: a new link would otherwise be one to view, to somebody who wants to be sent files.
+- `TakingIn` decides what goes in and what is set aside, over `TakingInParts`, so its tests need no drive. What the person chose or agreed to lives as long as the app runs unlocked.
+- Whether the drive may be changed, and whether each file is still meant for that folder, is asked again as the request leaves. Keep that check last.
+- A name its sender typed proves nothing. Show it only through `SentBy.words`, which says "by link".
+- Before a deletion that takes waiting files with it, the count is read as the question opens (`WaitingLoss`), and the button waits for it.
+- Anything new that lets a file leave the app asks `mayLeave` first.
+
 ### Rotation
 
 - Revoking a share rotates the subtree (`Vault+Rotation.swift`, the web's protocol).

@@ -60,21 +60,6 @@
         "ppam",
         "ppsm"
     ],
-    "run": [
-        "Photo.jpg.exe",
-        "SETUP.EXE",
-        "setup.exe.",
-        "setup.exe . ",
-        "My. file.Bat"
-    ],
-    "dont": [
-        "exe",
-        ".",
-        "",
-        "photo.jpg",
-        "notes.exe.txt",
-        "setup.exe_",
-        "archive.zip",
-        "tidy.md"
-    ]
+    "run": ["Photo.jpg.exe", "SETUP.EXE", "setup.exe.", "setup.exe . ", "My. file.Bat"],
+    "dont": ["exe", ".", "", "photo.jpg", "notes.exe.txt", "setup.exe_", "archive.zip", "tidy.md"]
 }

@@ -453,6 +453,8 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
     val alone = families.details[ask.groupId]?.members?.count { it.state == "active" } == 1
     val busy = ask.busy
     val plans = ask.plans
+    // What was sent through their own links into its folders and isn't added yet: nobody else can open it.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(ask.groupId) { model.addLinks.lossOfFamily(ask.groupId) }
     val error = ask.error
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissLeave() },
@@ -462,11 +464,12 @@ private fun LeaveDialog(model: DriveViewModel, ask: LeaveAsk, family: String) {
                 Text(if (alone) "Nobody else is in $family, so leaving ends it. You lose the family folders, not your own files."
                     else "You’ll lose the family folders. Your own files stay yours.")
                 if (kept) Text("Files from $family kept on this phone are removed.")
+                com.hushos.app.ui.sharing.LossLine(loss, "your links")
                 if (plans.isNotEmpty()) Text(com.hushos.app.data.families.FamilyLapsedPlan.endsWhenYouLeave(family, plans))
                 error?.let { Text(it, color = alpine.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { families.confirmLeave(family) }, enabled = !busy) { Text(if (busy) "Leaving" else "Leave family", color = alpine.danger) } },
+        confirmButton = { TextButton(onClick = { families.confirmLeave(family) }, enabled = !busy && loss.known) { Text(if (busy) "Leaving" else "Leave family", color = if (loss.known) alpine.danger else alpine.inkMuted) } },
         dismissButton = { TextButton(onClick = { families.dismissLeave() }, enabled = !busy) { Text("Cancel") } },
     )
 }
@@ -961,16 +964,19 @@ private fun RemovalOutcome(end: com.hushos.app.data.families.RemovalEnd, who: St
 private fun DeleteFolderDialog(model: DriveViewModel, ask: FolderAsk, family: String) {
     val alpine = Alpine.colors
     val families = model.families
+    // What was sent through this person's links into it and isn't added yet.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(ask.workspaceId) { model.addLinks.lossOfFolder(ask.workspaceId) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = { families.dismissDeleteFolder() },
         title = { Text("Delete “${ask.name}”?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
                 Text("Everyone in $family loses it now, and it can’t be restored. Copies people kept stay with them.")
+                com.hushos.app.ui.sharing.LossLine(loss, "your links")
                 ask.error?.let { Text(it, color = alpine.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { families.confirmDeleteFolder() }, enabled = !ask.busy) { Text("Delete", color = if (ask.busy) alpine.inkMuted else alpine.danger) } },
+        confirmButton = { TextButton(onClick = { families.confirmDeleteFolder() }, enabled = !ask.busy && loss.known) { Text("Delete", color = if (ask.busy || !loss.known) alpine.inkMuted else alpine.danger) } },
         dismissButton = { TextButton(onClick = { families.dismissDeleteFolder() }, enabled = !ask.busy) { Text("Cancel") } },
     )
 }

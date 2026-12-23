@@ -529,6 +529,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     /* Families (FamiliesModel.kt): each family's state, page and folders, beside the drive's. */
     val families = FamiliesModel(this)
+    /* Links that let people add files (AddLinksModel.kt), and what came through them. */
+    val addLinks = com.hushos.app.ui.sharing.AddLinksModel(this)
     override val currentVault: Vault? get() = vault
     override val cacheDir: File get() = context.cacheDir
     override val familyScope get() = viewModelScope
@@ -737,6 +739,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         vault?.close()
         vault?.areaLedger?.clear()
         families.reset()
+        addLinks.reset()
         trustJoins.clear()
         notices.clear()
         saidRemoved.clear()
@@ -1114,6 +1117,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         vault?.areaLedger?.clear()
         vault = null
         families.reset()
+        addLinks.reset()
         trustJoins.clear()
         notices.clear()
         link = null
@@ -1460,6 +1464,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         letGoCopies(null)
         vault = null
         families.reset()
+        addLinks.reset()
         trustJoins.clear()
         notices.clear()
         endArchive()
@@ -1559,6 +1564,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         vault?.areaLedger?.clear()
         vault = null
         families.reset()
+        addLinks.reset()
         trustJoins.clear()
         notices.clear()
         link = null
@@ -1873,6 +1879,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         sync(quiet = true)
         // Every half minute, as on the iPhone.
         if (++liveTicks % 3 == 0) refreshKeptFolders(withShares = true)
+        // Soon after the app comes up, then once a minute.
+        if (liveTicks % 6 == 1) addLinks.look()
         families.tick()
         // A landed upload's folder whose listing failed, or was never made, is listed again: its row waits on nothing else.
         relistLanded(pendingUploads.waitingOn(state.value))
@@ -1954,6 +1962,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A family folder this phone no longer has takes its marks with it. */
     override fun forgetRestoredIn(workspaces: Collection<String>) {
         vault?.let { of -> markRestored(of) { it.withoutWorkspaces(workspaces) } }
+        addLinks.forgetIn(workspaces)
     }
 
     private fun markRestored(of: Vault, change: (com.hushos.app.data.drive.RestoredMarks) -> com.hushos.app.data.drive.RestoredMarks) {
@@ -3329,8 +3338,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* A link's address, rebuilt on this device from the copy of its secret the server keeps sealed. */
     suspend fun linkUrl(link: LinkView, item: Opened): String? = io { vault -> vault.linkUrlOf(link, item) }
     suspend fun links(item: Opened): List<Pair<LinkView, String?>>? = io { vault -> vault.links(item).map { it to runCatching { vault.linkUrlOf(it, item) }.getOrNull() } }
-    suspend fun createLink(item: Opened): Result<Pair<LinkView, String>> =
-        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).createLink(item, null, null) } }
+    suspend fun createLink(item: Opened, password: String? = null, expiresAt: java.time.Instant? = null): Result<Pair<LinkView, String>> =
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).createLink(item, password, expiresAt) } }
             .onSuccess { if (it.first.unlisted) notifyUntilRead(FAMILY_UNLISTED) }
     /*
      * A link to a cleaned photo, held to its cleaned version: refused by the server, as the failure, once it isn't current.
@@ -3764,6 +3773,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         pendingLink = null
         vault = null
         families.reset()
+        addLinks.reset()
         trustJoins.clear()
         notices.clear()
         endArchive()
@@ -6027,6 +6037,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * replaced): its name and type are the ones an app is handed, never the tapped row's.
      */
     suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null): Pair<Uri, Opened>? {
+        if (!quiet && !addLinks.mayLeave(listOf(tapped), version?.id)) return null
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(newest(tapped)) } ?: run {
@@ -6040,6 +6051,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // folder is listed again first (another member may have replaced it); then whichever is newer, the row or what the
         // vault holds, names the version and the path. A retry after "It changed meanwhile" so reads the newer one.
         val item = if (version != null) asked else currentOpened(asked)
+        // Another one than was asked about.
+        if (!quiet && version == null && !addLinks.mayLeave(listOf(item))) return null
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         // A family file's copy goes in its family folder's own, which a removal deletes whole (none without one).
         val versionId = version?.id ?: item.node.currentVersion?.id ?: "current"

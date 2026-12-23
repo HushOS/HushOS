@@ -129,6 +129,7 @@ import com.hushos.app.data.trust.PeopleFilter
 import com.hushos.app.data.drive.Reports
 import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.ImageConvertRefused
+import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.ui.drive.StopWords
 import com.hushos.app.ui.AccessText
 import com.hushos.app.ui.Alpine
@@ -176,7 +177,7 @@ import java.util.Locale
 import java.util.Optional
 
 /* A link carries its key: copied as sensitive, and gone from the clipboard after two minutes (SensitiveClipboard). */
-private fun copyToClipboard(context: Context, label: String, text: String) = SensitiveClipboard.copy(context, label, text)
+internal fun copyToClipboard(context: Context, label: String, text: String) = SensitiveClipboard.copy(context, label, text)
 
 private fun firstName(name: String, email: String = "") = name.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() } ?: email.substringBefore('@')
 
@@ -254,6 +255,15 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     var shares by remember(target.id) { mutableStateOf<List<OwnedShare>?>(null) }
     var pins by remember { mutableStateOf<List<ContactPin>>(emptyList()) }
     var links by remember(target.id) { mutableStateOf<List<Pair<LinkView, String?>>?>(null) }
+    // Links that let people add files (AddLinksUi.kt). `offers` is null until the server has said whether it has them: a new
+    // link would otherwise be one to view, to somebody who wants to be sent files. A file has none.
+    var offers by remember(target.id) { mutableStateOf<Boolean?>(null) }
+    var offersFailed by remember(target.id) { mutableStateOf<String?>(null) }
+    var adding by remember(target.id) { mutableStateOf(com.hushos.app.data.vault.FolderAddLinks()) }
+    var addUrls by remember(target.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var asksNewLink by retain { mutableStateOf(false) }
+    var turningOff by retain { mutableStateOf<AddLinkQuestion?>(null) }
+    var ending by remember { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var chosen by retain { mutableStateOf<ContactPin?>(null) }
     var role by retain { mutableStateOf("viewer") }
@@ -300,6 +310,24 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         val gone = choice == ImageClean.Choice.CANT || (choice.mode != null && choiceNow(on = true, choice.mode) == ImageClean.Choice.CANT)
         return if (gone) ImageClean.cantWords((model.item(target.id) ?: target).name) else null
     }
+    /* This folder's links that let people add files; that the server didn't say is said. */
+    suspend fun loadAdding() {
+        val current = model.item(target.id) ?: target
+        if (!current.isFolder) { offers = false; return }
+        offersFailed = null
+        try {
+            val has = model.addLinks.offered()
+            adding = if (has) model.addLinks.linksOf(current) else com.hushos.app.data.vault.FolderAddLinks()
+            offers = has
+            for (one in adding.links) if (one.link.maker != null && one.id !in addUrls) try {
+                addUrls = addUrls + (one.id to model.addLinks.urlOf(one.link, current.node.workspaceId))
+            } catch (failure: Exception) { failure.rethrowIfCancelled() }
+        } catch (failure: Exception) {
+            failure.rethrowIfCancelled()
+            offersFailed = "Couldn’t check which links this folder can have."
+        }
+    }
+    LaunchedEffect(target.id) { loadAdding() }
     /* `people`: look the people on it up again (opening, Review); a reload after this sheet's own share or role change doesn't. */
     suspend fun load(people: Boolean = true) {
         val current = model.item(target.id) ?: target
@@ -379,8 +407,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             pending = null
         }
     }
-    /* A link with no password and no end date, copied at once, to the item or, as asked, its cleaned copy. */
-    fun newLink(choice: ImageClean.Choice, confirmed: Boolean = false) {
+    /* A link to view, copied at once, to the item or, as asked, its cleaned copy: with no password and no end date unless they were asked for (NewLinkSheet). */
+    fun newLink(choice: ImageClean.Choice, confirmed: Boolean = false, password: String? = null, expiresAt: Instant? = null) {
         if (busy) return
         cantClean(choice)?.let { model.notifyUntilRead(it); return }
         if (choice == ImageClean.Choice.REPLACE && !confirmed) { replacing = ReplaceAct.Link; return }
@@ -392,7 +420,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             runCatching {
                 onTarget(source, choice) { current, cleaned ->
                     url = try {
-                        (if (cleaned == null) model.createLink(current).getOrThrow() else model.linkCleaned(cleaned) { (_, made) ->
+                        (if (cleaned == null) model.createLink(current, password, expiresAt).getOrThrow() else model.linkCleaned(cleaned) { (_, made) ->
                             copyToClipboard(context.applicationContext, "HushOS link", made)
                             model.notify("Link copied. Anyone with it can view “${current.name}”.")
                         }).second
@@ -575,9 +603,27 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 }
             }
 
-            LinksSection(model, item, links, making = making, busy = busy, onNew = { newLink(choiceNow()) }, mayChange = { mayEnd(it) },
+            LinksSection(model, item, links, making = making, busy = busy || offers == null, onNew = { if (offers == true) asksNewLink = true else newLink(choiceNow()) }, mayChange = { mayEnd(it) },
+                adding = { AddingLinks(model, state, item, adding, addUrls, ending, offers == true, offersFailed, again = { scope.launch { loadAdding() } }, ask = { turningOff = it }, changed = ::loadAdding) },
+                addingAny = adding.links.isNotEmpty() || adding.ended.isNotEmpty(), offers = offers == true,
                 onChanged = { scope.launch { links = model.links(model.item(target.id) ?: target) ?: emptyList(); model.refreshAccess() } })
         }
+    }
+    if (asksNewLink) NewLinkSheet(model, state, item, view = { password, expiresAt -> newLink(choiceNow(), password = password, expiresAt = expiresAt) }, made = { link, url ->
+        addUrls = addUrls + (link.id to url)
+        copyToClipboard(context, "HushOS link", url)
+        model.notify("Link copied. Anyone with it can add files to “${item.name}”${addsUntil(link)}.")
+        loadAdding(); model.refreshAccess()
+    }) { asksNewLink = false }
+    turningOff?.let { asked ->
+        TurnOffAddLinkDialog(model, state, item, asked, adding.links, off = { undo ->
+            ending = asked.linkId
+            scope.launch {
+                model.addLinks.end(asked.linkId, item, undo, ended = asked.live == null)
+                loadAdding()
+                if (ending == asked.linkId) ending = null
+            }
+        }) { turningOff = null }
     }
     replacing?.let { act ->
         // Who could already have opened or kept the original: the family itself in a family folder, then everyone with a share
@@ -844,7 +890,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
  */
 @Composable
 private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<LinkView, String?>>?, making: Boolean, busy: Boolean, onNew: () -> Unit,
-                         mayChange: (String?) -> Boolean = { true }, onChanged: () -> Unit) {
+                         mayChange: (String?) -> Boolean = { true }, adding: @Composable () -> Unit = {}, addingAny: Boolean = false, offers: Boolean = false, onChanged: () -> Unit) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         Text("Links", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, modifier = Modifier.weight(1f).semantics { heading() })
@@ -854,18 +900,37 @@ private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<L
     }
     when {
         links == null -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S4), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
-        links.isEmpty() -> Row(
+        links.isEmpty() && !addingAny -> Row(
             Modifier.padding(AlpineSpace.S4).fillMaxWidth().background(alpine.fill, RoundedCornerShape(AlpineRadius.Card)).padding(AlpineSpace.S4),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Outlined.Link, null, tint = alpine.inkMuted)
-            Text("No links yet. Anyone with a link can view “${item.name}”.",
+            Text(if (offers) "No links yet." else "No links yet. Anyone with a link can view “${item.name}”.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S3))
         }
         else -> Column(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
             for ((link, url) in links) LinkCard(model, item, link, url, mayChange = mayChange(link.sharedById), onChanged = onChanged)
         }
     }
+    adding()
+}
+
+/* A folder's links that let people add files, under those to view it: the live ones, and those that are over with something to undo. */
+@Composable
+private fun AddingLinks(model: DriveViewModel, state: DriveState, folder: Opened, links: com.hushos.app.data.vault.FolderAddLinks, urls: Map<String, String>, ending: String?, offered: Boolean,
+                        failed: String?, again: () -> Unit, ask: (AddLinkQuestion) -> Unit, changed: suspend () -> Unit) {
+    failed?.let {
+        Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.danger, modifier = Modifier.weight(1f))
+            TextButton(onClick = again) { Text("Try again") }
+        }
+    }
+    if (!offered) return
+    Column(Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+        for (entry in links.links) AddLinkCard(model, state, folder, entry, links.links, urls[entry.id], working = ending == entry.id,
+            turnOff = { ask(AddLinkQuestion(entry.id, live = entry)) }, changed = changed)
+    }
+    for (row in AddLinkPeople(model, state, folder).ended(links)) EndedAddLinkRow(row, working = ending == row.undo.linkId) { ask(AddLinkQuestion(row.undo.linkId, number = row.number)) }
 }
 
 @Composable
@@ -923,7 +988,7 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
         }
     }
     if (options) LinkOptionsSheet(model, item, link, dismiss = { options = false }, onTurnOff = { options = false; confirmOff = true }, onChanged = onChanged)
-    if (qr && url != null) QrDialog(url, item.name, link.hasPassword) { qr = false }
+    if (qr && url != null) QrDialog(url, item.name, "Whoever scans it, or a saved copy, can open “${item.name}”${if (link.hasPassword) " with the password" else ""} until the link ends.") { qr = false }
     if (confirmOff) AlertDialog(
         onDismissRequest = { confirmOff = false },
         title = { Text("Turn off this link?") },
@@ -1015,7 +1080,7 @@ private fun LinkOptionsSheet(model: DriveViewModel, item: Opened, link: LinkView
  * (a dialog has its own) is kept out of screenshots, recordings and the recents preview.
  */
 @Composable
-private fun QrDialog(url: String, name: String, password: Boolean, dismiss: () -> Unit) {
+internal fun QrDialog(url: String, name: String, words: String, dismiss: () -> Unit) {
     // A link too long for a code (over 1,273 bytes at level H) draws none rather than failing the dialog.
     val bitmap = remember(url) { runCatching { BrandQr.bitmap(url, dots = true, side = 720) }.getOrNull() }
     AlertDialog(
@@ -1028,7 +1093,7 @@ private fun QrDialog(url: String, name: String, password: Boolean, dismiss: () -
                 if (bitmap != null) Box(Modifier.background(Color.White, RoundedCornerShape(12.dp)).padding(12.dp)) {
                     Image(bitmap.asImageBitmap(), contentDescription = "QR code for the link to $name", modifier = Modifier.size(240.dp))
                 }
-                Text("Whoever scans it, or a saved copy, can open “$name”${if (password) " with the password" else ""} until the link ends.", textAlign = TextAlign.Center, modifier = Modifier.padding(top = AlpineSpace.S3))
+                Text(words, textAlign = TextAlign.Center, modifier = Modifier.padding(top = AlpineSpace.S3))
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },

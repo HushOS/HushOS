@@ -498,6 +498,7 @@ private fun Main(model: DriveViewModel, state: DriveState) {
         }
     }
     if (transfersOpen) TransferSheet(model, state.queued + state.transfers, state.unreachable, makeRoom = { transfersOpen = false; makingRoom = true }) { transfersOpen = false }
+    com.hushos.app.ui.sharing.RunQuestion(model)
     if (makingRoom) StorageFullSheet(model, state, (state.queued + state.transfers).filter { it.noRoom }) { makingRoom = false }
     // Its window must lie above People's when asked from there: after a re-creation (a rotation) it is made a frame
     // late, so it comes after the People sheet's again instead of beneath it.
@@ -842,6 +843,8 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var busy by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { model.refreshStorage(); model.refreshAccount() }
+    // What emptying the Trash would take of what came through links to it.
+    val loss = com.hushos.app.ui.sharing.rememberLoss(Unit) { model.addLinks.lossOfTrash(null) }
     val trash = state.storage?.trashBytes ?: 0L
     val versions = state.storage?.supersededBytes ?: 0L
     // What the server checks uploads against (StorageAllowance.free), never quota less used.
@@ -856,10 +859,11 @@ private fun StorageFullSheet(model: DriveViewModel, state: DriveState, waiting: 
             val lapsed = state.allowance?.let { PlanDisplay.of(it, state.billing).lapsed }?.let { it.room + " " } ?: ""
             Text("$lapsed$what, and $free is free. Trash and earlier versions count too.", style = MaterialTheme.typography.bodyMedium,
                 color = alpine.inkMuted, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = AlpineSpace.S3))
-            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null) {
+            if (trash > 0) RoomOption(Icons.Outlined.Delete, "Empty trash", if (busy == "trash") "Emptying…" else "Frees ${formatSpace(trash)}", enabled = busy == null && loss.known) {
                 busy = "trash"
                 scope.launch { model.makeRoom(versions = false); busy = null; retry() }
             }
+            if (trash > 0) com.hushos.app.ui.sharing.LossLine(loss, "links to what’s in the Trash", Modifier.padding(horizontal = 24.dp))
             if (versions > 0) RoomOption(Icons.Outlined.History, "Remove earlier versions", if (busy == "versions") "Removing…" else "Frees ${formatSpace(versions)}", enabled = busy == null) {
                 busy = "versions"
                 scope.launch { model.makeRoom(versions = true); busy = null; retry() }

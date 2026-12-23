@@ -462,6 +462,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
                                 // Who can open everything here, once, right under the title, for a folder this account shared (or one
                                 // inside it). It stays while searching: the field under it must not move as you type.
                                 if (state.unreachable) OfflineCapsule()
+                                if (folderId != null && !removed) com.hushos.app.ui.sharing.ArrivalsLine(model, state, folderId)
                                 // Over the sort button, which orders only what is below it.
                                 for (place in places) FamilyPlaceRow(model, place, enabled = !selecting) { openFamily?.invoke(place.id) }
                                 if (!isTop && !removed) PillField(

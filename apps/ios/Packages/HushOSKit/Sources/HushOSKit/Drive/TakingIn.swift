@@ -58,7 +58,7 @@ public struct AsideFile: Identifiable, Sendable {
 }
 
 /* What a round asks through. */
-@MainActor protocol TakingInParts {
+@MainActor protocol TakingInParts: Sendable {
     /* The session the round began in is still the one here. */
     func stands() -> Bool
     func waiting(after: String?) async throws -> (page: WaitingPage, files: [WaitingFile])
