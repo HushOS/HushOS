@@ -1,0 +1,19 @@
+apps/web/src/lib/groups/pins.test.ts
+  s_90668c95291a20::t_869be6b179313e 203-208
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aa3ac9c747e4590d65de8490873374a3ac3df22c",
+  "prompts": {},
+  "sessions": {
+    "s_90668c95291a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "06f74081-08cc-466c-88b0-2e68e00b4931",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
