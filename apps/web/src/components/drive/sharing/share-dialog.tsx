@@ -756,7 +756,9 @@ function ShareForm({
     async function stop(target: ShareView) {
         setPending(target.id);
         try {
-            const ended = await clientFor(node.workspaceId).revokeShare(node, target);
+            const client = clientFor(node.workspaceId);
+            await client.awaitFeed(node.workspaceId);
+            const ended = await client.revokeShare(node, target);
             await refresh();
             await queryClient.invalidateQueries({ queryKey: driveKeys.mine });
             cue('close');
@@ -846,7 +848,9 @@ function ShareForm({
     async function turnOff(link: LinkView) {
         setPending(link.id);
         try {
-            const ended = await clientFor(node.workspaceId).revokeLink(node, link);
+            const client = clientFor(node.workspaceId);
+            await client.awaitFeed(node.workspaceId);
+            const ended = await client.revokeLink(node, link);
             await linksChanged();
             cue('close');
             toast.add({

@@ -56,6 +56,48 @@ extension OnFakeDrive {
             #expect(try await !row(b, server.f).opensNowhere)
         }
 
+        /* When only an update finishes a key change: the cases the web and Android run too. */
+        @Test func onlyAnUpdateFinishesTheSharedCases() throws {
+            struct Shared: Decodable {
+                struct Case: Decodable { let name: String; let left: [LeftItem]; let unsupported: [String: Int]; let update: Bool }
+                let cases: [Case]
+            }
+            let file = Checkout.file("crates/hushos-core/fixtures/update-finishes-cases.json")
+            for each in try JSONDecoder().decode(Shared.self, from: Data(contentsOf: file)).cases {
+                #expect(updateFinishes(each.left, unsupported: each.unsupported) == each.update, "\(each.name)")
+            }
+        }
+
+        /*
+         * A folder the server takes only from a newer version of the app: what is inside it isn't sent, and the folder isn't set aside.
+         * Once it is taken, the change ends. Fails if what is inside it, on a page of its own, has the folder said not to open here.
+         */
+        @Test(arguments: [nil, 1]) func aFolderOnlyANewerAppCanSendIsNotSetAside(batch: Int?) async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            server.batchSize = batch
+            server.untaken[server.a] = .max
+            await #expect(throws: RotationError.outdated) { try await changeKeys(b, of: server.root) }
+            #expect([server.b, server.g].allSatisfy { server.nodes[$0]?.keyEpoch == 2 } && [server.a, server.f].allSatisfy { server.nodes[$0]?.keyEpoch == 1 })
+            #expect(!server.rotationBatches.joined().contains(server.f))
+            #expect(server.freezes.isEmpty)
+
+            server.untaken[server.a] = 1
+            try await changeKeys(b, of: server.root)
+            #expect([server.a, server.f].allSatisfy { server.nodes[$0]?.keyEpoch == 2 })
+        }
+
+        /* The same for the folder the change is of, so that what is inside it comes right after the refusal. Fails as the one above. */
+        @Test func theChangesOwnFolderOnlyANewerAppCanSendIsNotSetAside() async throws {
+            let b = try await kept.bench()
+            let server = b.server
+            server.batchSize = 1
+            server.untaken[server.a] = .max
+            await #expect(throws: RotationError.outdated) { try await changeKeys(b) }
+            #expect(Set(server.rotationBatches) == [[server.a]])
+            #expect(server.freezes.isEmpty)
+        }
+
         /* A file someone's move broke, its right key kept: it gets new keys in the same change. Fails if what a kept key opens is set aside. */
         @Test func aFileAKeptKeyOpensGetsNewKeysInTheSameChange() async throws {
             let b = try await kept.bench()
@@ -417,6 +459,14 @@ extension OnFakeDrive {
         private func tryAgain(_ b: KeptTests.Bench, _ item: UnreadableItem) async throws -> TriedAgain {
             let vault = b.vault
             return try await vault.tryAgain(item) { await vault.changeKeys(of: $0) }
+        }
+
+        /* It opens by now, and only a newer version of the app gives it new keys. Fails if it is said still not to open. */
+        @Test func oneThatOpensAndTakesAnUpdateIsSaidSo() async throws {
+            let b = try await kept.bench()
+            let item = try await aside(b, keyKept: true)
+            b.server.untaken[b.server.f] = .max
+            #expect(try await tryAgain(b, item) == .outdated)
         }
 
         /* A key opens it by now: it gets new keys, by a change begun for a set-aside item. Fails if an ordinary one is begun, which ends with nothing done. */

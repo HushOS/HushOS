@@ -22,11 +22,29 @@ final class AppModel {
     static let defaultOrigin = "https://hushos.com"
     #endif
 
-    private(set) var state: State = .checking
+    /*
+     * An open search closes before either of these changes, never in a `willSet`: closing it draws at once, so there
+     * SwiftUI would read the old value after being told of the change, and the new one would never show.
+     */
+    private(set) var state: State {
+        get { currentState }
+        set {
+            if currentState == .signedIn, newValue != .signedIn { OpenSearch.close() }
+            currentState = newValue
+        }
+    }
+    private var currentState: State = .checking
     private(set) var user: SessionUser?
     private(set) var vault: Vault?
     /* The account this model shows (user id and server), to notice a sign-in to another one from the Files sheet. */
-    private var owner: AccountOwner?
+    private var owner: AccountOwner? {
+        get { currentOwner }
+        set {
+            if state == .signedIn, newValue != currentOwner { OpenSearch.close() }
+            currentOwner = newValue
+        }
+    }
+    private var currentOwner: AccountOwner?
     /* Whose drive the signed-in screens show: they are made afresh for another account, never adopted (RootView). */
     var shownOwner: AccountOwner? { owner }
     var origin: String = SharedKeychain.config?.origin ?? AppModel.defaultOrigin

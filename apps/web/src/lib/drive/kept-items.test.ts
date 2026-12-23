@@ -283,6 +283,39 @@ test('in a family folder, waits for the walk this browser has running there', as
     expect(order).toEqual(['folder', 'item']);
 });
 
+test.each([
+    ['one’s own drive', null],
+    ['a family folder', 'holm'],
+])(
+    'in %s, an item gets its new keys after another tab’s walk, and none once locked',
+    async (_where, family) => {
+        world.family = family;
+        const walk = vi.fn(async () => 'rekeyed');
+        world.walk = walk;
+        const said: string[] = [];
+        world.answer = async ({ changeKeys }) => {
+            const answer = changeKeys({ id: 'a', workspaceId: ws } as never);
+            said.push(await answer.catch((error: Error) => error.message));
+            return {};
+        };
+        const { folderWalkLock } = await import('./folder-walk-lock');
+        for (const locked of [false, true]) {
+            let walked!: () => void;
+            const ahead = folderWalkLock(ws, () => new Promise<void>((done) => (walked = done)));
+            say(locked ? 2 : 1);
+            await settle(5 * 60_000);
+            expect(walk).toHaveBeenCalledTimes(locked ? 1 : 0);
+            world.open = !locked;
+            walked();
+            await ahead;
+            // The rest between two looks.
+            await settle(5 * 60_000);
+        }
+        expect(said).toEqual(['rekeyed', 'Unlock your account first.']);
+        expect(walk).toHaveBeenCalledTimes(1);
+    },
+);
+
 test('a pass that moved something is followed by another, whatever it left', async () => {
     world.answer = async () => ({ left: 1, confirmed: world.passes.length === 1 ? 3 : 0 });
     say(7);

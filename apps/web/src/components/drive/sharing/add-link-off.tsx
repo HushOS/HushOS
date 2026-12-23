@@ -60,6 +60,7 @@ export function useTurnOffAddLink(node: DriveNode) {
             const refused = undo && refusedIn(node.workspaceId, workspaceId);
             if (refused) throw new Error(refused);
             const client = clientFor(node.workspaceId);
+            if (!undo) await client.awaitFeed(node.workspaceId);
             const undone = undo
                 ? await client.undoAddLink(node.workspaceId, linkId, undo.waitingUntil)
                 : null;

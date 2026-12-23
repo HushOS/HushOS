@@ -1768,7 +1768,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // item's key change is under way (409 `rotating`), which may be owed here too: it goes first, this one next time.
                 if (error is ApiError && (error.code == "trashed" || error.code == "rotating")) continue
                 // By the refusal, whether or not the item's name opens here: only an update helps, and nothing else says so.
-                if (Problems.refusedAsOld(error)) { refused.add(name); refusal = refusal ?: error; continue }
+                if (error is RotationOutdated) name = null // Some of its keys did change: said without its name.
+                if (Problems.refusedAsOld(error) || error is RotationOutdated) { refused.add(name); refusal = refusal ?: error; continue }
                 // One that can't finish (its item, or one below it, doesn't open here) stays owed and never holds up the rest.
                 if (error !is ItemUnreadable && error !is RotationStuck && error !is NewerFormat) throw error
                 stuck = stuck ?: error

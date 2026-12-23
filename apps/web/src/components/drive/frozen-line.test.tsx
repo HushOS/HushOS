@@ -152,4 +152,8 @@ test('Try again says what became of it', async () => {
     look.outcome = 'opened';
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(toasts.at(-1)).toBe('It opens again'));
+    // It opens, and only an update finishes its key change.
+    look.outcome = 'outdated';
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(toasts.at(-1)).toBe('Some keys haven’t changed yet'));
 });

@@ -416,6 +416,31 @@ class KeptFamilyTest {
         assertFalse(server.node(deep).frozen)
     }
 
+    /*
+     * A folder that opens, and whose new key the server doesn't take, with what is in it on a later page of the work: it is neither
+     * looked at nor set aside, the change stays open, and a member's phone, which gets no look, says as a manager's does that an
+     * update finishes it where that is so. Fails if a key the server didn't take counts as a folder that doesn't open.
+     */
+    @Test fun aFolderThatOpensWaitsForItsKeyToBeTaken() = waitsToBeTaken(manages = true)
+    @Test fun aFolderThatOpensWaitsForItsKeyToBeTakenFromAMemberToo() = waitsToBeTaken(manages = false)
+    private fun waitsToBeTaken(manages: Boolean) {
+        family.replaceKeys()
+        server.rotationBatch = 1
+        server.holds = { manages }
+        fun ending(): Class<*> {
+            val end = assertThrows(WalkStopped::class.java) { phone.sync.walk(family.groupId, accepted().areas.single().walkTarget()!!) }
+            assertEquals(emptyList<List<String>>(), server.looks + server.freezes)
+            assertFalse(server.node(sub).frozen)
+            assertTrue(server.running(family.rootId))
+            return end.javaClass
+        }
+        server.refuses = setOf(sub)
+        assertEquals(WalkStopped::class.java, ending())
+        server.refuses = emptySet()
+        server.untaken[sub] = Int.MAX_VALUE
+        assertEquals(WalkOutdated::class.java, ending())
+    }
+
     /* The folder given a dead key, its other one refused each time it is sent, and nothing left in it once that began. */
     private fun emptied() {
         family.replaceKeys()
