@@ -465,8 +465,9 @@ export function Preview({
                                     <SavedFromLinkLine node={marked} className="leading-snug" />
                                 )}
                             </div>
+                            {/* Empty while who can open it isn’t known: then it isn’t there. */}
                             {access && !version && (
-                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:flex">
+                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:not-empty:flex">
                                     {access(shown)}
                                 </span>
                             )}
