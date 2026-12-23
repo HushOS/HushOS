@@ -313,6 +313,24 @@ class KeptReadableTest {
         for (step in listOf("delete the readable file", "delete the old folder", "write card", "move going")) assertTrue(step, step in steps)
     }
 
+    /* Whoever has the account's lock alone never comes by the copies' after it, the old folder's deletion included. */
+    @Test
+    fun theCopiesLockIsNeverAskedForLate() {
+        keepReadable(app, file("one.txt"), "one".toByteArray())
+        File(offline, "left").writeText("left")
+        phone.startKept()
+        var late = false
+        val steps = mutableListOf<String>()
+        fun held() = Thread.holdsLock(com.hushos.app.data.drive.FamilyCopies.LOCK)
+        val store = KeptStore(kept, phone.api.session.userId, within = { work ->
+            val before = late
+            late = late || !held()
+            try { work(); true } finally { late = before }
+        }, step = { steps += it; assertFalse(it, late && held()) })
+        KeptReadable.seal(app, store, KeptLists.sealed(app)!!.key)
+        assertTrue("delete the old folder" in steps)
+    }
+
     /* What is remembered of the account on this phone is damaged: nothing can be said of what is kept, and the screens stand. */
     @Test
     fun aPhoneThatCantOpenItsAccountCantTell() {
