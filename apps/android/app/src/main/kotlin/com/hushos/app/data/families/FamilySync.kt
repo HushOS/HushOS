@@ -10,6 +10,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.removeWorkspaceDrafts
+import com.hushos.app.data.platform.FamilyMarks
 import com.hushos.app.data.trust.ContactPin
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
@@ -438,7 +439,8 @@ class FamilySync(
     internal fun run(summary: GroupSummary): FamilyState {
         var accepted = false
         try {
-            return check(summary).also { accepted = it is FamilyState.Accepted }
+            return FamilyMarks.timed(FamilyMarks.CHECK, { state: FamilyState -> if (state is FamilyState.Accepted) "accepted" else "not accepted" }) { check(summary) }
+                .also { accepted = it is FamilyState.Accepted }
         } finally {
             if (!accepted) vault.familyState.checkEnded(summary.id, ok = false)
         }
