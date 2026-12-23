@@ -15,6 +15,7 @@ import {
     reportDownloadUrlResponse,
     reportEventResponse,
     reportKeyHoldersResponse,
+    reportRemovalResponse,
     reportResponse,
     reportsResponse,
     reportUrlsResponse,
@@ -30,6 +31,9 @@ import {
     reportEnvelopeSchema,
     uuidSchema,
 } from '@/lib/api/shared.server';
+
+/* As many as one link's files can wait at once, and what fits under a body's usual limit. */
+const removedItems = t.Array(uuidSchema, { minItems: 1, maxItems: 1000 });
 
 /* The operator's side: reports, accounts and workspaces (/api/admin). A 404 to anyone else. */
 export const adminApi = new Elysia().use(guards).guard({ mutation: true, admin: true }, (app) =>
@@ -187,12 +191,29 @@ export const adminApi = new Elysia().use(guards).guard({ mutation: true, admin: 
             },
         )
         .post(
+            '/admin/reports/:id/removal',
+            {
+                params: t.Object({ id: uuidSchema }),
+                body: t.Object({ nodeIds: removedItems }),
+                response: { 200: reportRemovalResponse },
+            },
+            async ({ params, body }) => {
+                return drive.reportRemoval(params.id, body.nodeIds);
+            },
+        )
+        .post(
             '/admin/reports/:id/resolve',
             {
                 params: t.Object({ id: uuidSchema }),
                 body: t.Union([
                     t.Object({ status: t.Literal('dismissed'), hold: t.Boolean() }),
-                    t.Object({ status: t.Literal('removed'), hold: t.Boolean() }),
+                    t.Object({
+                        status: t.Literal('removed'),
+                        hold: t.Boolean(),
+                        nodeIds: removedItems,
+                        peoples: t.Integer({ minimum: 0 }),
+                        latest: t.Integer({ minimum: 0 }),
+                    }),
                     t.Object({
                         status: t.Literal('filed'),
                         filedWith: t.String({ minLength: 1, maxLength: 200 }),

@@ -171,7 +171,7 @@ function ReportsPage() {
                                         <th className={head}>Reported</th>
                                         <th className={head}>Clock</th>
                                         <th className={head}>Item</th>
-                                        <th className={head}>Uploader</th>
+                                        <th className={head}>Owner</th>
                                         <th className={head}>Evidence</th>
                                         <th className={head}>Status</th>
                                     </tr>
@@ -206,8 +206,8 @@ function ReportsPage() {
                                                     {report.nodeKind === 'folder'
                                                         ? `folder · ${report.itemCount - 1} inside`
                                                         : 'file'}
-                                                    {report.itemsTruncated ? ' (partial)' : ''} ·
-                                                    via {report.via}
+                                                    {report.itemsTruncated ? ' (partial)' : ''}
+                                                    {report.via ? ` · via ${report.via}` : ''}
                                                 </td>
                                                 <td className={cell}>
                                                     {report.uploader.email ?? '-'}
