@@ -10,6 +10,8 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.families.walkWords
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,6 +113,35 @@ class FamilyWalksTest {
         val sends = server.rotationBatches.size
         assertEquals(WalkEnd.ENDED_ELSEWHERE, phone.sync.walk(family.groupId, target))
         assertEquals(sends, server.rotationBatches.size)
+    }
+
+    /*
+     * The server no longer lets this version change keys (426, from the work or from a batch): the walk stops with the words its
+     * notice on the family page shows, nothing is set aside or left pending, and the family stays as it is. Updated, the phone
+     * walks it to its end. Fails if the walk ends with nothing to say, if an item is given up on for it, or if the whole
+     * family counts as out of date with it.
+     */
+    @Test fun aKeyChangeThisVersionIsTooOldForSaysSo() = tooOldFor("work")
+    @Test fun soDoesOneWhoseBatchIsRefused() = tooOldFor("nodes")
+    private fun tooOldFor(route: String) {
+        val phone = opened()
+        family.replaceKeys()
+        val target = accepted(phone).areas.single().walkTarget()!!
+        val words = "Update HushOS to finish this."
+        val served = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            if (path.takeLast(2) == listOf("rotation", route)) 426 to JSONObject().put("code", "unsupported").put("message", words)
+            else served?.invoke(method, path, query, body)
+        }
+        val refused = runCatching { phone.sync.walk(family.groupId, target) }.exceptionOrNull()
+        assertEquals(words, walkWords(refused ?: throw AssertionError("walked")))
+        assertTrue(server.freezes.isEmpty())
+        assertEquals(0u, phone.vault.areaLedger.rotateDropAll(family.workspaceId))
+        assertTrue(server.node(deep).keyEpoch != 100L)
+        assertTrue(accepted(phone).areas.single().rotating)
+        server.extraRoutes = served
+        assertEquals(WalkEnd.WALKED, phone.sync.walk(family.groupId, target))
+        walkedEverything()
     }
 
     /*

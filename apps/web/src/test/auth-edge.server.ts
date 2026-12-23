@@ -15,6 +15,7 @@ import {
     totpStep,
 } from '@hushos/crypto/two-step/server';
 import { vi } from 'vitest';
+import { HUSHOS_VERSION } from '@/lib/platform/version';
 import { loadApiModule } from './api-app';
 
 /*
@@ -196,6 +197,8 @@ export async function loadEdge(
         const init: RequestInit = {
             method,
             headers: {
+                // As every client says which it is.
+                'hushos-client': `web/${HUSHOS_VERSION}`,
                 ...options.headers,
                 origin: options.origin ?? ORIGIN,
                 ...(body === undefined ? {} : { 'content-type': 'application/json' }),

@@ -297,5 +297,7 @@ out = {
     ],
 }
 path = pathlib.Path(__file__).with_name("photo-cases.json")
-path.write_text(json.dumps(out, indent=4) + "\n")
-print("wrote", path.name, len(cases), "written,", len(read), "read")
+# make_photo_index_cases.py takes the cipher from here.
+if __name__ == "__main__":
+    path.write_text(json.dumps(out, indent=4) + "\n")
+    print("wrote", path.name, len(cases), "written,", len(read), "read")

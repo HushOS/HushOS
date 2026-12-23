@@ -32,6 +32,9 @@ data class FailedTransfer(
     /* Whose reservations this row's upload holds: its ledger key, or its own id for a job that carried none. */
     val ledgerKey: String get() = ledger ?: id
 
+    /* Cancelled by the person: it can only be removed. */
+    val cancelled: Boolean get() = reason == TransferQueue.CANCELLED
+
     companion object {
         /*
          * The row for a job WorkManager failed that the app has no row of (a failure from before it kept its own record): what

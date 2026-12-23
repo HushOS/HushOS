@@ -1,0 +1,1714 @@
+{
+    "about": "Written by make_photo_index_cases.py; photo-index-cases.md says what each part is.",
+    "root": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "userId": "11111111-1111-4111-8111-111111111111",
+    "workspaceId": "22222222-2222-4222-8222-222222222222",
+    "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX",
+    "entries": [
+        {
+            "name": "everything at once",
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 4294967295,
+                "kind": "picture",
+                "marks": 15,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": 38711900,
+                    "longitudeE6": -9130400
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "live-still",
+                    "id": "5f4e3d2c1b0a99887766554433221100"
+                }
+            },
+            "hex": "a0000000000040008000000000000001b0000000000040008000000000000001ffffffff020f020200000190180e78c0003c0200024eb25cff74ae60000000005f4e3d2c1b0a99887766554433221100"
+        },
+        {
+            "name": "nothing but when it was changed",
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000002",
+                "versionId": "b0000000-0000-4000-8000-000000000002",
+                "detailsVersion": 1,
+                "kind": "picture",
+                "marks": 0,
+                "taken": {
+                    "state": "unknown",
+                    "at": 1734000000123
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "unknown"
+                }
+            },
+            "hex": "a0000000000040008000000000000002b0000000000040008000000000000002000000010200000000000193ba743c7b0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+            "name": "before 1970, west by its clock, at the edges of the map",
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000003",
+                "versionId": "b0000000-0000-4000-8000-000000000003",
+                "detailsVersion": 1,
+                "kind": "picture",
+                "marks": 1,
+                "taken": {
+                    "state": "local",
+                    "at": -86400000,
+                    "offsetMinutes": -570
+                },
+                "place": {
+                    "state": "at",
+                    "latitudeE6": -90000000,
+                    "longitudeE6": 180000000
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "raw",
+                    "id": "5f4e3d2c1b0a99887766554433221100"
+                }
+            },
+            "hex": "a0000000000040008000000000000003b00000000000400080000000000000030000000102010202fffffffffad9a400fdc60400faa2b5800aba9500000000005f4e3d2c1b0a99887766554433221100"
+        },
+        {
+            "name": "read, and it has neither time nor place, and is no half of anything",
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000004",
+                "versionId": "b0000000-0000-4000-8000-000000000004",
+                "detailsVersion": 1,
+                "kind": "picture",
+                "marks": 1,
+                "taken": {
+                    "state": "none",
+                    "at": 0
+                },
+                "place": {
+                    "state": "none"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "none"
+                }
+            },
+            "hex": "a0000000000040008000000000000004b0000000000040008000000000000004000000010201010100000000000000000000010000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+            "name": "a video, its moment in UTC, as long as can be said",
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000005",
+                "versionId": "b0000000-0000-4000-8000-000000000005",
+                "detailsVersion": 1,
+                "kind": "video",
+                "marks": 1,
+                "taken": {
+                    "state": "utc",
+                    "at": 1718390520000
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": 4294967295,
+                "pair": {
+                    "state": "live-video",
+                    "id": "5f4e3d2c1b0a99887766554433221100"
+                }
+            },
+            "hex": "a0000000000040008000000000000005b0000000000040008000000000000005000000010301040000000190180e78c0000003000000000000000000ffffffff5f4e3d2c1b0a99887766554433221100"
+        }
+    ],
+    "index": [
+        {
+            "name": "no photos",
+            "count": 0,
+            "earlierKeys": 0,
+            "entries": [],
+            "bytes": 65536,
+            "bodySha256": "c4e5cf3a6561db192c0b34741a5aba35c21421e61284571cea7d96bdb8e3395b",
+            "sealedSha256": "c25e6fb078b3de94496ab481a6ebb1840564a0a83b6e45b92cb34e71fe6308eb"
+        },
+        {
+            "name": "five",
+            "count": 5,
+            "earlierKeys": 0,
+            "entries": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "versionId": "b0000000-0000-4000-8000-000000000001",
+                    "detailsVersion": 4294967295,
+                    "kind": "picture",
+                    "marks": 15,
+                    "taken": {
+                        "state": "local",
+                        "at": 1718390520000,
+                        "offsetMinutes": 60
+                    },
+                    "place": {
+                        "state": "at",
+                        "latitudeE6": 38711900,
+                        "longitudeE6": -9130400
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "versionId": "b0000000-0000-4000-8000-000000000002",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 0,
+                    "taken": {
+                        "state": "unknown",
+                        "at": 1734000000123
+                    },
+                    "place": {
+                        "state": "unknown"
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "unknown"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "versionId": "b0000000-0000-4000-8000-000000000003",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 1,
+                    "taken": {
+                        "state": "local",
+                        "at": -86400000,
+                        "offsetMinutes": -570
+                    },
+                    "place": {
+                        "state": "at",
+                        "latitudeE6": -90000000,
+                        "longitudeE6": 180000000
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "raw",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "versionId": "b0000000-0000-4000-8000-000000000004",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 1,
+                    "taken": {
+                        "state": "none",
+                        "at": 0
+                    },
+                    "place": {
+                        "state": "none"
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "none"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000005",
+                    "versionId": "b0000000-0000-4000-8000-000000000005",
+                    "detailsVersion": 1,
+                    "kind": "video",
+                    "marks": 1,
+                    "taken": {
+                        "state": "utc",
+                        "at": 1718390520000
+                    },
+                    "place": {
+                        "state": "unknown"
+                    },
+                    "lengthMs": 4294967295,
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "bytes": 65536,
+            "bodySha256": "46786f75e84f3d84d44d88e2b47906c83c488df41a15869ae243677bed5d7f63",
+            "sealedSha256": "82370b29b22177e639f9c23fe0355bc2d72011e19b3ee3ab9a18c6e316053683"
+        },
+        {
+            "name": "five, made with two earlier keys",
+            "count": 5,
+            "earlierKeys": 2,
+            "entries": [
+                {
+                    "id": "a0000000-0000-4000-8000-000000000001",
+                    "versionId": "b0000000-0000-4000-8000-000000000001",
+                    "detailsVersion": 4294967295,
+                    "kind": "picture",
+                    "marks": 15,
+                    "taken": {
+                        "state": "local",
+                        "at": 1718390520000,
+                        "offsetMinutes": 60
+                    },
+                    "place": {
+                        "state": "at",
+                        "latitudeE6": 38711900,
+                        "longitudeE6": -9130400
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "live-still",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000002",
+                    "versionId": "b0000000-0000-4000-8000-000000000002",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 0,
+                    "taken": {
+                        "state": "unknown",
+                        "at": 1734000000123
+                    },
+                    "place": {
+                        "state": "unknown"
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "unknown"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000003",
+                    "versionId": "b0000000-0000-4000-8000-000000000003",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 1,
+                    "taken": {
+                        "state": "local",
+                        "at": -86400000,
+                        "offsetMinutes": -570
+                    },
+                    "place": {
+                        "state": "at",
+                        "latitudeE6": -90000000,
+                        "longitudeE6": 180000000
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "raw",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000004",
+                    "versionId": "b0000000-0000-4000-8000-000000000004",
+                    "detailsVersion": 1,
+                    "kind": "picture",
+                    "marks": 1,
+                    "taken": {
+                        "state": "none",
+                        "at": 0
+                    },
+                    "place": {
+                        "state": "none"
+                    },
+                    "lengthMs": null,
+                    "pair": {
+                        "state": "none"
+                    }
+                },
+                {
+                    "id": "a0000000-0000-4000-8000-000000000005",
+                    "versionId": "b0000000-0000-4000-8000-000000000005",
+                    "detailsVersion": 1,
+                    "kind": "video",
+                    "marks": 1,
+                    "taken": {
+                        "state": "utc",
+                        "at": 1718390520000
+                    },
+                    "place": {
+                        "state": "unknown"
+                    },
+                    "lengthMs": 4294967295,
+                    "pair": {
+                        "state": "live-video",
+                        "id": "5f4e3d2c1b0a99887766554433221100"
+                    }
+                }
+            ],
+            "bytes": 65536,
+            "bodySha256": "9a25b9e75c35c60cf5454cfdb68867ab0d96f5a0a15e8dd09ed351a03da5ffb4",
+            "sealedSha256": "863e7e47e0fc548c913a3176286e9774cb460aa2f6d774a2b750279f839bb451"
+        },
+        {
+            "name": "819, the most that go into one step",
+            "count": 819,
+            "earlierKeys": 0,
+            "ids": ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000819"],
+            "bytes": 65536,
+            "bodySha256": "931b0d9917b6e54bec215b0200e40164cadaaf8ba2a32d514ac8c7cdf7fc4f6b",
+            "sealedSha256": "e939a676c39994143e916ec8ec4bf8fa17d1463667d918623044c1b6f4482631"
+        },
+        {
+            "name": "820, the first of the next",
+            "count": 820,
+            "earlierKeys": 0,
+            "ids": ["a0000000-0000-4000-8000-000000000001", "a0000000-0000-4000-8000-000000000820"],
+            "bytes": 131072,
+            "bodySha256": "2373f413b9fb7dbcc4558fef6179e09cfd1359027839acfedf22b1972ff58211",
+            "sealedSha256": "eb23adf0c1ce85eb09bc785dc8dfcbf30e6a62d0dca6cd26ada8f9f882ddfb73"
+        }
+    ],
+    "files": [
+        {
+            "name": "no value: it stands at the day it was changed",
+            "file": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "changedAt": 1734000000000,
+                "thumbnail": true,
+                "said": null
+            },
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "marks": 2,
+                "taken": {
+                    "state": "unknown",
+                    "at": 1734000000000
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "unknown"
+                }
+            }
+        },
+        {
+            "name": "this account's own value, all of it",
+            "file": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "changedAt": 1734000000000,
+                "thumbnail": true,
+                "said": {
+                    "own": true,
+                    "details": {
+                        "kind": "picture",
+                        "edited": true,
+                        "taken": {
+                            "state": "local",
+                            "at": 1718390520000,
+                            "offsetMinutes": 60
+                        },
+                        "place": {
+                            "state": "none"
+                        },
+                        "lengthMs": null,
+                        "pair": {
+                            "state": "raw-jpeg",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        },
+                        "fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                    }
+                }
+            },
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "marks": 14,
+                "taken": {
+                    "state": "local",
+                    "at": 1718390520000,
+                    "offsetMinutes": 60
+                },
+                "place": {
+                    "state": "none"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "raw-jpeg",
+                    "id": "5f4e3d2c1b0a99887766554433221100"
+                }
+            }
+        },
+        {
+            "name": "somebody else's: the same, and not one's own",
+            "file": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "changedAt": 1734000000000,
+                "thumbnail": false,
+                "said": {
+                    "own": false,
+                    "details": {
+                        "kind": "unknown",
+                        "edited": false,
+                        "taken": {
+                            "state": "utc",
+                            "at": 1718390520000
+                        },
+                        "place": {
+                            "state": "unknown"
+                        },
+                        "lengthMs": null,
+                        "pair": {
+                            "state": "unknown"
+                        },
+                        "fingerprint": null
+                    }
+                }
+            },
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "marks": 0,
+                "taken": {
+                    "state": "utc",
+                    "at": 1718390520000
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "unknown"
+                }
+            }
+        },
+        {
+            "name": "read, and it has no time: not the same as never read",
+            "file": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "changedAt": 1734000000000,
+                "thumbnail": false,
+                "said": {
+                    "own": true,
+                    "details": {
+                        "kind": "unknown",
+                        "edited": false,
+                        "taken": {
+                            "state": "none"
+                        },
+                        "place": {
+                            "state": "unknown"
+                        },
+                        "lengthMs": null,
+                        "pair": {
+                            "state": "unknown"
+                        },
+                        "fingerprint": null
+                    }
+                }
+            },
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "marks": 8,
+                "taken": {
+                    "state": "none",
+                    "at": 1734000000000
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "unknown"
+                }
+            }
+        },
+        {
+            "name": "a length is a video's alone",
+            "file": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "changedAt": 1734000000000,
+                "thumbnail": false,
+                "said": {
+                    "own": false,
+                    "details": {
+                        "kind": "unknown",
+                        "edited": false,
+                        "taken": {
+                            "state": "unknown"
+                        },
+                        "place": {
+                            "state": "unknown"
+                        },
+                        "lengthMs": 5000,
+                        "pair": {
+                            "state": "unknown"
+                        },
+                        "fingerprint": null
+                    }
+                }
+            },
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "picture",
+                "marks": 0,
+                "taken": {
+                    "state": "unknown",
+                    "at": 1734000000000
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": null,
+                "pair": {
+                    "state": "unknown"
+                }
+            }
+        },
+        {
+            "name": "a video's length",
+            "file": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "video",
+                "changedAt": 1734000000000,
+                "thumbnail": false,
+                "said": {
+                    "own": false,
+                    "details": {
+                        "kind": "unknown",
+                        "edited": false,
+                        "taken": {
+                            "state": "unknown"
+                        },
+                        "place": {
+                            "state": "unknown"
+                        },
+                        "lengthMs": 5000,
+                        "pair": {
+                            "state": "unknown"
+                        },
+                        "fingerprint": null
+                    }
+                }
+            },
+            "entry": {
+                "id": "a0000000-0000-4000-8000-000000000001",
+                "versionId": "b0000000-0000-4000-8000-000000000001",
+                "detailsVersion": 3,
+                "kind": "video",
+                "marks": 0,
+                "taken": {
+                    "state": "unknown",
+                    "at": 1734000000000
+                },
+                "place": {
+                    "state": "unknown"
+                },
+                "lengthMs": 5000,
+                "pair": {
+                    "state": "unknown"
+                }
+            }
+        }
+    ],
+    "shown": [
+        {
+            "name": "JPEG, HEIC, RAW and videos are always in; drawings only with a date, or in a backup",
+            "photos": [
+                {
+                    "standing": {
+                        "name": "IMG_1.JPG",
+                        "mime": "image/jpeg",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "IMG_2.HEIC",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "IMG_3.dng",
+                        "mime": "image/x-adobe-dng",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "no name of a type",
+                        "mime": "image/heif",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "clip.mov",
+                        "mime": "video/quicktime",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "video",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "logo.png",
+                        "mime": "image/png",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "LOGO.PNG",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "a drawing",
+                        "mime": "image/webp",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "icon.svg",
+                        "mime": "image/svg+xml",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "scan.tiff",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "unread.gif",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "unknown",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "screenshot.png",
+                        "mime": "image/png",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "in utc.webp",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "utc",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "backed up.png",
+                        "mime": "image/png",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": true
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        },
+        {
+            "name": "only the formats a camera writes go without a date; one nobody has heard of doesn't",
+            "photos": [
+                {
+                    "standing": {
+                        "name": "one.jfif",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "two.hif",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "three.CR3",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "no name of a type",
+                        "mime": "image/x-nikon-nef",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "no name of a type either",
+                        "mime": "IMAGE/JPEG",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "diagram.xbm",
+                        "mime": "image/x-xbitmap",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "next.jxl",
+                        "mime": "image/jxl",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "later.xyz",
+                        "mime": "image/x-something-new",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "nothing known",
+                        "mime": "image/",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "dated.xyz",
+                        "mime": "image/x-something-new",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        },
+        {
+            "name": "a time in a state of a later app is none",
+            "photos": [
+                {
+                    "laterTime": 5,
+                    "standing": {
+                        "name": "next.png",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "laterTime": 255,
+                    "standing": {
+                        "name": "last.png",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "laterTime": 5,
+                    "standing": {
+                        "name": "next.jpg",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "laterTime": 5,
+                    "standing": {
+                        "name": "backed up.png",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": true
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "local-no-offset",
+                            "at": 1718390520000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        },
+        {
+            "name": "one picture stands for a pair, in one folder",
+            "photos": [
+                {
+                    "standing": {
+                        "name": "IMG_1.HEIC",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "live-still",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "IMG_1.MOV",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "video",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "live-video",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "DSC_1.NEF",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "raw",
+                            "id": "00112233445566778899aabbccddeeff"
+                        }
+                    },
+                    "shown": false
+                },
+                {
+                    "standing": {
+                        "name": "DSC_1.JPG",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "raw-jpeg",
+                            "id": "00112233445566778899aabbccddeeff"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "alone.MOV",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000100",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "video",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "live-video",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "alone.NEF",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000100",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "raw",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        },
+        {
+            "name": "a pair's id on the wrong halves hides nothing",
+            "photos": [
+                {
+                    "standing": {
+                        "name": "one.HEIC",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "live-still",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "two.HEIC",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "live-still",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "three.NEF",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "raw",
+                            "id": "5f4e3d2c1b0a99887766554433221100"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "four.JPG",
+                        "mime": null,
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "raw-jpeg",
+                            "id": "00112233445566778899aabbccddeeff"
+                        }
+                    },
+                    "shown": true
+                }
+            ]
+        }
+    ],
+    "timeline": [
+        {
+            "name": "by the clock where it was taken; a moment alone, and a day of change, by this device's",
+            "zone": [[null, 120]],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "local",
+                                "at": 1717198200000,
+                                "offsetMinutes": 540
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1717198200000
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000003",
+                            "taken": {
+                                "state": "unknown",
+                                "at": 1717198201000
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000004",
+                            "taken": {
+                                "state": "local-no-offset",
+                                "at": 1717198260000
+                            },
+                            "marks": 1
+                        }
+                    ]
+                }
+            ],
+            "order": [3, 2, 4, 1],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 6,
+                    "first": 0,
+                    "count": 2
+                },
+                {
+                    "year": 2024,
+                    "month": 5,
+                    "first": 2,
+                    "count": 2
+                }
+            ]
+        },
+        {
+            "name": "this device's clock as it was then: summer time ends in between",
+            "zone": [
+                [null, 60],
+                [1729990800000, 0]
+            ],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1729990740000
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "utc",
+                                "at": 1729990860000
+                            },
+                            "marks": 1
+                        }
+                    ]
+                }
+            ],
+            "order": [1, 2],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 10,
+                    "first": 0,
+                    "count": 2
+                }
+            ]
+        },
+        {
+            "name": "taken in one moment: by id, the lowest first",
+            "zone": [[null, 0]],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000003",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        }
+                    ]
+                }
+            ],
+            "order": [1, 2, 3],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 6,
+                    "first": 0,
+                    "count": 3
+                }
+            ]
+        },
+        {
+            "name": "Yours: all of one's own drive that is shown, and of the family's what is one's own",
+            "zone": [[null, 0]],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520001,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 2
+                        }
+                    ]
+                },
+                {
+                    "wanted": 9,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000003",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520002,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 9
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000004",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520003,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000005",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520004,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 8
+                        }
+                    ]
+                }
+            ],
+            "order": [3, 1],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 6,
+                    "first": 0,
+                    "count": 2
+                }
+            ]
+        },
+        {
+            "name": "months without photos aren't there, whatever the years between",
+            "zone": [[null, 0]],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": [
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000001",
+                            "taken": {
+                                "state": "local",
+                                "at": 1704067200000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000002",
+                            "taken": {
+                                "state": "local",
+                                "at": 1704067199999,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000003",
+                            "taken": {
+                                "state": "local",
+                                "at": -2177452800000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000004",
+                            "taken": {
+                                "state": "local",
+                                "at": -62125920000000,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 1
+                        }
+                    ]
+                }
+            ],
+            "order": [1, 2, 3, 4],
+            "months": [
+                {
+                    "year": 2024,
+                    "month": 1,
+                    "first": 0,
+                    "count": 1
+                },
+                {
+                    "year": 2023,
+                    "month": 12,
+                    "first": 1,
+                    "count": 1
+                },
+                {
+                    "year": 1901,
+                    "month": 1,
+                    "first": 2,
+                    "count": 1
+                },
+                {
+                    "year": 1,
+                    "month": 4,
+                    "first": 3,
+                    "count": 1
+                }
+            ]
+        },
+        {
+            "name": "nothing",
+            "zone": [[null, 0]],
+            "indexes": [
+                {
+                    "wanted": 1,
+                    "photos": []
+                }
+            ],
+            "order": [],
+            "months": []
+        }
+    ]
+}

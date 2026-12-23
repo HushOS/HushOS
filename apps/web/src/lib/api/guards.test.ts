@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeAll, describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
 import { loadApi, type ApiRoute } from '@/test/api-app';
 
 /*
@@ -13,6 +13,8 @@ let routes: Route[] = [];
 let handle: (request: Request) => Promise<Response>;
 
 beforeAll(async () => {
+    // Restoring a version as a new one is there only with them.
+    vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
     const apiApp = await loadApi();
     routes = apiApp.routes as unknown as Route[];
     handle = (request) => apiApp.handle(request);

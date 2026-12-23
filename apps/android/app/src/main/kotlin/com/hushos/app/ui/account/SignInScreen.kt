@@ -126,8 +126,8 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
     ) {
         Row(Modifier.fillMaxWidth().padding(top = AlpineSpace.S2), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             // White on black; in the dark, black on white (DESIGN.md, Logo).
-            Box(Modifier.size(60.dp).background(if (alpine.dark) Color.White else Color.Black, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-                Image(painterResource(R.drawable.brand_mark), null, Modifier.height(36.dp), colorFilter = ColorFilter.tint(if (alpine.dark) Color.Black else Color.White))
+            Box(Modifier.size(44.dp).background(if (alpine.dark) Color.White else Color.Black, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+                Image(painterResource(R.drawable.brand_mark), null, Modifier.height(26.dp), colorFilter = ColorFilter.tint(if (alpine.dark) Color.Black else Color.White))
             }
             // The gear, for self-hosted HushOS only, so nobody else has to read an address. Its glyph ends at the page's edge.
             IconButton(onClick = { editingOrigin = true }, modifier = Modifier.offset(x = 12.dp)) {
