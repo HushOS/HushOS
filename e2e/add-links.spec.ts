@@ -116,7 +116,11 @@ test('turned off, the link takes nothing more, on a page open before too', async
     await link.getByRole('button', { name: 'More for this link' }).click();
     await owner.getByRole('menuitem', { name: 'Turn off link' }).click();
     await dialog(owner).getByRole('button', { name: 'Turn off link' }).click();
-    await expect(link).toHaveCount(0, { timeout: 60_000 });
+    // Off, and nothing to copy: its row stays only for what it brought, which can still be undone.
+    await expect(link).toContainText('Link ended', { timeout: 60_000 });
+    await expect(link).toContainText('brought 1 file');
+    await expect(link.getByRole('button', { name: 'Undo its changes' })).toBeVisible();
+    await expect(link.locator('button[data-url]')).toHaveCount(0);
 
     await sender.locator('input[type=file]').setInputFiles(samples.files.text);
     await expect(sender.getByText('This link no longer works')).toBeVisible({ timeout: 60_000 });
