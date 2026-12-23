@@ -121,6 +121,7 @@ import com.hushos.app.ui.viewers.ArchiveSubject
 import com.hushos.app.ui.viewers.Reading
 import com.hushos.app.ui.viewers.TextEdit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -1835,10 +1836,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (touched != null) {
             if (vault === from) pendingUploads.pulled(asked)
             // The feed answered: whatever the last request said, the server is reachable now.
-            val served = quiet && state.value.unloaded
-            if (state.value.unreachable || state.value.unloaded) _state.update { it.copy(unreachable = false, unloaded = false) }
-            // Served again, heard by the feed: the screens that said it couldn't be loaded are read again by themselves.
-            if (served) { loadAgain(); refreshTrash() }
+            if (state.value.unreachable) _state.update { it.copy(unreachable = false) }
+            servedAgain()
             // And whom to trust, if that failed to load: "Couldn’t check" goes by itself, as on the iPhone.
             if (state.value.trust is com.hushos.app.data.trust.TrustState.Failed) viewModelScope.launch { refreshTrust(join = true) }
             val shown = state.value.folders
@@ -2765,15 +2764,26 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val from = vault ?: return
         // Read off the main thread: a family cleared or an account signed out meanwhile keeps its rows out (FamiliesModel.showRecents).
         val read = load(from) { it.recents(families = true) }
-        if (read != null) { families.showRecents(read, from); if (vault === from) _state.update { it.copy(unloaded = false) } }
+        if (read != null) { families.showRecents(read, from); if (vault === from) servedAgain() }
         else if (vault === from && state.value.recents.isEmpty()) _state.update { it.copy(recentsRead = false) }
     }
 
+    private var loadingAgain: Job? = null
+
     /* Try again, after the drive didn't load: Home's Recent and tags, and the folders that couldn't be opened. */
     fun loadAgain() {
-        refreshRecents()
-        refreshTags()
-        state.value.failedFolders.forEach { if (!families.isFamilyFolder(it)) refresh(it) }
+        if (loadingAgain?.isActive == true) return
+        loadingAgain = viewModelScope.launch {
+            val folders = state.value.failedFolders.filterNot(families::isFamilyFolder)
+            (listOf(refreshRecents(), refreshTags()) + folders.map { refresh(it) }).joinAll()
+        }
+    }
+
+    /* The server answered for the drive after it refused it, whoever asked: every screen that said so is read again by itself. */
+    private fun servedAgain() {
+        if (!state.value.unloaded) return
+        _state.update { it.copy(unloaded = false) }
+        if (loadingAgain?.isActive != true) { loadAgain(); refreshTrash() }
     }
 
     private fun updateTrash(place: TrashPlace, change: (TrashState) -> TrashState) =

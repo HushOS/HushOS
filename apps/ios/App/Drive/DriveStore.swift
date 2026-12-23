@@ -960,11 +960,7 @@ final class DriveStore {
         guard let touched else { return nil }
         // The feed answered: whatever was said before it, the server is reachable now.
         reach.answered(at: losses)
-        // Served again: the screens that said it couldn't be loaded are read again by themselves.
-        if unloaded, !loadingAgain {
-            unloaded = false
-            Task { await loadAgain(); await refreshTrash() }
-        }
+        servedAgain()
         // Reachable again after whom to trust failed to load: try once more, so "Couldn't check" clears by itself.
         if case .failed = trust { Task { await refreshSigners() } }
         // The family folders' feeds on every tick, whether or not the own drive changed: another member's upload is news
@@ -1786,10 +1782,20 @@ final class DriveStore {
         guard !loadingAgain else { return }
         loadingAgain = true
         defer { loadingAgain = false }
+        // Loading again from here on, each until its own listing answers.
+        let failed = folderProblems.filter { $0.value == .failed }.map(\.key)
+        for id in failed { folderProblems[id] = nil }
         _ = await loadRoot()
         await refreshRecents()
         await refreshTags()
-        for (id, problem) in folderProblems where problem == .failed { await refresh(folder: id) }
+        for id in failed where folders[id] == nil { await refresh(folder: id) }
+    }
+
+    /* The server answered for the drive after it refused it, whoever asked: every screen that said so is read again by itself. */
+    private func servedAgain() {
+        guard unloaded else { return }
+        unloaded = false
+        if !loadingAgain { Task { await loadAgain(); await refreshTrash() } }
     }
 
     func refreshRecents(session: Session? = nil) async {
@@ -1810,7 +1816,7 @@ final class DriveStore {
         latest = loaded.latest
         recents = loaded.rows
         recentsRead = true
-        unloaded = false
+        servedAgain()
     }
 
     /*
