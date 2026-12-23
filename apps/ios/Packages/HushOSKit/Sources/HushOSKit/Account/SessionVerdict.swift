@@ -121,6 +121,23 @@ public enum SessionLaunch: Equatable, Sendable {
         }
         return .signIn(stored())
     }
+
+    public enum Claim: Equatable, Sendable {
+        /* The phone is claimed for it (`AccountStore.adopt`): it may open. */
+        case mine
+        /* Another session is stored since, or this one is over or in doubt: `decide` again. */
+        case changed
+        /* It is still stored, and good, but whose data is here can't be told, or the last account's didn't go. Asking again at once says the same: signing in tries it anew. */
+        case refused
+    }
+
+    /* The session `decide` said to open, for an app without a drive of its own on screen. */
+    public static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session? = { SharedKeychain.session }, store: AccountStore = .shared) -> Claim {
+        guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
+        guard store.owed()?.session != session.tag, (try? store.adopt(AccountOwner(session))) != nil else { return .refused }
+        guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
+        return SharedKeychain.inUse(session, store: store) == nil ? .refused : .mine
+    }
 }
 
 /*

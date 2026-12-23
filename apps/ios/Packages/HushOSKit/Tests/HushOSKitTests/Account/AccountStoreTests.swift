@@ -274,6 +274,36 @@ extension OfflineStore {
         for file in alicesFiles { #expect(exists(file)) }
     }
 
+    /*
+     * The Mac's start, about a session that is good: what stands in its way and will still stand there at once is refused, and only
+     * another session or another word of this one asks to look again. Fails if the start goes round for ever, with nothing on screen.
+     */
+    @Test func aSessionThatCantHaveThePhoneIsRefused() throws {
+        let folder = root.appendingPathComponent("local"), file = folder.appendingPathComponent("account-owner")
+        func set(_ mode: Int, _ url: URL) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path) }
+        func session(_ user: String) -> SharedKeychain.Session { .init(origin: "https://hushos.com", token: user, userId: user) }
+        func claim(_ user: String, stored: String? = nil) -> SessionLaunch.Claim { SessionLaunch.claim(session(user), stored: { session(stored ?? user) }, store: store) }
+        try SessionVerdicts.$home.withValue(root.appendingPathComponent("verdicts", isDirectory: true)) {
+            try store.claim(alice)
+            try leaveAlicesData()
+            try set(0, file)
+            for user in ["alice", "bob"] { #expect(claim(user) == .refused) }
+            for file in alicesFiles { #expect(exists(file), "\(file.lastPathComponent)") }
+            try set(0o600, file)
+            #expect(claim("alice") == .mine)
+            #expect(claim("alice", stored: "bob") == .changed)
+            // One that isn't stored any more takes nothing of the account that is.
+            #expect(claim("bob", stored: "alice") == .changed)
+            #expect(store.owner() == alice)
+            SessionVerdicts.suspend(session("alice"))
+            #expect(claim("alice") == .changed)
+            // Another account's session gets the phone, once what is here has gone.
+            #expect(claim("bob") == .mine)
+            #expect(store.owner() == bob)
+            for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent)") }
+        }
+    }
+
     /* A phone nobody has used, whose disk doesn't take the name: what the next account kept would be nobody's. */
     @Test func anAccountWhoseNameCantBeWrittenIsntLetIn() throws {
         let folder = root.appendingPathComponent("local")

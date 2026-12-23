@@ -88,8 +88,13 @@ final class MacModel {
                 await forgetRemoved()
                 return
             case let .open(session, user, device):
-                guard SharedKeychain.sessionInUse == session else { continue }
-                AccountStore.shared.adopt(AccountOwner(session))
+                switch SessionLaunch.claim(session) {
+                case .changed: continue
+                case .refused:
+                    state = .signedOut
+                    return
+                case .mine: break
+                }
                 if let user, let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
                 entered(user ?? SessionUser(id: session.userId, name: "", email: lastEmail, credentialVersion: 0, role: "member"))
                 return
@@ -108,7 +113,7 @@ final class MacModel {
                 // What Finder's extension heard meanwhile is final, whether or not this was answered.
                 if await over(session, answer) { return }
                 // In use again, and not only answered for: Finder may have been refused once more since it was asked.
-                if case .signedIn(let user, _) = answer, SharedKeychain.sessionInUse == session { return entered(user) }
+                if case .signedIn(let user, _) = answer, SessionLaunch.claim(session) == .mine { return entered(user) }
             }
         }
     }
