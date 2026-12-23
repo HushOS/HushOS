@@ -1176,17 +1176,18 @@ export async function takingKeys(
     groupId: string,
     members: readonly FoldInMember[],
 ) {
+    const own = members.find((member) => member.userId === ctx.userId);
+    if (own && (await ctx.openIdentity()).kemPublicKey !== own.served.kemPublicKey)
+        throw new GroupApiError(NO_ANSWER, 0, null, null);
+    const keys = own ? { history: (await ctx.identities()).history } : {};
+    // Looked at last: one may be confirmed and kept, in any tab, while the keys are read.
     const removing = await beingRemoved(ctx, groupId);
     const first = members.flatMap(({ userId }) => {
         const name = removing.get(userId);
         return name === undefined ? [] : [[userId, name] as const];
     });
     if (first.length > 0) throw new RemovalFirst(new Map(first));
-    const own = members.find((member) => member.userId === ctx.userId);
-    if (!own) return {};
-    if ((await ctx.openIdentity()).kemPublicKey !== own.served.kemPublicKey)
-        throw new GroupApiError(NO_ANSWER, 0, null, null);
-    return { history: (await ctx.identities()).history };
+    return keys;
 }
 
 /*

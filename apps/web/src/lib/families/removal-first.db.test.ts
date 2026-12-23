@@ -1,4 +1,6 @@
 import type { GroupView } from '@hushos/crypto';
+import { db } from '@hushos/db';
+import { workspaces } from '@hushos/db/schema';
 import * as groups from '@hushos/groups/server';
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { closeDatabase, resetDatabase } from '../../../../../packages/db/test/helpers';
@@ -142,6 +144,66 @@ describe('a confirmed removal is finished before anything else', () => {
         expect(said).toEqual([
             `Bob is no longer in ${FAMILY}.`,
             `Carol is no longer in ${FAMILY}.`,
+        ]);
+    });
+
+    test('a folder owed new keys waits for it, and gets them with it', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        await f.a.open(f.groupId);
+        await keptRemoval(f);
+        await f.bob.replaceKeys(f.b);
+        await db.update(workspaces).set({ rotationDueAt: new Date() });
+        expect((await f.a.ctx.api.group(f.groupId)).due?.rotations).toHaveLength(1);
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        await continueRemovals(f.a.ctx, f.groupId, FAMILY);
+        expect(said).toEqual([`Bob is no longer in ${FAMILY}.`]);
+        expect((await f.a.ctx.api.group(f.groupId)).due?.rotations ?? []).toEqual([]);
+    });
+
+    test('one confirmed while this account’s own keys are read for a list goes before it', async () => {
+        const f = await family();
+        await f.a.open(f.groupId);
+        await f.alice.replaceKeys(f.a);
+        await f.bob.replaceKeys(f.b);
+        const { view } = await listed(f.a, f.groupId);
+        const { ctx } = f.a;
+        const opened = ctx.openIdentity.bind(ctx);
+        let removal: ReturnType<typeof remove> | undefined;
+        vi.spyOn(ctx, 'openIdentity').mockImplementation(async () => {
+            removal ??= remove(f.a, f.groupId, view, f.bob);
+            await vi.waitFor(async () =>
+                expect(await ctx.store.removals(ctx.userId, f.groupId)).toHaveLength(1),
+            );
+            return opened();
+        });
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect(await removal).toEqual({ status: 'removed' });
+    });
+
+    test('of two with new keys, one that lapsed makes way for the other', async () => {
+        const f = await family();
+        const said = ends(f.a);
+        await f.a.open(f.groupId);
+        await keptRemoval(f, f.mallory, 'Mallory');
+        const { ctx } = f.a;
+        const [lapsed] = await ctx.store.removals(ctx.userId, f.groupId);
+        const later = Date.now() + 3 * 24 * 60 * 60_000 + 60_000;
+        vi.spyOn(ctx, 'now').mockImplementation(() => new Date(later));
+        await keptRemoval(f);
+        await f.bob.replaceKeys(f.b);
+        await f.mallory.replaceKeys(f.m);
+        // The browser's store gives them in no order that means anything: the lapsed one last.
+        const removals = ctx.store.removals.bind(ctx.store);
+        vi.spyOn(ctx.store, 'removals').mockImplementation(async (...asked) =>
+            (await removals(...asked)).sort(
+                (a, b) => Number(a.id === lapsed!.id) - Number(b.id === lapsed!.id),
+            ),
+        );
+        await continueRemovals(ctx, f.groupId, FAMILY);
+        expect(said).toEqual([
+            `Mallory wasn’t removed from ${FAMILY}. Remove them again if you still want to.`,
+            `Bob is no longer in ${FAMILY}.`,
         ]);
     });
 

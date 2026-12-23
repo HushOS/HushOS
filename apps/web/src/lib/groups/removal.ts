@@ -10,6 +10,7 @@ import {
     holdsTo,
     keepRemoval,
     lapsedWords,
+    tooLongAgo,
     loadRemovals,
     RemovalFirst,
     removedWords,
@@ -302,7 +303,8 @@ async function unresolved(ctx: GroupContext, groupId: string, removal: KeptRemov
  * The removals that stopped part way, each as it was confirmed, after a sync on the device that kept
  * them (lib/families/family-work.ts), a manager's still or not: one of someone who isn't any more is
  * let go of there. Whoever has other keys than the list names goes first: removing anyone else would
- * take those in (RemovalFirst). True when one ended, so the family is read again.
+ * take those in (RemovalFirst). One kept too long goes before all, to be let go of. True when one
+ * ended, so the family is read again.
  */
 export async function continueRemovals(
     ctx: GroupContext,
@@ -317,8 +319,9 @@ export async function continueRemovals(
         let ended = false;
         const changed =
             removals.length > 1 ? ((await ctx.api.group(groupId)).due?.foldIn ?? []) : [];
-        const last = (removal: KeptRemoval) => Number(!changed.includes(removal.userId));
-        for (const removal of [...removals].sort((a, b) => last(a) - last(b))) {
+        const turn = (removal: KeptRemoval) =>
+            tooLongAgo(ctx, removal) ? 0 : changed.includes(removal.userId) ? 1 : 2;
+        for (const removal of [...removals].sort((a, b) => turn(a) - turn(b))) {
             const outcome = await removeKept(ctx, groupId, removal, { pressed: false });
             if (outcome.status === 'pending' || outcome.status === 'wiped') break;
             ended = true;
@@ -796,8 +799,10 @@ export type DueReport = {
  * Each step reads route 3 again, since the one before may have cleared it.
  *
  * A removal confirmed on this device comes before the new keys of whoever it
- * is about: they aren't taken in while it waits, nor is a departure marked on
- * a list that would (continueRemovals, right after this, goes on with it).
+ * is about: continueRemovals goes on with it right before this, and while it
+ * still waits they aren't taken in, nor is a departure marked on a list that
+ * would. A folder's own key change waits for members' new keys: it goes to the
+ * keys the member list names.
  */
 export async function runDue(
     ctx: GroupContext,
@@ -835,7 +840,7 @@ export async function runDue(
         if (folded.landed) report.done.push('fold-in');
         due = (await ctx.api.group(groupId)).due ?? due;
     }
-    for (const workspaceId of due.rotations ?? []) {
+    for (const workspaceId of due.foldIn?.length ? [] : (due.rotations ?? [])) {
         const staged = await replaceKeys(ctx, groupId, workspaceId);
         if (staged.status === 'sent' && staged.outcome.status === 'landed')
             report.done.push('rotations');

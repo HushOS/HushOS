@@ -172,8 +172,12 @@ const notRemoved = ({ first, family }: KeptRemoval, again: boolean) =>
 export function lapsedWords(ctx: GroupContext, removal: KeptRemoval, view: GroupView) {
     if (!activeEntry(view, ctx.userId)?.roles.includes('members'))
         return notRemoved(removal, false);
+    return tooLongAgo(ctx, removal) ? notRemoved(removal, true) : null;
+}
+
+export function tooLongAgo(ctx: GroupContext, removal: KeptRemoval) {
     const now = ctx.now().getTime();
-    return now - (removal.at ?? now) > GOES_ON_MS ? notRemoved(removal, true) : null;
+    return now - (removal.at ?? now) > GOES_ON_MS;
 }
 
 /* Why a removal nobody was waiting on stopped for good, in the words its sheet would have used. */
