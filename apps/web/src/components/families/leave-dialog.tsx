@@ -24,7 +24,8 @@ import {
 import { GroupApiError, lapsedPlansIn } from '@/lib/groups/api';
 import { errorCopy } from '@/lib/groups/copy';
 import { leaveFamily } from '@/lib/groups/sync';
-import { useWaiting, waitingWords } from '@/lib/drive/arrivals';
+import { WaitingLossLine } from '@/components/drive/waiting-loss';
+import { useWaitingLoss, waitingInFamily } from '@/lib/drive/waiting-loss';
 import { backsUp, backupRecord } from '@/lib/drive/backup-here';
 import { driveKeys, groupOfSpace } from '@/lib/drive/drive';
 import { cue } from '@/lib/platform/sounds';
@@ -64,9 +65,7 @@ export function LeaveDialog({
         retry: false,
     }).data;
     // Sent through their own links into its folders and not added yet: nobody else can open them.
-    const lost = (useWaiting(open) ?? [])
-        .filter(({ workspaceId }) => groupOfSpace(workspaceId) === groupId)
-        .reduce((total, { files }) => total + files, 0);
+    const lost = useWaitingLoss(open, undefined, () => waitingInFamily(groupId));
     const billing = useQuery(familyBillingQueryOptions(userId, groupId));
     const planShown = lapsedPlanShown(billing.data, { userId, you: true });
     // The plans the server named when the leave asked (`ends-lapsed`): said, and confirmed by id.
@@ -145,11 +144,7 @@ export function LeaveDialog({
                             : 'Those photos stay with the family.'}
                     </p>
                 )}
-                {lost > 0 && (
-                    <p className="text-sm" data-leave-waiting>
-                        {waitingWords(lost, 'your links')}
-                    </p>
-                )}
+                <WaitingLossLine loss={lost} through="your links" />
                 {ownLine && (
                     <p className="text-sm" data-leave-storage={over ? 'over' : 'fits'}>
                         {ownLine}
@@ -167,7 +162,11 @@ export function LeaveDialog({
                 )}
                 <AlertDialogFooter>
                     <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-                    <Button variant="destructive" disabled={busy} onClick={() => void leave()}>
+                    <Button
+                        variant="destructive"
+                        disabled={busy || lost.state !== 'known'}
+                        onClick={() => void leave()}
+                    >
                         <PendingLabel pending={busy} idle="Leave family" busy="Leaving" />
                     </Button>
                 </AlertDialogFooter>

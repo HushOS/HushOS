@@ -13,12 +13,9 @@ export function sentOf(node: Partial<Pick<DriveNode, 'metadata'>>): Sent | null 
     // Whoever may change the file could have written anything here.
     return { name: shownName(attributes['sent-name'] ?? '') };
 }
-/*
- * Whose drive it is in may report one, while what it holds is what was sent: a version a person saved
- * since is theirs, and the server refuses a report of it.
- */
+/* Whose drive it is in may report one while what it holds is what was sent, as the server has it. */
 export const mayReport = (nodes: readonly DriveNode[]) =>
-    nodes.length === 1 && sentOf(nodes[0]!) !== null;
+    nodes.length === 1 && nodes[0]!.currentVersion?.byLink === true;
 export const sentWords = ({ name }: Sent) => (name ? `${name}, by link` : 'Someone with the link');
 
 /* What a computer runs when it is opened, or a phone installs; and documents that carry macros. */
@@ -42,16 +39,6 @@ export function canRun(name: string) {
         )
     );
 }
-/* Those among `nodes`, and in their folders as `inside` lists them, that a stranger sent and that can run. */
-export function sentToRun(
-    nodes: readonly DriveNode[],
-    inside: (folder: DriveNode) => readonly DriveNode[],
-): DriveNode[] {
-    return nodes.flatMap((node) =>
-        node.kind === 'folder'
-            ? sentToRun(inside(node), inside)
-            : sentOf(node) && canRun(node.name)
-              ? [node]
-              : [],
-    );
-}
+/* Those of these files that a stranger sent and that can run. */
+export const sentToRun = (files: readonly DriveNode[]) =>
+    files.filter((file) => sentOf(file) && canRun(file.name));

@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { useQuery, type QueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
@@ -7,19 +7,21 @@ import { isLeaving } from '@/lib/auth/auth-view';
 import {
     clientFor,
     driveClient,
-    driveKeys,
     groupOfSpace,
     invalidateFolders,
     nextName,
+    onSpacesChanged,
     refuseChange,
 } from '@/lib/drive/drive';
 import {
     createTakingIn,
+    deleteEach,
     NO_ARRIVALS,
     type Arrivals,
     type AsideFile,
     type TakingInParts,
 } from '@/lib/drive/taking-in';
+import { FAMILY_BEING_CHECKED } from '@/lib/drive/space-registry';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { readPhoto } from '@/lib/images/photo-value';
 
@@ -50,20 +52,33 @@ authClient.store.subscribe((state, previous) => {
 
 const EVERY_MS = 60_000;
 
-function writable(workspaceId: string) {
-    const own = workspaceId === driveClient.workspace?.workspaceId;
-    // Undefined for a family folder that isn't open here: `clientFor` would answer with this account's own.
-    if (!own && refuseChange(workspaceId) !== null) return false;
-    // What was taken in before is known once the device's copy of the drive is whole.
-    return clientFor(workspaceId).catalogueState.phase === 'ready';
+/* Why nothing in that drive may be changed from here now, or null. */
+function refusedIn(workspaceId: string): string | null {
+    if (workspaceId === driveClient.workspace?.workspaceId) return null;
+    const refused = refuseChange(workspaceId);
+    // A family folder that isn't open here: `clientFor` would answer with this account's own drive.
+    return refused === undefined ? FAMILY_BEING_CHECKED : refused;
 }
+export const useRefusedIn = (workspaceId: string) =>
+    useSyncExternalStore(
+        onSpacesChanged,
+        () => refusedIn(workspaceId),
+        () => null,
+    );
+// What was taken in before is known once the device's copy of the drive is whole.
+const writable = (workspaceId: string) =>
+    refusedIn(workspaceId) === null && clientFor(workspaceId).catalogueState.phase === 'ready';
 const partsOf = (queryClient: QueryClient, stands: () => boolean): TakingInParts => ({
     stands,
     waiting: (after) => driveClient.waitingFiles(after),
     writable,
     async folder({ workspaceId, folderId }) {
-        const { folder, children } = await clientFor(workspaceId).listFolder(folderId);
-        return { folder, names: new Set(children.map(({ name }) => name)) };
+        const { folder, ancestors, children } = await clientFor(workspaceId).listFolder(folderId);
+        return {
+            folder,
+            opens: [...ancestors, folder].every(({ openError }) => !openError),
+            names: new Set(children.map(({ name }) => name)),
+        };
     },
     openers: (folder) => clientFor(folder.workspaceId).whoCanOpen(folder),
     groupOf: groupOfSpace,
@@ -86,9 +101,9 @@ const partsOf = (queryClient: QueryClient, stands: () => boolean): TakingInParts
 
 /* One tab at a time. `asked` by the person: it waits for its turn, where a round of its own is skipped. */
 async function round(queryClient: QueryClient, asked: boolean) {
-    const { addLinks } = await queryClient.fetchQuery(capabilitiesQueryOptions);
-    if (!addLinks) return;
     const session = sessionNow();
+    const { addLinks } = await queryClient.fetchQuery(capabilitiesQueryOptions);
+    if (!addLinks || !session()) return;
     const parts = partsOf(queryClient, () => session() && !isLeaving());
     if (!navigator.locks) return takingIn.round(parts);
     await navigator.locks.request('taking-in', { ifAvailable: !asked }, async (lock) => {
@@ -125,28 +140,13 @@ export async function addAside(
     else takingIn.agree(files);
     await round(queryClient, true);
 }
-export async function deleteAside(files: readonly AsideFile[]) {
-    for (const one of files) {
-        await clientFor(one.workspaceId).deleteWaiting(one.file);
-        takingIn.gone([one]);
-    }
-}
-/*
- * How many files wait, by the folder of their link, for what is said before something is deleted that
- * takes them with it: they can be opened by nobody else. Nothing while it isn't known.
- */
-export function useWaiting(asked = true) {
-    const capabilities = useQuery(capabilitiesQueryOptions);
-    return useQuery({
-        queryKey: [...driveKeys.all, 'waiting'],
-        queryFn: () => driveClient.waitingCounts(),
-        enabled: asked && capabilities.data?.addLinks === true,
-        staleTime: 15_000,
-        retry: 1,
-    }).data;
-}
-export const waitingWords = (files: number, sent: string) =>
-    `${files} ${files === 1 ? 'file' : 'files'} sent through ${sent} ${files === 1 ? 'isn’t' : 'aren’t'} added yet and ${files === 1 ? 'is' : 'are'} deleted too.`;
+export const deleteAside = (files: readonly AsideFile[]) =>
+    deleteEach(files, {
+        stands: sessionNow(),
+        refused: refusedIn,
+        remove: (one, beforeSend) => clientFor(one.workspaceId).deleteWaiting(one.file, beforeSend),
+        gone: (one) => takingIn.gone([one]),
+    });
 
 /* Of a folder: those for it, and those its links brought. */
 export const asideIn = ({ aside }: Arrivals, folderId: string) =>

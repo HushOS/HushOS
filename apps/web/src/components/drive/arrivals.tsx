@@ -1,4 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DriveApiError } from '@hushos/drive/api';
+import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { PickFolderDialog } from '@/components/drive/dialogs/move-dialog';
 import { SentLine } from '@/components/drive/sent-line';
@@ -15,15 +16,30 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+    Dialog,
+    DialogContent,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
 import { useAuthView } from '@/lib/auth/auth-view';
-import { addAside, asideIn, deleteAside, useArrivals } from '@/lib/drive/arrivals';
-import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
-import type { AsideFile } from '@/lib/drive/taking-in';
+import { addAside, asideIn, deleteAside, useArrivals, useRefusedIn } from '@/lib/drive/arrivals';
+import {
+    displayName,
+    driveError,
+    driveKeys,
+    driveOpenQueryOptions,
+    familySpaceOf,
+    folderQueryOptions,
+    formatBytes,
+} from '@/lib/drive/drive';
+import { asideGroups, sameFiles, type AsideFile } from '@/lib/drive/taking-in';
 import { pinOf } from '@/lib/families/family-pin';
 import { cue } from '@/lib/platform/sounds';
 import { settingsQueryOptions } from '@/lib/trust/contacts';
+import { cn } from '@/lib/utils';
 
 /*
  * What is coming into a folder through this person's links, and what couldn't be added
@@ -36,7 +52,9 @@ export function ArrivalsLine({ folderId }: { folderId: string | null }) {
     const [open, setOpen] = useState(false);
     const adding = folderId ? (arrivals.adding.get(folderId) ?? 0) : 0;
     const aside = folderId ? asideIn(arrivals, folderId) : arrivals.aside;
-    if (!adding && !aside.length && !open) return null;
+    // Nothing left to review, by a lock too: what comes later is looked at when asked for.
+    if (open && !aside.length) setOpen(false);
+    if (!adding && !aside.length) return null;
     const asks = aside.every(({ why }) => why === 'seen');
     return (
         <>
@@ -52,7 +70,11 @@ export function ArrivalsLine({ folderId }: { folderId: string | null }) {
             {aside.length > 0 && (
                 <div
                     data-aside
-                    className="mx-5 mb-3 flex min-h-12 items-center gap-3 rounded-xl bg-muted px-4 py-2 sm:mx-8"
+                    className={cn(
+                        'mx-5 flex min-h-12 items-center gap-3 rounded-xl bg-muted px-4 py-2 sm:mx-8',
+                        // On Home a heading follows, not a list's.
+                        folderId ? 'mb-3' : 'mb-6',
+                    )}
                 >
                     <span className="min-w-0 flex-1 text-sm">
                         {asks
@@ -64,13 +86,13 @@ export function ArrivalsLine({ folderId }: { folderId: string | null }) {
                     </Button>
                 </div>
             )}
-            <Dialog open={open && aside.length > 0} onOpenChange={setOpen}>
+            <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent className="sm:max-w-[520px]">
                     <DialogHeader>
                         <DialogTitle>Sent through a link</DialogTitle>
                     </DialogHeader>
-                    {groupsOf(aside).map((files) => (
-                        <AsideGroup key={`${files[0]!.why}:${files[0]!.folderId}`} files={files} />
+                    {asideGroups(aside).map(({ key, files }) => (
+                        <AsideGroup key={key} files={files} />
                     ))}
                 </DialogContent>
             </Dialog>
@@ -78,30 +100,49 @@ export function ArrivalsLine({ folderId }: { folderId: string | null }) {
     );
 }
 
-/* Those with one reason and one folder are answered together. */
-function groupsOf(aside: readonly AsideFile[]) {
-    const groups = new Map<string, AsideFile[]>();
-    for (const one of aside) {
-        const key = `${one.why}:${one.folderId}`;
-        groups.set(key, [...(groups.get(key) ?? []), one]);
-    }
-    return [...groups.values()];
-}
+/* The top folder of a drive: where the picker begins, whatever became of the folder they were for. */
+const topQueryOptions = (queryClient: QueryClient, userId: string, workspaceId: string) =>
+    queryOptions({
+        queryKey: [...driveKeys.all, 'top', userId, workspaceId],
+        queryFn: async () => {
+            const mine = await queryClient.fetchQuery(driveOpenQueryOptions(userId));
+            if (mine.workspaceId === workspaceId) return mine.root.id;
+            const { movePlaces } = await import('@/lib/drive/move-across');
+            const places = await movePlaces(queryClient, userId);
+            return places.find((place) => place.workspaceId === workspaceId)?.rootId ?? null;
+        },
+        staleTime: 60_000,
+    });
 
+/* One folder's, for one reason. A new one where who can open it changes (`asideGroups`), its question gone. */
 function AsideGroup({ files }: { files: AsideFile[] }) {
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState(false);
-    const [asking, setAsking] = useState(false);
-    const [picking, setPicking] = useState(false);
+    // Of the very files it named: others here now, and it is gone.
+    const [question, setQuestion] = useState<{
+        kind: 'delete' | 'place';
+        files: AsideFile[];
+    } | null>(null);
     const first = files[0]!;
-    const seenBy = useSeenBy(first);
+    const seenBy = useSeenBy(first, files.length);
     const { workspaceId, folderId } = first;
-    // Its path leads to the drive's top folder, where the picker begins.
-    const listing = useQuery({
-        ...folderQueryOptions(folderId, workspaceId),
-        enabled: first.why === 'folder' || first.why === 'seen',
+    const refused = useRefusedIn(workspaceId);
+    if (question && (refused || !sameFiles(question.files, files))) setQuestion(null);
+    const userId = useAuthView((state) => state.unlockedUserId);
+    const placed = first.why === 'folder' || first.why === 'seen';
+    const { data: top } = useQuery({
+        ...topQueryOptions(queryClient, userId ?? '', workspaceId),
+        enabled: placed && userId !== null,
     });
-    const top = listing.data ? (listing.data.ancestors[0] ?? listing.data.folder).id : undefined;
+    const listing = useQuery(folderQueryOptions(folderId, workspaceId));
+    const where = listing.data
+        ? displayName(listing.data.folder)
+        : listing.error instanceof DriveApiError && listing.error.status === 404
+          ? 'Deleted folder'
+          : listing.isError
+            ? 'A folder'
+            : '';
+    const family = familySpaceOf({ workspaceId })?.family;
     async function run(work: () => Promise<void>, failed: string) {
         setBusy(true);
         try {
@@ -120,10 +161,20 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
         folder: `This folder can’t take ${one ? 'it' : 'them'}.`,
         seen: seenBy,
     }[first.why];
-    const placed = first.why === 'folder' || first.why === 'seen';
+    const count = question?.files.length ?? files.length;
     return (
         <section className="flex flex-col gap-3" data-aside-why={first.why}>
-            <p className="text-sm">{reason}</p>
+            <div className="flex flex-col gap-1">
+                <h3 className="flex min-h-6 min-w-0 items-baseline gap-2 text-base font-semibold">
+                    <span className="truncate">{where}</span>
+                    {family && (
+                        <span className="shrink-0 text-[13px] font-normal text-muted-foreground">
+                            {family}
+                        </span>
+                    )}
+                </h3>
+                <p className="text-sm">{reason}</p>
+            </div>
             <ul className="flex max-h-56 flex-col overflow-y-auto rounded-xl border border-rule">
                 {files.map(({ file }) => (
                     <li
@@ -145,17 +196,21 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
                     </li>
                 ))}
             </ul>
-            {first.why !== 'unopened' && (
-                <div className="flex flex-wrap justify-end gap-2">
-                    {busy && <Spinner className="my-auto size-4" />}
-                    <Button variant="outline" disabled={busy} onClick={() => setAsking(true)}>
+            {first.why !== 'unopened' && !refused && (
+                <DialogFooter className="pt-0">
+                    {busy && <Spinner className="m-auto size-4 sm:mx-0" />}
+                    <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => setQuestion({ kind: 'delete', files })}
+                    >
                         Delete
                     </Button>
                     {placed && (
                         <Button
                             variant={first.why === 'folder' ? 'default' : 'outline'}
                             disabled={busy || !top}
-                            onClick={() => setPicking(true)}
+                            onClick={() => setQuestion({ kind: 'place', files })}
                         >
                             Choose another folder
                         </Button>
@@ -173,23 +228,28 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
                             Add here
                         </Button>
                     )}
-                </div>
+                </DialogFooter>
             )}
             {top && (
                 <PickFolderDialog
-                    title={`Add ${counted(files.length)}`}
+                    title={`Add ${counted(count)}`}
                     workspaceId={workspaceId}
                     rootId={top}
                     from={folderId}
-                    open={picking}
-                    onOpenChange={setPicking}
-                    onPick={(folder) => addAside(queryClient, files, folder)}
+                    open={question?.kind === 'place'}
+                    onOpenChange={(open) => !open && setQuestion(null)}
+                    onPick={async (folder) => {
+                        if (question) await addAside(queryClient, question.files, folder);
+                    }}
                 />
             )}
-            <AlertDialog open={asking} onOpenChange={setAsking}>
+            <AlertDialog
+                open={question?.kind === 'delete'}
+                onOpenChange={(open) => !open && setQuestion(null)}
+            >
                 <AlertDialogContent>
                     <AlertDialogHeader>
-                        <AlertDialogTitle>Delete {counted(files.length)} forever?</AlertDialogTitle>
+                        <AlertDialogTitle>Delete {counted(count)} forever?</AlertDialogTitle>
                         <AlertDialogDescription>This can’t be undone.</AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -197,8 +257,12 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
                         <AlertDialogAction
                             variant="destructive"
                             onClick={() => {
-                                setAsking(false);
-                                void run(() => deleteAside(files), 'Couldn’t delete the files');
+                                if (!question) return;
+                                setQuestion(null);
+                                void run(
+                                    () => deleteAside(question.files),
+                                    'Couldn’t delete the files',
+                                );
                             }}
                         >
                             Delete forever
@@ -211,7 +275,7 @@ function AsideGroup({ files }: { files: AsideFile[] }) {
 }
 
 /* Whom this person hasn't been told of: a contact by the name they keep, anyone else by address. */
-function useSeenBy(file: AsideFile) {
+function useSeenBy(file: AsideFile, files: number) {
     const userId = useAuthView((state) => state.unlockedUserId);
     const by = file.why === 'seen' ? file.by : [];
     const settings = useQuery({
@@ -221,14 +285,32 @@ function useSeenBy(file: AsideFile) {
     const people = by
         .filter(({ kind }) => kind === 'person')
         .map(
-            ({ id, email }) =>
-                pinOf(settings.data?.settings.contacts ?? {}, id)?.pin.name ??
-                email ??
-                'Someone else',
+            ({ id, email }) => pinOf(settings.data?.settings.contacts ?? {}, id)?.pin.name ?? email,
         );
+    return seenWords(
+        people,
+        by.some(({ kind }) => kind === 'link'),
+        files,
+    );
+}
+
+/*
+ * "Sam, Ana and 2 others can open this folder, so they’d see these files too." Two are named and the rest
+ * counted; null for somebody neither a contact nor an address names.
+ */
+export function seenWords(people: readonly (string | null)[], linked: boolean, files: number) {
+    const named = people.filter((name) => name !== null).slice(0, 2);
+    const rest = people.length - named.length;
+    const others = named.length
+        ? `${rest} ${rest === 1 ? 'other' : 'others'}`
+        : rest === 1
+          ? 'Someone else'
+          : `${rest} people`;
     const who = [
-        ...people,
-        ...(by.some(({ kind }) => kind === 'link') ? ['Anyone with a link'] : []),
+        ...named,
+        ...(rest ? [others] : []),
+        ...(linked ? [people.length ? 'anyone with a link' : 'Anyone with a link'] : []),
     ];
-    return `${new Intl.ListFormat('en').format(who)} can open this folder.`;
+    const list = who.length < 2 ? who.join('') : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`;
+    return `${list} can open this folder, so they’d see ${files === 1 ? 'this file' : 'these files'} too.`;
 }

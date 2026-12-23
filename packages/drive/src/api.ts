@@ -63,6 +63,8 @@ export type VersionView = {
      * is tried on it, whatever key the file has by now.
      */
     unopened?: true;
+    /* It was sent through a link that lets people add files: whose drive it is in may report it. */
+    byLink?: true;
 };
 
 /* A dropped origin, as served: who dropped it, as the server says (see originDropped). */
@@ -908,6 +910,8 @@ export type LinkView = {
     /* How the link's key is derived (see @hushos/crypto/links); a reader refuses any version it does not know. */
     kdfVersion: number;
     expiresAt: string | null;
+    /* That is past, by the server's clock: it opens nothing any more. */
+    ended?: true;
     useCount: number;
     lastUsedAt: string | null;
     createdAt: string;

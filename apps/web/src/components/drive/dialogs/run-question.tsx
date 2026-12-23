@@ -9,10 +9,16 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { useAuthView } from '@/lib/auth/auth-view';
 import { answerRunQuestion, useRunQuestion } from '@/lib/drive/transfers/downloads';
 
 /* Before something a stranger sent, and that can run, reaches the computer (lib/drive/transfers/downloads.ts). */
 export function RunQuestionDialog() {
+    // A lock takes the names away with the question.
+    const userId = useAuthView((state) => state.unlockedUserId);
+    return <Question key={userId} />;
+}
+function Question() {
     const asked = useRunQuestion();
     // As it closes it keeps what it asked.
     const [said, setSaid] = useState(asked);
@@ -23,7 +29,7 @@ export function RunQuestionDialog() {
         <AlertDialog
             open={asked !== null}
             onOpenChange={(open) => {
-                if (!open) answerRunQuestion(false);
+                if (!open && asked) answerRunQuestion(asked, false);
             }}
         >
             <AlertDialogContent>
@@ -41,7 +47,7 @@ export function RunQuestionDialog() {
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={() => answerRunQuestion(true)}>
+                    <AlertDialogAction onClick={() => asked && answerRunQuestion(asked, true)}>
                         Download
                     </AlertDialogAction>
                 </AlertDialogFooter>

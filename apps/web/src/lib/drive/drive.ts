@@ -40,6 +40,7 @@ import { trashRun, type TrashPlace } from '@/lib/drive/trash-place';
 import { sharedRefusal } from '@/lib/drive/shared-folder';
 import { folderKey, forgetConfirmed, listingAsked, withConfirmed } from '@/lib/drive/listing-cache';
 export { putListed } from '@/lib/drive/listing-cache';
+import { copyName } from '@/lib/drive/free-name';
 import { createSpaceRegistry } from '@/lib/drive/space-registry';
 import {
     buildingAcross,
@@ -496,30 +497,6 @@ export const outermost = (nodes: DriveNode[]) =>
         }
     });
 
-/* The name a copy takes among `taken`: the original, else "name (copy)", "name (copy 2)", and so on. */
-export function copyName(name: string, taken: Set<string>) {
-    const lower = new Set(Array.from(taken, (entry) => entry.toLowerCase()));
-    if (!lower.has(name.toLowerCase())) return name;
-    const dot = name.lastIndexOf('.');
-    const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
-    for (let n = 1; ; n++) {
-        const candidate = `${base} (copy${n > 1 ? ` ${n}` : ''})${ext}`;
-        if (!lower.has(candidate.toLowerCase())) return candidate;
-    }
-}
-
-/* The name a second upload takes beside an existing one: "name (2).ext", "name (3).ext", and so on. */
-export function nextName(name: string, taken: Set<string>) {
-    const lower = new Set(Array.from(taken, (entry) => entry.toLowerCase()));
-    if (!lower.has(name.toLowerCase())) return name;
-    const dot = name.lastIndexOf('.');
-    const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
-    for (let n = 2; ; n++) {
-        const candidate = `${base} (${n})${ext}`;
-        if (!lower.has(candidate.toLowerCase())) return candidate;
-    }
-}
-
 /* A row's file as it is now, where the row may be from before a save made here (lib/drive/saved-here.ts). */
 export const fileNow = (node: DriveNode) =>
     asSaved(node, (asked) => clientFor(asked.workspaceId).nodeNow(asked));
@@ -577,6 +554,7 @@ export function sortNodes(nodes: DriveNode[]) {
 }
 
 // Lives in lib/platform/format, which public pages load without the drive client; re-exported here.
+export { copyName, nextName } from '@/lib/drive/free-name';
 export { formatBytes } from '@/lib/platform/format';
 export { isNetworkFailure, OFFLINE_WORDS };
 

@@ -68,6 +68,7 @@ const versionFields = {
     signature: t.Nullable(t.String()),
     rekey,
     originDropped: dropped,
+    byLink: t.Optional(t.Literal(true)),
 };
 const version = t.Object(versionFields);
 const visitorVersion = t.Object(visitorVersionFields);
@@ -171,6 +172,7 @@ const linkFields = {
     hasPassword: t.Boolean(),
     kdfVersion: t.Integer(),
     expiresAt: t.Nullable(t.String()),
+    ended: t.Optional(t.Literal(true)),
     useCount: t.Integer(),
     lastUsedAt: t.Nullable(t.String()),
     createdAt: t.String(),

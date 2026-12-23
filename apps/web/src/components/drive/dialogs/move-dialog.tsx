@@ -162,7 +162,8 @@ function MovePicker({
         staleTime: 60_000,
     });
     // Never from a share, whose places another dialog may have left in the cache.
-    const reachable = !fromShare && places.data && places.data.length > 1 ? places.data : null;
+    const reachable =
+        !pick && !fromShare && places.data && places.data.length > 1 ? places.data : null;
     // A family folder's items move within it, listed by its own client.
     const listing = useQuery({
         ...folderQueryOptions(at?.folderId ?? rootId, at?.workspaceId ?? sourceWorkspace),
@@ -192,6 +193,8 @@ function MovePicker({
     const disabled =
         !destination ||
         !takes ||
+        // What was sent to a drive goes to a folder of that drive.
+        (pick !== undefined && destination.workspaceId !== pick.workspaceId) ||
         moving.has(destination.id) ||
         (mode === 'move' && sameParent && destination.id === currentParent);
 
@@ -232,6 +235,7 @@ function MovePicker({
         const record = backupRecord(userId);
         try {
             if (pick) {
+                if (destination.workspaceId !== pick.workspaceId) return;
                 const refused = refuseWrite(destination);
                 if (refused) throw new Error(refused);
                 await pick.onPick(destination);

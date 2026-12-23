@@ -63,7 +63,8 @@ export function LineWithTags({ children, tags }: { children: ReactNode; tags?: R
     }, [tagged]);
     return (
         <span className="flex h-[18px] min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden">
-            <span className="max-w-full min-w-0 shrink-0 leading-[18px]">{children}</span>
+            {/* As tall as the line, or tags on the next one would show under it, and count as in sight. */}
+            <span className="max-w-full min-w-0 shrink-0 *:leading-[18px]">{children}</span>
             {tags && (
                 <span ref={place} inert={hidden} className="inline-flex min-w-0">
                     {tags}

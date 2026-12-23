@@ -4,7 +4,9 @@ import type { WaitingFilesView } from '@hushos/drive/api';
 import type { Opener } from '@hushos/drive/openers';
 import { expect, test } from 'vitest';
 import {
+    asideGroups,
     createTakingIn,
+    deleteEach,
     NO_ARRIVALS,
     type Arrivals,
     type TakingInParts,
@@ -40,6 +42,8 @@ function drive() {
         openers: [] as Opener[],
         damaged: [] as string[],
         frozen: [] as string[],
+        shut: [] as string[],
+        writable: true,
         answer: (id: string): TakenIn => ({ id, status: 'gone' }),
         sent: [] as { into: string; names: string[]; audience: string }[],
         here: true,
@@ -55,7 +59,7 @@ function drive() {
             ] as WaitingFilesView['links'],
             after: null,
         }),
-        writable: () => true,
+        writable: () => server.writable,
         folder: async ({ workspaceId, folderId }) => ({
             folder: {
                 id: folderId,
@@ -63,6 +67,7 @@ function drive() {
                 keyEpoch: 1,
                 frozen: server.frozen.includes(folderId),
             } as never,
+            opens: !server.shut.includes(folderId),
             names: new Set(['a.pdf']),
         }),
         openers: async () => server.openers,
@@ -171,4 +176,99 @@ test('for a folder in the Trash nothing is tried, and after a lock nothing is se
     server.here = false;
     await round();
     expect([server.sent, aside()]).toEqual([[], []]);
+});
+
+test('a folder that doesn’t open here, or one above it, takes nothing, and that is said', async () => {
+    const { server, round, aside } = drive();
+    server.files = [file('a')];
+    server.shut = [INBOX];
+    await round();
+    expect([server.sent, aside()]).toEqual([[], [['a', 'folder']]]);
+});
+
+test('one whose name can’t be used, or that couldn’t be sealed, is set aside and the rest go in', async () => {
+    const { server, round, aside } = drive();
+    const named = { mime: null, modified: null, from: null, size: 1 };
+    server.files = [
+        file('long', { opened: { ...named, name: 'x'.repeat(256) } }),
+        file('b'),
+        file('c'),
+    ];
+    server.answer = (id) => ({ id, status: id === 'c' ? 'unsealed' : 'gone' });
+    await round();
+    expect(server.sent.map(({ names }) => names)).toEqual([['b.pdf', 'c.pdf']]);
+    expect(aside()).toEqual([
+        ['long', 'folder'],
+        ['c', 'folder'],
+    ]);
+});
+
+test('in a family that isn’t checked, or that she can’t change, nothing is asked about', async () => {
+    const { server, round, aside } = drive();
+    server.files = [file('a'), file('shut', { opened: undefined, error: 'file' })];
+    server.frozen = [INBOX];
+    await round();
+    expect(aside()).toHaveLength(2);
+    server.writable = false;
+    await round();
+    expect([server.sent, aside()]).toEqual([[], []]);
+});
+
+test('another folder is one of the same drive, or it is none', async () => {
+    const { server, takingIn, round, now } = drive();
+    server.files = [file('a')];
+    server.frozen = [INBOX];
+    await round();
+    takingIn.choose(now().aside, { workspaceId: 'family', folderId: OTHER });
+    await round();
+    expect(server.sent).toEqual([]);
+});
+
+test('they are answered together only where the very same people would see them', async () => {
+    const { server, round, now } = drive();
+    const [eve, mallory] = ['eve', 'mallory'].map((id) => opener(id, { noted: false }));
+    server.files = [file('a')];
+    server.openers = [eve!];
+    await round();
+    const [a] = now().aside;
+    server.files = [file('b'), file('c')];
+    server.openers = [eve!, mallory!];
+    await round();
+    const [b, c] = now().aside;
+    // The same two, told in another order.
+    const turned = { ...c!, why: 'seen' as const, by: [mallory!, eve!] };
+    const groups = asideGroups([a!, b!, turned]);
+    expect(groups.map(({ files }) => files.map((one) => one.file.file.id))).toEqual([
+        ['a'],
+        ['b', 'c'],
+    ]);
+    expect(new Set(groups.map(({ key }) => key)).size).toBe(2);
+});
+
+test('deleting several stops with the session, or once their drive can’t be changed', async () => {
+    const { server, round, now } = drive();
+    server.files = ['a', 'b', 'c'].map((id) => file(id));
+    server.frozen = [INBOX];
+    await round();
+    const files = now().aside;
+    for (const [over, says] of [
+        ['session', null],
+        ['drive', 'Not checked yet.'],
+    ] as const) {
+        let ended = false;
+        const [sent, gone]: string[][] = [[], []];
+        const run = deleteEach(files, {
+            stands: () => !(ended && over === 'session'),
+            refused: () => (ended && over === 'drive' ? says : null),
+            remove: async (one, beforeSend) => {
+                // It ends while the second waits to be sent.
+                if (one.file.file.id === 'b') ended = true;
+                beforeSend();
+                sent!.push(one.file.file.id);
+            },
+            gone: (one) => gone!.push(one.file.file.id),
+        });
+        await (says ? expect(run).rejects.toThrow(says) : run);
+        expect([sent, gone]).toEqual([['a'], ['a']]);
+    }
 });

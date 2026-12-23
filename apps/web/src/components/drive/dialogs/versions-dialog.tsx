@@ -33,7 +33,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
 import { sessionNow } from '@/lib/account/device-session';
-import { askFirst, downloadAsShown } from '@/lib/drive/transfers/downloads';
+import { downloadAsShown } from '@/lib/drive/transfers/downloads';
 import {
     clientFor,
     driveError,
@@ -196,8 +196,7 @@ function VersionList({
         currentVersion: version,
         content: version.content,
     });
-    const download = (version: DriveNode) =>
-        askFirst([version], () => void downloadAsShown(version));
+    const download = (version: DriveNode) => void downloadAsShown(version, { ask: true });
     const sizeOf = (version: NonNullable<typeof current>) =>
         version.content ? formatBytes(version.content.plaintextSize) : 'Size unknown';
     return (

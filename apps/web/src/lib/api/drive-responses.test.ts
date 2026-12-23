@@ -147,6 +147,7 @@ function versionRow(overrides: Partial<VersionRow> = {}): VersionRow {
         droppedSignerId: null,
         originDroppedBy: null,
         unopened: false,
+        writerLink: null,
         status: 'ready',
         plaintextSize: null,
         ciphertextSize: 1_048_640n,

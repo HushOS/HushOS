@@ -105,7 +105,8 @@ test('the people and links of the folder and of all above it, each person once w
         [ROOT]: [share('s3', ERIK)],
         elsewhere: [share('s4', 'nora')],
     };
-    server.links = { [TRIPS]: [{ id: LINK }] };
+    // One past its end opens nothing: counted, whatever is said of who can open it is never the server's.
+    server.links = { [TRIPS]: [{ id: LINK }, { id: 'link-past', ended: true }] };
     const found = await ask();
     expect(found).toHaveLength(3);
     expect(found).toContainEqual({

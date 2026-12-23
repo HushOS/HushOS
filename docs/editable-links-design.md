@@ -640,11 +640,15 @@ Each fails on something a person, an operator or an attacker would notice.
     - **A3, taking in**, on the web: "Adding 3 files", what couldn't be added, choosing another folder, "By link" with the name that was typed, the notices, the question before a file that can run, reporting what a link brought, what waits counted when a folder is deleted for good, and the warning before leaving a family.
       As built:
         - One tab at a time looks for what waits, once a minute and as it is shown, and only once the device's copy of that drive is whole. A family folder that isn't open on the device waits unsaid.
-        - **Whom the maker is asked about** is whoever the server says can open the folder and none of their devices noted. The yes holds for those named and for as long as the page is open. The request then says whom the server names, since that is what it is held against.
-        - A folder in the Trash is left alone, and nothing is said of what waits for it but where that folder is deleted for good. The list says which folders above are in the Trash, so that the count is right for a folder inside one.
+        - **Whom the maker is asked about** is whoever the server says can open the folder and none of their devices noted. The yes holds for those named and for as long as the page is open. The request then says whom the server names, since that is what it is held against. A link past its end is marked as ended by the server and counted by neither side.
+        - **A question is about the files and the people it shows.** Files are grouped by folder, reason and who can open the folder. If any of that changes, the question closes, and all of them go with the session, as does a deletion of several.
+        - One file that can't be named or sealed is set aside and the rest go in. So are the files for a folder that doesn't open here, or lies in one that doesn't.
+        - In a family that isn't checked, or can't be changed from here, nothing is offered for what waits.
+        - A folder in the Trash is left alone, and nothing is said of what waits for it but where that folder is deleted for good. The list says which folders above are in the Trash, so that the count is right for a folder inside one. The count is asked for as each such question opens: deleting forever, emptying the Trash in any of its places, deleting a family folder and leaving a family. Until it is known, the button waits; if it can't be had, that is said.
         - What a device can't open because of the link's keys has no Delete: that says nothing of the file.
         - "Maya, by link" is a list row's second line, and "Added by" in Info. It stays through later names and versions; whoever changed it since is named beside it.
-        - The question before a file that can run goes by the end of its name, and covers what is in a folder that is downloaded. A visitor of a view link isn't asked.
+        - The question before a file that can run goes by the end of its name, and is asked of the files the download itself found, a folder's included, before any of them is fetched. A visitor of a view link isn't asked.
+        - Report is offered while the file's present version is the one that came through the link.
         - A photo's own date isn't read as it is taken in, so it stands under the day it came.
 
     - **A4, switching on.** The security page, terms and roadmap, a browser spec from making a link to the file in the folder, and `DRIVE_ADD_LINKS_ENABLED` on by default. It goes out on the day of the release whose apps have A5, with everything else that is new in it. From then on older apps are told to update.

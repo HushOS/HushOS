@@ -1,4 +1,5 @@
 import { uploadAudienceDigest } from '@hushos/crypto/backup-record';
+import { checkName } from '@hushos/crypto/drive';
 import type { TakenIn, WaitingFile } from '@hushos/drive/add-links-client';
 import { DriveApiError, type WaitingFilesView } from '@hushos/drive/api';
 import type { DriveNode } from '@hushos/drive/client';
@@ -46,8 +47,8 @@ export type TakingInParts = {
     waiting: (after?: string) => Promise<Page>;
     /* Whether this device may add to that drive now. While it may not, what is for it waits unsaid. */
     writable: (workspaceId: string) => boolean;
-    /* The folder as the server has it now, and the names in it. */
-    folder: (at: FolderAt) => Promise<{ folder: Into; names: Set<string> }>;
+    /* The folder as the server has it now, whether it and all above it open here, and the names in it. */
+    folder: (at: FolderAt) => Promise<{ folder: Into; opens: boolean; names: Set<string> }>;
     openers: (folder: Into) => Promise<Opener[]>;
     groupOf: (workspaceId: string) => string | null;
     /* Reads the last piece of it: false for a damaged one, and it throws where that couldn't be told. */
@@ -70,6 +71,55 @@ const PROVEN_AT_ONCE = 3;
 /* What the folder can't take, now or later; the rest is worth another try by itself. */
 const NOT_THERE = new Set(['not-found', 'frozen', 'too-deep', 'policy']);
 
+const objectOf = ({ file }: Pick<Aside, 'file'>) => file.file.objectId;
+/*
+ * Those that are answered together: one folder's, for one reason, and where it is who can open it, for
+ * the very same people. `key` names all of that, whichever files there are.
+ */
+export function asideGroups(aside: readonly AsideFile[]) {
+    const groups = new Map<string, AsideFile[]>();
+    for (const one of aside) {
+        const by = one.why === 'seen' ? one.by.map(openerEntry).sort() : [];
+        const key = [one.why, one.folderId, ...by].join(' ');
+        groups.set(key, [...(groups.get(key) ?? []), one]);
+    }
+    return [...groups].map(([key, files]) => ({ key, files }));
+}
+/* Whether these are the same files, in whatever order. */
+export const sameFiles = (one: readonly AsideFile[], other: readonly AsideFile[]) =>
+    one.length === other.length &&
+    one.every((file) => other.some((also) => objectOf(also) === objectOf(file)));
+
+/*
+ * Deletes these for good, one after another. `refused` is asked before each and again as its request
+ * leaves: what it answers is why nothing more goes. Nothing goes, nor is said, once the session is over.
+ */
+export async function deleteEach(
+    files: readonly AsideFile[],
+    parts: {
+        stands: () => boolean;
+        refused: (workspaceId: string) => string | null;
+        remove: (file: AsideFile, beforeSend: () => void) => Promise<void>;
+        gone: (file: AsideFile) => void;
+    },
+) {
+    for (const one of files) {
+        const check = () => {
+            const refused = parts.refused(one.workspaceId);
+            if (!parts.stands() || refused) throw new Error(refused ?? 'This session is over.');
+        };
+        try {
+            check();
+            await parts.remove(one, check);
+        } catch (error) {
+            if (!parts.stands()) return;
+            throw error;
+        }
+        if (!parts.stands()) return;
+        parts.gone(one);
+    }
+}
+
 export function createTakingIn(changed: (now: Arrivals) => void) {
     let now = NO_ARRIVALS;
     /* What the person said, for as long as the page is open: where a file goes instead, by object, */
@@ -81,7 +131,6 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         now = { ...now, ...next };
         changed(now);
     }
-    const objectOf = ({ file }: { file: WaitingFile }) => file.file.objectId;
     function setAside(files: AsideFile[]) {
         const ids = new Set(files.map(objectOf));
         show({ aside: [...now.aside.filter((one) => !ids.has(objectOf(one))), ...files] });
@@ -134,6 +183,8 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
 
     /* One folder's share of a page. */
     async function into(parts: TakingInParts, at: FolderAt, files: Aside[]) {
+        // Not to be changed from here now: nothing is done with them, nor asked about them.
+        if (!parts.writable(at.workspaceId)) return settled(new Set(files.map(objectOf)));
         const before = new Map(now.aside.map((one) => [objectOf(one), one.why]));
         const broken = files.filter(({ file }) => file.error !== undefined);
         if (broken.length)
@@ -146,7 +197,7 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         const sound = files.filter(
             (one) => one.file.error === undefined && before.get(objectOf(one)) !== 'damaged',
         );
-        if (!sound.length || !parts.writable(at.workspaceId)) return;
+        if (!sound.length) return;
         // What was set aside before is tried again without a word.
         const fresh = sound.filter((one) => !before.has(objectOf(one))).length;
         if (fresh) adding(at.folderId, fresh);
@@ -168,9 +219,9 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
                 cantHold();
             throw error;
         }
-        const { folder, names } = there;
+        const { folder, opens, names } = there;
         if (!parts.stands()) return;
-        if (folder.frozen) return cantHold();
+        if (folder.frozen || !opens) return cantHold();
 
         const openers = await parts.openers(folder);
         if (!parts.stands()) return;
@@ -180,15 +231,22 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         );
         if (by.length) return setAside(files.map((one) => ({ ...one, why: 'seen', by })));
 
-        const whole = await proven(parts, files);
+        const whole: (Aside & { file: Opened; name: string })[] = [];
+        const nameless: AsideFile[] = [];
+        for (const one of await proven(parts, files)) {
+            const name = parts.freeName(one.file.opened.name ?? NAMELESS, names);
+            try {
+                names.add(checkName(name));
+                whole.push({ ...one, name });
+            } catch {
+                nameless.push({ ...one, why: 'folder' });
+            }
+        }
+        if (nameless.length) setAside(nameless);
         if (!whole.length || !parts.stands()) return;
         const answers = await parts.takeIn(
             folder,
-            whole.map(({ file }) => {
-                const name = parts.freeName(file.opened.name ?? NAMELESS, names);
-                names.add(name);
-                return { file, name };
-            }),
+            whole.map(({ file, name }) => ({ file, name })),
             uploadAudienceDigest(audienceSaid(openers, parts.groupOf(folder.workspaceId))),
         );
         if (!parts.stands()) return;
@@ -196,7 +254,8 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         const refused: AsideFile[] = [];
         for (const [index, answer] of answers.entries()) {
             const one = whole[index]!;
-            if (answer.status !== 'refused') done.add(objectOf(one));
+            if (answer.status === 'unsealed') refused.push({ ...one, why: 'folder' });
+            else if (answer.status !== 'refused') done.add(objectOf(one));
             else if (NOT_THERE.has(answer.code)) refused.push({ ...one, why: 'folder' });
             else if (answer.code === 'invalid') refused.push({ ...one, why: 'damaged' });
         }
@@ -230,7 +289,8 @@ export function createTakingIn(changed: (now: Arrivals) => void) {
         round,
         /* Where these go at the next round. A folder of the drive they were sent to. */
         choose(files: readonly AsideFile[], at: FolderAt) {
-            for (const one of files) instead.set(objectOf(one), at);
+            for (const one of files)
+                if (one.workspaceId === at.workspaceId) instead.set(objectOf(one), at);
         },
         /* Whoever these were set aside for may see what comes into their folder. */
         agree(files: readonly AsideFile[]) {

@@ -4788,7 +4788,7 @@ export function createCryptoSession() {
                     slot: slots(CHUNKS_OUT),
                     whole: (opened) => addLinks.proved(file, opened),
                 });
-                return { chunkCount: chunks };
+                return { chunkCount: chunks, proven: file.proven };
             }
             case 'driveSentTakeIn': {
                 const { workspaceId, objectId, versionId, node, name, photo } = message.input;

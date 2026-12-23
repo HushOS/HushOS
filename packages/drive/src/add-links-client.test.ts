@@ -232,6 +232,36 @@ test('what couldn’t be sealed is sealed anew at the next try', async () => {
     expect(sealed).toEqual(['a.jpg', 'a.jpg']);
 });
 
+test('one that can’t be sealed is said apart, and the one beside it goes in', async () => {
+    const { takeIn, takeBoth, slow, sent, files } = maker(['a', 'b']);
+    slow.set('a.jpg', () => Promise.reject(new Error('This name can’t be used.')));
+    expect(await takeBoth()).toMatchObject([
+        { id: 'a', status: 'unsealed' },
+        { id: 'b', status: 'taken' },
+    ]);
+    expect([sent, files.size]).toEqual([[['b']], 1]);
+    slow.clear();
+    expect(await takeIn('a')).toMatchObject([{ status: 'taken' }]);
+});
+
+test('a file proven once isn’t read again, until the worker holds another record of it', async () => {
+    const read: number[] = [];
+    let proven = false;
+    const rpc = (async (operation: string, input: { index?: number }) => {
+        if (operation === 'driveSentRead') return { chunkCount: 3, proven };
+        if (operation === 'driveDownloadChunk') read.push(input.index!);
+        return { ok: true };
+    }) as unknown as Rpc;
+    const links = createMakersLinks({ worker: rpc, rpc } as never);
+    const waiting = { objectId: 'object-a', url: 'https://store' } as never;
+    expect(await links.proveWaiting(waiting)).toBe(true);
+    proven = true;
+    expect(await links.proveWaiting(waiting)).toBe(true);
+    proven = false;
+    expect(await links.proveWaiting(waiting)).toBe(true);
+    expect(read).toEqual([2, 2]);
+});
+
 test('one the drive already has is not taken in again, whatever the server lists', async () => {
     const { takeIn, files, filed, sealed } = maker(['a']);
     filed.set('object-a', 'moved');

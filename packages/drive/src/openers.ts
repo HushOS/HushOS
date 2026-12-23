@@ -52,7 +52,7 @@ export async function openersOf(
     folders: readonly string[],
     from: {
         shares(nodeId: string): Promise<Pick<ShareView, 'id' | 'grantee'>[]>;
-        links(nodeId: string): Promise<Pick<LinkView, 'id'>[]>;
+        links(nodeId: string): Promise<Pick<LinkView, 'id' | 'ended'>[]>;
         /* The device's own list for this drive. It throws when it isn't to be gone by. */
         noted(): Promise<Noted[]>;
     },
@@ -85,7 +85,8 @@ export async function openersOf(
     for (const [shares, links] of served) {
         for (const { id, grantee } of shares)
             add('served', 'person', grantee.id, grantee.email, id);
-        for (const { id } of links) add('served', 'link', id);
+        // One past its end opens nothing, and the server doesn't count it (audienceAt).
+        for (const { id, ended } of links) if (!ended) add('served', 'link', id);
     }
     for (const { nodeId, grantee } of noted) {
         if (!folders.includes(nodeId)) continue;

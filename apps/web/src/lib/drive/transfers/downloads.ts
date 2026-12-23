@@ -66,62 +66,64 @@ export function prepareDownloads() {
 
 /*
  * Downloads what `node` names, whatever its file's newest version is: one picked in Versions, what a
- * link shows, what a report holds.
+ * link shows, what a report holds. `ask`: in one's own drive, as `downloadNodes` asks.
  */
-export function downloadAsShown(node: DriveNode) {
-    return downloads.download([node], undefined, { asPicked: true });
+export function downloadAsShown(node: DriveNode, { ask = false } = {}) {
+    return downloads.download([node], undefined, {
+        asPicked: true,
+        ...(ask ? { confirm: mayRun } : {}),
+    });
 }
 
 /* Downloads a selection: one file as itself, otherwise a zip named after the folder it came from. */
 export function downloadNodes(nodes: DriveNode[], folderName?: string) {
-    askFirst(nodes, () => void sendDown(nodes, folderName));
-}
-function sendDown(nodes: DriveNode[], folderName?: string) {
     const zipName =
         nodes.length === 1 && nodes[0]!.kind === 'folder'
             ? nodes[0]!.name
             : folderName && folderName !== 'Drive'
               ? folderName
               : 'HushOS files';
-    return downloads.download(nodes, zipName);
+    return downloads.download(nodes, zipName, { confirm: mayRun });
 }
 
 /*
  * A file a stranger sent that can run is asked about once, before it is on the computer
- * (components/drive/dialogs/run-question.tsx). Inside a folder it is found by this device's own copy
- * of the drive.
+ * (components/drive/dialogs/run-question.tsx): of the files the download itself found, so one that came
+ * into a folder since it was drawn is among them. The questions, one after another, and the answers
+ * are the session's.
  */
-export type RunQuestion = { files: DriveNode[]; download: () => void };
-let question: RunQuestion | null = null;
+export type RunQuestion = { files: DriveNode[]; answer: (yes: boolean) => void };
+let questions: RunQuestion[] = [];
 const agreed = new Set<string>();
 const listeners = new Set<() => void>();
-function ask(next: RunQuestion | null) {
-    question = next;
+function tell(next: RunQuestion[]) {
+    questions = next;
     for (const listener of listeners) listener();
 }
 const keyOf = (node: DriveNode) => `${node.id}:${node.currentVersion?.id}`;
-export function askFirst(nodes: DriveNode[], download: () => void) {
-    const files = sentToRun(
-        nodes,
-        (folder) => clientFor(folder.workspaceId).localListing(folder.id)?.children ?? [],
-    ).filter((node) => !agreed.has(keyOf(node)));
-    if (files.length) ask({ files, download });
-    else download();
+function mayRun(planned: DriveNode[]): boolean | Promise<boolean> {
+    const files = sentToRun(planned).filter((node) => !agreed.has(keyOf(node)));
+    if (!files.length) return true;
+    return new Promise((answer) => tell([...questions, { files, answer }]));
 }
-export function answerRunQuestion(yes: boolean) {
-    const answered = question;
-    ask(null);
-    if (!yes || !answered) return;
-    for (const node of answered.files) agreed.add(keyOf(node));
-    answered.download();
+export function answerRunQuestion(asked: RunQuestion, yes: boolean) {
+    if (!questions.includes(asked)) return;
+    tell(questions.filter((one) => one !== asked));
+    if (yes) for (const node of asked.files) agreed.add(keyOf(node));
+    asked.answer(yes);
 }
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId === previous.unlockedUserId) return;
+    agreed.clear();
+    for (const asked of questions) answerRunQuestion(asked, false);
+});
 export const useRunQuestion = () =>
     useSyncExternalStore(
         (listener) => {
             listeners.add(listener);
             return () => void listeners.delete(listener);
         },
-        () => question,
+        () => questions[0] ?? null,
         () => null,
     );
 

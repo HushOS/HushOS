@@ -8,8 +8,10 @@ import {
     sealVersion,
     wrapNodeKey,
 } from '@hushos/crypto/drive';
+import { uploadAudienceDigest } from '@hushos/crypto/backup-record';
 import { linkKeyFrom, passwordKey } from '@hushos/crypto/links';
 import { metadataSavedStatement, versionSavedStatement } from '@hushos/crypto/signatures';
+import { audienceSaid, openersOf } from '@hushos/drive/openers';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { endedRows } from '@/components/drive/sharing/add-link-words';
 import * as addFiles from '../../../../../packages/crypto/src/drive/add-files';
@@ -493,6 +495,8 @@ test('what a stranger sends waits sealed, opens for the maker alone, and becomes
         }),
     ).toEqual(record);
     expect(objectId).toBe(ctx.objectId);
+    // What the app offers Report by.
+    expect(node.currentVersion.byLink).toBe(true);
     expect((await who.call('GET', '/add-links/waiting')).body).toMatchObject({ files: [] });
     expect((await deleted(who, who)).body).toEqual({ deleted: false });
 });
@@ -563,6 +567,58 @@ test('its maker’s device is told that files came, by ids alone, and nobody els
     } finally {
         vi.unstubAllGlobals();
     }
+});
+
+/* Said otherwise by the two, what waits for the folder would never go in. */
+test('who can open a folder is the same to its maker’s device and to the server, with a link past its end', async () => {
+    const [who, sam] = [await someone(), await someone()];
+    const made = await madeBy(who);
+    const at = { workspaceId: who.workspaceId, nodeId: who.folder, granterUserId: who.userId };
+    const shared = await drive.createShare({
+        ...at,
+        granteeUserId: sam.userId,
+        role: 'viewer',
+        keyEpoch: who.folderKeyEpoch,
+        shareEnvelope: randomBytes(4565),
+    });
+    expect(shared.status).toBe('ok');
+    const [live, past] = [randomUUID(), randomUUID()];
+    for (const id of [live, past]) {
+        const link = await drive.createLink({
+            ...at,
+            id,
+            tokenHash: randomBytes(32),
+            keyEpoch: who.folderKeyEpoch,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+            secretEnvelope: randomBytes(104),
+            hasPassword: false,
+            expiresAt: new Date(Date.now() + 86_400_000),
+        });
+        expect(link.status).toBe('ok');
+    }
+    await edge.db.execute(
+        `update drive_links set expires_at = now() - interval '1 second' where id = '${past}'`,
+    );
+    const { folder, workspaceId } = who;
+    const list = async (of: string) =>
+        (await who.call('GET', `/nodes/${folder}/${of}?workspaceId=${workspaceId}`)).body[of];
+    const openers = await openersOf([folder], {
+        shares: () => list('shares'),
+        links: () => list('links'),
+        noted: async () => [],
+    });
+    const said = audienceSaid(openers, null);
+    expect(said.sort()).toEqual([`link:${live}`, `person:${sam.userId}`]);
+    // And it is what the server takes a file on.
+    await sentThrough(who, made);
+    const [waits] = await openedBy(who, made.settingsKey);
+    const { asked } = await sealedFor(who, waits);
+    const { body } = await who.call('POST', '/add-links/waiting/take-in', {
+        workspaceId,
+        files: [{ ...asked, audience: uploadAudienceDigest(said) }],
+    });
+    expect(body.results).toMatchObject([{ status: 'taken' }]);
 });
 
 test('one that is refused, or gone, says so and holds up none beside it', async () => {
