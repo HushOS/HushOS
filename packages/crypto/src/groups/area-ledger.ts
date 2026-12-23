@@ -18,6 +18,8 @@ import {
     KEY_CHANGE_PENDING,
     NOT_CARRIED,
     OLDER_CHAIN,
+    OLDER_FOLDER_KEY,
+    OLDER_WORKSPACE_KEY,
     SPLIT_CHAIN,
 } from '../protocol';
 
@@ -57,7 +59,6 @@ export type AreaBlock =
     | 'root-behind';
 
 export { OLDER_CHAIN, SPLIT_CHAIN };
-const OLDER_FOLDER_KEY = 'This item was wrapped under an older folder key.';
 const NO_CHAIN = 'Check the family’s member list first.';
 const NOT_THE_FAMILYS = 'This folder does not belong to the family.';
 const NOT_LISTED = 'This folder is not on the family’s member list.';
@@ -749,8 +750,7 @@ export function createAreaLedger() {
             const workspace = workspaceKeys.get(workspaceId);
             if (!workspace) throw new CryptoError('Open Drive again to continue.');
             const key = workspace.keys.get(parentKeyEpoch);
-            if (!key)
-                throw new CryptoError('This folder was wrapped under an older workspace key.');
+            if (!key) throw new CryptoError(OLDER_WORKSPACE_KEY);
             return { key, rootedAt: parentKeyEpoch };
         }
         const pending = pendingNodeKeys.get(slot(workspaceId, parentId));

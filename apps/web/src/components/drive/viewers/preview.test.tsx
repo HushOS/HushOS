@@ -2,7 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ComponentProps } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type * as Previews from '@/lib/viewers/previews';
 
@@ -33,12 +33,22 @@ vi.mock('@/lib/viewers/pdf-assets', () => ({
     pdfAssetsReady: async () => {},
     pdfAssetOptions: () => ({}),
 }));
-/* The text editor as far as the viewer knows it: it says when it has changes. */
+/* The text editor as far as the viewer knows it: it says when it has changes, and which file it writes. */
 vi.mock('./text-editor', () => ({
-    TextEditor: ({ onDirty }: { onDirty: (dirty: boolean) => void }) => (
-        <textarea aria-label="Text" onChange={() => onDirty(true)} />
+    TextEditor: (editor: {
+        ended: boolean;
+        onDirty: (dirty: boolean) => void;
+        onTarget: (file: DriveNode) => void;
+    }) => (
+        <>
+            <textarea aria-label="Text" onChange={() => editor.onDirty(true)} />
+            <button onClick={() => editor.onTarget(copy(crypto.randomUUID()))}>
+                {editor.ended ? 'Save to My files' : 'Save'}
+            </button>
+        </>
     ),
 }));
+const copy = (id: string) => ({ ...row('notes.txt', 'text/plain', 1), id, workspaceId: 'mine' });
 const { Preview, PreviewBody } = await import('./preview');
 
 let nth = 0;
@@ -145,4 +155,39 @@ test.each([
     await vi.waitFor(() => expect(onEnded).toHaveBeenCalled());
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(onOpen.mock.calls).toEqual([[true], [false]]);
+});
+
+/*
+ * Saved to the person's own files, the editor is on that copy: what became of the file it was opened from
+ * says nothing about it, after another copy too. Fails if the button goes by the first file again.
+ */
+test.each([
+    ['whose share ended', { onEnded: () => {} }],
+    ['they may only read', { viewOnly: (node: DriveNode) => node.workspaceId === 'ws' }],
+])('a file %s goes on in My files, copy after copy', async (_, state) => {
+    reads.byEpoch.set(1, async () => new TextEncoder().encode('Lofoten'));
+    const file = row('notes.txt', 'text/plain', 1);
+    const viewer = (now: Partial<ComponentProps<typeof Preview>>) => (
+        <Preview
+            files={[file]}
+            current={file}
+            onChange={() => {}}
+            onDownload={() => {}}
+            editable={() => true}
+            {...now}
+        />
+    );
+    const client = new QueryClient();
+    const { rerender } = render(viewer({}), {
+        wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Text' }), 'Reine');
+    rerender(viewer(state));
+    await userEvent.click(screen.getByRole('button', { name: 'Save to My files' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save to My files' })).toBeNull();
 });

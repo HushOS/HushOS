@@ -58,10 +58,11 @@ import { Label } from '@/components/ui/label';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { sessionKeys } from '@/lib/auth/session';
-import { clientFor, driveError, invalidateFolders, nodeSize, driveClient } from '@/lib/drive/drive';
+import { clientFor, invalidateFolders, nodeSize, driveClient } from '@/lib/drive/drive';
 import { placeTakesWrites } from '@/lib/drive/queued-writes';
-import { SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
-import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
+import { saveFailure } from '@/lib/editor/save-failure';
+import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
+import { SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
     openedTarget,
     saveCopy,
@@ -250,11 +251,10 @@ type GuardRef = { readonly current: EditGuard };
 
 const sessionEnding = () => unlockedNow() === null || !deviceSession.open();
 
-function saveFailure(error: unknown) {
-    if (error instanceof RunStopped || error instanceof SaveRefused) return error.message;
+function editFailure(error: unknown) {
     if (error instanceof Error && Object.values(IMAGE_EDIT_WORDS).includes(error.message))
         return error.message;
-    return driveError(error);
+    return saveFailure(error);
 }
 
 /* What the next mark of each tool is drawn with: its colour, and how many times the usual size (markSizes). */
@@ -339,10 +339,7 @@ export function ImageEditor({
     const [opened, setOpened] = useState<Opened | null>(null);
     const opening = useRef(0);
     const target = useRef<EditTarget>(openedTarget(node));
-    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(
-        useDrive().rootId,
-        ended,
-    );
+    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(useDrive(), ended);
 
     /* The recorded operations with Undo and Redo, and the edit as last saved. */
     const [history, setHistory] = useState(startHistory);
@@ -736,14 +733,20 @@ export function ImageEditor({
 
     /*
      * Render and save. `mode`: a new version (from `onTopOf`, Save on top's, or the version the
-     * session is at), a new file beside the source (`mark` names why), or a new version and then
+     * session is at), a new file beside the source (`mark` names why) or in the person's own files
+     * (`mine`: what the button pressed said), or a new version and then
      * every earlier one deleted (`replace`, once confirmed).
      */
     const save = useCallback(
         async (
             how: (
                 | { mode: 'version'; onTopOf?: string }
-                | { mode: 'file'; mark: 'none' | 'redacted' | 'no-location'; asCopy?: boolean }
+                | {
+                      mode: 'file';
+                      mark: 'none' | 'redacted' | 'no-location';
+                      asCopy?: boolean;
+                      mine?: boolean;
+                  }
                 | { mode: 'replace'; mark: 'redacted' | 'no-location'; onTopOf?: string }
             ) & { edit: Edit; begun?: boolean },
         ) => {
@@ -786,18 +789,20 @@ export function ImageEditor({
                 running.current = render;
                 rendered = await render.result;
                 if (!live(taken)) return;
-                const asFile = how.mode === 'file' ? await copyFolder(file) : null;
-                const listing = asFile ? null : await beside(file);
+                const mine = how.mode === 'file' && how.mine === true;
+                const asFile = how.mode === 'file' ? await copyFolder(file, mine) : null;
+                const listing = how.mode === 'file' ? null : await beside(file);
                 if (!live(taken)) return;
                 const bytes = new Uint8Array(rendered.image.bytes);
                 const thumbnail = rendered.thumbnail;
-                if (asFile) {
+                if (asFile?.folder) {
+                    const into = asFile.folder;
                     const made = await saveCopy(
                         start,
                         {
                             file,
                             source,
-                            folder: asFile.folder,
+                            folder: into,
                             bytes,
                             name: newName,
                             mime: MIME[outFormat],
@@ -805,13 +810,13 @@ export function ImageEditor({
                         },
                         {
                             stillOn: () => live(taken),
-                            check: (nodes) => clientFor(file.workspaceId).checkNow(nodes),
+                            check: checkSources,
                         },
                     );
                     if (!live(taken)) return;
                     landed = true;
                     const located = made.node
-                        ? (await copyFolder(file).catch(() => null))?.children.find(
+                        ? (await copyFolder(file, mine).catch(() => null))?.children.find(
                               (child) => child.id === made.node?.id,
                           )
                         : undefined;
@@ -827,7 +832,7 @@ export function ImageEditor({
                         counted();
                     }
                     setStatus(imageEditorWords.savedAs(located?.name ?? newName));
-                    void invalidateFolders(queryClient, asFile.folder.id);
+                    void invalidateFolders(queryClient, into.id);
                     return;
                 }
                 const listed = listing?.file;
@@ -911,7 +916,7 @@ export function ImageEditor({
                 if (!live(taken)) return;
                 if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
                     openStorageFull();
-                setFailure(saveFailure(error));
+                setFailure(editFailure(error));
                 askShares();
             } finally {
                 rendered?.image.release();
@@ -981,7 +986,7 @@ export function ImageEditor({
                 // The session that asked is over: nothing is decided, and the page asks whether one still is
                 // (routes/_authenticated/app), which ends this one or finds another tab's.
                 endSaving(false);
-                setFailure(saveFailure(told.refusal));
+                setFailure(editFailure(told.refusal));
                 void queryClient.refetchQueries({ queryKey: sessionKeys.user });
                 return;
             }
@@ -1007,7 +1012,7 @@ export function ImageEditor({
         if (!toMine) return void decide(edit);
         // A HEIC or a motion photo becomes a JPEG: named as its first save anywhere is.
         const apart = savedApart(opened.summary) && target.current.file.id === opened.file.id;
-        void save({ mode: 'file', mark: 'none', asCopy: !apart, edit });
+        void save({ mode: 'file', mark: 'none', asCopy: !apart, mine: true, edit });
     }, [opened, closed, tool, settle, removeDetails, saved, decide, toMine, save]);
 
     /*
@@ -1746,7 +1751,11 @@ export function ImageEditor({
                             onClick={() => {
                                 if (!stale) return;
                                 setStale(null);
-                                void save({ ...copyAfterStale(stale.attempt), edit: stale.edit });
+                                void save({
+                                    ...copyAfterStale(stale.attempt),
+                                    mine: toMine,
+                                    edit: stale.edit,
+                                });
                             }}
                         >
                             {toMine ? SAVE_TO_MINE : imageEditorWords.copy}

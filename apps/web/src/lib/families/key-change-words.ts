@@ -1,4 +1,4 @@
-import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
+import { KEY_CHANGE_PENDING, OLDER_FOLDER_KEY, OLDER_WORKSPACE_KEY } from '@hushos/crypto/protocol';
 
 /*
  * The crypto worker refuses a write in a family folder a key change has not
@@ -11,7 +11,10 @@ import { KEY_CHANGE_PENDING } from '@hushos/crypto/protocol';
  */
 export const KEY_CHANGE_WAIT = 'This folder is being updated. Try again in a moment.';
 
-/* A worker's sentence as the person reads it: only the exact key-change refusal is reworded. */
+/* The worker's sentences for a key change this device hasn't followed yet, on a write and on opening. */
+export const KEY_CHANGES = [KEY_CHANGE_PENDING, OLDER_WORKSPACE_KEY, OLDER_FOLDER_KEY];
+
+/* A worker's sentence as the person reads it: only the exact key-change refusals are reworded. */
 export function keyChangeWords(message: string) {
-    return message === KEY_CHANGE_PENDING ? KEY_CHANGE_WAIT : message;
+    return KEY_CHANGES.includes(message) ? KEY_CHANGE_WAIT : message;
 }

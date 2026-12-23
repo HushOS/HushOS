@@ -270,14 +270,22 @@ export function Preview({
         liveSession.current = editing?.session ?? null;
     }, [editing?.session]);
     const session = editing?.session ?? null;
+    // The drive of the file being written, known as a copy lands: a close waiting on that save asks it.
+    const writingIn = useRef<string | null>(null);
+    useEffect(() => {
+        writingIn.current = null;
+    }, [session]);
     const sessionCalls = useMemo(
         () => ({
             onDirty: (value: boolean) => {
                 if (session === null || liveSession.current !== session) return;
                 dirtyNow.current = value;
             },
-            onTarget: (target: DriveNode) =>
-                setEditing((now) => (now && now.session === session ? { ...now, target } : now)),
+            onTarget: (target: DriveNode) => {
+                if (session !== null && liveSession.current === session)
+                    writingIn.current = target.workspaceId;
+                setEditing((now) => (now && now.session === session ? { ...now, target } : now));
+            },
             onRead: (versionId: string | null, row?: DriveNode, contentUnknown?: boolean) =>
                 setEditing((now) =>
                     now && now.session === session
@@ -349,13 +357,18 @@ export function Preview({
     };
     const over = editing === null;
     // Saved to the person's own files meanwhile: what the editor is on now didn't end.
-    const mine = editing !== null && editing.target.workspaceId !== editing.start.workspaceId;
+    const openedIn = editing?.start.workspaceId;
+    const mine = editing !== null && editing.target.workspaceId !== openedIn;
+    // Whether what the editor writes now can't be changed where it is: never asked of the file it was opened from.
+    const editingEnded =
+        editing !== null && !mine && (onEnded !== undefined || viewOnly?.(editing.target) === true);
     useEffect(() => {
         if (!onEnded || mine) return;
         if (over) return onEnded();
         const session = liveSession.current;
         const leave = () => {
             if (liveSession.current !== session || dirtyNow.current) return;
+            if (writingIn.current !== null && writingIn.current !== openedIn) return;
             guard.current.discarded = true;
             liveSession.current = null;
             setEditing(null);
@@ -364,7 +377,7 @@ export function Preview({
         const finishing = guard.current.finishing?.();
         if (finishing) void finishing.then((landed) => landed && leave());
         else leave();
-    }, [onEnded, over, mine]);
+    }, [onEnded, over, mine, openedIn]);
     const canEditText =
         current !== null &&
         editableFile(current, sniffed !== null && current.currentVersion?.id === sniffed) &&
@@ -658,10 +671,7 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
-                                        ended={
-                                            onEnded !== undefined ||
-                                            viewOnly?.(editing.start) === true
-                                        }
+                                        ended={editingEnded}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}
@@ -676,10 +686,7 @@ export function Preview({
                                         node={editing.start}
                                         actions={actions}
                                         guard={guard}
-                                        ended={
-                                            onEnded !== undefined ||
-                                            viewOnly?.(editing.start) === true
-                                        }
+                                        ended={editingEnded}
                                         askDiscard={askDiscard}
                                         onTarget={sessionCalls.onTarget}
                                         onDirty={sessionCalls.onDirty}

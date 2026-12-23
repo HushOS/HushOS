@@ -274,10 +274,11 @@ struct TextEditorScreen: View {
                             isPresented: $choosing, titleVisibility: .visible, presenting: stale) { choice in
             if let current = choice.currentVersionId {
                 Button(EditorWords.onTop) { stale = nil; begin { await save(onTopOf: current) } }
-                Button(EditorWords.copy) { stale = nil; begin { await saveCopy() } }
+                Button(EditorWords.copy) { stale = nil; saveAsCopy(mine: false) }
                 Button(EditorWords.theirs, role: .destructive) { choosing = false; confirmTheirs = true }
             } else {
-                Button(toMine ? EditorWords.toMine : EditorWords.copy) { stale = nil; begin { await saveCopy() } }
+                let mine = toMine
+                Button(mine ? EditorWords.toMine : EditorWords.copy) { stale = nil; saveAsCopy(mine: mine) }
             }
             Button(EditorWords.cancel, role: .cancel) { stale = nil }
         } message: { choice in
@@ -331,7 +332,7 @@ struct TextEditorScreen: View {
         }
         if phase == .editing {
             ToolbarItem(placement: .confirmationAction) {
-                Button { begin { if toMine { await saveCopy() } else { await save() } } } label: {
+                Button { if toMine { saveAsCopy(mine: true) } else { begin { await save() } } } label: {
                     if saving { ProgressView() } else { HeaderWord(text: toMine ? EditorWords.toMine : EditorWords.save) }
                 }
                 .disabled(!edited || saving || !savable)
@@ -930,16 +931,18 @@ struct TextEditorScreen: View {
         } catch {
             if sessionRefused(error) { return }
             guard stillOn(token) else { return }
-            failure = ErrorWords.say(error) ?? EditorWords.saveFailed
+            failure = EditorWords.saveFailure(error)
         }
     }
 
-    private func saveCopy() async {
-        guard savable, let file = target, let from = source, let token = session.take(store.vault) else { return }
+    /* `mine`: into the person's own files, not beside this one. Settled by the button pressed, whatever is found out while it saves. */
+    private func saveAsCopy(mine: Bool) { begin { await saveCopy(mine: mine) } }
+
+    private func saveCopy(mine: Bool) async {
+        guard savable || mine, let file = target, let from = source, let token = session.take(store.vault) else { return }
         let vault = token.owner
         let text = editor.text
         guard let state = saveState else { return }
-        let mine = toMine
         saving = true
         failure = nil
         defer { saving = false }
@@ -947,7 +950,14 @@ struct TextEditorScreen: View {
         let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
         do {
-            let folder = mine ? try await vault.myFiles() : try await vault.editTarget(file, at: destination).folder
+            let found = mine ? try await vault.myFiles() : try await vault.editTargetIfThere(file, at: destination)?.folder
+            guard stillOn(token) else { return }
+            guard let folder = found else {
+                refused = true
+                stale = StaleVersion(currentVersionId: nil)
+                choosing = true
+                return
+            }
             let sources = try await vault.copySources(of: from, named: file, contentKnown: textSource.known)
             guard stillOn(token) else { return }
             let made = try await TextSave.copy(bytes, of: file, in: folder, sources: sources, start: TextSave.runs(vault),
@@ -960,6 +970,7 @@ struct TextEditorScreen: View {
             // The text went into the copy: the file it came from keeps no draft of it, unless typed into since.
             if TextEditing.same(editor.text, text) { removeDraft(of: file) }
             if mine { (destination, refused) = (EditDestination(in: folder), false) }
+            heldWork()?.moved(to: made.file, grant: store.editGrant(for: made.file))
             target = made.file
             startedFrom = destination?.holds(made.file) == true ? made.versionId : nil
             // The copy's file starts a session of its own: its first save after this is a new version of it.
@@ -975,7 +986,7 @@ struct TextEditorScreen: View {
         } catch {
             if sessionRefused(error) { return }
             guard stillOn(token) else { return }
-            failure = ErrorWords.say(error) ?? EditorWords.saveFailed
+            failure = EditorWords.saveFailure(error)
         }
     }
 
@@ -1214,7 +1225,12 @@ enum EditorWords {
     static let saving = "Saving"
     static let saved = "Saved"
     static func savedCopy(_ name: String) -> String { "Saved as “\(name)”" }
-    static let saveFailed = "This couldn’t be saved, so nothing was kept."
+    static let saveFailed = "This couldn’t be saved. Try again."
+    /* What went wrong with a save. A run's "nothing was kept" speaks of files it made; here the work is still in the editor. */
+    static func saveFailure(_ error: Error) -> String {
+        guard let words = ErrorWords.say(error, otherwise: saveFailed), words != SaveRuns.failed else { return saveFailed }
+        return words
+    }
     static let failed = "This file couldn’t be opened for editing."
     static let tryAgain = "Try again"
     static let close = "Close"

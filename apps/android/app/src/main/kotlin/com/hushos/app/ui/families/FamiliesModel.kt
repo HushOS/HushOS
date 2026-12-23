@@ -1341,12 +1341,12 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         return area.openable && area.write == com.hushos.app.data.families.AreaWrite.WRITABLE
     }
 
-    /* The same for an editor's save: false only where the family's accepted check says this device may only read; null where it can't be told now. */
+    /* The same for an editor's save: false only where the family's accepted check says this device may only read; null where it can't be told now, a folder that didn't open among them. */
     fun mayWriteNow(workspaceId: String): Boolean? {
         if (writable(workspaceId)) return true
         val view = (states[folders.groupOfWorkspace(workspaceId)] as? FamilyState.Accepted)?.view ?: return null
         val area = view.areas.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) } ?: return null
-        return if (area.write == com.hushos.app.data.families.AreaWrite.READ_ONLY) false else null
+        return if (area.openable && area.write == com.hushos.app.data.families.AreaWrite.READ_ONLY) false else null
     }
 
     fun writable(item: Opened): Boolean = isFamilyItem(item) && writable(item.node.workspaceId)

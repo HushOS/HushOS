@@ -63,16 +63,11 @@ import { useMediaQuery } from '@/hooks/use-mobile';
 import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { unlockedNow } from '@/lib/auth/auth-view';
 import { deviceSession } from '@/lib/account/device-session';
-import {
-    clientFor,
-    driveError,
-    invalidateFolders,
-    nodeSize,
-    refuseChange,
-} from '@/lib/drive/drive';
+import { invalidateFolders, nodeSize, refuseChange } from '@/lib/drive/drive';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
 import { authClient } from '@/lib/auth/auth-client';
-import { SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
+import { saveFailure } from '@/lib/editor/save-failure';
+import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { flushBeforeLock } from '@/lib/editor/draft-flush';
 import {
     createDraftWriter,
@@ -95,7 +90,7 @@ import { frameThrottle, type FrameThrottle } from '@/lib/editor/frame-throttle';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
 import { MARKDOWN_LIMIT } from '@/lib/viewers/markdown/markdown-limit';
 import { openReader, previewKindOf, readAll, type ReadProgress } from '@/lib/viewers/previews';
-import { RunStopped, SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
+import { SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
     type Block,
     lineForOffset,
@@ -417,12 +412,6 @@ function baseExtensions(): Extension[] {
 /* Lock or sign-out: no account unlocked here, or this browser's session ending. Nothing waits on changes then. */
 const sessionEnding = () => unlockedNow() === null || !deviceSession.open();
 
-/* What went wrong with a save, in the save path's own words where it has them. */
-function saveFailure(error: unknown) {
-    if (error instanceof RunStopped || error instanceof SaveRefused) return error.message;
-    return driveError(error);
-}
-
 /*
  * Whether the text is past what the Markdown renderer takes (MARKDOWN_LIMIT, in UTF-8 bytes), counted
  * only when its length can't already tell: UTF-8 never takes fewer bytes than UTF-16 units, nor more
@@ -580,10 +569,7 @@ export function TextEditor({
     onRead: (versionId: string | null, row?: DriveNode, contentUnknown?: boolean) => void;
 }) {
     const queryClient = useQueryClient();
-    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(
-        useDrive().rootId,
-        shareEnded,
-    );
+    const { toMine, beside, copyFolder, copied, askShares } = useSavePlace(useDrive(), shareEnded);
     const leaving = useRef(onLeave);
     const mounted = useRef(true);
     useEffect(() => {
@@ -1499,15 +1485,17 @@ export function TextEditor({
         setStatus(null);
         setFailure(null);
         try {
-            const listing = await copyFolder(file);
+            const listing = await copyFolder(file, toMine);
             if (!live(taken)) return;
+            const into = listing.folder;
+            if (!into) return setStale({ currentVersionId: null });
             const made = await saveCopy(
                 start,
-                { file, source, folder: listing.folder, bytes },
+                { file, source, folder: into, bytes },
                 {
                     stillOn: () => live(taken),
                     // Who wrote what the copy is made from, as trust stands now (not when it opened).
-                    check: (nodes) => clientFor(file.workspaceId).checkNow(nodes),
+                    check: checkSources,
                     // Text from a restored draft of another version: re-sealed, never vouched for.
                     sourceUnknown: !textSource.current.known,
                 },
@@ -1517,11 +1505,11 @@ export function TextEditor({
             // The copy is the run's own (its id, and the version its upload minted, never the reply
             // row's); a listing only supplies its row, in the same folder and workspace, asked twice.
             const locate = async () =>
-                (await copyFolder(file).catch(() => null))?.children.find(
+                (await copyFolder(file, toMine).catch(() => null))?.children.find(
                     (child) =>
                         child.id === made.node?.id &&
-                        child.workspaceId === listing.folder.workspaceId &&
-                        child.parentId === listing.folder.id,
+                        child.workspaceId === into.workspaceId &&
+                        child.parentId === into.id,
                 );
             const listed = made.node ? ((await locate()) ?? (await locate())) : undefined;
             if (!live(taken)) return;
@@ -1556,6 +1544,7 @@ export function TextEditor({
             endSaving(landed);
         }
     }, [
+        toMine,
         copyFolder,
         copied,
         start,

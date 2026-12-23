@@ -452,11 +452,13 @@ extension Vault {
 
     /*
      * The same for a save, nil when the server itself says that folder isn't there for this person: their share ended, or it
-     * is gone. A failure that isn't its own answer throws. A family's folder never answers nil: what was written there isn't
-     * carried out of it.
+     * is gone or in the Trash. A failure that isn't its own answer throws. A family's folder that isn't there never answers nil,
+     * as the family may have let them go, and what was written there isn't carried out of it; one in the Trash still knows them.
      */
     public func editTargetIfThere(_ file: Opened, at destination: EditDestination? = nil) async throws -> (folder: Opened, file: Opened?)? {
-        do { return try await editTarget(file, at: destination) } catch DriveAPIError.notFound(let words) {
+        do { return try await editTarget(file, at: destination) } catch DriveAPIError.trashed {
+            return nil
+        } catch DriveAPIError.notFound(let words) {
             guard !isFamilyWorkspace(file.node.workspaceId), let at = destination ?? EditDestination(of: file),
                   try await answersGone(NodeRef(workspaceId: at.workspaceId, nodeId: at.parentId), isFolder: true) else { throw DriveAPIError.notFound(words) }
             return nil

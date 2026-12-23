@@ -245,12 +245,12 @@ final class DriveStore {
      */
     func editAccess(_ work: EditorWork) -> EditAccess {
         // A draft still offered is unsaved text too.
-        editAccess(file: work.state?.target ?? work.file, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
     }
 
     /* The same for the image editor's held work. */
     func imageAccess(_ work: ImageEditorWork) -> EditAccess {
-        editAccess(file: work.state?.target ?? work.file, grant: work.grant, unsaved: work.state?.unsaved ?? false)
+        editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false)
     }
 
     private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
@@ -317,7 +317,7 @@ final class DriveStore {
     func parkedEditorDropped(_ work: EditorWork) {
         // Its family removed: its draft goes too, as nothing may offer that text in the file again. Let go for any other
         // reason (a share that ended, another session), the draft stays: it may be the only copy of the text.
-        if editAccess(work) == .lost { dropFamilyDraft(of: work.state?.target ?? work.file) }
+        if editAccess(work) == .lost { dropFamilyDraft(of: work.target) }
         work.box.forget()
         holdForEditor(nil)
         editorClosed()

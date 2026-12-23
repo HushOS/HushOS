@@ -158,6 +158,22 @@ export function editTargetOf(listing: FolderListing, file: DriveNode) {
 }
 
 /*
+ * The top of the person's own files in a listing asked for as theirs, or a throw when the listing
+ * answers for another folder: what an ended share or a read-only folder leaves unsaved is never
+ * sealed into anyone else's.
+ */
+export function myFilesOf(listing: FolderListing, own: { workspaceId: string; rootId: string }) {
+    const { folder, children } = listing;
+    if (
+        folder.id !== own.rootId ||
+        folder.workspaceId !== own.workspaceId ||
+        folder.kind !== 'folder'
+    )
+        throw new Error('HushOS answered with a different item, so nothing was saved.');
+    return { folder, children };
+}
+
+/*
  * A new version of `file` holding `bytes`, unless the file moved on from `startedFrom`; in an
  * editing session, amending the session's version `session.amends` names (sessionSave).
  */

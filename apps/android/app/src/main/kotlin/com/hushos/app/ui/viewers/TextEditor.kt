@@ -121,7 +121,10 @@ object EditorWords {
     const val SAVING = "Saving"
     const val SAVED = "Saved"
     fun savedCopy(name: String) = "Saved as “$name”"
-    const val SAVE_FAILED = "This couldn’t be saved, so nothing was kept."
+    const val SAVE_FAILED = "This couldn’t be saved. Try again."
+
+    /* What went wrong with a save. A run's "nothing was kept" speaks of files it made; here the work is still in the editor. */
+    fun saveFailure(error: Throwable): String = SaveRuns.reason(error)?.takeUnless { it == SaveRuns.FAILED } ?: SAVE_FAILED
     const val FAILED = "This file couldn’t be opened for editing."
     const val TRY_AGAIN = "Try again"
     const val CLOSE = "Close"
@@ -764,14 +767,16 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         saveJob?.cancel()
         saveJob = scope.launch {
             var into: Opened? = null
+            var gone = false
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     // The copy keeps the file's encoding and line breaks too, written out off the main thread.
                     val bytes = state.bytes(text, dialect)
                     val writer = writer(vault)
-                    val folder = if (mine) writer.myFiles() else writer.editTarget(file, destination).first
+                    val folder = if (mine) writer.myFiles() else writer.editTargetIfThere(file, destination)?.first
                     into = folder
-                    bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
+                    gone = folder == null
+                    if (folder == null) null else bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
                         stillOn = { session.live(token) })
                 }
             }
@@ -780,7 +785,12 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 return@launch
             }
             if (!session.live(token)) return@launch
-            result.onSuccess { (bytes, made) ->
+            if (gone) {
+                folderGone = true
+                stale = Stale(null)
+            }
+            result.onSuccess { saved ->
+                val (bytes, made) = saved ?: return@onSuccess
                 // From here on the editor writes the copy, by the run's own row and version; the file someone else saved
                 // stays theirs. The copy went into the editor's folder: a row answered from elsewhere sets no version to go
                 // on from, and the next save finds it gone from here.
@@ -804,13 +814,13 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 status = EditorWords.savedCopy(made.file.name)
                 saved(made.file.node.parentId)
             }.onFailure { failure = failureWords(it) }
-            settledSave(result.isSuccess)
+            settledSave(result.getOrNull() != null)
         }
     }
 
     /* What went wrong with a save or a copy; half a character in the text saved nothing and keeps the text. */
     private fun failureWords(error: Throwable) =
-        if (error is TextEditing.HalfCharacter) EditorWords.HALF_CHARACTER else SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
+        if (error is TextEditing.HalfCharacter) EditorWords.HALF_CHARACTER else EditorWords.saveFailure(error)
 
     /* Their version, read in place of this text (after the person confirmed). */
     fun openTheirs() {

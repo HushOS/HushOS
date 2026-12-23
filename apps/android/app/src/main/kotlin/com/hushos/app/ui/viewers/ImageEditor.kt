@@ -568,7 +568,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     fun save() {
         val marking = marking?.takeIf { edited && it.list.held == null } ?: return
-        if (toMine && phase == Phase.Editing && !busy) perform(ImageEditing.Plan.NewFile(EditedMark.NONE), edit = marking.hold())
+        if (toMine && phase == Phase.Editing && !busy) perform(ImageEditing.Plan.NewFile(EditedMark.NONE), edit = marking.hold(), mine = true)
         else decide()
     }
 
@@ -676,7 +676,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             is ImageEditing.Plan.ReplaceAndPurge -> plan.mark
             ImageEditing.Plan.Version -> EditedMark.NONE
         }
-        perform(ImageEditing.Plan.NewFile(mark), edit = was.edit)
+        perform(ImageEditing.Plan.NewFile(mark), edit = was.edit, mine = toMine)
     }
 
     private class Result(val saved: ImageSaved, val name: String?, val made: Opened?)
@@ -687,7 +687,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         marking?.release()
     }
 
-    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit) {
+    /* `mine`: a new file goes to the person's own files, not beside this one. Settled by the button pressed, whatever is found out while it saves. */
+    private fun perform(plan: ImageEditing.Plan, onTopOf: String? = null, edit: PictureEdit, mine: Boolean = false) {
         if (phase != Phase.Editing || busy) return
         val token = session.take() ?: return
         val vault = token.owner
@@ -729,10 +730,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         }
                         val stillOn = { session.live(token) }
                         val writer = writer(vault)
-                        // A new file goes to the person's own files once this folder isn't theirs to open.
-                        val mine = toMine && plan is ImageEditing.Plan.NewFile
-                        val found = if (mine) writer.myFiles().also { into = it } to null
-                            else if (plan is ImageEditing.Plan.NewFile) writer.editTarget(file, destination)
+                        val found = if (mine && plan is ImageEditing.Plan.NewFile) writer.myFiles().also { into = it } to null
                             else writer.editTargetIfThere(file, destination).also { gone = it == null }
                         val (folder, listed) = found ?: return@runCatching Result(ImageSaved(TextSaved.Stale(null)), null, null)
                         val start = TextSave.runs(writer, SaveRunJournal.of(context))
@@ -767,11 +765,6 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             if (!session.live(token)) return@launch
             if (gone) folderGone = true
             result.onSuccess { done ->
-                into?.let {
-                    destination = TextEditing.Destination.into(it)
-                    folderGone = false
-                    unchangeable = null
-                }
                 when (val saved = done.saved.saved) {
                     is TextSaved.Stale -> {
                         status = null
@@ -781,8 +774,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         // A new file is the session's only where the editor can write to it from here on (in its folder);
                         // one that landed elsewhere, or can't be told, stays unsaved here, so the next save asks again
                         // rather than writing over the original.
-                        val located = done.made?.let { destination?.holds(it) == true }
+                        val place = into?.let(TextEditing.Destination::into) ?: destination
+                        val located = done.made?.let { place?.holds(it) == true }
                         if (done.made != null && located == true) {
+                            // Its place, its right to write and its file move on together.
+                            destination = place
+                            folderGone = false
+                            unchangeable = null
                             target = done.made
                             startedFrom = saved.versionId
                             saveSession = SaveSession()
@@ -829,7 +827,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
 
     private fun failureWords(error: Throwable): String = when {
         error is ImageRender.Refused && (error.code == "too-many-pixels" || error.code == "too-large-here") -> ImageEditing.TOO_LARGE
-        else -> SaveRuns.reason(error) ?: EditorWords.SAVE_FAILED
+        else -> EditorWords.saveFailure(error)
     }
 
     /* Their version, read in place of this edit (after the person confirmed). */

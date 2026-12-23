@@ -205,17 +205,7 @@ struct ImageEditorScreen: View {
         }
         .confirmationDialog(stale?.currentVersionId == nil ? EditorWords.goneTitle : EditorWords.staleTitle,
                             isPresented: $choosingStale, titleVisibility: .visible, presenting: stale) { choice in
-            if let current = choice.currentVersionId {
-                Button(EditorWords.onTop) {
-                    stale = nil
-                    saveOnTop(of: current, after: choice.attempt)
-                }
-                Button(EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.attempt)) } }
-                Button(EditorWords.theirs, role: .destructive) { choosingStale = false; confirmTheirs = true }
-            } else {
-                Button(toMine ? EditorWords.toMine : EditorWords.copy) { stale = nil; begin { await saveNewFile(mark: copyMark(choice.attempt)) } }
-            }
-            Button(EditorWords.cancel, role: .cancel) { stale = nil; marking.answered() }
+            staleButtons(choice, mine: toMine)
         } message: { choice in
             Text(choice.currentVersionId == nil ? EditorWords.goneText : EditorWords.staleText)
         }
@@ -599,7 +589,7 @@ struct ImageEditorScreen: View {
     private func save() {
         guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
         failure = nil
-        if toMine { return begin { await saveNewFile(mark: .none) } }
+        if toMine { return begin { await saveNewFile(mark: .none, mine: true) } }
         decisions.save(over: startedFrom, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
@@ -612,7 +602,7 @@ struct ImageEditorScreen: View {
     private func go(_ step: ImageDecisions.Step) {
         switch step {
         case .version(let theirs): begin { await saveVersion(onTopOf: theirs) }
-        case .newFile(let mark): begin { await saveNewFile(mark: mark) }
+        case .newFile(let mark): begin { await saveNewFile(mark: mark, mine: false) }
         case .ask(let question):
             asking = question
             choosingSave = true
@@ -624,6 +614,26 @@ struct ImageEditorScreen: View {
     private func copyMark(_ attempt: ImageDecisions.Attempt) -> EditedMark {
         if case .replace(let reason) = attempt { return ImageEditing.mark(reason) }
         return .none
+    }
+
+    /* The answers to a save that found a newer version, or the file gone. `mine` is settled as the buttons show. */
+    @ViewBuilder private func staleButtons(_ choice: Stale, mine: Bool) -> some View {
+        if let current = choice.currentVersionId {
+            Button(EditorWords.onTop) {
+                stale = nil
+                saveOnTop(of: current, after: choice.attempt)
+            }
+            Button(EditorWords.copy) { copyInstead(choice, mine: false) }
+            Button(EditorWords.theirs, role: .destructive) { choosingStale = false; confirmTheirs = true }
+        } else {
+            Button(mine ? EditorWords.toMine : EditorWords.copy) { copyInstead(choice, mine: mine) }
+        }
+        Button(EditorWords.cancel, role: .cancel) { stale = nil; marking.answered() }
+    }
+
+    private func copyInstead(_ choice: Stale, mine: Bool) {
+        stale = nil
+        begin { await saveNewFile(mark: copyMark(choice.attempt), mine: mine) }
     }
 
     private func begin(_ job: @escaping @MainActor () async -> Void) {
@@ -651,7 +661,7 @@ struct ImageEditorScreen: View {
         if ErrorWords.isCancellation(error) || error is TextEditing.SessionEnded || error is CancellationError { return }
         if sessionRefused(error) { return }
         guard stillOn(token) else { return }
-        failure = (error as? ToolFailed)?.message ?? ErrorWords.say(error) ?? EditorWords.saveFailed
+        failure = (error as? ToolFailed)?.message ?? EditorWords.saveFailure(error)
     }
 
     /*
@@ -704,10 +714,10 @@ struct ImageEditorScreen: View {
         }
     }
 
-    /* A new file beside the file: a HEIC's JPEG, a motion photo's picture, a redacted or location-free copy, or a copy after a stale answer. */
-    private func saveNewFile(mark: EditedMark) async {
+    /* A new file beside the file: a HEIC's JPEG, a motion photo's picture, a redacted or location-free copy, or a copy after a stale answer.
+     * `mine`: into the person's own files instead. Settled by the button pressed, whatever is found out while it saves. */
+    private func saveNewFile(mark: EditedMark, mine: Bool) async {
         guard let source, let from = read else { return settled() }
-        let mine = toMine
         guard let (token, bytes, edit, file) = starting() else { return }
         defer { settled() }
         let vault = token.owner
@@ -715,7 +725,12 @@ struct ImageEditorScreen: View {
             let rendered = try await ImageSave.rendered(bytes, edit, name: file.name)
             defer { rendered.release() }
             guard stillOn(token) else { return }
-            let folder = mine ? try await vault.myFiles() : try await vault.editTarget(file, at: destination).folder
+            let found = mine ? try await vault.myFiles() : try await vault.editTargetIfThere(file, at: destination)?.folder
+            guard stillOn(token) else { return }
+            guard let folder = found else {
+                refused = true
+                return showStale(nil, .version)
+            }
             let sources = try await vault.copySources(of: from, named: file)
             guard stillOn(token) else { return }
             let name = imageEditedName(source: file.name, heic: saveState.apart && source.kind == .heic, mark: mark) ?? file.name
@@ -723,12 +738,15 @@ struct ImageEditorScreen: View {
                                                 stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
             status = EditorWords.savedCopy(made.file.name)
-            if mine, made.versionId != nil { (destination, refused) = (EditDestination(in: folder), false) }
             // From here the editor writes the new file, once it is found where it was saved with the version it
             // published. One that can't be found stays unsaved here: the next save asks again, never writing a
             // version of the original.
-            if destination?.holds(made.file) == true, let versionId = made.versionId {
+            let place = mine ? EditDestination(in: folder) : destination
+            if place?.holds(made.file) == true, let versionId = made.versionId {
+                // Its place, its right to write and its file move on together.
+                (destination, refused) = (place, false)
                 marked = ImageEditing.marked(marked ?? shown, after: made.file, versionId: versionId, at: destination)
+                heldWork()?.moved(to: made.file, grant: store.editGrant(for: made.file))
                 target = made.file
                 startedFrom = versionId
                 saveSession = SaveSession()

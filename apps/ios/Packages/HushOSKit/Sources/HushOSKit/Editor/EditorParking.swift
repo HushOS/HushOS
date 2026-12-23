@@ -99,14 +99,26 @@ import Foundation
 @MainActor public final class ParkedEdit<Box: AnyObject, State> {
     public let file: Opened
     public let box: Box
-    /* The share that let this person edit `file` when Edit was chosen (its id); nil for their own file or a family's. */
-    public let grant: String?
+    /*
+     * The file the editor writes now: `file`, until a copy it saved takes its place. Whether the work may stay goes by this one
+     * alone, never by the file it was opened from.
+     */
+    public private(set) var target: Opened
+    /* The share that lets this person edit `target` (its id), taken as the editor took the file up; nil for their own file or a family's. */
+    public private(set) var grant: String?
     public private(set) var state: State?
     public private(set) var reloadFrom: Opened?
 
     public init(file: Opened, box: Box, grant: String? = nil) {
         self.file = file
         self.box = box
+        self.target = file
+        self.grant = grant
+    }
+
+    /* A copy the editor saved is what it writes from here. Said as the copy lands, before anything can ask about access again. */
+    public func moved(to copy: Opened, grant: String?) {
+        target = copy
         self.grant = grant
     }
 
