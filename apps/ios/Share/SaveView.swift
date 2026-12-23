@@ -44,28 +44,29 @@ struct SaveView: View {
     private var items: some View {
         List {
             Section {
-                ForEach(model.items.prefix(6)) { item in
+                let shown = Self.shownFirst(model.items)
+                ForEach(shown) { item in
                     HStack(spacing: Alpine.Space.s3) {
                         PageGlyph(label: Self.label(item.name), name: item.name).frame(width: Theme.mark * 0.66, height: Theme.mark * 0.66 * 54 / 44)
                             .frame(width: Theme.mark, height: Theme.mark)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name).font(Theme.Text.body).foregroundStyle(Alpine.ink).lineLimit(1).truncationMode(.middle)
-                            if item.unreadable {
+                            if item.copy == .unreadable {
                                 Text("Couldn’t be read, so it won’t be saved.").font(Theme.Text.footnote).foregroundStyle(Alpine.danger)
+                            } else if item.copy == .reading {
+                                ProgressView().controlSize(.mini).accessibilityLabel("Reading")
                             } else if let note = model.note {
                                 Text(note).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                             } else if let size = item.size {
                                 Text(formatBytes(size)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                            } else {
-                                ProgressView().controlSize(.mini)
                             }
                         }
                     }
                     .frame(minHeight: Theme.row)
                     .alpineRow()
                 }
-                if model.items.count > 6 {
-                    Text("and \(model.items.count - 6) more").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
+                if model.items.count > shown.count {
+                    Text("and \(model.items.count - shown.count) more").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                 }
             }
             Section {
@@ -93,11 +94,20 @@ struct SaveView: View {
             Section {
                 Button { Task { await model.save() } } label: { Text(saving ? "Saving…" : "Save").frame(maxWidth: .infinity) }
                     .buttonStyle(PrimaryCapsuleStyle())
-                    .disabled(saving || model.folder == nil || !model.items.contains { $0.copy != nil })
+                    .disabled(saving || model.folder == nil || !model.canSave)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
         }
         .alpineGrouped()
+    }
+
+    /* The rows shown of what is saved: six, those that couldn't be read first and all of them, then those still being read. */
+    private static func shownFirst(_ items: [SaveModel.Item]) -> [SaveModel.Item] {
+        guard items.count > 6 else { return items }
+        let unread = items.filter { $0.copy == .unreadable }
+        let reading = items.filter { $0.copy == .reading }
+        let here = items.filter { $0.copy != .unreadable && $0.copy != .reading }
+        return Array((unread + reading + here).prefix(max(6, unread.count)))
     }
 
     static func label(_ name: String) -> String? {

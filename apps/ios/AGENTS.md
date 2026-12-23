@@ -968,6 +968,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 ### Save to HushOS
 
 - Files: `HushOSKit/Transfers/SaveTargets.swift`, `Share/SaveModel.swift`/`SaveView.swift` (Android's SaveTargets).
+- Nothing is saved while a shared file is still being read: the button and `save()` both ask `StagedSave.ready` (Android's `SaveViewModel.canSave`). A file that couldn't be read is said, and stands first among the rows. So is one picked for an upload that didn't come along (`Uploads.swift`, `sayMissing`), until it is read.
 - The picker lists Files' own folders, then each family this account is an accepted member of, under its name, with the folders this phone may write in.
 - Every family call goes through the session's own `FamilySync.shared(for:)` (none once the session ended). Only while the sheet's session is still the keychain's (`SaveTargets.stands`, `SessionEnded`).
 - Before sealing into a family folder, the family is checked again (`SaveTargets.open`).

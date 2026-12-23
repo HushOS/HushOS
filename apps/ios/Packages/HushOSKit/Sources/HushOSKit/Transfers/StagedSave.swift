@@ -10,6 +10,27 @@ import Foundation
 public enum StagedSave {
     public static let failed = "Couldn’t save it. Try again."
 
+    /* How far the copy of one shared file is. Another app may bring its files down first, each in its own time. */
+    public enum Copy: Equatable, Sendable {
+        case reading, here(URL), unreadable
+    }
+
+    /*
+     * What Save sends: every file that could be read. Nil while one is still being read: saved without it, the sheet would
+     * close and nobody would hear that a file stayed behind.
+     */
+    public static func ready(_ copies: [Copy]) -> [URL]? {
+        var here: [URL] = []
+        for copy in copies {
+            switch copy {
+            case .reading: return nil
+            case .here(let url): here.append(url)
+            case .unreadable: continue
+            }
+        }
+        return here
+    }
+
     /*
      * Runs `seal` on the file at `directory/content`, under the queue folder's protection (a shared file keeps the class it
      * was made with, and one sealed only while unlocked couldn't be read again for a re-seal). Linked in rather than moved:

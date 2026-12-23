@@ -39,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,7 +83,9 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     enum class Phase { OPENING, SIGNED_OUT, READY, SAVING, ASK, DONE }
 
     /* One thing to save: its name, type and size, and the copy once it's made. */
-    data class Item(val name: String, val mime: String?, val size: Long?, val copy: File? = null, val unreadable: Boolean = false)
+    data class Item(val name: String, val mime: String?, val size: Long?, val copy: File? = null, val unreadable: Boolean = false) {
+        val reading get() = copy == null && !unreadable
+    }
 
     var phase by mutableStateOf(Phase.OPENING)
     val items = mutableStateListOf<Item>()
@@ -100,7 +104,8 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     /* The items the queue took, by their place in `items`: a copy that isn't there any more says nothing of it, Android empties the cache too. */
     private val queued = mutableStateMapOf<Int, Unit>()
     private val waiting get() = items.withIndex().filter { (at, item) -> at !in queued && !item.unreadable }
-    val canSave get() = waiting.isNotEmpty()
+    /* Every file read, or known not to be readable: one that fails after Save was pressed would go unsaid. */
+    val canSave get() = waiting.isNotEmpty() && items.none { it.reading }
     /* Those whose copy went before the queue had it, until they are said. */
     private val lost = ArrayList<String>()
     private var started = false
@@ -228,6 +233,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun save() {
+        if (!canSave) return
         val target = folder ?: return
         val saving = targets ?: return
         val from = vault ?: return
@@ -303,6 +309,11 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
     }
 }
 
+/* The rows shown of what is saved: six, those that couldn't be read first and all of them, then those still being read. */
+private fun shownFirst(items: List<SaveViewModel.Item>): List<SaveViewModel.Item> =
+    if (items.size <= 6) items.toList()
+    else items.sortedBy { if (it.unreadable) 0 else if (it.reading) 1 else 2 }.take(maxOf(6, items.count { it.unreadable }))
+
 @Composable
 private fun Items(model: SaveViewModel, change: () -> Unit) {
     val alpine = Alpine.colors
@@ -310,19 +321,20 @@ private fun Items(model: SaveViewModel, change: () -> Unit) {
     Column(Modifier.padding(bottom = AlpineSpace.S6)) {
         Text("Save to HushOS", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
         Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
-            for (item in model.items.take(6)) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S6), verticalAlignment = Alignment.CenterVertically) {
+            val shown = shownFirst(model.items)
+            for (item in shown) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S6), verticalAlignment = Alignment.CenterVertically) {
                 PageMark(item.name)
                 Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {
                     Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-                    val detail = when {
+                    if (item.reading) CircularProgressIndicator(Modifier.padding(top = AlpineSpace.S1).size(16.dp).semantics { contentDescription = "Reading" }, strokeWidth = 2.dp)
+                    else when {
                         item.unreadable -> "Couldn’t be read, so it won’t be saved."
                         model.note != null -> model.note
                         else -> item.size?.let(::formatBytes)
-                    }
-                    detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (item.unreadable) alpine.danger else alpine.inkMuted) }
+                    }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (item.unreadable) alpine.danger else alpine.inkMuted) }
                 }
             }
-            if (model.items.size > 6) Text("and ${model.items.size - 6} more", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
+            if (model.items.size > shown.size) Text("and ${model.items.size - shown.size} more", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
         }
         HorizontalDivider(color = alpine.divider, modifier = Modifier.padding(vertical = AlpineSpace.S2))

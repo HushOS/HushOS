@@ -56,7 +56,9 @@ private struct UploadFlow: ViewModifier {
                 if importingFolder {
                     if let url = urls.first { queueFolder(url) }
                 } else {
-                    queue(urls.compactMap(Self.stage))
+                    let staged = urls.compactMap(Self.stage)
+                    queue(staged)
+                    sayMissing(urls.count - staged.count, full: false)
                 }
             }
             .onChange(of: showingFolder) { _, on in if on { importingFolder = true } }
@@ -115,19 +117,26 @@ private struct UploadFlow: ViewModifier {
                 store.markWaiting(ticket)
                 Task {
                     var staged: [StagedFile] = []
+                    var full = false
                     for item in items {
                         let type = item.supportedContentTypes.first
                         let name = "\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)))-\(UUID().uuidString.prefix(6)).\(type?.preferredFilenameExtension ?? "bin")"
-                        // Videos come as a file, not into memory: a long one is hundreds of megabytes.
-                        if type?.conforms(to: .movie) == true, let movie = try? await item.loadTransferable(type: PickedMovie.self) {
-                            if let file = Self.move(movie.url, named: name, type: type) { staged.append(file) }
-                            continue
+                        do {
+                            // Videos come as a file, not into memory: a long one is hundreds of megabytes.
+                            if type?.conforms(to: .movie) == true, let movie = try await item.loadTransferable(type: PickedMovie.self) {
+                                defer { try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent()) }
+                                staged.append(try Self.place(named: name, type: type) { try FileManager.default.moveItem(at: movie.url, to: $0) })
+                            } else if let data = try await item.loadTransferable(type: Data.self) {
+                                staged.append(try Self.place(named: name, type: type) { try data.write(to: $0) })
+                            }
+                        } catch {
+                            // Not brought down from iCloud, or no room for it here: counted below, and the rest goes on.
+                            if Self.outOfSpace(error) { full = true }
                         }
-                        guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                        if let file = Self.write(data, named: name, type: type) { staged.append(file) }
                     }
                     store.dismiss(ticket)
                     queue(staged)
+                    sayMissing(items.count - staged.count, of: " from Photos", full: full)
                 }
             }
     }
@@ -364,18 +373,36 @@ private struct UploadFlow: ViewModifier {
         return (target, name, UTType(filenameExtension: url.pathExtension))
     }
 
-    static func move(_ file: URL, named name: String, type: UTType?) -> StagedFile? {
+    /* A file of ours for an upload, in a folder of its own, filled by `fill`; a failure leaves nothing of it behind. */
+    private static func place(named name: String, type: UTType?, _ fill: (URL) throws -> Void) throws -> StagedFile {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? FileManager.default.moveItem(at: file, to: url)) != nil else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fill(url)
+        } catch {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            throw error
+        }
         return (url, name, type)
     }
 
-    static func write(_ data: Data, named name: String, type: UTType?) -> StagedFile? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? data.write(to: url)) != nil else { return nil }
-        return (url, name, type)
+    /* Whether `error`, or what it came from, is a full phone. */
+    private static func outOfSpace(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteOutOfSpaceError { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOSPC) { return true }
+        return error.underlyingErrors.contains(where: outOfSpace)
+    }
+
+    /* Picked files that didn't come along, said until it is read: whoever picked them would take them for uploaded. */
+    private func sayMissing(_ count: Int, of source: String = "", full: Bool) {
+        guard count > 0 else { return }
+        let files = (count == 1 ? "1 file" : "\(count) files") + source
+        if full || !CameraPicker.hasRoom {
+            store.notify(count == 1 ? "\(files) wasn’t added. Free up some space, then add it again." : "\(files) weren’t added. Free up some space, then add them again.", untilRead: true)
+        } else {
+            store.notify("\(files) couldn’t be read, so \(count == 1 ? "it wasn’t" : "they weren’t") added.", untilRead: true)
+        }
     }
 }
 
@@ -672,8 +699,13 @@ struct PickedMovie: Transferable {
         FileRepresentation(contentType: .movie) { movie in SentTransferredFile(movie.url) } importing: { received in
             let copy = FileManager.default.temporaryDirectory.appendingPathComponent("picked-" + UUID().uuidString, isDirectory: true)
                 .appendingPathComponent(received.file.lastPathComponent)
-            try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: received.file, to: copy)
+            do {
+                try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: received.file, to: copy)
+            } catch {
+                try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
+                throw error
+            }
             return PickedMovie(url: copy)
         }
     }
