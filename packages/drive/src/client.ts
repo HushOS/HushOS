@@ -371,6 +371,28 @@ export function contentSize(node: Pick<DriveNode, 'content' | 'currentVersion'>)
     return size == null ? null : Number(size);
 }
 
+/*
+ * Whether a file's sealed size and date are those of another version than the current one: an earlier
+ * version was restored, or somebody whose word doesn't go into the record (`saysPhoto`) saved one.
+ */
+function detailsAreStale(node: Pick<DriveNode, 'content' | 'currentVersion' | 'metadata'>) {
+    const size = contentSize(node);
+    const sealed = node.metadata?.size ?? null;
+    return size !== null && sealed !== null && size !== sealed;
+}
+
+/*
+ * When an item last changed, as every list, sort and Info says it: the file's own date, sealed with its
+ * name, unless that one is another version's; then the server's, which is the restore's or the save's.
+ * The phones have the same rule (Vault.swift and Vault.kt, `modified`).
+ */
+export function lastChanged(
+    node: Pick<DriveNode, 'content' | 'currentVersion' | 'metadata' | 'updatedAt'>,
+) {
+    const own = node.metadata?.modified;
+    return detailsAreStale(node) ? node.updatedAt : (own ?? node.updatedAt);
+}
+
 export type FolderListing = {
     folder: DriveNode;
     ancestors: DriveNode[];
@@ -3682,6 +3704,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * the item is looked up and sealed once more from what is there now. A record someone else
      * wrote meanwhile is never written over, nor one this client read when the edit began and can't
      * read now: its type, size, date and attributes would go.
+     *
+     * A size and date that are another version's go in as the current one's (lastChanged), or a new name
+     * would read as a change of the file: the server's date moves with it.
      */
     async function reseal(
         node: DriveNode,
@@ -3698,7 +3723,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
     }
     async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
-        const metadata = change(node.metadata ?? { mime: null, size: null, modified: null });
+        const before = node.metadata ?? { mime: null, size: null, modified: null };
+        const metadata = change(
+            detailsAreStale(node)
+                ? { ...before, size: contentSize(node), modified: lastChanged(node) }
+                : before,
+        );
         const result = await api.rename(
             node.workspaceId,
             node.id,
@@ -3767,16 +3797,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return holder || (currentUserId !== undefined && node.metadataSigner?.id === currentUserId);
     }
     /*
-     * A replaced file's record with the `photo` value of the version that replaces it, everything else as
-     * it is: goes in with that version (CompletedNameInput). None for a record that did not open, whose
-     * name would be lost.
+     * A replaced file's record with the `photo` value, size and date of the version that replaces it,
+     * everything else as it is: goes in with that version (CompletedNameInput). None for a record that
+     * did not open, whose name would be lost.
      *
      * None either where it isn't this person's to say (`saysPhoto`).
      */
-    async function sealPhotoRecord(node: DriveNode, photo: string) {
+    async function sealPhotoRecord(
+        node: DriveNode,
+        photo: string,
+        { size, modified }: Pick<NodeMetadata, 'size' | 'modified'>,
+    ) {
         if (!saysPhoto(node) || !node.metadata) return undefined;
         const attributes = { ...node.metadata.attributes, [PHOTO_ATTRIBUTE]: photo };
-        return sealRecord(node, { ...node.metadata, attributes });
+        return sealRecord(node, { ...node.metadata, size, modified, attributes });
     }
     /*
      * An item's envelope for the worker to open again as a write is prepared, which then names the
@@ -4269,8 +4303,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const { metadata } = now;
         if (!metadata) return 'waits';
         if (metadata.attributes?.[PHOTO_ATTRIBUTE] === owed.photo) return 'paid';
-        const attributes = { ...metadata.attributes, [PHOTO_ATTRIBUTE]: owed.photo };
-        await reseal(now, () => ({ ...metadata, attributes }));
+        const { name } = metadata;
+        await reseal(now, ({ attributes, ...others }) => ({
+            ...others,
+            name,
+            attributes: { ...attributes, [PHOTO_ATTRIBUTE]: owed.photo },
+        }));
         return 'paid';
     }
 

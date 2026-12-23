@@ -1,4 +1,5 @@
 import {
+    lastChanged,
     contentSize,
     createDriveClient,
     createIndexedDbMirror,
@@ -664,8 +665,7 @@ export function sortNodesBy(nodes: DriveNode[], order: SortOrder) {
             : null;
     const value = (node: DriveNode) => {
         if (ranks) return ranks.get(node)!;
-        if (order.key === 'modified')
-            return Date.parse(node.metadata?.modified ?? node.updatedAt) || 0;
+        if (order.key === 'modified') return Date.parse(lastChanged(node)) || 0;
         const size = nodeSize(node);
         return size === null || Number.isNaN(size) ? 0 : size;
     };

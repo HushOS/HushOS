@@ -2,7 +2,7 @@ import { cn } from 'cn';
 import { Link } from '@tanstack/react-router';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useContext, useEffect, useRef, useState } from 'react';
-import type { DriveNode } from '@hushos/drive/client';
+import { lastChanged, type DriveNode } from '@hushos/drive/client';
 import { RotateCcwIcon, SearchIcon, SearchXIcon } from 'lucide-react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -293,9 +293,7 @@ export function SearchView({
                                                     'text-[13px] text-muted-foreground tabular-nums',
                                                 )}
                                             >
-                                                {formatWhen(
-                                                    node.metadata?.modified ?? node.updatedAt,
-                                                )}
+                                                {formatWhen(lastChanged(node))}
                                             </td>
                                             <td
                                                 className={cn(
