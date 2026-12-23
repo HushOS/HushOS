@@ -2296,10 +2296,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * folder's, a received share's under its workspace's (both deleted whole by a removal or a proof, whatever this
      * process remembers), this account's own under opened/<node>. Null when the workspace id can't name a folder.
      */
-    fun openedCopyFolder(item: Opened): File? {
-        val ws = item.node.workspaceId
+    fun openedCopyFolder(item: Opened): File? = openedCopyFolder(item.node.workspaceId, isFamilyWorkspace(item.node.workspaceId))
+
+    internal fun openedCopyFolder(ws: String, family: Boolean): File? {
         return when {
-            isFamilyWorkspace(ws) -> FamilyCopies.folder(context.cacheDir, ws)
+            family -> FamilyCopies.folder(context.cacheDir, ws)
             ownWorkspaceId?.equals(ws, ignoreCase = true) == true -> File(context.cacheDir, "opened")
             else -> ShareCopies.folder(context.cacheDir, ws)
         }

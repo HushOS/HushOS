@@ -459,12 +459,11 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     // Its row when the file was replaced since it was kept: that opens as any other row does.
     fun replaced(entry: Offline.Entry): Opened? = rowOf(entry.key)?.takeIf { row -> row.node.currentVersion?.id.let { it != null && it != entry.versionId } }
     val open = { entry: Offline.Entry ->
-        val file = Offline.file(context, entry)
         val now = replaced(entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
         if (now != null) model.openReplaced(now)
-        else if (file.exists() && !model.showKeptArchive(entry) && !model.showKeptViewer(entry, looseFiles.filter { replaced(it) == null })) openWith(context, androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.shared", file), entry.mime, model, entry.name, entry.id, entry.workspaceId)
+        else model.openKept(entry, looseFiles.filter { replaced(it) == null })
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {

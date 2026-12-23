@@ -244,7 +244,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
             val kept = item.kept
             when {
                 row != null -> SendCopy(model, state, listOf(row)) { sending = false }
-                kept != null -> LaunchedEffect(kept) { model.sendKept(item.name, kept, item.workspace, item.id); sending = false }
+                kept != null -> LaunchedEffect(kept) { model.sendKept(kept); sending = false }
                 else -> LaunchedEffect(Unit) { sending = false }
             }
         }

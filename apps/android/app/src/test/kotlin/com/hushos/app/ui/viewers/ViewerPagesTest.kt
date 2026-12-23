@@ -2,6 +2,7 @@ package com.hushos.app.ui.viewers
 
 import com.hushos.app.data.vault.Opened
 import com.hushos.core.NodeMetadata
+import com.hushos.app.data.drive.KeptFile
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.VersionView
 import com.hushos.app.data.drive.olderThan
@@ -173,10 +174,10 @@ class ViewerPagesTest {
         assertNull(read)
         // A kept copy is judged by its own length, and read from it, not from the drive.
         val kept = java.io.File.createTempFile("kept", ".jpg").apply { writeBytes(ByteArray(120)); deleteOnExit() }
-        val tooBig = runCatching { ViewerRead.bytes(sized("p.jpg", 10), heap, kept, admitted = true, keptOnly = true, current = { throw AssertionError("read from the drive") }) { ByteArray(0) } }
+        val tooBig = runCatching { ViewerRead.bytes(sized("p.jpg", 10), heap, KeptFile.Readable(kept), admitted = true, keptOnly = true, current = { throw AssertionError("read from the drive") }) { ByteArray(0) } }
         assertTrue(tooBig.exceptionOrNull() is ViewerTooLarge)
         kept.writeBytes(ByteArray(7))
-        assertEquals(7, ViewerRead.bytes(sized("p.jpg", 10), heap, kept, admitted = true, keptOnly = true, current = { throw AssertionError("read from the drive") }) { ByteArray(0) }.size)
+        assertEquals(7, ViewerRead.bytes(sized("p.jpg", 10), heap, KeptFile.Readable(kept), admitted = true, keptOnly = true, current = { throw AssertionError("read from the drive") }) { ByteArray(0) }.size)
     }
 
     @Test
@@ -185,13 +186,13 @@ class ViewerPagesTest {
         val drive: suspend (Opened) -> Opened = { throw AssertionError("fell back to the drive") }
         val reader: suspend (Opened) -> ByteArray = { throw AssertionError("read through the drive") }
         // Its folder was proven a family's (or let go of) since it was kept: refused, the copy left unread.
-        val proven = runCatching { ViewerRead.bytes(sized("p.jpg", 7), 300, kept, admitted = false, keptOnly = true, current = drive, read = reader) }
+        val proven = runCatching { ViewerRead.bytes(sized("p.jpg", 7), 300, KeptFile.Readable(kept), admitted = false, keptOnly = true, current = drive, read = reader) }
         assertTrue(proven.exceptionOrNull() is ViewerRefused)
         // A page opened from On this phone whose copy wasn't admitted has none here: refused, never found another way.
         val none = runCatching { ViewerRead.bytes(sized("p.jpg", 7), 300, null, admitted = false, keptOnly = true, current = drive, read = reader) }
         assertTrue(none.exceptionOrNull() is ViewerRefused)
         // A drive row whose copy this phone keeps, no longer admitted: the copy isn't read either.
-        val rediscovered = runCatching { ViewerRead.bytes(sized("p.jpg", 7), 300, kept, admitted = false, keptOnly = false, current = drive, read = reader) }
+        val rediscovered = runCatching { ViewerRead.bytes(sized("p.jpg", 7), 300, KeptFile.Readable(kept), admitted = false, keptOnly = false, current = drive, read = reader) }
         assertTrue(rediscovered.exceptionOrNull() is ViewerRefused)
     }
 
@@ -215,20 +216,16 @@ class ViewerPagesTest {
 
     @Test
     fun aKeptCopyIsHandedOnOnlyWhileItMayLeaveAndIsStillThere() {
-        val copy = java.io.File.createTempFile("kept", ".jpg").apply { writeBytes(ByteArray(3)); deleteOnExit() }
         // A page from On this phone: its own copy, still there, allowed to leave.
-        assertTrue(ViewerRead.mayHandOn(copy, mayLeave = true, keptOnly = true))
+        assertTrue(ViewerRead.mayHandOn(here = true, mayLeave = true, keptOnly = true))
         // Another vault let its folder go since the viewer opened: refused, though the copy was captured as fine.
-        assertFalse(ViewerRead.mayHandOn(copy, mayLeave = false, keptOnly = true))
-        // No admitted copy at all: never found another way.
-        assertFalse(ViewerRead.mayHandOn(null, mayLeave = true, keptOnly = true))
+        assertFalse(ViewerRead.mayHandOn(here = true, mayLeave = false, keptOnly = true))
+        // No admitted copy at all, or gone from the phone since: never found another way.
+        assertFalse(ViewerRead.mayHandOn(here = false, mayLeave = true, keptOnly = true))
         // A drive row whose kept copy may no longer leave: Open with would hand that copy on, so it is refused.
-        assertFalse(ViewerRead.mayHandOn(copy, mayLeave = false, keptOnly = false))
+        assertFalse(ViewerRead.mayHandOn(here = true, mayLeave = false, keptOnly = false))
         // A drive row with no kept copy downloads as before.
-        assertTrue(ViewerRead.mayHandOn(null, mayLeave = false, keptOnly = false))
-        copy.delete()
-        // Its copy gone from the phone: nothing to hand on.
-        assertFalse(ViewerRead.mayHandOn(copy, mayLeave = true, keptOnly = true))
+        assertTrue(ViewerRead.mayHandOn(here = false, mayLeave = false, keptOnly = false))
     }
 
     @Test

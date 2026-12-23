@@ -705,19 +705,16 @@ public final class OpenArchive: @unchecked Sendable {
         return held
     }
 
-    /* A zip this phone keeps with only its offline record (kept from a share this session hasn't opened): its copy, read by range. */
-    /*
-     * A zip kept on this phone, by its offline record alone: marked with the workspace and node the
-     * record names, so a proof that the workspace is a family's (which purges the kept copy) closes
-     * it, its copy's handle with it.
-     */
-    /* `tar`: what the kept file's name says it is (ArchiveEntries.isTar). */
-    /* `family`: the family it was kept as (Offline.Entry.groupId), if one. */
-    public static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, family groupId: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
+    /* A readable copy at `url` alone, without a record (the tests' own files). `family`: the one it was kept as, if one. */
+    static func openKept(_ url: URL, workspace: String? = nil, node: String? = nil, family groupId: String? = nil, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
         try await openKept(workspace: workspace, node: node, tar: tar, watchdog: watchdog, poll: poll) { try ArchiveSessions.keptCopy(url, family: groupId, workspace: workspace) }
     }
 
-    /* The same of an entry of the list, sealed or readable. */
+    /*
+     * A zip kept on this phone, sealed or readable, by its offline record alone: read by range, and marked with the workspace and
+     * node the record names, so a proof that the workspace is a family's (which purges what is kept) closes it, its file's handle
+     * with it. `tar`: what the kept file's name says it is (ArchiveEntries.isTar).
+     */
     public static func openKept(_ entry: Offline.Entry, tar: Bool = false, watchdog: Duration = .milliseconds(Int(toolWatchdogMillis())), poll: Duration = .seconds(1)) async throws -> OpenArchive {
         try await openKept(workspace: entry.workspaceId, node: entry.id, tar: tar, watchdog: watchdog, poll: poll) {
             guard let found = try Offline.keptFile(entry) else { throw KeptDoubt.missing }

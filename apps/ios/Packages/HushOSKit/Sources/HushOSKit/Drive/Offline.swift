@@ -593,8 +593,7 @@ public enum Offline {
 
     /* The record of a kept file replaced since, while the copy it was kept as is still on this phone. */
     public static func outdatedCopy(of item: Opened, family groupId: String? = nil) -> Entry? {
-        guard let version = item.node.currentVersion?.id, let entry = entry(KeptID(item, family: groupId)), entry.versionId.lowercased() != version.lowercased(),
-              FileManager.default.fileExists(atPath: file(for: entry).path) else { return nil }
+        guard let version = item.node.currentVersion?.id, let entry = entry(KeptID(item, family: groupId)), entry.versionId.lowercased() != version.lowercased(), isHere(entry) else { return nil }
         return entry
     }
 

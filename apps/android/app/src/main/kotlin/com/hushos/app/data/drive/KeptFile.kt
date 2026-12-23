@@ -2,6 +2,7 @@ package com.hushos.app.data.drive
 
 import android.content.Context
 import com.hushos.app.data.transfers.FileLocalSource
+import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
@@ -26,17 +27,26 @@ import java.io.IOException
 sealed interface KeptFile {
     fun archive(tar: Boolean, control: RunControl): ZipArchiveSession
     fun photoInfo(control: RunControl): PhotoInfo
+    /* All of it, in memory: `size` is judged first (ViewerPages.fits). */
+    val size: Long
+    fun bytes(control: RunControl): ByteArray
 
     class Readable(val file: File) : KeptFile {
         override fun archive(tar: Boolean, control: RunControl): ZipArchiveSession =
             FileLocalSource(file).let { if (tar) ZipArchiveSession.openLocalTar(it, control) else ZipArchiveSession.openLocal(it, control) }
         override fun photoInfo(control: RunControl): PhotoInfo = photoInfoLocal(FileLocalSource(file), control)
+        override val size: Long get() = file.length()
+        override fun bytes(control: RunControl): ByteArray = file.readBytes()
     }
 
     class Sealed internal constructor(private val copy: KeptStore.Copy) : KeptFile {
         override fun archive(tar: Boolean, control: RunControl): ZipArchiveSession =
             KeptFileSource(copy.objectFile).let { if (tar) ZipArchiveSession.openSealedTar(it, copy.card.content, control) else ZipArchiveSession.openSealed(it, copy.card.content, control) }
         override fun photoInfo(control: RunControl): PhotoInfo = reader(control).use { photoInfo(it) }
+        override val size: Long by lazy { reader().use { it.size().toLong() } }
+        override fun bytes(control: RunControl): ByteArray = reader(control).use { reader ->
+            ImagesPdf.readWhole(size) { offset, length -> reader.readAt(offset.toULong(), length.toULong()) }
+        }
         internal fun reader(control: RunControl? = null): VersionReader = copy.reader(control)
     }
 }
@@ -55,6 +65,19 @@ internal fun Offline.kept(context: Context, entry: Offline.Entry): KeptFile? =
 private fun sealed(context: Context, place: KeptPlace?): KeptFile? {
     val kept = place?.let { KeptLists.sealed(context) } ?: return null
     return (kept.store.open(place, kept.key) as? KeptPresence.There)?.let { KeptFile.Sealed(it.value) }
+}
+
+/*
+ * What a kept file is handed on from where only a file will do: its readable copy, or a whole one of the sealed file where the
+ * copies made to open a file lie, so it goes when they do. Null when neither is here or opens.
+ */
+internal fun Vault.openedCopy(entry: Offline.Entry): File? {
+    val epoch = entry.workspaceId?.let(::familyEpoch) ?: 0L
+    val kept = Offline.kept(context, entry) ?: return null
+    if (kept is KeptFile.Readable) return kept.file
+    val folder = openedCopyFolder(entry.workspaceId ?: return null, family = entry.family != null) ?: return null
+    val file = File(folder, "${entry.id}/${entry.versionId}/${Offline.leaf(entry.name)}")
+    return file.takeIf { it.isFile || copySealed(kept, it, entry.workspaceId, epoch) }
 }
 
 /*

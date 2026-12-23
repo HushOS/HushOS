@@ -630,7 +630,7 @@ enum KeptOpener {
      */
     @discardableResult
     static func open(_ entry: Offline.Entry, store: DriveStore, session begun: DriveStore.Session? = nil, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
-        guard FileManager.default.fileExists(atPath: Offline.file(for: entry).path), let top = TextPrompt.topController(),
+        guard Offline.isHere(entry), let top = TextPrompt.topController(),
               let session = begun ?? store.beginSession(), store.current(session) else { return false }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         let close: Close = { [weak host] then in
@@ -649,8 +649,9 @@ enum KeptOpener {
 }
 
 /*
- * A kept file by its offline record alone: a zip as its list, read from the copy by range into memory, anything else in
- * Quick Look, under the viewer's header. Closes when its copy goes from this phone, whichever process took it.
+ * A kept file by its offline record alone: a zip as its list, read from the kept file by range into memory, anything else in
+ * Quick Look, which reads only files (Offline.openedCopy), under the viewer's header. Closes when what is kept goes from this
+ * phone, whichever process took it.
  */
 private struct KeptCopyViewer: View {
     @Environment(\.dismiss) private var dismiss
@@ -660,10 +661,12 @@ private struct KeptCopyViewer: View {
     let session: DriveStore.Session
     /* Set for a copy older than the file is now: tried when the phone is back online, to put the newer one here. */
     let newest: (@MainActor () async -> Void)?
-    /* The kept file on its way to another app (Send a copy). */
+    /* The file Quick Look shows, once it is there. */
+    @State private var shown: URL?
+    /* The kept file on its way to another app (Send a copy), and whether its copy is being made. */
     @State private var sending: URL?
-
-    private var file: URL { Offline.file(for: entry) }
+    @State private var copying = false
+    private var isArchive: Bool { ArchiveEntries.handles(name: entry.name, mime: entry.mime) }
 
     var body: some View {
         NavigationStack {
@@ -671,10 +674,12 @@ private struct KeptCopyViewer: View {
                 if newest != nil {
                     OfflineCapsule(text: "You’re offline. This is an older version.").padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
                 }
-                if ArchiveEntries.handles(name: entry.name, mime: entry.mime) {
-                    ArchiveScreen(kept: file, name: entry.name, workspace: entry.workspaceId, node: entry.id, family: entry.groupId, size: entry.size, mime: entry.mime)
+                if isArchive {
+                    ArchiveScreen(kept: entry)
+                } else if let shown {
+                    QuickLookView(url: shown)
                 } else {
-                    QuickLookView(url: file)
+                    ProgressView().tint(Alpine.primary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .background(Alpine.ground.ignoresSafeArea())
@@ -691,6 +696,7 @@ private struct KeptCopyViewer: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: send) { HeaderIcon(symbol: "square.and.arrow.up") }
                         .accessibilityLabel("Send a copy")
+                        .disabled(copying)
                 }
             }
             .sheet(isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } })) {
@@ -707,15 +713,31 @@ private struct KeptCopyViewer: View {
             }
         }
         .task(id: store.offline) { if !store.offline, store.current(session) { await newest?() } }
+        .task {
+            guard !isArchive, shown == nil else { return }
+            let file = await copy()
+            guard !Task.isCancelled, store.current(session) else { return }
+            if let file { return shown = file }
+            store.notify("Couldn’t open “\(entry.name)”. Try again.")
+            dismiss()
+        }
     }
 
-    /* Only while it may still leave: its folder not proven a family's, let go of or purged since, and the copy still there. */
+    private func copy() async -> URL? {
+        try? await Offline.openedCopy(entry, own: store.myWorkspace, gate: store.vault.copyGate(familyWorkspace: entry.groupId == nil ? nil : entry.workspaceId))
+    }
+
+    /* Only while it may still leave: its folder not proven a family's, let go of or purged since, asked again once its copy is made. */
     private func send() {
-        guard store.current(session), ArchiveSessions.keptMayLeave(entry), FileManager.default.fileExists(atPath: file.path) else {
-            store.notify(FamilyWords.openAgain)
-            return
+        guard !copying else { return }
+        copying = true
+        Task {
+            defer { copying = false }
+            let file = ArchiveSessions.keptMayLeave(entry) ? await copy() : nil
+            guard store.current(session) else { return }
+            guard let file, ArchiveSessions.keptMayLeave(entry) else { return store.notify(FamilyWords.openAgain) }
+            sending = file
         }
-        sending = file
     }
 }
 
