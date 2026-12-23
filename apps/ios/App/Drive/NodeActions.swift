@@ -426,8 +426,8 @@ private struct PromptSheet: View {
     }
 }
 
-/* A UIKit field, for the one thing SwiftUI's can't do: select part of its text when it opens. */
-private struct PromptField: UIViewRepresentable {
+/* A UIKit field, for the one thing SwiftUI's can't do: select part of its text when it opens. Return is the sheet's Save. */
+struct PromptField: UIViewRepresentable {
     @Binding var text: String
     let original: String
     let placeholder: String
@@ -464,6 +464,7 @@ private struct PromptField: UIViewRepresentable {
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
         field.accessibilityValue = invalid ? "Not valid" : nil
+        field.isEnabled = context.environment.isEnabled
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }

@@ -217,13 +217,15 @@ private fun TagMenu(model: DriveViewModel, state: DriveState, placed: PlacedTag,
             var draft by retain { mutableStateOf(tag.name) }
             val others = (if (place.workspace == null) state.tags else state.tagsIn(place.workspace))?.tags.orEmpty().filter { it.id != tag.id }
             val problem = nameProblem(draft, others)
+            val ready = draft.isNotBlank() && problem == null
+            val save: () -> Unit = { done(); model.editTags(place.workspace) { it.rename(tag.id, draft) } }
             AlertDialog(
                 onDismissRequest = done,
                 title = { Text("Rename tag") },
                 text = {
-                    NameField(draft, { draft = it }, problem)
+                    NameField(draft, { draft = it }, problem, canSave = ready, onSave = save)
                 },
-                confirmButton = { TextButton(enabled = draft.isNotBlank() && problem == null, onClick = { done(); model.editTags(place.workspace) { it.rename(tag.id, draft) } }) { Text("Rename") } },
+                confirmButton = { TextButton(enabled = ready, onClick = save) { Text("Rename") } },
                 dismissButton = { TextButton(onClick = done) { Text("Cancel") } },
             )
         }

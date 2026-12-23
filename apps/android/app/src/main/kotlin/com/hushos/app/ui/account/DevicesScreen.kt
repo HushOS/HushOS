@@ -101,19 +101,18 @@ fun DevicesScreen(model: DriveViewModel, onBack: () -> Unit) {
     renaming?.let { device ->
         var name by remember(device.id) { mutableStateOf(device.name.orEmpty()) }
         var error by remember(device.id) { mutableStateOf<String?>(null) }
+        val save: () -> Unit = {
+            model.changeDevices({ context -> Auth.renameDevice(context, device.id, name.trim()) }) { failure ->
+                if (failure == null) { renaming = null; reload() } else error = failure
+            }
+        }
         AlertDialog(
             onDismissRequest = { renaming = null },
             title = { Text("Rename device") },
             text = {
-                NameField(name, { name = it.take(40); error = null }, error)
+                NameField(name, { name = it.take(40); error = null }, error, canSave = name.isNotBlank(), onSave = save)
             },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
-                    model.changeDevices({ context -> Auth.renameDevice(context, device.id, name.trim()) }) { failure ->
-                        if (failure == null) { renaming = null; reload() } else error = failure
-                    }
-                }) { Text("Save") }
-            },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = save) { Text("Save") } },
             dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
         )
     }

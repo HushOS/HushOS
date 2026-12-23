@@ -428,10 +428,7 @@ fun RenameDialog(model: DriveViewModel, state: DriveState, item: Opened, dismiss
         onDismissRequest = dismiss,
         title = { Text("Rename") },
         text = {
-            NameField(
-                name, { name = it }, error, isFile = !item.isFolder,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { if (error == null) save() }),
-            )
+            NameField(name, { name = it }, error, canSave = error == null, onSave = save, isFile = !item.isFolder)
         },
         confirmButton = { TextButton(enabled = error == null, onClick = save) { Text("Rename") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },

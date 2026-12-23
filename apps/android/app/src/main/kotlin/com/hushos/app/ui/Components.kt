@@ -84,6 +84,9 @@ import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.tagColour
 import com.hushos.tokens.AlpineRadius
 import com.hushos.tokens.AlpineSpace
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 /*
  * The furniture Home and Files share, as the board draws it: the search bar, the
@@ -136,30 +139,35 @@ fun PillField(
 
 /*
  * The field of a dialog that renames: it opens with the keyboard up and the name selected, a file's (`isFile`) without
- * its extension, as on the iPhone. `name` is the name as its owner holds it, and `onName` hears what is typed.
+ * its extension, as on the iPhone. `name` is the name as its owner holds it, and `onName` hears what is typed. The
+ * keyboard's tick is the dialog's Save: the same `onSave`, and only where the button could be pressed (`canSave`).
  */
 @Composable
 fun NameField(
     name: String,
     onName: (String) -> Unit,
     error: String?,
+    canSave: Boolean,
+    onSave: () -> Unit,
     isFile: Boolean = false,
     enabled: Boolean = true,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.Unspecified,
 ) {
     // Names stay in memory: saved state is written outside the app.
     var field by retain { mutableStateOf(TextFieldValue(name, TextRange(0, if (isFile) stemLength(name) else name.length))) }
     // The owner's text wins, as with a plain string: it may cut or refuse what was typed.
     var heard by remember(name) { mutableStateOf(name) }
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     OutlinedTextField(
         value = field.copy(text = name),
         onValueChange = { next -> field = next; if (next.text != heard) { heard = next.text; onName(next.text) } },
         modifier = Modifier.focusRequester(focus), singleLine = true, label = { Text("Name") }, enabled = enabled,
         isError = error != null, supportingText = error?.let { { Text(it) } },
-        keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
+        keyboardOptions = KeyboardOptions(capitalization = capitalization, imeAction = ImeAction.Done),
+        // Left up, the keyboard covers the list the new name lands in.
+        keyboardActions = KeyboardActions(onDone = { if (canSave) { keyboard?.hide(); onSave() } }),
     )
 }
 

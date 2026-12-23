@@ -173,14 +173,15 @@ internal fun ProfileScreen(model: DriveViewModel, state: DriveState, onBack: () 
     if (editingName) {
         // Names stay in memory: saved state is written outside the app.
         var name by retain { mutableStateOf(state.user?.name.orEmpty()) }
+        val save: () -> Unit = {
+            editingName = false
+            model.updateName(name.trim()) { failure -> model.notify(failure ?: "Name saved") }
+        }
         AlertDialog(
             onDismissRequest = { editingName = false },
             title = { Text("Your name") },
-            text = { NameField(name, { name = it }, null) },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
-                editingName = false
-                model.updateName(name.trim()) { failure -> model.notify(failure ?: "Name saved") }
-            }) { Text("Save") } },
+            text = { NameField(name, { name = it }, null, canSave = name.isNotBlank(), onSave = save) },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = save) { Text("Save") } },
             dismissButton = { TextButton(onClick = { editingName = false }) { Text("Cancel") } },
         )
     }
