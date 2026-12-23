@@ -8,6 +8,9 @@ import { editTargetOf, myFilesOf, type CheckNow } from '@/lib/editor/text-save';
 
 export const SAVE_TO_MINE = 'Save to My files';
 
+/* A copy into the person's own files that failed once its editor's page had gone: nothing else is there to say it. */
+export const notSavedToMine = (name: string) => `Couldn’t save “${name}” to My files`;
+
 /*
  * The file's folder and the file as the server lists them now, asked for in the file's own folder
  * and workspace and held to them (editTargetOf): the save path looks the file up there again
