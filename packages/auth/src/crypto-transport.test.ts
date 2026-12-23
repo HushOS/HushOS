@@ -519,6 +519,91 @@ test('an open asked after a pooled listing reaches the keyed worker after it, in
     await Promise.all([open, share]);
 });
 
+/*
+ * The tree's own opens and checks, batch after batch (`build`), run beside one another; everything
+ * else keeps its place among them, as one unit.
+ */
+async function building(checks: number) {
+    const made = await opened(2);
+    const { transport, primary, helpers } = made;
+    const verify = (nodes: unknown[]) =>
+        transport.request('driveVerify', { workspaceId: 'ws', signers: {}, nodes } as never, {
+            build: true,
+        });
+    const open = (batch: string) =>
+        transport.request('driveOpenNodes' as never, { batch } as never, { build: true });
+    const asked: Promise<unknown>[] = [];
+    for (let check = 0; check < checks; check++) {
+        asked.push(verify(many(60)));
+        primary.answer(primary.posted.at(-1)!.id, SELF);
+        await vi.waitFor(() => expect(helpers[1]!.posted).toHaveLength(check + 1));
+    }
+    /* Both helpers answer for the check at this place. */
+    const answer = (check: number) => {
+        for (const helper of helpers)
+            helper.answer(
+                helper.posted[check]!.id,
+                verdicts(helper.posted[check] as Asked, HELPER),
+            );
+    };
+    const sent = () => primary.posted.slice(1).map((posted) => posted.operation);
+    return { ...made, verify, open, asked, answer, sent };
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+test('while the tree is built, the next batch opens and is checked beside the last one’s check', async () => {
+    const { transport, open, sent, primary, asked, answer } = await building(2);
+    // Two checks are out, neither back: the next batch opens all the same.
+    const photos = transport.request('driveOpenPhotos' as never, {} as never, { build: true });
+    const next = open('third');
+    expect(sent().slice(2)).toEqual(['driveOpenPhotos', 'driveOpenNodes']);
+    for (const { id } of primary.posted.slice(-2)) primary.answer(id, {});
+    await Promise.all([photos, next]);
+    answer(1);
+    answer(0);
+    await Promise.all(asked);
+});
+
+test('what is asked while the tree is built waits for every check under way, and the build waits behind it', async () => {
+    const { transport, open, verify, sent, asked, answer } = await building(2);
+    const forgetting = transport.request('groupForget' as never, {} as never);
+    const later = open('after');
+    const check = verify(many(60));
+    // The newer check is back, the older is not: nothing passes it.
+    answer(1);
+    await asked[1];
+    await settle();
+    expect(sent()).toEqual(['driveOwnSigner', 'driveOwnSigner']);
+    answer(0);
+    await vi.waitFor(() =>
+        expect(sent().slice(2)).toEqual(['groupForget', 'driveOpenNodes', 'driveOwnSigner']),
+    );
+    transport.lock();
+    await Promise.allSettled([forgetting, later, check, ...asked]);
+});
+
+test('a re-keyed record’s check keeps its place among the tree’s opens: the key it reads is the one open then', async () => {
+    const { transport, open, verify, sent, primary, helpers, asked, answer } = await building(1);
+    const check = verify([...many(60), record(99, true)]);
+    const later = open('after');
+    await settle();
+    expect(sent()).toEqual(['driveOwnSigner']);
+    answer(0);
+    await vi.waitFor(() => expect(sent()).toEqual(['driveOwnSigner', 'driveOwnSigner']));
+    primary.answer(primary.posted.at(-1)!.id, SELF);
+    await vi.waitFor(() => expect(sent().at(-1)).toBe('driveVerify'));
+    await vi.waitFor(() => expect(helpers[1]!.posted).toHaveLength(2));
+    answer(1);
+    await settle();
+    // Its re-keyed part is still out: the open that could replace that key has not gone.
+    expect(sent()).not.toContain('driveOpenNodes');
+    primary.answer(primary.posted.at(-1)!.id, verdicts(primary.posted.at(-1) as Asked, KEYED));
+    await check;
+    await vi.waitFor(() => expect(sent().at(-1)).toBe('driveOpenNodes'));
+    transport.lock();
+    await Promise.allSettled([later, ...asked]);
+});
+
 test('a family forgotten after a refused preflight is forgotten only after the keyed retry', async () => {
     const { transport, primary, helpers } = await opened(2);
     const checking = transport.request('driveVerify', {

@@ -664,7 +664,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         selectAll,
         moveFocus,
         focusShown,
-    } = useListSelection(ids, dropRef, itemsIn);
+    } = useListSelection(ids, dropRef, itemsIn, drawnIds);
     const [creating, setCreating] = useState(false);
     const [renaming, setRenaming] = useState<DriveNode | null>(null);
     const [moving, setMoving] = useState<DriveNode[] | null>(null);

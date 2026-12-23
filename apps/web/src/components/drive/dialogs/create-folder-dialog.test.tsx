@@ -17,6 +17,8 @@ const world = vi.hoisted(() => ({
     make: undefined as unknown as (parent: DriveNode, names: string[]) => Promise<DriveNode[]>,
     prepared: [] as string[],
     toasts: [] as { type: string; title: string; description: string }[],
+    /* The feed's news is in (DriveClient.awaitFeed). */
+    caughtUp: Promise.resolve(),
     /* Moves on at a lock or a sign-out. */
     session: 0,
 }));
@@ -29,7 +31,10 @@ vi.mock('@/lib/account/device-session', () => ({
 vi.mock('@/lib/drive/drive', async () => {
     const { putListed } = await import('@/lib/drive/listing-cache');
     return {
-        clientFor: (ws: string) => ({ prepareFolders: () => world.prepared.push(ws) }),
+        clientFor: (ws: string) => ({
+            prepareFolders: () => world.prepared.push(ws),
+            awaitFeed: () => world.caughtUp,
+        }),
         driveError: (error: Error) => error.message,
         inShare: () => false,
         putListed,
@@ -100,6 +105,7 @@ beforeEach(() => {
     drawn.length = 0;
     world.prepared = [];
     world.toasts = [];
+    world.caughtUp = Promise.resolve();
     world.session = 0;
 });
 afterEach(cleanup);
@@ -131,6 +137,24 @@ test('Create closes at once and draws each folder pending, then the server’s r
     await vi.waitFor(() => expect(drawn.at(-1)).toEqual(['Reports']));
     expect(listings.count).toBe(0);
     expect(world.toasts).toEqual([]);
+});
+
+test('a folder made as another device’s change comes in waits for it, shown as pending', async () => {
+    let caughtUp!: () => void;
+    world.caughtUp = new Promise((resolve) => (caughtUp = resolve));
+    const made: string[][] = [];
+    world.make = async (_parent, names) => {
+        made.push(names);
+        return [folder('r', 'Reports', 'top')];
+    };
+    const { client } = show();
+    await userEvent.type(screen.getByLabelText('Name'), 'Reports');
+    await userEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(pendingIn(top)).toEqual(['Reports']);
+    expect(made).toEqual([]);
+    caughtUp();
+    await vi.waitFor(() => expect(listed(client)).toEqual(['Reports']));
+    expect(made).toEqual([['Reports']]);
 });
 
 test('a create that fails takes its pending rows away and says why', async () => {

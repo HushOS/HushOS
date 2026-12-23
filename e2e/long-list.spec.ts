@@ -338,6 +338,41 @@ test('a box takes every row it crosses as the list scrolls under it, drawn or no
     await expect(row(page, 0)).toHaveAttribute('aria-selected', 'true');
 });
 
+test('a drag from a row’s check picks what it passes, scrolls by itself at the edge, and moves nothing', async () => {
+    await reset(page);
+    await row(page, 8).click(grip);
+    await expect(selection(page)).toContainText('1 selected');
+    const check = row(page, 1).getByRole('checkbox');
+    await row(page, 1).hover();
+    const from = (await check.boundingBox())!;
+    const x = from.x + from.width / 2;
+    const y = from.y + from.height / 2;
+    const picked = async () => Number.parseInt(await selection(page).innerText());
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    const third = (await row(page, 3).boundingBox())!;
+    await page.mouse.move(x, third.y + 20, { steps: 5 });
+    // The rows from the check on, beside the one selected before.
+    await expect(selection(page)).toContainText('4 selected');
+    await expect(page.locator('[data-drag-card]')).toHaveCount(0);
+
+    // Held at the foot of the list, it goes on past rows never drawn with the first.
+    const foot = page.viewportSize()!.height - 4;
+    await page.mouse.move(x, foot, { steps: 5 });
+    await expect.poll(picked, { timeout: 20_000 }).toBeGreaterThan(80);
+    // Back at the first rows, what it had reached is let go of again.
+    await page.mouse.move(x, third.y + 20);
+    await scrollToRow(page, 0);
+    await expect(selection(page)).toContainText('4 selected');
+    await page.mouse.up();
+    for (const at of [1, 2, 3, 8])
+        await expect(row(page, at)).toHaveAttribute('aria-selected', 'true');
+    // The drag itself pressed nothing: a click on a check is still that one alone.
+    await row(page, 2).hover();
+    await row(page, 2).getByRole('checkbox').click();
+    await expect(selection(page)).toContainText('3 selected');
+});
+
 test('a right-click on a row deep in the list selects it and its menu acts on it', async () => {
     await reset(page);
     await scrollToRow(page, 178);
@@ -834,6 +869,22 @@ test('a row dragged up past the drawn rows into a folder is drawn once, and leav
     await expect(page.locator('table')).toHaveAttribute('aria-rowcount', String(before - 1));
     await expect(page.locator(`[data-node-id="${id}"]`)).toHaveCount(0);
     expect(await duplicates(page)).toBe(0);
+
+    // WebKit tells of the first press after a drop by the mouse's own event alone. From a check it
+    // still picks and moves nothing, back over the folder too.
+    await page.keyboard.press('Escape');
+    const check = (await row(page, 3)
+        .getByRole('checkbox', { includeHidden: true })
+        .boundingBox())!;
+    await page.mouse.move(check.x + check.width / 2, check.y + check.height / 2);
+    await page.mouse.down();
+    const above = (await box.boundingBox())!;
+    await page.mouse.move(check.x + check.width / 2, above.y + above.height / 2, { steps: 5 });
+    // The folder and the four rows from it down to the one pressed.
+    await expect(selection(page)).toContainText('5 selected');
+    await expect(card).toHaveCount(0);
+    await page.mouse.up();
+    await expect(page.locator('table')).toHaveAttribute('aria-rowcount', String(before - 1));
 });
 
 test('a range that was never drawn together goes to the Trash whole', async () => {
