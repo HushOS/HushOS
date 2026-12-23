@@ -1,12 +1,24 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, Navigate, useRouter } from '@tanstack/react-router';
-import { ChevronDownIcon, FileUpIcon, ImageIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+    ChevronDownIcon,
+    CircleCheckIcon,
+    CircleIcon,
+    FileUpIcon,
+    ImageIcon,
+    ListChecksIcon,
+    RotateCcwIcon,
+    UsersIcon,
+} from 'lucide-react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState } from '@/components/drive/file-list';
 import { useListActions } from '@/components/drive/list-actions';
+import { NodeSelectionBar, type MenuEntry } from '@/components/drive/node-actions';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
+import { inLayer } from '@/components/drive/shortcuts';
 import { UploadInputs, type UploadPicker } from '@/components/drive/upload-controls';
 import { Preview } from '@/components/drive/viewers/preview';
 import { PhotoGrid, PhotoSkeleton, type FamilyMark } from '@/components/photos/photo-grid';
@@ -30,7 +42,9 @@ import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/f
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
 import { useFamilyStanding } from '@/lib/families/your-family';
+import { usePaletteOpen } from '@/lib/drive/palette';
 import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/photos/library';
+import { usePhotoSelection, type PhotoSelection } from '@/lib/photos/selecting';
 import { usePhotos } from '@/lib/photos/photos';
 import type { Photos } from '@/lib/photos/timeline';
 
@@ -73,7 +87,9 @@ function Timeline() {
     const picker = useRef<UploadPicker>(null);
     const pushed = useRef(false);
 
-    const { viewable, current, place, ended } = useViewed(photos, preview);
+    const catalogues = useCataloguesVersion();
+    const { viewable, current, place, ended } = useViewed(photos, preview, catalogues);
+    const selection = usePhotoSelection(photos, groupOf(whose) ?? 'yours', catalogues);
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((above) => access.has(above.id));
@@ -86,12 +102,15 @@ function Timeline() {
             router.history.back();
         } else void navigate({ search: { of }, replace: true });
     }
-    const list = useListActions({ onOpen: show, inherited });
-    // A folder that is no longer here takes Info and the share sheet of its photo along, as it does the viewer.
-    const left = list.about.some((node) => !photos.holds(node.workspaceId));
-    useLayoutEffect(() => {
-        if (left) list.close();
+    const list = useListActions({
+        onOpen: show,
+        inherited,
+        along: photos.whole,
+        clear: selection.clear,
     });
+    /* Whether the viewer is open: an address may name a photo that isn't here, and an editor outlasts one. */
+    const [viewing, setViewing] = useState(false);
+    const onMenu = usePhotoKeys(selection, list, !viewing);
     const showWhose = (theirs: boolean) =>
         void navigate({ search: theirs ? { of: 'family' } : {} });
     const leaveEnded = useCallback(() => {
@@ -139,6 +158,9 @@ function Timeline() {
                         photos={photos}
                         marks={whose === 'yours'}
                         family={family}
+                        selection={selection}
+                        menu={(photo) => entriesOf(photo, photos, selection, list)}
+                        onMenu={onMenu}
                         onOpen={(photo) => {
                             const node = photos.settled(photo);
                             if (node) show(node);
@@ -165,6 +187,21 @@ function Timeline() {
             {top && whose === 'yours' && (
                 <UploadInputs folder={top.folder} known={top.children} handle={picker} />
             )}
+            <output className="sr-only">
+                {selection.selecting && !selection.dragging && `${selection.nodes.length} selected`}
+            </output>
+            {selection.selecting && (
+                <NodeSelectionBar
+                    selection={selection.nodes}
+                    allSelected={selection.nodes.length === photos.count}
+                    trashing={list.trashing}
+                    infoOpen={false}
+                    onInfo={() => list.openInfo(selection.nodes[0]!)}
+                    onSelectAll={() => selection.setAll(true)}
+                    onClear={selection.clear}
+                    {...list.barFor(selection.nodes)}
+                />
+            )}
             {list.dialogs}
             <Preview
                 files={viewable}
@@ -172,6 +209,7 @@ function Timeline() {
                 place={place}
                 onChange={(node) => (ended && !node ? leaveEnded() : show(node, node !== null))}
                 onEnded={ended ? leaveEnded : undefined}
+                onOpen={setViewing}
                 onDownload={(node) => list.download([node])}
                 onShare={current && list.capsOf([current]).share ? list.share : undefined}
                 onInfo={list.openInfo}
@@ -191,6 +229,61 @@ function Timeline() {
             />
         </div>
     );
+}
+
+/* What a photo's menu offers: for all that is selected where it is one of those, and else for itself. */
+function entriesOf(
+    photo: number,
+    photos: Photos,
+    selection: PhotoSelection,
+    list: ReturnType<typeof useListActions>,
+): MenuEntry[][] | null {
+    const node = photos.settled(photo);
+    if (!node) return null;
+    const selected = selection.chosen.has(node.id);
+    const select: MenuEntry[] = [
+        {
+            label: selected ? 'Deselect' : 'Select',
+            icon: selected ? CircleIcon : CircleCheckIcon,
+            onSelect: () => selection.toggle(photo),
+        },
+    ];
+    if (selection.selecting && selection.anchored)
+        select.push({
+            label: 'Select up to here',
+            icon: ListChecksIcon,
+            onSelect: () => selection.rangeTo(node.id),
+        });
+    return [select, ...list.entriesFor(node, selected ? selection.nodes : [node])];
+}
+
+/* The keys a list of files has, for what is selected here. The arrows and Enter are the grid's own. */
+function usePhotoKeys(
+    selection: PhotoSelection,
+    list: ReturnType<typeof useListActions>,
+    /* Nothing is open in the viewer. */
+    bare: boolean,
+) {
+    const [menu, onMenu] = useState(false);
+    const paletteOpen = usePaletteOpen();
+    const { nodes, clear } = selection;
+    const enabled = bare && !list.open && !paletteOpen && !menu;
+    // Nothing else acts on a selection while part of it is on its way to the trash.
+    const idle = enabled && !list.trashing;
+    useHotkey('Mod+A', () => selection.setAll(true), { enabled, ignoreInputs: true });
+    useHotkey('Escape', clear, { enabled });
+    useHotkey('F2', () => nodes.length === 1 && list.rename(nodes[0]!), { enabled: idle });
+    useHotkey('M', () => list.move(nodes), { enabled: idle });
+    useHotkey('C', () => list.copy(nodes), { enabled: idle });
+    useHotkey('D', () => list.download(nodes), { enabled: idle });
+    useHotkey('T', () => list.tag(nodes), { enabled: idle });
+    useHotkey('I', () => nodes.length === 1 && list.openInfo(nodes[0]!), { enabled });
+    const trash = (event: globalThis.KeyboardEvent) => {
+        if (!inLayer(event.target)) void list.trash(nodes);
+    };
+    useHotkey('Backspace', trash, { enabled: idle });
+    useHotkey('Delete', trash, { enabled: idle });
+    return onMenu;
 }
 
 function NotLoaded({ onRetry }: { onRetry: () => void }) {
@@ -225,8 +318,7 @@ function NotAll({ onRetry }: { onRetry: () => void }) {
  * deleted, moved to the Trash or in a family folder that closed is in neither. `ended`: the one that was
  * open is in a folder no longer here, so an editor over it closes too (Preview's `onEnded`).
  */
-function useViewed(photos: Photos, preview: string | undefined) {
-    const catalogues = useCataloguesVersion();
+function useViewed(photos: Photos, preview: string | undefined, catalogues: number) {
     const [opened, setOpened] = useState<{ id: string; workspaceId: string } | null>(null);
     const viewed = useMemo(() => {
         const at = preview === undefined ? -1 : photos.indexOf(preview);

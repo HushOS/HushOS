@@ -27,6 +27,7 @@ const waits = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/drive/open-node', () => ({ useOpenNode: () => ({ folderLink: () => ({}) }) }));
 vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => true }));
+vi.mock('@/lib/drive/kept-items', () => ({ tryAgain: async () => 'shut' }));
 const refetch = vi.hoisted(() => ({ now: async (_client: unknown) => {} }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'], trash: ['trash'] },
