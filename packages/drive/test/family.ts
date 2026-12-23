@@ -745,6 +745,7 @@ export async function family() {
     return {
         ws,
         groupId,
+        publicKey: raw(identity.signingPublicKey),
         manager,
         member,
         top,

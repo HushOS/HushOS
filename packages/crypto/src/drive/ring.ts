@@ -44,6 +44,7 @@ export type ServedHistory = {
         keyEnvelope: string | null;
         keyEpoch: number;
         ofEpoch: number | null;
+        statement: string | null;
     }[];
     open: { keyId: string; count: number; digest: string; listed: string | null }[];
     unnamed: UnnamedVersion[];
@@ -77,8 +78,11 @@ export async function rekeyRing(input: {
     workspaceId: string;
     nodeId: string;
     history: ServedHistory | null;
-    /* The keys the file has had at its epoch, its own first (rotation-records.ts, `old` and `others`). */
-    keys: readonly Uint8Array[];
+    /*
+     * The keys the file has had that this device has, its own first: at its epoch (rotation-records.ts, `old` and
+     * `others`), and before (`earlier`), which an entry may still be sealed under that went along as it was.
+     */
+    keys: readonly { key: Uint8Array; epoch: number }[];
     keyEpoch: number;
     fresh: Uint8Array;
     targetEpoch: number;
@@ -91,10 +95,11 @@ export async function rekeyRing(input: {
     /* Every key the file has or had, by its name, at the epoch it had it. */
     const held = new Map<string, { key: Uint8Array; epoch: number }>();
     try {
-        for (const key of keys) held.set(encode(await historyKeyId(key)), { key, epoch: keyEpoch });
+        for (const each of keys) held.set(encode(await historyKeyId(each.key)), each);
         for (const { keyId, keyEnvelope, keyEpoch: sealedAt, ofEpoch } of history.entries) {
             const context = { ...at, keyId: decode(keyId, KEY_ID_BYTES), keyEpoch: sealedAt };
-            for (const key of keyEnvelope ? keys : []) {
+            for (const { key, epoch } of keyEnvelope ? keys : []) {
+                if (epoch !== sealedAt) continue;
                 const entry = await openHistoryEntry(context, key, decode(keyEnvelope!)).catch(
                     ignoreCryptoError,
                 );
@@ -105,6 +110,17 @@ export async function rekeyRing(input: {
                 held.set(keyId, { key: entry.key, epoch: ofEpoch ?? keyEpoch });
                 break;
             }
+        }
+
+        // Closed by a device that didn't have the key: with it here, sealed with the list there is.
+        for (const { keyId, keyEnvelope, statement } of history.entries) {
+            const own = keyEnvelope || !statement ? undefined : held.get(keyId);
+            if (own)
+                past.set(keyId, {
+                    key: own.key.slice(),
+                    list: decode(statement!, LISTED_BYTES),
+                    upgrade: null,
+                });
         }
 
         const named: Ring['named'] = [];

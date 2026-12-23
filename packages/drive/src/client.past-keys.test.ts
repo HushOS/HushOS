@@ -146,7 +146,11 @@ async function now(id: string): Promise<Item> {
     return { id, key, epoch: row.keyEpoch };
 }
 /* The owner's browser gives the folder and what is in it new keys; what it sent, and how often it looked. */
-async function changeKeys(beforeBatchOf?: { id: string; flip: () => void }) {
+async function changeKeys(
+    beforeBatchOf?: { id: string; flip: () => void },
+    /* The server leaves what is kept out of a look, as where there is too much of it. */
+    cut = false,
+) {
     const { userId, workspaceId } = owner;
     const sent: RotateNodeWire[] = [];
     let looks = 0;
@@ -169,9 +173,11 @@ async function changeKeys(beforeBatchOf?: { id: string; flip: () => void }) {
         },
         kept: (_: string, ask: { after?: string; item?: string }) =>
             server.kept(userId, workspaceId, ask),
-        lookAt: (_: string, ask: { items: string[]; had: server.HadPathWire[] }) => {
+        lookAt: async (_: string, ask: { items: string[]; had: server.HadPathWire[] }) => {
             looks++;
-            return server.lookAt(userId, workspaceId, ask);
+            const page = await server.lookAt(userId, workspaceId, ask);
+            const items = page.items.map((item) => ({ ...item, keys: [] }));
+            return cut ? { ...page, items, cut } : page;
         },
     } as unknown as DriveApi;
     const client = createDriveClient(call as unknown as Rpc, api, { signers: async () => ({}) });
@@ -252,8 +258,20 @@ describe('new keys for a folder with a file that has earlier versions', () => {
         });
         await sealedUnder(theirs, before, other.key);
 
+        // In a change that is given too little of what is kept, it goes along as it is, and what is kept stays.
+        await changeKeys(undefined, true);
+        const open = async () => {
+            const entries = (await entriesOf(file.id)).map(
+                (entry) => entry.keyEnvelope !== null && entry.keyEpoch > before.epoch,
+            );
+            const named = (await versionsOf(file.id)).map((version) => version.keyId !== null);
+            return [...entries, ...named].filter(Boolean).length;
+        };
+        const then = await open();
+        call = await unlocked();
         const { looks } = await changeKeys();
         expect(looks).toBeGreaterThan(0);
+        expect(await open()).toBeGreaterThan(then);
         for (const version of past) await reads(file.id, version);
         expect(await entriesOf(file.id)).toHaveLength(past.length);
         for (const entry of await entriesOf(file.id)) expect(entry.keyEnvelope).not.toBeNull();
@@ -386,6 +404,7 @@ test('a member’s app leaves a file whose past key it can’t open to a manager
     await may(['billing', 'guardian', 'members']);
     await walk();
     expect(await f.running()).toBeNull();
-    const read = await readsPast(drives, await present(id), past);
+    const read = await readsPast(drives, await present(id), past, f.publicKey);
     expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+    expect(read.listed).toBe(true);
 });

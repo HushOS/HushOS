@@ -675,6 +675,8 @@ export async function rekeyNode(input: {
      * this under it. Each envelope is opened with the first that opens it, `old` before them.
      */
     others?: readonly Uint8Array[];
+    /* And at epochs before, for a file's past keys alone. */
+    earlier?: readonly { key: Uint8Array; epoch: number }[];
     /* What may go along as it is, and what goes in a name's place: from a look at the item as it is. */
     parts?: CarriedParts | null;
     /* What goes back of what a member's batch replaced: tried before anything the item has now. */
@@ -939,7 +941,10 @@ export async function rekeyNode(input: {
                   workspaceId,
                   nodeId,
                   history: node.history,
-                  keys,
+                  keys: [
+                      ...keys.map((key) => ({ key, epoch: node.keyEpoch })),
+                      ...(input.earlier ?? []),
+                  ],
                   keyEpoch: node.keyEpoch,
                   fresh,
                   targetEpoch,

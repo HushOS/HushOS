@@ -34,10 +34,15 @@ type Earlier = {
 };
 type EntryRow = {
     node_id: string;
+    workspace_id: string;
     key_id: Buffer;
     key_envelope: Buffer | null;
     key_epoch: number;
     waits: boolean;
+    /* Of one without an envelope: nothing else asks for it. */
+    listed: Buffer | null;
+    signer: string;
+    signer_key_version: number;
 };
 
 const named = (keyId: Uint8Array) => Buffer.from(keyId).toString('base64url');
@@ -53,7 +58,9 @@ async function earlierOf(tx: Tx, nodeIds: readonly string[]) {
 }
 async function entriesOf(tx: Tx, nodeIds: readonly string[]) {
     const { rows } = await tx.execute<EntryRow>(sql`
-        select node_id, key_id, key_envelope, key_epoch, waits from drive_history_keys
+        select node_id, workspace_id, key_id, key_envelope, key_epoch, waits, signer, signer_key_version,
+               case when key_envelope is null then listed end as listed
+        from drive_history_keys
         where node_id = any(${uuids(nodeIds)}) order by node_id, key_id`);
     return rows;
 }
@@ -78,7 +85,7 @@ export function listOf(versions: readonly Earlier[]) {
     );
 }
 
-/* A key that an earlier version is under and no list closes yet, or only one by a device that didn't have the key. */
+/* A key that an earlier version is under and no list closes yet. */
 export type OpenKey = {
     keyId: Buffer;
     count: number;
@@ -94,6 +101,11 @@ export type HistoryWork = {
         keyEpoch: number;
         /* The past key's own, as a version under it names it: for another version found under it. */
         ofEpoch: number | null;
+        /*
+         * Of one closed by a device that didn't have the key: the digest of that list's statement, which one that
+         * has it seals the key with. A list is made once.
+         */
+        statement: string | null;
     }[];
     open: OpenKey[];
     /* The earlier versions nobody has named the key of: with the present one, those the work has whole. */
@@ -108,8 +120,7 @@ export async function historyWork(tx: Tx, nodeIds: readonly string[]) {
         if (!work) out.set(nodeId, (work = { entries: [], open: [], unnamed: [] }));
         return work;
     };
-    // One without an envelope was closed by a device that didn't have the key: it is closed again by one that does.
-    const entries = (await entriesOf(tx, nodeIds)).filter((entry) => entry.key_envelope);
+    const entries = await entriesOf(tx, nodeIds);
     const closed = new Set(entries.map((entry) => `${entry.node_id}:${named(entry.key_id)}`));
     for (const entry of entries)
         of(entry.node_id).entries.push({
@@ -117,6 +128,18 @@ export async function historyWork(tx: Tx, nodeIds: readonly string[]) {
             keyEnvelope: entry.key_envelope,
             keyEpoch: entry.key_epoch,
             ofEpoch: null,
+            statement: entry.key_envelope
+                ? null
+                : digest(
+                      historyListStatement({
+                          workspaceId: entry.workspace_id,
+                          nodeId: entry.node_id,
+                          keyId: entry.key_id,
+                          signerId: entry.signer,
+                          signerKeyVersion: entry.signer_key_version,
+                          listed: entry.listed!,
+                      }),
+                  ),
         });
     const under = new Map<string, Earlier[]>();
     for (const version of await earlierOf(tx, nodeIds)) {
@@ -232,9 +255,9 @@ export async function planRing(
         const there = under.get(key);
         if (!there) return 'stale';
         const row = had.get(key);
-        // A list is made once, but for one that nobody who may has compared yet, and by a device that has the key.
-        if (row?.key_envelope && !row.waits) return 'stale';
-        if (row?.key_envelope && !holder) return 'unsupported';
+        // A list is made once, but for one that nobody who may has compared yet.
+        if (row && !row.waits) return 'stale';
+        if (row && !holder) return 'unsupported';
         const listed = listOf(there);
         const statement = historyListStatement({
             workspaceId,
@@ -248,14 +271,20 @@ export async function planRing(
         closes.set(key, { listed, signature });
     }
     if ([...under.keys()].some((key) => !had.has(key) && !closes.has(key))) return 'stale';
-    const shut = ring.entries
-        .filter((entry) => !entry.keyEnvelope)
-        .map((entry) => named(entry.keyId));
-    const nameless = [...names].flatMap(([id, key]) => (key ? [] : [byId.get(id)!]));
     const leftBefore = (key: string) => {
         const row = had.get(key);
         return row !== undefined && (!row.key_envelope || row.key_epoch !== input.keyEpoch);
     };
+    const shut = ring.entries
+        .filter((entry) => !entry.keyEnvelope)
+        .map((entry) => named(entry.keyId));
+    // What opens one that isn't sealed under the file's present key is only ever given to a holder.
+    if (
+        !holder &&
+        ring.entries.some((entry) => entry.keyEnvelope && leftBefore(named(entry.keyId)))
+    )
+        return 'unsupported';
+    const nameless = [...names].flatMap(([id, key]) => (key ? [] : [byId.get(id)!]));
     if (!holder && !(shut.every(leftBefore) && nameless.every((version) => version.unopened)))
         return 'unsupported';
     return {
@@ -267,21 +296,22 @@ export async function planRing(
     };
 }
 
+/* The past keys a batch brings another entry for in place of the one there. */
+export const replacedEntries = (plan: RingPlan) =>
+    plan.entries.filter((entry) => entry.had && entry.keyEnvelope).map((entry) => entry.keyId);
+
 /*
  * Before planRing's batch overwrites anything of a file in a family, sent by someone who doesn't manage it: the
  * entries it replaces, the first of each since the file was last confirmed (kept.ts, keepReplaced, keeps the rest).
  */
 export async function keepReplacedHistory(tx: Tx, nodeId: string, plan: RingPlan) {
-    const replaced = plan.entries.filter((entry) => entry.had && entry.keyEnvelope);
+    const replaced = replacedEntries(plan);
     if (!replaced.length) return;
     await tx.execute(sql`
         insert into drive_replaced_history (node_id, key_id, workspace_id, key_epoch, key_envelope)
         select node_id, key_id, workspace_id, key_epoch, key_envelope from drive_history_keys
         where node_id = ${nodeId} and key_envelope is not null
-          and ${inArray(
-              driveHistoryKeys.keyId,
-              replaced.map((entry) => entry.keyId),
-          )}
+          and ${inArray(driveHistoryKeys.keyId, replaced)}
         on conflict do nothing`);
 }
 
@@ -377,8 +407,9 @@ export async function writeRing(
                 .set({
                     ...(entry.keyEnvelope
                         ? {
-                              prevKeyEnvelope: sql`coalesce(${driveHistoryKeys.prevKeyEnvelope}, ${driveHistoryKeys.keyEnvelope})`,
-                              prevKeyEpoch: sql`case when ${driveHistoryKeys.prevKeyEnvelope} is not null then ${driveHistoryKeys.prevKeyEpoch} when ${driveHistoryKeys.keyEnvelope} is not null then ${driveHistoryKeys.keyEpoch} end`,
+                              // By its epoch, since one a device had no key for has no envelope before either.
+                              prevKeyEnvelope: sql`case when ${driveHistoryKeys.prevKeyEpoch} is null then ${driveHistoryKeys.keyEnvelope} else ${driveHistoryKeys.prevKeyEnvelope} end`,
+                              prevKeyEpoch: sql`coalesce(${driveHistoryKeys.prevKeyEpoch}, ${driveHistoryKeys.keyEpoch})`,
                               keyEnvelope: entry.keyEnvelope,
                               keyEpoch: input.epoch,
                           }
@@ -422,7 +453,7 @@ export async function dropUnusedKeys(tx: Tx, nodeIds: readonly string[]) {
 export async function dropPreviousEntries(tx: Tx, nodeIds: readonly string[]) {
     await tx.execute(sql`
         update drive_history_keys set prev_key_envelope = null, prev_key_epoch = null
-        where node_id = any(${uuids(nodeIds)}) and prev_key_envelope is not null`);
+        where node_id = any(${uuids(nodeIds)}) and prev_key_epoch is not null`);
 }
 
 /*
@@ -432,12 +463,12 @@ export async function dropPreviousEntries(tx: Tx, nodeIds: readonly string[]) {
 export async function previousEntriesBack(tx: Tx, nodeId: string, epoch: number) {
     await tx.execute(sql`
         delete from drive_history_keys
-        where node_id = ${nodeId} and prev_key_envelope is null and key_epoch > ${epoch}`);
+        where node_id = ${nodeId} and prev_key_epoch is null and key_epoch > ${epoch}`);
     await tx.execute(sql`
         update drive_history_keys
         set key_envelope = prev_key_envelope, key_epoch = prev_key_epoch, prev_key_envelope = null,
             prev_key_epoch = null
-        where node_id = ${nodeId} and prev_key_envelope is not null`);
+        where node_id = ${nodeId} and prev_key_epoch is not null`);
 }
 
 /* Whether anything of the past of the file `node` waits for a manager's device. */

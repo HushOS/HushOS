@@ -372,7 +372,7 @@ export const driveHistoryKeys = pgTable(
         keyEnvelope: bytea('key_envelope'),
         // The file's epoch it was sealed at. Behind the file's own where a device had no key that opens it.
         keyEpoch: integer('key_epoch').notNull(),
-        // As a file's own, while a key change runs.
+        // As a file's own, while a key change runs. The epoch alone where it had no envelope before.
         prevKeyEnvelope: bytea('prev_key_envelope'),
         prevKeyEpoch: integer('prev_key_epoch'),
         listed: bytea().notNull(),
@@ -388,7 +388,7 @@ export const driveHistoryKeys = pgTable(
         index('drive_history_keys_workspace_idx').on(table.workspaceId),
         check(
             'drive_history_keys_valid',
-            sql`octet_length(${table.keyId}) = 16 and octet_length(${table.listed}) % 32 = 0 and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.signerKeyVersion} >= 1 and ${table.keyEpoch} >= 1 and (${table.keyEnvelope} is null or octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)}) and (${table.prevKeyEnvelope} is null) = (${table.prevKeyEpoch} is null) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.prevKeyEpoch} >= 1))`,
+            sql`octet_length(${table.keyId}) = 16 and octet_length(${table.listed}) % 32 = 0 and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.signerKeyVersion} >= 1 and ${table.keyEpoch} >= 1 and (${table.keyEnvelope} is null or octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)}) and (${table.prevKeyEpoch} is null or ${table.prevKeyEpoch} >= 1) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.prevKeyEpoch} is not null))`,
         ),
     ],
 );

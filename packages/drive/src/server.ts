@@ -3911,6 +3911,7 @@ const historyWorkView = (history: NonNullable<RotationWorkRow['history']>) => ({
         keyEnvelope: entry.keyEnvelope ? b64(entry.keyEnvelope) : null,
         keyEpoch: entry.keyEpoch,
         ofEpoch: entry.ofEpoch,
+        statement: entry.statement,
     })),
     open: history.open.map((key) => ({
         keyId: b64(key.keyId),

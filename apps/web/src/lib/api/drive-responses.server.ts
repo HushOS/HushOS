@@ -657,6 +657,7 @@ export const rotationWorkNode = t.Object({
                     keyEnvelope: t.Nullable(t.String()),
                     keyEpoch: t.Integer(),
                     ofEpoch: t.Nullable(t.Integer()),
+                    statement: t.Nullable(t.String()),
                 }),
             ),
             open: t.Array(

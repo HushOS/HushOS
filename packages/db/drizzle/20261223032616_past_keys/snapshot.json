@@ -671,7 +671,7 @@
                 "schema": "public",
                 "table": "drive_history_keys",
                 "name": "drive_history_keys_valid",
-                "value": "octet_length(\"key_id\") = 16 and octet_length(\"listed\") % 32 = 0 and octet_length(\"signature\") = 64 and \"signer_key_version\" >= 1 and \"key_epoch\" >= 1 and (\"key_envelope\" is null or octet_length(\"key_envelope\") = 136) and (\"prev_key_envelope\" is null) = (\"prev_key_epoch\" is null) and (\"prev_key_envelope\" is null or (octet_length(\"prev_key_envelope\") = 136 and \"prev_key_epoch\" >= 1))",
+                "value": "octet_length(\"key_id\") = 16 and octet_length(\"listed\") % 32 = 0 and octet_length(\"signature\") = 64 and \"signer_key_version\" >= 1 and \"key_epoch\" >= 1 and (\"key_envelope\" is null or octet_length(\"key_envelope\") = 136) and (\"prev_key_epoch\" is null or \"prev_key_epoch\" >= 1) and (\"prev_key_envelope\" is null or (octet_length(\"prev_key_envelope\") = 136 and \"prev_key_epoch\" is not null))",
                 "entityType": "checks"
             }
         },

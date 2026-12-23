@@ -2347,6 +2347,7 @@ export function createCryptoSession() {
         judge: RecordJudge;
         old: Uint8Array;
         others?: readonly Uint8Array[];
+        earlier?: readonly { key: Uint8Array; epoch: number }[];
         parts?: CarriedParts | null;
         replaced?: PutBackRecords | null;
         fresh: Uint8Array;
@@ -2498,7 +2499,8 @@ export function createCryptoSession() {
         forLinks = false,
     ) {
         const taken = new Set<Uint8Array>();
-        for (const { node } of [...page.above, ...page.items]) {
+        const own = new Set(page.items.map(({ node }) => node.id));
+        for (const { node, keys } of [...page.above, ...page.items]) {
             const first = judged.right.get(node.id) ?? judged.present.get(node.id);
             for (const epoch of new Set([node.keyEpoch, node.prevKeyEpoch ?? 0])) {
                 const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
@@ -2512,6 +2514,18 @@ export function createCryptoSession() {
                     forLinks,
                 );
             }
+            // At epochs before: a file's past keys may still be sealed under one (ring.ts).
+            if (own.has(node.id))
+                for (const epoch of new Set(keys.map((key) => key.keyEpoch))) {
+                    if (epoch === node.keyEpoch) continue;
+                    const held = judged.keys.get(keptRef(node.id, epoch)) ?? [];
+                    ledger.holdEarlier(
+                        workspaceId,
+                        node.id,
+                        epoch,
+                        held.map(({ key }) => key.slice()),
+                    );
+                }
             if (forLinks) continue;
             const now = judged.present.get(node.id);
             if (now)
@@ -2569,7 +2583,7 @@ export function createCryptoSession() {
             workspaceId,
             node,
             epoch,
-            async ({ old, others, fresh, parentKey, relabeled, correctedPrev }) => {
+            async ({ old, others, earlier, fresh, parentKey, relabeled, correctedPrev }) => {
                 // Opened only by its folder's present key: it counts only if all of it opens with
                 // that, a marked part never does, and nothing is carried for it.
                 if (relabeled) {
@@ -2605,6 +2619,7 @@ export function createCryptoSession() {
                     judge,
                     old,
                     others,
+                    earlier,
                     parts: due ? rest : looks,
                     replaced: due,
                     fresh,

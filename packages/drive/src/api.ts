@@ -514,6 +514,8 @@ export type RotationWorkNode = NodeView & {
             keyEnvelope: string | null;
             keyEpoch: number;
             ofEpoch: number | null;
+            /* Without an envelope: the digest of the statement that closes it, which the key is sealed with. */
+            statement: string | null;
         }[];
         open: { keyId: string; count: number; digest: string; listed: string | null }[];
         unnamed: string[];

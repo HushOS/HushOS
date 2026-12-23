@@ -43,6 +43,7 @@ import {
     keepReplacedHistory,
     planRing,
     previousEntriesBack,
+    replacedEntries,
     writeRing,
     type HistoryWork,
     type RingInput,
@@ -1396,7 +1397,7 @@ export async function rotateNodeIn(
             changeSeq,
             above,
             nameOnly,
-            ring: ring !== null,
+            ring: plan && { entries: replacedEntries(plan) },
         });
     if (plan && compared) await keepReplacedHistory(tx, item.id, plan);
     if (carries) await carriesPastKeys(tx);

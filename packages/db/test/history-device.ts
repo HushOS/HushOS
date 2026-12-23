@@ -60,6 +60,7 @@ export async function older(
         ...stored!,
         id: objectId,
         objectKey: `ws/${drives.workspaceId}/${objectId}`,
+        contentSuite: context.suite,
     });
     await db.transaction((tx) =>
         drive.adjustStorage(tx, drives.workspaceId, stored!.ciphertextSize, 0n),
@@ -158,7 +159,7 @@ export async function ringOf(
                   }),
               }
             : null,
-        keys: [item, ...held].map(({ key }) => key),
+        keys: [item, ...held],
         keyEpoch: item.epoch,
         fresh: next.key,
         targetEpoch: next.epoch,

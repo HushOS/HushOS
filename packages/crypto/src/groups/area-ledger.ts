@@ -176,6 +176,8 @@ export function createAreaLedger() {
     const keptNodeKeys = new Map<string, Uint8Array<ArrayBuffer>[]>();
     /* Those found for an item that opens, for its links alone: tried on what is in it, never to open it. */
     const keptForLinks = new Map<string, Uint8Array<ArrayBuffer>[]>();
+    /* Those an item had at epochs before its present one, for a file's past keys alone (ring.ts), by item. */
+    const keptEarlier = new Map<string, { key: Uint8Array<ArrayBuffer>; epoch: number }[]>();
     /* The area key version each cached group area root key was opened under (driveOpenNodes). */
     const rootOpenedUnder = new Map<string, number>();
     /*
@@ -593,6 +595,7 @@ export function createAreaLedger() {
             }
         for (const pool of [keptNodeKeys, keptForLinks])
             for (const at of pool.keys()) if (at.startsWith(`${workspaceId}/`)) dropKept(pool, at);
+        for (const at of keptEarlier.keys()) if (at.startsWith(`${workspaceId}/`)) dropEarlier(at);
     }
     /* Every key, zeroed: a lock. */
     function clear() {
@@ -606,6 +609,7 @@ export function createAreaLedger() {
         pendingNodeKeys.clear();
         for (const pool of [keptNodeKeys, keptForLinks])
             for (const at of pool.keys()) dropKept(pool, at);
+        for (const at of keptEarlier.keys()) dropEarlier(at);
         rootOpenedUnder.clear();
         lineage.clear();
         workspaceKeys.clear();
@@ -634,6 +638,24 @@ export function createAreaLedger() {
             if (all.some((each) => each.every((byte, n) => byte === key[n]))) key.fill(0);
             else all.push(key);
         if (all.length) pool.set(at, all);
+    }
+    function dropEarlier(at: string) {
+        for (const { key } of keptEarlier.get(at) ?? []) key.fill(0);
+        keptEarlier.delete(at);
+    }
+    /* The keys an item had at an epoch before its present one: the ledger's from here. */
+    function holdEarlier(
+        workspaceId: string,
+        nodeId: string,
+        epoch: number,
+        keys: Uint8Array<ArrayBuffer>[],
+    ) {
+        const at = slot(workspaceId, nodeId);
+        const all = keptEarlier.get(at) ?? [];
+        for (const key of keys)
+            if (all.some((each) => each.key.every((byte, n) => byte === key[n]))) key.fill(0);
+            else all.push({ key, epoch });
+        if (all.length) keptEarlier.set(at, all);
     }
     function keptAt(workspaceId: string, nodeId: string, epoch: number) {
         if (heldBack(workspaceId)) return [];
@@ -1236,6 +1258,8 @@ export function createAreaLedger() {
             old: Uint8Array;
             /* Others it has had at this epoch, under which some of what it holds may be sealed. */
             others: readonly Uint8Array[];
+            /* And at epochs before: for a file's past keys alone. */
+            earlier: readonly { key: Uint8Array; epoch: number }[];
             fresh: Uint8Array;
             parentKey: Uint8Array;
             /* The key opened only with the folder's present key at its label: nothing may be carried. */
@@ -1292,16 +1316,20 @@ export function createAreaLedger() {
             const others = [...keptAt(workspaceId, node.id, node.keyEpoch), ...forLinks]
                 .filter((key) => key.some((byte, at) => byte !== old[at]))
                 .map((key) => key.slice());
+            const before = heldBack(workspaceId) ? [] : keptEarlier.get(slot(workspaceId, node.id));
+            const earlier = (before ?? []).map(({ key, epoch }) => ({ key: key.slice(), epoch }));
             const correctedPrev = relabeled ? await wrappedAsNamed(workspaceId, node, old) : null;
             const result = await rekey({
                 old,
                 others,
+                earlier,
                 fresh,
                 parentKey: parent.key,
                 relabeled,
                 correctedPrev,
             }).finally(() => {
                 for (const key of others) key.fill(0);
+                for (const { key } of earlier) key.fill(0);
             });
             setPending(workspaceId, node.id, {
                 fresh,
@@ -1458,6 +1486,7 @@ export function createAreaLedger() {
         rotateKey,
         rewrapNode,
         holdKept,
+        holdEarlier,
         keptAt,
         areaRootKey,
         correctNodeKey,
