@@ -1,0 +1,61 @@
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_3a1ce4758ad15b 25-36,40-47
+apps/ios/App/OpenSearch.swift
+  s_4677cab5ae2f49::t_5ed3e4aa4f97a9 1-23
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_6cb392d140fe85 1,456,460
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_7787e7ad989cfc 128,457
+apps/web/src/components/drive/search-view.tsx
+  s_4677cab5ae2f49::t_309cd5353865f3 5,296
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_4677cab5ae2f49::t_def5857b1a1010 3,387
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_24f760b296430f 1,460
+apps/web/src/lib/compress/selection.ts
+  s_4677cab5ae2f49::t_fd64b7205a129f 3,57
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_6e803d893cea03 2,668
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_7053fdb774f740 1,136
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_9d2c802c7f8f47 1,115
+apps/web/src/lib/drive/sort.test.ts
+  s_4677cab5ae2f49::t_48aa2cc87b2578 54-63
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_fdc51fc4747cd5 291-292
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_6292636db4eab3 211
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_e1325f96d9510a 39,534
+docs/drive-design.md
+  s_4677cab5ae2f49::t_c566a35ebbcebb 263-264
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_38c1683510724b 28-30,208-238,242-243,248,262,264,290,292,294,296,394-396,509-511,514
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_95fae29120243e 374-395,3696-3698,3715-3720,3789-3791,3795-3799,3802,4293-4298
+packages/drive/src/downloads.ts
+  s_4677cab5ae2f49::t_3921b239870611 5,884
+packages/drive/src/last-changed.test.ts
+  s_4677cab5ae2f49::t_92a1390a5f638b 1-44
+packages/drive/src/transfers.photo.test.ts
+  s_4677cab5ae2f49::t_00e7b8da8fa33b 315,321-323,444-452,570-571
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_52cd8fa38ece07 332-336,1855-1859,1862,2026,2518,2556,2566-2567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e70ae94f852350309202bd145edf4fca0b4aec9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
