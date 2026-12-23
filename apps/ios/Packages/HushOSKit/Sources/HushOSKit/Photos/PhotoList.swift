@@ -24,20 +24,12 @@ public struct PhotoCopy: Hashable, Sendable {
     }
 }
 
-/* Why a photo on the list isn't backed up, as the last question found: shown until it is there again. */
-public enum PhotoLoss: String, Sendable { case notBackedUp = "not-backed-up", lostThere = "lost-there" }
-
-/*
- * What the phone keeps of one photo it sent, or found in HushOS. `edited`: `copy` is the edited picture beside the original.
- * `askedAt`: when the server last said something of it. `shared`: others could change it then.
- */
+/* What the phone keeps of one photo it sent, or found in HushOS. `askedAt`: when the server last said something of it. `shared`: others could change it then. */
 struct ListedPhoto: Equatable {
     var sent: PhotoSent
     var copy: PhotoCopy
-    var edited: Bool
     var askedAt: Date
     var shared: Bool
-    var lost: PhotoLoss?
 }
 
 /*

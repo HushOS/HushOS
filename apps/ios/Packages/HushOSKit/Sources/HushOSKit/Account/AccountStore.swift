@@ -195,6 +195,8 @@ public struct AccountStore: Sendable {
             SharedKeychain.delete(SharedKeychain.deviceAccount)
             // The device key belongs to this account's device row; another account makes its own.
             SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
+            // What its list of photos was kept under (PhotoList): another account makes its own.
+            SharedKeychain.delete(SharedKeychain.photoListAccount)
             // The push registration was this account's: forgotten here, and deleted at the relay with its secret.
             PushNotifications.forget()
             #if os(macOS)

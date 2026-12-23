@@ -153,16 +153,21 @@ object Shared {
 
     /*
      * The key this phone's list of backed-up photos keeps their fingerprints under (PhotoList): random, made here the first
-     * time, and gone with the account. Null once it left. On disk before it is used: a list whose key was never written
+     * time, and gone with the account. Null unless `userId` is signed in: under the lock a wipe and a sign-in take, so none is
+     * made after its account left, nor read by the next one. On disk before it is used: a list whose key was never written
      * would be read again whole.
      */
-    fun photoListKey(context: Context): ByteArray? = synchronized(this) {
+    fun photoListKey(context: Context, userId: String): ByteArray? = com.hushos.app.data.account.SessionGuard.storing {
+        if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing null
         val held = readAccount(context, PHOTO_LIST)
-        if (held != null) com.hushos.app.data.photos.PhotoList.key(held.optString("key"))?.let { return it }
-        if (com.hushos.app.data.account.AccountStore.leaving(context) || readAccount(context, SESSION) == null) return null
+        if (held != null) com.hushos.app.data.photos.PhotoList.key(held.optString("key"))?.let { return@storing it }
         val made = randomBytes(32u)
         val written = runCatching { prefs(context).edit().putString(PHOTO_LIST, JSONObject().put("key", base64urlEncode(made)).toString()).commit() }.getOrDefault(false)
         if (written) made else null
+    }
+
+    fun clearPhotoListKey(context: Context) {
+        runCatching { prefs(context).edit().remove(PHOTO_LIST).commit() }
     }
 
     /*

@@ -22,10 +22,10 @@ interface PhotoLibrary {
     /* The library's change mark of the photo as it is now; null where it gives none. */
     fun mark(photo: PhotoRef): String?
 
-    /* Whether the phone has it, without its bytes. */
-    fun holds(photo: PhotoRef): Boolean
+    /* Whether the library says that nobody changed the photo since it was taken, or that every change was undone; false where it doesn't say. */
+    fun untouched(photo: PhotoRef): Boolean
 
-    /* The untouched bytes; NoSuchPhoto for one the library doesn't hold any more. */
+    /* The photo's bytes, as the phone has them; NoSuchPhoto for one the library doesn't hold any more. */
     fun open(photo: PhotoRef): InputStream
 }
 

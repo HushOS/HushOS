@@ -357,6 +357,35 @@ class FamilySyncTest {
     }
 
     /*
+     * A family's file is being looked at (the photo backup compares its bytes) when the family is let go of: not one piece of
+     * it is handed over after. Fails if only downloads ask.
+     */
+    @Test
+    fun aFileReadThroughStopsWithItsFamily() {
+        family.chain = listOf(family.r1, family.r2, family.r3)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        accepted(phone)
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single()
+        val version = file.node.currentVersion!!.id
+        var pieces = 0
+        phone.vault.readThrough(file, version) { pieces++ }
+        assertTrue(pieces > 0)
+        pieces = 0
+        val (waiting, release) = holdVersionUrl()
+        var failure: Throwable? = null
+        val read = kotlin.concurrent.thread { failure = runCatching { phone.vault.readThrough(file, version) { pieces++ } }.exceptionOrNull() }
+        assertTrue("the reading never asked for its address", waiting.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        family.chain = listOf(family.r1, family.r2, family.r3Fork, family.r4Fork)
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Fork)
+        release.countDown()
+        read.join(10_000)
+        server.beforeAnswer = null
+        assertTrue("$failure", failure is FamilyFailure)
+        assertEquals(0, pieces)
+    }
+
+    /*
      * #247 check, round 9: a share of the family's file is opened (the viewer's copy, not kept) and the app restarts
      * before its folder is proven; the new vault holds nothing of the share. When the sync proves the folder, the copy
      * goes all the same: share copies live under their workspace's folder, which a proof deletes whole. Fails if a proof

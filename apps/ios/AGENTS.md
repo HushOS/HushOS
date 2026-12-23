@@ -458,7 +458,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 
 ### Which photos still have to go up
 
-`HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault. Fingerprints are kept there only under a random key made on this phone, in its Keychain.
+`HushOSKit/Photos/PhotoFinder.swift` decides it with the core's rules (docs/photos-design.md 3.5; Android's `PhotoFinder.kt` is its twin). Nothing calls it yet. Its list of what this phone sent is in the mirror's `photos_*` tables, over a connection of its own (`Vault.photoStore`), so the reading of a large photo never holds up the vault. Fingerprints are kept there only under a random key made on this phone, in its Keychain. That key names its account and is made only while the account is signed in, under the wipe's own lock. Files read to compare them go through `Vault.readThrough` and are never written to disk.
 
 ## Sync, sharing state and Info
 

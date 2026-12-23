@@ -12,15 +12,37 @@ fn sent(mark: Option<&str>, fingerprint: Option<&str>, blanked: bool) -> Option<
         blanked,
         hidden: false,
         ours: true,
+        original: true,
+        edited: false,
+        lost: None,
+        owed: vec![],
+    })
+}
+/// As an edit's landing leaves it, the original beside it.
+fn edit(mark: &str, fingerprint: &str) -> Option<PhotoSent> {
+    with(sent(Some(mark), Some(fingerprint), false), |sent| (sent.original, sent.edited) = (false, true))
+}
+fn with(listed: Option<PhotoSent>, change: impl FnOnce(&mut PhotoSent)) -> Option<PhotoSent> {
+    listed.map(|mut sent| {
+        change(&mut sent);
+        sent
     })
 }
 fn read(mark: &str, fingerprint: &str, whole: bool) -> PhotoRead {
     let mark = Some(mark.to_owned());
-    PhotoRead { before: mark.clone(), after: mark, exact: true, fingerprint: fingerprint.into(), whole }
+    PhotoRead {
+        before: mark.clone(),
+        after: mark,
+        exact: true,
+        fingerprint: fingerprint.into(),
+        whole,
+        untouched: false,
+    }
 }
-/// Of a file that has no share or link of its own.
+/// Of a file that may be replaced.
 fn compare(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) -> PhotoCompared {
-    photo_compare(listed, read, matched, Some(false))
+    let matched = if matched { PhotoMatch::Found } else { PhotoMatch::None };
+    photo_compare(listed, read, matched, PhotoOver::Free)
 }
 fn step(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) -> PhotoStep {
     compare(listed, read, matched).step
@@ -80,6 +102,8 @@ struct File {
     by_hand: bool,
     /// Sent while the phone showed places.
     whole: bool,
+    /// The photo as the library had it first, place and all.
+    first: bool,
     link: bool,
 }
 
@@ -89,9 +113,14 @@ struct World {
     marks: Marks,
     picture: u8,
     place: u8,
+    /// Its place when the library had it first.
+    born: u8,
     mark: i32,
     /// The mark a reading began with that ended with another.
     torn: Option<i32>,
+    /// The library says when every change was undone; otherwise only that there was none.
+    knows_undone: bool,
+    touched: bool,
     all_again: bool,
     listed: Option<PhotoSent>,
     /// The file the list speaks of.
@@ -109,21 +138,25 @@ fn goes_up(step: PhotoStep) -> bool {
 }
 
 impl World {
-    fn new(marks: Marks, place: u8, by_hand: Option<u8>) -> Self {
+    fn new(marks: Marks, knows_undone: bool, place: u8, by_hand: Option<u8>) -> Self {
         let by_hand = by_hand.map(|place| File {
             picture: 0,
             place,
             sealed: true,
             by_hand: true,
             whole: false,
+            first: false,
             link: false,
         });
         World {
             marks,
             picture: 0,
             place,
+            born: place,
             mark: 7,
             torn: None,
+            knows_undone,
+            touched: false,
             all_again: false,
             listed: None,
             at: None,
@@ -138,21 +171,41 @@ impl World {
             Marks::None => None,
         }
     }
+    /// Surely as it was taken, as far as the library says so.
+    fn untouched(&self) -> bool {
+        let as_taken =
+            if self.knows_undone { (self.picture, self.place) == (0, self.born) } else { !self.touched };
+        self.marks == Marks::Exact && as_taken
+    }
     /// Two that go on alike whatever happens: marks are only ever compared, so how far they are apart is enough.
     fn alike(&self) -> impl std::hash::Hash + Eq + use<> {
         let list = self.listed.clone().map(|sent| {
             let apart = sent.mark.map(|mark| mark.parse::<i32>().map_or(0, |mark| mark - self.mark));
-            (apart, sent.fingerprint, sent.blanked, sent.hidden, sent.ours)
+            (apart, sent.fingerprint, sent.blanked, sent.hidden, sent.ours, sent.original, sent.edited)
         });
         let torn = self.torn.map(|torn| torn - self.mark);
-        (self.picture, self.place, torn, self.all_again, list, self.at, self.files.clone())
+        // Which file came first changes nothing, nor a second one like it.
+        let mut others: Vec<_> =
+            self.files.iter().enumerate().filter(|(at, _)| Some(*at) != self.at).collect();
+        others.sort_by_key(|(_, file)| {
+            (file.picture, file.place, file.sealed, file.by_hand, file.whole, file.first, file.link)
+        });
+        let mut others: Vec<File> = others.into_iter().map(|(_, file)| file.clone()).collect();
+        others.dedup();
+        let at = self.at.map(|at| self.files[at].clone());
+        let touched = self.touched && self.marks == Marks::Exact && !self.knows_undone;
+        let photo = (self.picture, self.place, self.born, self.knows_undone, touched);
+        (photo, torn, self.all_again, list, at, others)
     }
     fn edit(&mut self) {
         self.picture = (self.picture + 1) % 3;
         self.mark += 1;
+        self.touched = true;
     }
     fn between(&mut self, what: Between) {
         let exact = self.marks == Marks::Exact;
+        // To Android a favourite is a change like any other.
+        self.touched |= matches!(what, Between::Favourite | Between::Undo | Between::Place);
         match what {
             Between::Nothing => {}
             Between::Favourite => self.mark += 1,
@@ -207,6 +260,7 @@ impl World {
         // What was read.
         let (picture, place) = (self.picture, if whole { self.place } else { 0 });
         let mut fingerprint = bytes(picture, place);
+        let untouched = self.untouched();
         match meanwhile {
             Meanwhile::FavouriteAfter => self.mark += 1,
             Meanwhile::EditInside => {
@@ -221,23 +275,38 @@ impl World {
         let moved = before != after;
         self.torn = moved.then_some(began);
         let exact = self.marks == Marks::Exact;
-        let read = PhotoRead { before, after, exact, fingerprint: fingerprint.clone(), whole };
+        let read = PhotoRead { before, after, exact, fingerprint: fingerprint.clone(), whole, untouched };
         // A sealed fingerprint is of all the bytes that file has.
         let same = |file: &File| file.sealed && bytes(file.picture, file.place) == fingerprint;
-        let linked = self.at.map(|at| self.files[at].link);
-        let listed = self.listed.clone();
-        let mut compared = photo_compare(listed.clone(), read.clone(), self.files.iter().any(same), linked);
-        if compared.step == PhotoStep::Ask {
-            assert!(!moved, "asks about a reading the photo changed under: {self:?}");
-            // The folder is the person's own, so a copy with a link doesn't count.
-            if let Some(copy) = self.files.iter().position(|file| same(file) && !file.link) {
-                (self.at, self.listed) = (Some(copy), compared.list);
-                self.is_there(picture, if whole { self.place } else { place });
-                return PhotoStep::Ask;
+        let linked = self.at.is_some_and(|at| self.files[at].link);
+        let mut matched = if self.files.iter().any(same) { PhotoMatch::Found } else { PhotoMatch::None };
+        let mut target = PhotoOver::NotAsked;
+        let compared = loop {
+            let compared = photo_compare(self.listed.clone(), read.clone(), matched, target);
+            assert!(
+                compared.step != PhotoStep::Ask || !moved,
+                "asks about a reading the photo changed under: {self:?}"
+            );
+            match compared.step {
+                PhotoStep::Target if target == PhotoOver::NotAsked => {
+                    target = if linked { PhotoOver::Taken } else { PhotoOver::Free };
+                }
+                PhotoStep::Ask if matched == PhotoMatch::Found => {
+                    // The folder is the person's own, so a copy with a link doesn't count.
+                    if let Some(copy) = self.files.iter().position(|file| same(file) && !file.link) {
+                        (self.at, self.listed) = (
+                            Some(copy),
+                            compared.list.map(|list| photo_landed(list, true, self.listed.clone())),
+                        );
+                        self.is_there(picture, if whole { self.place } else { place });
+                        return PhotoStep::Ask;
+                    }
+                    matched = PhotoMatch::NoneCounts;
+                }
+                _ => break compared,
             }
-            compared = photo_compare(listed, read, false, linked);
-        }
-        let PhotoCompared { step, list } = compared;
+        };
+        let PhotoCompared { step, over, list } = compared;
         if !goes_up(step) {
             self.listed = list;
             match step {
@@ -252,32 +321,41 @@ impl World {
         assert!(!moved, "decided on a reading the photo changed under: {self:?}");
         let had_whole = self.files.iter().any(|file| file.whole);
         assert!(whole || !had_whole, "a blanked copy of what was sent whole: {self:?}");
-        let mut file = File { picture, place, sealed: true, by_hand: false, whole, link: false };
+        let first = whole && (picture, place) == (0, self.born);
+        let mut file = File { picture, place, sealed: true, by_hand: false, whole, first, link: false };
         let mut list = list.unwrap();
         if meanwhile == Meanwhile::EditInside {
             // Neither picture.
-            file.picture = 9;
+            (file.picture, file.first) = (9, false);
         }
-        if step == PhotoStep::Original {
+        assert!(over || step != PhotoStep::Original, "a new version of nothing: {self:?}");
+        if over {
             let over = &self.files[self.at.unwrap()];
-            assert!(over.picture == picture && over.place == 0, "replaces an edit or a whole one: {self:?}");
+            if step == PhotoStep::Original {
+                assert!(
+                    over.picture == picture && over.place == 0,
+                    "replaces an edit or a whole one: {self:?}"
+                );
+            }
+            assert!(!over.first, "replaces the photo as it was taken: {self:?}");
             assert!(!over.by_hand, "replaces the person's own file: {self:?}");
-            assert!(!over.link, "shows the place to the people on a link: {self:?}");
+            assert!(!over.link, "changes what the people on a link were given: {self:?}");
         }
         if meanwhile == Meanwhile::EditSending {
             self.edit();
             if step == PhotoStep::Original {
                 return step;
             }
-            (file.picture, file.sealed, list.fingerprint) = (self.picture, false, None);
+            file.first = whole && (self.picture, self.place) == (0, self.born);
+            (file.picture, file.sealed) = (self.picture, false);
         }
+        list = photo_landed(list, meanwhile != Meanwhile::EditSending, self.listed.take());
         self.uploads += 1;
-        match step {
-            PhotoStep::Original => self.files[self.at.unwrap()] = file,
-            _ => {
-                self.at = Some(self.files.len());
-                self.files.push(file);
-            }
+        if over {
+            self.files[self.at.unwrap()] = file;
+        } else {
+            self.at = Some(self.files.len());
+            self.files.push(file);
         }
         self.listed = Some(list);
         step
@@ -304,54 +382,65 @@ impl World {
     }
 }
 
-/// Every history of a photo over four looks, held to three rules: only the same picture's blanked copy is
-/// replaced, and only one this backup sent and nobody was given; nothing is called backed up that isn't;
+/// Every history of a photo over four looks, held to three rules: only the same picture's blanked copy or an
+/// edit is replaced, never the photo as it was taken, and only what this backup sent and nobody was given;
+/// nothing is called backed up that isn't;
 /// nothing goes up blanked after it was sent whole. And once nothing changes any more, nothing is sent
 /// again, and the original is in HushOS as soon as places are shown.
 #[test]
 fn whatever_happens_to_a_photo_it_is_neither_lost_nor_sent_for_ever() {
+    // At once, since together they are more than a million.
+    std::thread::scope(|threads| {
+        for (marks, knows_undone) in
+            [(Marks::Exact, true), (Marks::Exact, false), (Marks::Kept, false), (Marks::None, false)]
+        {
+            threads.spawn(move || every_history(marks, knows_undone));
+        }
+    });
+}
+
+fn every_history(marks: Marks, knows_undone: bool) {
     use Between as B;
     use Meanwhile as M;
-    let betweens = [
-        B::Nothing,
-        B::Favourite,
-        B::Edit,
-        B::Undo,
-        B::Place,
-        B::StartsOver,
-        B::AllAgain,
-        B::MarkBack,
-        B::Link,
-    ];
+    let mut betweens = vec![B::Nothing, B::Favourite, B::Edit, B::Undo, B::Place, B::Link];
+    // A picked folder has no marks to lose (`between`).
+    if marks == Marks::Exact {
+        betweens.extend([B::StartsOver, B::AllAgain, B::MarkBack]);
+    }
     let meanwhiles =
         [M::Nothing, M::FavouriteAfter, M::EditBefore, M::EditInside, M::EditAfter, M::EditSending];
     // Without a place and with one; nothing in HushOS yet, or the same file, or one without its place.
     let starts = [(0, None), (0, Some(0)), (1, None), (1, Some(1)), (1, Some(0))];
-    for marks in [Marks::Exact, Marks::Kept, Marks::None] {
-        let mut now: Vec<World> = starts.map(|(place, by_hand)| World::new(marks, place, by_hand)).into();
-        let mut seen = HashSet::new();
-        for _ in 0..4 {
-            let mut next = vec![];
-            for world in &now {
-                for between in betweens {
-                    for whole in [false, true] {
-                        for meanwhile in meanwhiles {
-                            let mut world = world.clone();
-                            world.between(between);
-                            world.look(whole, meanwhile);
-                            if seen.insert(world.alike()) {
-                                world.settles();
-                                next.push(world);
-                            }
+    let mut now: Vec<World> =
+        starts.map(|(place, by_hand)| World::new(marks, knows_undone, place, by_hand)).into();
+    let mut replaced = false;
+    let mut seen = HashSet::new();
+    for _ in 0..4 {
+        let mut next = vec![];
+        for world in &now {
+            for &between in &betweens {
+                for whole in [false, true] {
+                    for meanwhile in meanwhiles {
+                        let mut world = world.clone();
+                        world.between(between);
+                        let (files, uploads) = (world.files.len(), world.uploads);
+                        let step = world.look(whole, meanwhile);
+                        replaced |= step == PhotoStep::Edited
+                            && (files, uploads + 1) == (world.files.len(), world.uploads);
+                        if seen.insert(world.alike()) {
+                            world.settles();
+                            next.push(world);
                         }
                     }
                 }
             }
-            now = next;
         }
-        println!("{marks:?}: {} histories", seen.len());
-        assert!(seen.len() > 1000, "{marks:?}: only {} histories", seen.len());
+        now = next;
     }
+    println!("{marks:?}: {} histories", seen.len());
+    assert!(seen.len() > 1000, "{marks:?}: only {} histories", seen.len());
+    // Or this would say nothing of what an edit goes over.
+    assert_eq!(replaced, marks == Marks::Exact, "{marks:?}");
 }
 
 /// What the histories can't show, since each of these is only a photo that is there once more, or not asked about.
@@ -380,8 +469,8 @@ fn a_blanked_photo_gets_its_original_once_places_are_shown() {
         assert_eq!(step(listed(), read("7", "a", true), matched), PhotoStep::Original);
     }
     // The server doesn't say whether it is shared: nothing is sent until it does.
-    let unasked = photo_compare(listed(), read("7", "a", true), false, None);
-    assert_eq!((unasked.step, unasked.list), (PhotoStep::Read, listed()));
+    let unknown = photo_compare(listed(), read("7", "a", true), PhotoMatch::None, PhotoOver::Unknown);
+    assert_eq!((unknown.step, unknown.list), (PhotoStep::Read, listed()));
     // Still hidden: other bytes are an edit.
     assert_eq!(step(listed(), read("8", "b blanked", false), false), PhotoStep::Edited);
 }
@@ -434,7 +523,7 @@ fn what_waits_for_its_place_is_read_whole_whatever_its_mark_says() {
     assert_eq!(photo_look(compared.list.clone(), Some("7".into()), false, false), PhotoStep::Hidden);
     assert_eq!(photo_look(compared.list.clone(), Some("7".into()), true, false), PhotoStep::Read);
     let edit = compare(compared.list, read("7", "b", true), false);
-    assert_eq!((edit.step, edit.list), (PhotoStep::Edited, sent(Some("7"), Some("b"), false)));
+    assert_eq!((edit.step, edit.list), (PhotoStep::Edited, self::edit("7", "b")));
 }
 
 /// Found in HushOS and not sent by this backup: the person may have uploaded it. What becomes of the list
@@ -486,41 +575,234 @@ fn a_photo_thrown_away_in_hushos_does_not_come_back() {
     }
 }
 
+fn lost(
+    listed: Option<PhotoSent>,
+    state: &str,
+    in_folder: bool,
+    shared: bool,
+    own_version: bool,
+    overtaken: bool,
+) -> Option<PhotoLoss> {
+    photo_checked(listed.unwrap(), state.into(), in_folder, shared, own_version, overtaken).lost
+}
+
 #[test]
 fn a_months_look_sends_again_only_what_was_lost() {
     for shared in [false, true] {
         for own_version in [false, true] {
-            let check = |state: &str, in_folder| photo_checked(state.into(), in_folder, shared, own_version);
-            assert_eq!(check("missing", true), PhotoCheck::SendAgain);
+            let check = |state: &str, in_folder| {
+                lost(sent(Some("7"), Some("a"), false), state, in_folder, shared, own_version, false)
+            };
+            assert_eq!(check("missing", true), Some(PhotoLoss::Missing));
             // Moved out, and lost there: not put back, nor called backed up.
-            assert_eq!(check("missing", false), PhotoCheck::NotBackedUp);
+            assert_eq!(check("missing", false), Some(PhotoLoss::NotBackedUp));
             for in_folder in [false, true] {
-                assert_eq!(check("set-aside", in_folder), PhotoCheck::NotBackedUp);
+                assert_eq!(check("set-aside", in_folder), Some(PhotoLoss::NotBackedUp));
                 // Moved and still there: whoever is told so can open it.
-                assert_eq!(check("there", in_folder), PhotoCheck::Fine);
-                assert_eq!(check("a later server's word", in_folder), PhotoCheck::Fine);
+                assert_eq!(check("there", in_folder), None);
+                assert_eq!(check("a later server's word", in_folder), None);
             }
         }
     }
+}
+
+/// Another photo's edit went over the file that was this one's backup, too: the bytes are an earlier version now, which
+/// goes after 30 days. Fails if it is taken for the person's own edit.
+#[test]
+fn what_another_photo_replaced_goes_up_again() {
+    let check = |own_version, overtaken| {
+        lost(sent(Some("7"), Some("a"), false), "replaced", true, false, own_version, overtaken)
+    };
+    assert_eq!(check(true, true), Some(PhotoLoss::Missing));
+    assert_eq!(check(true, false), None);
+    assert_eq!(check(false, true), Some(PhotoLoss::LostThere));
 }
 
 /// Or the phone goes on saying a photo is backed up that somebody else took away.
 #[test]
 fn what_others_took_away_is_no_longer_called_backed_up() {
     for in_folder in [false, true] {
-        let check =
-            |state: &str, shared, own_version| photo_checked(state.into(), in_folder, shared, own_version);
+        let check = |state: &str, shared, own_version| {
+            lost(sent(Some("7"), Some("a"), false), state, in_folder, shared, own_version, false)
+        };
         for state in ["trashed", "gone"] {
             for own_version in [false, true] {
-                assert_eq!(check(state, true, own_version), PhotoCheck::LostThere, "{state}");
+                assert_eq!(check(state, true, own_version), Some(PhotoLoss::LostThere), "{state}");
                 // Where nobody else can change anything it was her own doing.
-                assert_eq!(check(state, false, own_version), PhotoCheck::Fine, "{state}");
+                assert_eq!(check(state, false, own_version), None, "{state}");
             }
         }
         // Somebody the file alone was shared with, too; not her own edit on another device.
         for shared in [false, true] {
-            assert_eq!(check("replaced", shared, false), PhotoCheck::LostThere);
-            assert_eq!(check("replaced", shared, true), PhotoCheck::Fine);
+            assert_eq!(check("replaced", shared, false), Some(PhotoLoss::LostThere));
+            assert_eq!(check("replaced", shared, true), None);
         }
     }
+}
+
+/// Found lost, it goes up again, and until HushOS has these bytes the loss stays said: whatever becomes of the
+/// file there or of the photo here. Fails if an edit, or a later answer, makes the phone forget it.
+#[test]
+fn a_loss_is_said_until_the_same_bytes_are_back() {
+    let missing = || with(sent(Some("7"), Some("a"), false), |sent| sent.lost = Some(PhotoLoss::Missing));
+    // Read though its mark is the same, and sent; found elsewhere meanwhile, it is asked about first.
+    assert_eq!(photo_look(missing(), Some("7".into()), true, false), PhotoStep::Read);
+    let again = compare(missing(), read("7", "a", true), false);
+    assert_eq!(
+        (again.step, again.over, again.list),
+        (PhotoStep::Send, false, sent(Some("7"), Some("a"), false))
+    );
+    assert_eq!(step(missing(), read("7", "a", true), true), PhotoStep::Ask);
+    // Only "there" says that it is back; the person may throw it away.
+    for state in ["gone", "replaced", "a later server's word"] {
+        assert_eq!(lost(missing(), state, true, false, true, false), Some(PhotoLoss::Missing), "{state}");
+    }
+    for state in ["there", "trashed"] {
+        assert_eq!(lost(missing(), state, true, false, true, false), None, "{state}");
+    }
+    // Places are hidden now: it waits for its own, and isn't read each time.
+    let hidden = compare(missing(), read("7", "a blanked", false), false);
+    assert_eq!(hidden.step, PhotoStep::Hidden);
+    assert_eq!(photo_look(hidden.list.clone(), Some("7".into()), false, false), PhotoStep::Hidden);
+    assert_eq!(step(hidden.list, read("7", "a", true), false), PhotoStep::Send);
+    // Edited before it went up again: the row is the edit's, and the original is owed.
+    for loss in [PhotoLoss::Missing, PhotoLoss::NotBackedUp, PhotoLoss::LostThere] {
+        let owed = vec![PhotoOwed { fingerprint: "a".into(), loss }];
+        let gone = with(missing(), |sent| sent.lost = Some(loss));
+        let edit = compare(gone, read("8", "b", true), false);
+        assert_eq!((edit.step, &edit.list.as_ref().unwrap().owed), (PhotoStep::Edited, &owed));
+        // An edit that was lost is none: the next would have replaced it.
+        let edited = with(self::edit("7", "a"), |sent| sent.lost = Some(loss));
+        assert_eq!(compare(edited, read("8", "b", true), false).list.unwrap().owed, vec![]);
+        let landed = Some(photo_landed(edit.list.unwrap(), true, None));
+        assert_eq!(compare(landed.clone(), read("9", "b", true), false).list.unwrap().owed, owed);
+        // The edit undone: the original goes up as a file of its own, which no edit replaces.
+        let undone = compare(landed, read("9", "a", true), false);
+        assert_eq!((undone.step, undone.over), (PhotoStep::Edited, false));
+        let list = undone.list.unwrap();
+        assert!(!list.edited);
+        assert_eq!(photo_landed(list.clone(), true, None).owed, vec![]);
+        // Unless the photo changed on its way: nobody knows what is there.
+        assert_eq!(photo_landed(list, false, None).owed, owed);
+    }
+    let unknown = photo_landed(edit("8", "b").unwrap(), false, None);
+    assert_eq!((unknown.fingerprint, unknown.original, unknown.edited), (None, false, false));
+}
+
+/// What others took away isn't put back by itself, neither as it is nor because its place is shown again.
+#[test]
+fn what_others_took_away_is_not_argued_with() {
+    for (blanked, fingerprint) in [(false, "a"), (true, "a's")] {
+        let taken = with(sent(Some("7"), Some("a"), blanked), |sent| sent.lost = Some(PhotoLoss::LostThere));
+        let same = compare(taken, read("7", fingerprint, true), false);
+        assert_eq!((same.step, same.list.unwrap().lost), (PhotoStep::Same, Some(PhotoLoss::LostThere)));
+    }
+}
+
+/// A new version replaces what is there, for good after 30 days. It is given to an edit only over an edit this phone
+/// sent of this photo, with bytes it knows, and only once the phone has found out that nothing else needs that file.
+#[test]
+fn only_an_edit_is_replaced_by_the_next() {
+    let edit = || edit("8", "b");
+    let next = |listed, target| {
+        let compared = photo_compare(listed, read("9", "c", true), PhotoMatch::None, target);
+        (compared.step, compared.over)
+    };
+    assert_eq!(next(edit(), PhotoOver::NotAsked), (PhotoStep::Target, false));
+    assert_eq!(next(edit(), PhotoOver::Unknown), (PhotoStep::Read, false));
+    assert_eq!(next(edit(), PhotoOver::Taken), (PhotoStep::Edited, false));
+    assert_eq!(next(edit(), PhotoOver::Free), (PhotoStep::Edited, true));
+    let never: [fn(&mut PhotoSent); 5] = [
+        |sent| sent.edited = false,
+        |sent| sent.ours = false,
+        |sent| sent.blanked = true,
+        |sent| sent.fingerprint = None,
+        |sent| sent.lost = Some(PhotoLoss::LostThere),
+    ];
+    for (at, change) in never.into_iter().enumerate() {
+        assert_eq!(next(with(edit(), change), PhotoOver::Free), (PhotoStep::Edited, false), "{at}");
+    }
+    // HushOS had these bytes, perhaps as the original: they may be the only ones left.
+    let undone = photo_compare(edit(), read("9", "a", true), PhotoMatch::NoneCounts, PhotoOver::Free);
+    assert_eq!((undone.step, undone.over, undone.list.unwrap().edited), (PhotoStep::Edited, false, false));
+    // The library says that every change was undone.
+    let undone = PhotoRead { untouched: true, ..read("9", "a", true) };
+    let undone = compare(edit(), undone, false);
+    assert_eq!((undone.step, undone.over), (PhotoStep::Edited, false));
+    let undone = undone.list.unwrap();
+    assert_eq!((undone.original, undone.edited), (true, false));
+}
+
+/// It was edited before backup first saw it, and undone since: the original goes up second. From here that looks the same
+/// as an edit, so nothing replaces it, unless the library said of the first that it was the photo as taken.
+#[test]
+fn only_after_the_original_is_an_edit_an_edit() {
+    let after = |untouched| {
+        let first = compare(None, PhotoRead { untouched, ..read("7", "a", true) }, false);
+        let second = compare(first.list, read("8", "b", true), false);
+        assert_eq!((second.step, second.over), (PhotoStep::Edited, false));
+        // A favourite tells nothing new.
+        let same = compare(second.list, read("9", "b", true), false);
+        compare(same.list, read("10", "c", true), false).over
+    };
+    assert_eq!([after(false), after(true)], [false, true]);
+}
+
+/// The blanked copy was given to somebody, so the original goes up beside it. Fails if the next edit may then
+/// replace that original, and leaves only the blanked one.
+#[test]
+fn an_original_beside_its_blanked_copy_stays() {
+    let blanked = || sent(Some("7"), Some("a blanked"), true);
+    let beside = photo_compare(blanked(), read("7", "a", true), PhotoMatch::None, PhotoOver::Taken);
+    assert_eq!((beside.step, beside.over), (PhotoStep::Edited, false));
+    // Or its mark had moved, so nobody knows whether it was edited too.
+    let unsure = photo_compare(blanked(), read("8", "a", true), PhotoMatch::None, PhotoOver::Free);
+    assert_eq!((unsure.step, unsure.over), (PhotoStep::Edited, false));
+    for went in [beside, unsure] {
+        let landed = photo_landed(went.list.unwrap(), true, None);
+        let edit = photo_compare(Some(landed), read("9", "b", true), PhotoMatch::None, PhotoOver::Free);
+        assert_eq!((edit.step, edit.over), (PhotoStep::Edited, false));
+    }
+    // It went up before, and the phone stopped before its list had it: the match is asked about, never forgotten.
+    let found = photo_compare(blanked(), read("7", "a", true), PhotoMatch::Found, PhotoOver::Taken);
+    assert_eq!(found.step, PhotoStep::Ask);
+}
+
+/// The server refuses a question that names a file twice, or more than 200 of them, and answers none of it then.
+#[test]
+fn a_question_never_names_a_file_twice() {
+    let files: Vec<String> = (0..450).map(|file| format!("F{}", file % 225)).chain(["f3".into()]).collect();
+    let questions = photo_questions(files.clone());
+    let mut asked: Vec<u32> = questions.iter().flatten().copied().collect();
+    for question in &questions {
+        let names: HashSet<String> = question.iter().map(|&at| files[at as usize].to_lowercase()).collect();
+        assert!(question.len() <= 200 && names.len() == question.len());
+    }
+    asked.sort();
+    assert_eq!(
+        asked,
+        (0..451).collect::<Vec<u32>>(),
+        "every file is asked about, once for each time it is named"
+    );
+    assert_eq!(questions.len(), 3);
+    // Side by side too, however they are spelled.
+    assert_eq!(photo_questions(vec!["F1".into(), "f1".into(), "f2".into()]), [vec![0, 2], vec![1]]);
+    assert!(photo_questions(vec![]).is_empty());
+}
+
+/// The month's question found the original lost while its edit was on the way up. Fails if the edit's landing makes the
+/// phone forget it; a favourite that went up whole after its place was hidden owes nothing.
+#[test]
+fn a_loss_found_while_an_edit_goes_up_is_kept() {
+    let was = sent(Some("7"), Some("a"), false);
+    let edit = compare(was.clone(), read("8", "b", true), false).list.unwrap();
+    let missing = with(was, |sent| sent.lost = Some(PhotoLoss::Missing));
+    let owed = vec![PhotoOwed { fingerprint: "a".into(), loss: PhotoLoss::Missing }];
+    for as_read in [false, true] {
+        assert_eq!(photo_landed(edit.clone(), as_read, missing.clone()).owed, owed);
+    }
+    let blanked = with(sent(Some("7"), Some("a blanked"), true), |sent| sent.lost = Some(PhotoLoss::Missing));
+    let whole = compare(blanked.clone(), read("7", "a", true), false);
+    assert_eq!((whole.step, whole.over), (PhotoStep::Send, false));
+    assert_eq!(photo_landed(whole.list.unwrap(), true, blanked).owed, vec![]);
 }

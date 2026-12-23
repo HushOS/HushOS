@@ -19,7 +19,7 @@ import SQLite3
  * its own transaction, that nobody wiped it since this mirror was opened (`writing`).
  */
 final class Mirror {
-    private var db: OpaquePointer?
+    private(set) var db: OpaquePointer?
     /* The wipes the store had seen as this mirror was opened; nil until that is read, and `stands` said so after. */
     private var opened: Int?
     /* Whether the session this mirror is for is still the one stored. */
@@ -70,12 +70,13 @@ final class Mirror {
 
     // MARK: Photos backup (PhotoList)
 
-    /* A photo is one row for each folder it is backed up to. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
+    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
     private static let photoTables = [
         "photos_sent": """
             (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
-            blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, ours INTEGER NOT NULL, edited INTEGER NOT NULL, node_id TEXT NOT NULL,
-            version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL, lost TEXT, PRIMARY KEY (space, folder, photo, role))
+            blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, ours INTEGER NOT NULL, original INTEGER NOT NULL, edited INTEGER NOT NULL, node_id TEXT NOT NULL,
+            version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL, lost TEXT, owed TEXT,
+            PRIMARY KEY (space, folder, photo, role))
             """,
         "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -88,9 +89,7 @@ final class Mirror {
     struct PhotosUnkept: Error {}
 
     private func keepingPhotos(_ body: () -> Bool) throws {
-        var kept = false
-        try writing { kept = makePhotos() && body(); return kept }
-        if !kept { throw PhotosUnkept() }
+        guard try writing({ makePhotos() && body() }) else { throw PhotosUnkept() }
     }
     private func photos<T>(_ sql: String, bind: [Any], row: (OpaquePointer) -> T?) throws -> [T] {
         guard makePhotos(), let rows = checkedQuery(sql, bind: bind, row: row) else { throw PhotosUnkept() }
@@ -116,35 +115,67 @@ final class Mirror {
         try keepingPhotos { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
     }
 
-    private static let photoColumns = "photo, role, mark, print, blanked, hidden, ours, edited, node_id, version_id, asked_at, shared, lost"
+    private static let photoColumns = "photo, role, mark, print, blanked, hidden, ours, edited, node_id, version_id, asked_at, shared, lost, owed, original"
+    private static let onePhoto = "space = ? AND folder = ? AND photo = ? AND role = ?"
+    private static func one(_ photo: PhotoRef, _ place: PhotoTarget) -> [Any] { [place.space, place.folder, photo.id, photo.role] }
+    private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there"]
+    /* One a later version kept is a loss all the same. */
+    private static func loss(_ name: some StringProtocol) -> PhotoLoss { losses.first { $0.value == name }?.key ?? .notBackedUp }
+
     private func listed(_ row: OpaquePointer) -> (PhotoRef, ListedPhoto) {
         func maybe(_ column: Int32) -> String? { sqlite3_column_type(row, column) == SQLITE_NULL ? nil : text(row, column) }
         func flag(_ column: Int32) -> Bool { sqlite3_column_int64(row, column) != 0 }
-        let sent = PhotoSent(mark: maybe(2), fingerprint: maybe(3), blanked: flag(4), hidden: flag(5), ours: flag(6))
-        // A loss a later version kept is one all the same.
+        let owed = (maybe(13) ?? "").split(separator: " ").compactMap { one -> PhotoOwed? in
+            guard let at = one.firstIndex(of: ":") else { return nil }
+            return PhotoOwed(fingerprint: String(one[one.index(after: at)...]), loss: Self.loss(one[..<at]))
+        }
+        let sent = PhotoSent(mark: maybe(2), fingerprint: maybe(3), blanked: flag(4), hidden: flag(5), ours: flag(6), original: flag(14), edited: flag(7), lost: maybe(12).map(Self.loss), owed: owed)
         return (PhotoRef(id: text(row, 0), role: text(row, 1)), ListedPhoto(
-            sent: sent, copy: PhotoCopy(id: text(row, 8), versionId: text(row, 9)), edited: flag(7),
-            askedAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 10))), shared: flag(11), lost: maybe(12).map { PhotoLoss(rawValue: $0) ?? .notBackedUp }))
+            sent: sent, copy: PhotoCopy(id: text(row, 8), versionId: text(row, 9)),
+            askedAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 10))), shared: flag(11)))
     }
 
     func photo(_ photo: PhotoRef, at place: PhotoTarget) throws -> ListedPhoto? {
-        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND photo = ? AND role = ?",
-                   bind: [place.space, place.folder, photo.id, photo.role]) { listed($0).1 }.first
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE \(Self.onePhoto)", bind: Self.one(photo, place)) { listed($0).1 }.first
     }
 
-    func putPhoto(_ photo: PhotoRef, at place: PhotoTarget, _ row: ListedPhoto) throws {
+    /*
+     * `era`: the library's when the row's mark was read. If it began again since, the mark means nothing and isn't kept.
+     * `over`: the version the photo went over. Other photos that stood at it have lost their backup with that and are sent
+     * again: in one step, or the phone could stop with nobody knowing.
+     */
+    func putPhoto(_ photo: PhotoRef, at place: PhotoTarget, _ row: ListedPhoto, era: String, over: PhotoCopy? = nil) throws {
         try keepingPhotos {
-            run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: [
-                place.space, place.folder, photo.id, photo.role, row.sent.mark ?? NSNull(), row.sent.fingerprint ?? NSNull(),
-                row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.sent.ours ? 1 : 0, row.edited ? 1 : 0, row.copy.id, row.copy.versionId,
-                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.lost?.rawValue ?? NSNull(),
+            if let over {
+                guard run("UPDATE photos_sent SET lost = ? WHERE space = ? AND node_id = ? AND version_id = ? AND NOT (\(Self.onePhoto))",
+                          bind: [Self.losses[.missing]!, place.space, over.id, over.versionId] + Self.one(photo, place)) else { return false }
+            }
+            guard let stands = checkedQuery("SELECT value FROM photos_state WHERE name = 'era'", row: { text($0, 0) }) else { return false }
+            let owed = row.sent.owed.map { "\(Self.losses[$0.loss]!):\($0.fingerprint)" }.joined(separator: " ")
+            return run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: Self.one(photo, place) + [
+                (stands.first == era ? row.sent.mark : nil) ?? NSNull(), row.sent.fingerprint ?? NSNull(),
+                row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.sent.ours ? 1 : 0, row.sent.edited ? 1 : 0, row.copy.id, row.copy.versionId,
+                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), owed.isEmpty ? NSNull() : owed, row.sent.original ? 1 : 0,
             ])
         }
     }
 
-    /* Forgotten, so the next look reads it as one that was never sent. */
-    func dropPhoto(_ photo: PhotoRef, at place: PhotoTarget) throws {
-        try keepingPhotos { run("DELETE FROM photos_sent WHERE space = ? AND folder = ? AND photo = ? AND role = ?", bind: [place.space, place.folder, photo.id, photo.role]) }
+    /* What the month's question said of `copy`, unless another one stands for the photo by now. */
+    func photoChecked(_ photo: PhotoRef, at place: PhotoTarget, _ copy: PhotoCopy, lost: PhotoLoss?, askedAt: Date, shared: Bool) throws {
+        try keepingPhotos {
+            run("UPDATE photos_sent SET lost = ?, asked_at = ?, shared = ? WHERE \(Self.onePhoto) AND node_id = ? AND version_id = ?", bind: [
+                lost.map { Self.losses[$0]! } ?? NSNull(), Int(askedAt.timeIntervalSince1970), shared ? 1 : 0] + Self.one(photo, place) + [copy.id, copy.versionId])
+        }
+    }
+
+    /* Whether another photo stands at this file, or this one for another folder: whatever goes over it takes their backup away. */
+    func photoNeeded(by photo: PhotoRef, at place: PhotoTarget, _ copy: PhotoCopy) throws -> Bool {
+        try !photos("SELECT 1 FROM photos_sent WHERE space = ? AND node_id = ? AND NOT (\(Self.onePhoto)) LIMIT 1", bind: [place.space, copy.id] + Self.one(photo, place)) { _ in true }.isEmpty
+    }
+
+    /* Whether a photo on the list stands at this file with another version: this backup put it there. */
+    func photoOvertaken(at place: PhotoTarget, _ copy: PhotoCopy) throws -> Bool {
+        try !photos("SELECT 1 FROM photos_sent WHERE space = ? AND node_id = ? AND version_id <> ? LIMIT 1", bind: [place.space, copy.id, copy.versionId]) { _ in true }.isEmpty
     }
 
     /* The photos of this place the server said nothing of since `before`, longest ago first. */
@@ -153,11 +184,10 @@ final class Mirror {
                    bind: [place.space, place.folder, Int(before.timeIntervalSince1970), most]) { listed($0) }
     }
 
-    /* The photos of this place that aren't backed up any more, and why. */
+    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
     func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] {
-        let rows = try photos("SELECT lost, COUNT(*) FROM photos_sent WHERE space = ? AND folder = ? AND lost IS NOT NULL GROUP BY lost",
-                              bind: [place.space, place.folder]) { (PhotoLoss(rawValue: text($0, 0)) ?? .notBackedUp, Int(sqlite3_column_int64($0, 1))) }
-        return Dictionary(rows, uniquingKeysWith: +)
+        let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)", bind: [place.space, place.folder]) { listed($0).1.sent }
+        return Dictionary(rows.compactMap { ($0.lost ?? $0.owed.first?.loss).map { ($0 == .missing ? .notBackedUp : $0, 1) } }, uniquingKeysWith: +)
     }
 
     func photoRead(_ versionId: String) throws -> String? {
@@ -244,9 +274,10 @@ final class Mirror {
         return false
     }
 
-    /* The same, refused once any process wiped the store since this mirror was opened, and not kept while that can't be told. */
-    private func writing(_ body: () -> Bool) throws {
-        _ = try transaction {
+    /* The same (whether it was kept), refused once any process wiped the store since this mirror was opened, and not kept while that can't be told. */
+    @discardableResult
+    private func writing(_ body: () -> Bool) throws -> Bool {
+        try transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { throw CancellationError() }
             return body()

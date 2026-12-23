@@ -167,14 +167,14 @@ public final class DriveAPI: Sendable {
 
     /*
      * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
-     * guard owed, since the write decided how to write). An abort or a look writes nothing, and goes; the group
-     * routes are the families' own.
+     * guard owed, since the write decided how to write). An abort, a look or a question about copies (photo
+     * backup) writes nothing, and goes; the group routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
         // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
         guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
-              !["abort", "look"].contains(url.lastPathComponent), let workspaceId = Self.workspace(of: request) else { return }
+              !["abort", "look"].contains(url.lastPathComponent), !url.path.hasSuffix("/copies/check"), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
     }
 

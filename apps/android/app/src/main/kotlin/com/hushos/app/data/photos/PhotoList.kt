@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.core.PhotoLoss
+import com.hushos.core.PhotoOwed
 import com.hushos.core.PhotoSent
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
@@ -17,15 +19,10 @@ import javax.crypto.spec.SecretKeySpec
 data class Copy(val id: String, val versionId: String)
 
 /*
- * What the phone keeps of one photo it sent, or found in HushOS. `edited`: `copy` is the edited picture beside the original.
- * `askedAt`: when the server last said something of it. `shared`: others could change it then.
+ * What the phone keeps of one photo it sent, or found in HushOS. `askedAt`: when the server last said something of it.
+ * `shared`: others could change it then.
  */
-internal data class ListedPhoto(
-    val sent: PhotoSent, val copy: Copy, val edited: Boolean, val askedAt: Long, val shared: Boolean, val lost: PhotoLoss? = null,
-)
-
-/* Why a photo on the list isn't backed up, as the last question found: shown until it is there again. */
-enum class PhotoLoss { NOT_BACKED_UP, LOST_THERE }
+internal data class ListedPhoto(val sent: PhotoSent, val copy: Copy, val askedAt: Long, val shared: Boolean)
 
 /*
  * This phone's list of what it sent (docs/photos-design.md 3.5), a table of the mirror: it goes with the account, and a write
@@ -36,8 +33,8 @@ enum class PhotoLoss { NOT_BACKED_UP, LOST_THERE }
  * once had that very file, also after the photo was deleted. Not under the account's key, or the list would die with "Rotate
  * account key" and the whole library be read again. The core only asks whether two are equal, so it takes these as they are.
  */
-internal class PhotoList(context: Context, private val mirror: Mirror) {
-    private val key = SecretKeySpec(Shared.photoListKey(context) ?: throw NotAuthenticated(), "HmacSHA256")
+internal class PhotoList(context: Context, private val mirror: Mirror, userId: String) {
+    private val key = SecretKeySpec(Shared.photoListKey(context, userId) ?: throw NotAuthenticated(), "HmacSHA256")
 
     init {
         // A list that came without its key (a restore, a Keystore that lost it): nothing compares equal to its fingerprints,
@@ -70,19 +67,48 @@ internal class PhotoList(context: Context, private val mirror: Mirror) {
         db.rawQuery("SELECT * FROM photos_sent WHERE $ONE", one(place, photo)).use { if (it.moveToFirst()) listed(it) else null }
     }
 
-    fun put(place: PhotoTarget, photo: PhotoRef, row: ListedPhoto) = mirror.photoRows { db ->
+    /* `era`: the library's when the row's mark was read. If it began again since, the mark means nothing and isn't kept. */
+    fun put(place: PhotoTarget, photo: PhotoRef, row: ListedPhoto, era: String) = mirror.photoRows { db -> write(db, place, photo, row, era) }
+
+    /*
+     * The same for a photo that went over the version `over`. Other photos that stood at it have lost their backup with that:
+     * they are sent again. In one step, or the phone could stop with nobody knowing.
+     */
+    fun land(place: PhotoTarget, photo: PhotoRef, row: ListedPhoto, era: String, over: Copy?) = mirror.photoRows { db ->
+        if (over != null) db.execSQL("UPDATE photos_sent SET lost = ? WHERE space = ? AND node_id = ? AND version_id = ? AND NOT ($ONE)",
+            arrayOf(PhotoLoss.MISSING.name, place.space.lowercase(), over.id, over.versionId, *one(place, photo)))
+        write(db, place, photo, row, era)
+    }
+
+    private fun write(db: SQLiteDatabase, place: PhotoTarget, photo: PhotoRef, row: ListedPhoto, era: String) {
         db.insertWithOnConflict("photos_sent", null, ContentValues().apply {
             put("space", place.space.lowercase()); put("folder", place.folder.lowercase()); put("photo", photo.id); put("role", photo.role)
-            put("mark", row.sent.mark); put("print", row.sent.fingerprint)
-            put("blanked", row.sent.blanked); put("hidden", row.sent.hidden); put("ours", row.sent.ours); put("edited", row.edited)
+            put("mark", row.sent.mark.takeIf { said(db, "era") == era }); put("print", row.sent.fingerprint)
+            put("blanked", row.sent.blanked); put("hidden", row.sent.hidden); put("ours", row.sent.ours); put("original", row.sent.original); put("edited", row.sent.edited)
             put("node_id", row.copy.id); put("version_id", row.copy.versionId)
-            put("asked_at", row.askedAt); put("shared", row.shared); put("lost", row.lost?.name)
+            put("asked_at", row.askedAt); put("shared", row.shared); put("lost", row.sent.lost?.name)
+            put("owed", row.sent.owed.joinToString(" ") { "${it.loss.name}:${it.fingerprint}" }.ifEmpty { null })
         }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /* What the month's question said of `copy`, unless another one stands for the photo by now. */
+    fun checked(place: PhotoTarget, photo: PhotoRef, copy: Copy, lost: PhotoLoss?, askedAt: Long, shared: Boolean) = mirror.photoRows { db ->
+        db.update("photos_sent", ContentValues().apply { put("lost", lost?.name); put("asked_at", askedAt); put("shared", shared) },
+            "$ONE AND node_id = ? AND version_id = ?", arrayOf(*one(place, photo), copy.id, copy.versionId))
         Unit
     }
 
-    /* Forgotten, so the next look reads it as one that was never sent. */
-    fun drop(place: PhotoTarget, photo: PhotoRef) = mirror.photoRows { db -> db.delete("photos_sent", ONE, one(place, photo)); Unit }
+    /* Whether another photo stands at this file, or this one for another folder: whatever goes over it takes their backup away. */
+    fun needed(place: PhotoTarget, photo: PhotoRef, copy: Copy): Boolean = mirror.photosRead { db ->
+        db.rawQuery("SELECT 1 FROM photos_sent WHERE space = ? AND node_id = ? AND NOT ($ONE) LIMIT 1",
+            arrayOf(place.space.lowercase(), copy.id, *one(place, photo))).use { it.moveToFirst() }
+    }
+
+    /* Whether a photo on the list stands at this file with another version: this backup put it there. */
+    fun overtaken(place: PhotoTarget, copy: Copy): Boolean = mirror.photosRead { db ->
+        db.rawQuery("SELECT 1 FROM photos_sent WHERE space = ? AND node_id = ? AND version_id <> ? LIMIT 1",
+            arrayOf(place.space.lowercase(), copy.id, copy.versionId)).use { it.moveToFirst() }
+    }
 
     /* The photos of this place the server said nothing of since `before`, longest ago first. */
     fun toAsk(place: PhotoTarget, before: Long, most: Int): List<Pair<PhotoRef, ListedPhoto>> = mirror.photosRead { db ->
@@ -92,12 +118,12 @@ internal class PhotoList(context: Context, private val mirror: Mirror) {
         }
     }
 
-    /* The photos of this place that aren't backed up any more, and why. */
+    /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among NOT_BACKED_UP. */
     fun lost(place: PhotoTarget): Map<PhotoLoss, Int> = mirror.photosRead { db ->
-        db.rawQuery("SELECT lost, COUNT(*) FROM photos_sent WHERE space = ? AND folder = ? AND lost IS NOT NULL GROUP BY lost",
+        db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)",
             arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
-            generateSequence { if (rows.moveToNext()) loss(rows.getString(0)) to rows.getInt(1) else null }.toList()
-        }.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
+            generateSequence { if (rows.moveToNext()) listed(rows).sent.let { it.lost ?: it.owed.first().loss } else null }.toList()
+        }.groupingBy { if (it == PhotoLoss.MISSING) PhotoLoss.NOT_BACKED_UP else it }.eachCount()
     }
 
     /* What reading a file from HushOS found its contents to be, where its record doesn't say: read once, not at every look. */
@@ -118,9 +144,9 @@ internal class PhotoList(context: Context, private val mirror: Mirror) {
     private fun one(place: PhotoTarget, photo: PhotoRef) = arrayOf(place.space.lowercase(), place.folder.lowercase(), photo.id, photo.role)
     private fun photo(row: Cursor) = PhotoRef(row.text("photo")!!, row.text("role")!!)
     private fun listed(row: Cursor) = ListedPhoto(
-        PhotoSent(row.text("mark"), row.text("print"), row.flag("blanked"), row.flag("hidden"), row.flag("ours")),
-        Copy(row.text("node_id")!!, row.text("version_id")!!), row.flag("edited"), row.getLong(row.getColumnIndexOrThrow("asked_at")), row.flag("shared"),
-        row.text("lost")?.let(::loss),
+        PhotoSent(row.text("mark"), row.text("print"), row.flag("blanked"), row.flag("hidden"), row.flag("ours"), row.flag("original"), row.flag("edited"), row.text("lost")?.let(::loss),
+            row.text("owed").orEmpty().split(" ").filter { ":" in it }.map { PhotoOwed(it.substringAfter(":"), loss(it.substringBefore(":"))) }),
+        Copy(row.text("node_id")!!, row.text("version_id")!!), row.getLong(row.getColumnIndexOrThrow("asked_at")), row.flag("shared"),
     )
     /* One a later version kept is a loss all the same. */
     private fun loss(name: String) = PhotoLoss.entries.firstOrNull { it.name == name } ?: PhotoLoss.NOT_BACKED_UP
@@ -131,12 +157,12 @@ internal class PhotoList(context: Context, private val mirror: Mirror) {
     companion object {
         private const val ONE = "space = ? AND folder = ? AND photo = ? AND role = ?"
 
-        /* A photo is one row for each folder it is backed up to. */
+        /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. */
         val TABLES = listOf(
             """CREATE TABLE IF NOT EXISTS photos_sent (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL,
                 mark TEXT, print TEXT, blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, ours INTEGER NOT NULL,
-                edited INTEGER NOT NULL, node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL,
-                lost TEXT, PRIMARY KEY (space, folder, photo, role))""",
+                original INTEGER NOT NULL, edited INTEGER NOT NULL, node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL,
+                lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))""",
             "CREATE TABLE IF NOT EXISTS photos_read (version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_state (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
