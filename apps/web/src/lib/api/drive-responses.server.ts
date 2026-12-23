@@ -1065,8 +1065,9 @@ export const putDocumentResponse = t.Object({
 export const startRotationResponse = t.Object({ rotation });
 
 /*
- * POST /drive/nodes/:id/rotation/nodes: each node's outcome, in order. A reply holding
- * `bad-signature`, `unsupported` or `repair` is refused as an error instead; the type keeps them.
+ * POST /drive/nodes/:id/rotation/nodes: each node's outcome, in order. An `unsupported` one keeps
+ * the key it had and the others go on, but for one sent another new key (`againAt`). That,
+ * `bad-signature` and `repair` are an error for the whole request, whose data has the same list.
  */
 export const rotateNodesResponse = t.Object({
     results: t.Array(
