@@ -39,7 +39,7 @@ import {
     saysRefused,
     type FailedSync,
 } from './refused';
-import { changeState, closeState, familyState, openState, sealState } from './kept-state';
+import { changeState, closeState, familyState, mayShow, openState, sealState } from './kept-state';
 import type { FamilyState } from './store';
 
 /*
@@ -534,7 +534,8 @@ async function putSelfGrants(ctx: GroupContext, groupId: string, areas: readonly
  * What an accepted and settled check says of this account, kept on the device: a member or not, no
  * longer suspended, and no leave on its way, since a leave holds the family's write lock from
  * before it is asked to its answer (leaveFamily): any check under that lock began after it. One that
- * may run without it (`unheld`) leaves a leave's note as it is. A folder counts
+ * may run without it (`unheld`) may have begun before a leave, a removal or a refusal, so it leaves
+ * alone what lets nothing show. No check writes over a later one's answer. A folder counts
  * once its key opened here. One the member list says was deleted from the family has its copy here
  * go; one the list never had is no folder of this family's, whoever named it, and keeps what is
  * here. `pinned`: the folders the settings pin names, each opened on one of the account's devices,
@@ -551,7 +552,12 @@ async function keepState(
     const me = ctx.userId.toLowerCase();
     const active = view.members.some((at) => at.userId === me && at.status === 'active');
     await ctx.store.putState(ctx.userId, groupId, async (row) => {
+        // Read here, so each retry asks again: a check stores its record before its state, and a
+        // family let go of meanwhile has none.
+        const record = await ctx.store.chain(ctx.userId, groupId);
+        if (record?.rosterVersion !== view.rosterVersion) return null;
         const state = await openState(ctx, groupId, row);
+        if (unheld && !mayShow(state)) return null;
         // Sealed under an earlier account key, or closed while locked: its folders are checked again.
         const known = new Set(
             state ? Object.keys(state.folders) : [...pinned, ...(row?.folders ?? [])],
@@ -568,8 +574,7 @@ async function keepState(
             ),
         );
         const membership = active ? 'member' : 'removed';
-        const leaving = unheld && !!state?.leaving;
-        return sealState(ctx, groupId, { membership, trust: 'ok', leaving, folders }, keys);
+        return sealState(ctx, groupId, { membership, trust: 'ok', leaving: false, folders }, keys);
     });
     // Tried again at the next check while any of it is left.
     await forgetRetired(ctx, groupId).catch(() => {});

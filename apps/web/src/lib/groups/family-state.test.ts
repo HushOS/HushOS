@@ -65,6 +65,27 @@ const offline = async () => {
     throw noAnswer();
 };
 
+/* A check without the family's lock, held up as it seals its state until `end`. */
+async function heldUp(h: Awaited<ReturnType<typeof synced>>) {
+    const seal = h.results.groupStoreSeal!;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let reached = () => {};
+    const sealing = new Promise<void>((resolve) => (reached = resolve));
+    h.results.groupStoreSeal = async (input) => {
+        h.results.groupStoreSeal = seal;
+        reached();
+        await gate;
+        return seal(input);
+    };
+    const check = syncLocked(h.ctx, GROUP, { flush: false, unheld: true });
+    await sealing;
+    return async () => {
+        release();
+        await check;
+    };
+}
+
 /* As the worker marks a refusal of what was served, across its boundary (packages/auth). */
 const refused = (words: string) => Object.assign(new Error(words), { refusedChain: true });
 
@@ -280,6 +301,20 @@ describe('what a launch may draw', () => {
         expect(await h.folders()).toEqual([]);
     });
 
+    test('keeps a key over an earlier one, which another tab’s check hands in late', async () => {
+        const h = await kept();
+        const open = h.results.groupOpenArea!;
+        const early = await syncGroup(h.ctx, GROUP);
+        h.results.groupOpenArea = (input) => ({ ...(open(input) as object), version: 2 }) as never;
+        h.results.groupKeepArea = () => ({ envelope: 'the later key', keyVersion: 2 });
+        await h.keep();
+        h.results.groupKeepArea = () => ({ envelope: 'the earlier key', keyVersion: 1 });
+        await keepAreas(h.ctx, GROUP, 'Lindqvist', (early as { areas: AreaState[] }).areas);
+        expect((await h.store.state(USER, GROUP))?.keys).toEqual([
+            { workspaceId: AREA, keyVersion: 2, envelope: 'the later key' },
+        ]);
+    });
+
     test('takes no key from a check that ended after the family was refused', async () => {
         const h = await synced();
         h.results.groupKeepArea = () => ({ envelope: 'late', keyVersion: 1 });
@@ -291,6 +326,68 @@ describe('what a launch may draw', () => {
         await expect(syncGroup(h.ctx, GROUP)).rejects.toThrow();
         await keepAreas(h.ctx, GROUP, 'Lindqvist', areas);
         expect((await h.store.state(USER, GROUP))?.keys).toEqual([]);
+    });
+});
+
+describe('a check that ends after another', () => {
+    test('writes nothing over a later member list, so a deleted folder’s copy still goes', async () => {
+        const h = await synced();
+        const end = await heldUp(h);
+        h.server.head = 7;
+        h.family.areas = { [AREA]: 1, [AREA_2]: 1 };
+        await syncGroup(h.ctx, GROUP);
+        const before = { ...h.ctx };
+        h.ctx.forgetCopies = offline;
+        h.server.head = 8;
+        h.family.areas = { [AREA]: 1 };
+        await syncGroup(h.ctx, GROUP);
+        await end();
+        expect((await h.state())?.folders).toEqual({ [AREA]: 'open', [AREA_2]: 'retired' });
+        h.ctx.forgetCopies = (areas) => before.forgetCopies(areas);
+        await syncGroup(h.ctx, GROUP);
+        expect(h.copiesDeleted).toEqual([[AREA_2]]);
+    });
+
+    test('writes nothing where the record it wrote was set aside meanwhile', async () => {
+        const h = await synced();
+        const end = await heldUp(h);
+        h.server.head = 7;
+        h.family.areas = { [AREA]: 1, [AREA_2]: 1 };
+        await syncGroup(h.ctx, GROUP);
+        // As a check does with a record that doesn't open, before it starts again without one.
+        await h.store.deleteChain(USER, GROUP);
+        await end();
+        expect((await h.state())?.folders).toEqual({ [AREA]: 'open', [AREA_2]: 'open' });
+    });
+
+    test('makes no member again of an account whose removal is being cleaned up', async () => {
+        const h = await synced();
+        const end = await heldUp(h);
+        h.ctx.forgetFolders = offline;
+        await expect(wipeGroup(h.ctx, GROUP)).rejects.toThrow();
+        await end();
+        expect((await h.state())?.membership).toBe('removed');
+    });
+
+    test('keeps nothing anew of a family let go of meanwhile', async () => {
+        const h = await synced();
+        const end = await heldUp(h);
+        await wipeGroup(h.ctx, GROUP);
+        await end();
+        expect(await h.store.state(USER, GROUP)).toBeNull();
+    });
+
+    test('lifts no refusal it didn’t see', async () => {
+        const h = await synced();
+        const end = await heldUp(h);
+        const accept = h.results.groupAccept!;
+        h.results.groupAccept = () => {
+            throw refused('This member list is not signed.');
+        };
+        await expect(syncGroup(h.ctx, GROUP)).rejects.toThrow();
+        h.results.groupAccept = accept;
+        await end();
+        expect((await h.state())?.trust).toBe('suspended');
     });
 });
 
