@@ -1,0 +1,37 @@
+apps/web/src/components/families/family-page.tsx
+  s_4677cab5ae2f49::t_ccc9cbb8d8ee51 18-23
+apps/web/src/lib/trust/contacts.ts
+  s_063e23d59dd1fd::t_f3fadbd49d50bc 58
+packages/auth/src/client.ts
+  s_063e23d59dd1fd::t_8bf882cbfb5a76 1
+packages/crypto/src/groups/group-trust.ts
+  s_4677cab5ae2f49::t_bc7c82199f017d 1346-1353
+packages/crypto/src/session.identity-v3.test.ts
+  s_063e23d59dd1fd::t_40235b6793dd9f 244,250,268-284,297-299
+packages/crypto/src/session.ts
+  s_063e23d59dd1fd::t_92024ffa0b3da4 343,2636-2640,2783-2787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "81e1b6168db9640e65e95b7a22a90eb6a4a86fbf",
+  "prompts": {},
+  "sessions": {
+    "s_063e23d59dd1fd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a126-cdcf-7be0-ab6f-f2880182bca7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
