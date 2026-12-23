@@ -47,8 +47,10 @@ struct FileViewer: View {
     @State private var readAsText: String?
     /* The file on screen, once a loaded listing of its folder showed it: only then can that listing say it's gone. */
     @State private var seenListed: NodeRef?
-    /* The file on screen, once a share held it: that share, and whether a copy is kept here. Only that share's end ends it. */
-    @State private var seenShared: (ref: NodeRef, share: NodeRef, kept: Bool)?
+    /* The share that held each file here when one last did, and whether a copy was kept. Only that share's end ends the file. */
+    @State private var seenShared: [NodeRef: (share: NodeRef, kept: Bool)] = [:]
+    /* Those a share still holds, by the shares as listed at `seen`. */
+    @State private var sharedNow: (seen: Int, files: Set<NodeRef>)?
     @State private var shareEnded = false
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
@@ -232,23 +234,28 @@ struct FileViewer: View {
         .onChange(of: movedAway) { _, gone in
             if gone, editing == nil, imageEditing == nil { dismiss() }
         }
-        .onAppear { store.shareOnScreen = received != nil }
-        .onChange(of: received != nil) { _, now in store.shareOnScreen = now }
-        .onDisappear { store.shareOnScreen = false }
+        .onChange(of: received == nil ? nil : current.ref, initial: true) { _, shared in store.sharedOnScreen = shared }
+        .onDisappear { store.sharedOnScreen = nil }
         // Its share ended: the person's text in an open editor stays, as when the file was moved.
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
-            guard received != nil || seenShared?.ref == current.ref else { return }
-            let item = current
-            let through = await store.throughShare(item)
-            guard !Task.isCancelled else { return }
-            if let through {
-                seenShared = (item.ref, through, Offline.isKept(store.keptID(item)))
-            } else if let seen = seenShared, seen.ref == item.ref, await store.shareEnded(seen.share, holding: item), !Task.isCancelled {
-                // What was kept is told of as it is removed (DriveStore.dropUnshared), and an editor that stays says so itself.
-                if !seen.kept, !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
-                shareEnded = true
-                if editing == nil, imageEditing == nil { dismiss() }
+            if sharedNow?.seen != store.mountsSeen {
+                let seen = store.mountsSeen
+                // Every file here: one swiped to later may be out of its share by then.
+                let files = items.filter { !store.isFamily($0) && !store.isOwn($0) }
+                guard !files.isEmpty else { return }
+                let held = await store.sharesHolding(files)
+                guard !Task.isCancelled else { return }
+                let kept = Set(Offline.entries().map(\.keptID))
+                for file in files { if let share = held[file.ref] { seenShared[file.ref] = (share, kept.contains(store.keptID(file))) } }
+                sharedNow = (seen, Set(held.keys))
             }
+            let item = current
+            guard let shared = seenShared[item.ref], sharedNow?.files.contains(item.ref) == false,
+                  await store.shareEnded(shared.share, holding: item.ref), !Task.isCancelled else { return }
+            // What was kept is told of as it is removed (DriveStore.dropUnshared), and an editor that stays says so itself.
+            if !shared.kept, !editorSaysEnded(item) { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
+            shareEnded = true
+            if editing == nil, imageEditing == nil { dismiss() }
         }
         // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
         .onChange(of: familyGone) { _, gone in

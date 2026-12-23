@@ -2017,53 +2017,77 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun shareOnScreen(): Boolean {
         val open = state.value
         val shares = open.shares.orEmpty().mapTo(HashSet()) { it.share.workspaceId.lowercase() }
-        return (open.viewing?.pages.orEmpty().map { it.node.workspaceId } + open.archive?.workspace + open.reading?.workspace).any { it?.lowercase() in shares }
+        return (open.viewing?.pages.orEmpty().map { it.node.workspaceId } + open.archive?.workspace + open.reading?.workspace).any { it?.lowercase() in shares } ||
+            undecided(vault).let { asked -> asked.isNotEmpty() && openPlaces(showing = false).any(asked::contains) }
     }
 
-    /* What is on screen from a share no longer listed, while the server couldn't say whether another one holds it. */
-    private var undecided = emptySet<ShareCopies.Place>()
+    /*
+     * What is open from a share no longer listed, and not yet known to be out of every share: with the vault it was opened by,
+     * so the next account's own files are never judged by it.
+     */
+    private var undecided: Pair<Vault?, Set<ShareCopies.Place>> = null to emptySet()
+    private fun undecided(of: Vault?): Set<ShareCopies.Place> = undecided.second.takeIf { undecided.first === of }.orEmpty()
+
+    private fun roots(shares: List<Vault.ShareMount>) = shares.mapTo(HashSet()) { ShareCopies.Place(it.share.workspaceId, it.share.node.id) }
+    private fun within(roots: Set<ShareCopies.Place>, item: ShareCopies.Place, vault: Vault?) =
+        com.hushos.app.data.drive.KeepRules.within(roots, item) { vault?.item(it.workspaceId, it.nodeId)?.node?.parentId }
+    private fun placeOf(page: Opened) = ShareCopies.Place(page.node.workspaceId, page.id)
+
+    /* What is open, an archive, a reader and the viewer's files: every one of them, or only the one the viewer shows. */
+    private fun openPlaces(showing: Boolean): List<ShareCopies.Place> = state.value.run {
+        val pages = viewing?.run { val shown = onScreen(this); pages.filter { !showing || com.hushos.app.ui.viewers.ViewerPages.key(it) == shown } }
+        listOfNotNull(
+            archive?.run { workspace?.let { ShareCopies.Place(it, id) } }, reading?.run { workspace?.let { ws -> node?.let { ShareCopies.Place(ws, it) } } },
+        ) + pages.orEmpty().map(::placeOf)
+    }
 
     /*
      * What was opened from a share that ended: its viewer closes, and its copies go from the cache. `copies`: those here
      * before the shares were asked for; one whose folders aren't known here goes as well, as it comes down again. Something
-     * on screen closes only when `before`, the shares as they were listed last, held it and `mounts` don't. While anything
+     * open closes only when `before`, the shares as they were listed last, held it and `mounts` don't. While anything
      * else of that drive is shared, a folder above it that isn't known here may be, so only the server's answer for the item
-     * closes it; without one it is asked about again at the next look (`undecided`).
+     * closes it, asked once it is on screen (`settleOpened`).
      */
     private suspend fun dropOpened(before: List<Vault.ShareMount>, mounts: List<Vault.ShareMount>, copies: Set<ShareCopies.Place>, from: Vault?) {
         if (vault !== from) return
-        fun roots(shares: List<Vault.ShareMount>) = shares.mapTo(HashSet()) { ShareCopies.Place(it.share.workspaceId, it.share.node.id) }
-        fun within(roots: Set<ShareCopies.Place>, item: ShareCopies.Place) =
-            com.hushos.app.data.drive.KeepRules.within(roots, item) { from?.item(it.workspaceId, it.nodeId)?.node?.parentId }
         val (then, now) = roots(before) to roots(mounts)
-        val asked = undecided
+        val asked = undecided(from)
         // What is kept closes as it is removed, and is told of then (dropUnshared).
-        fun uncovered(place: ShareCopies.Place): Boolean {
-            if (state.value.offline.any { it.id == place.nodeId && it.workspaceId.equals(place.workspaceId, ignoreCase = true) }) return false
-            return (place in asked || within(then, place)) && !within(now, place)
-        }
-        fun others(place: ShareCopies.Place) = mounts.any { it.share.workspaceId.equals(place.workspaceId, ignoreCase = true) }
-        fun placeOf(page: Opened) = ShareCopies.Place(page.node.workspaceId, page.id)
-        fun openPlaces() = state.value.run {
-            val showing = viewing?.let(::onScreen)
-            listOfNotNull(
-                archive?.run { workspace?.let { ShareCopies.Place(it, id) } }, reading?.run { workspace?.let { ws -> node?.let { ShareCopies.Place(ws, it) } } },
-                viewing?.pages?.firstOrNull { com.hushos.app.ui.viewers.ViewerPages.key(it) == showing }?.let(::placeOf),
-            )
-        }
-        val (certain, unsure) = openPlaces().filter(::uncovered).partition { !others(it) }
-        val ended = (certain + unsure.filter { place -> quietly { it.sharedItemGone(place.workspaceId, place.nodeId, folder = false) } == true }).toSet()
+        val (unsure, certain) = openPlaces(showing = false).filter { place ->
+            state.value.offline.none { it.id == place.nodeId && it.workspaceId.equals(place.workspaceId, ignoreCase = true) } &&
+                (place in asked || within(then, place, from)) && !within(now, place, from)
+        }.partition { place -> mounts.any { it.share.workspaceId.equals(place.workspaceId, ignoreCase = true) } }
+        // Noted before the server is asked: the next list may come first, and no longer names the share that held it.
+        undecided = from to unsure.toSet()
+        closeOpened(certain.toSet())
+        settleOpened(from)
         if (vault !== from) return
-        undecided = unsure.toSet() - ended
+        val shared = roots(state.value.shares.orEmpty())
+        val gone = copies.filterNotTo(HashSet()) { it in undecided(from) || within(shared, it, from) }
+        if (gone.isNotEmpty()) withContext(Dispatchers.IO) {
+            synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) { if (vault === from) ShareCopies.forget(context.cacheDir, gone) }
+        }
+    }
+
+    /* Asks the server about what is on screen and undecided. Without an answer it stays, and is asked about again at the next look. */
+    private suspend fun settleOpened(from: Vault?) {
+        val ended = openPlaces(showing = true).filter { it in undecided(from) }
+            .filterTo(HashSet()) { place -> quietly { it.sharedItemGone(place.workspaceId, place.nodeId, folder = false) } == true }
+        if (vault !== from) return
+        // Shared again, and listed so, while it was asked about: no longer undecided.
+        ended.retainAll(undecided(from))
+        undecided = from to undecided(from) - ended
+        closeOpened(ended)
+    }
+
+    /* The viewer closes for the file on screen; the others only leave it. */
+    private fun closeOpened(ended: Set<ShareCopies.Place>) {
+        if (ended.isEmpty()) return
         val open = state.value
         val archive = open.archive?.takeIf { shown -> shown.workspace?.let { ShareCopies.Place(it, shown.id) in ended } == true }
         val reading = open.reading?.takeIf { shown -> shown.workspace?.let { ws -> shown.node?.let { ShareCopies.Place(ws, it) in ended } } == true }
-        // The viewer closes for the file on screen; other pages of the share only leave it, and one that another share may hold
-        // is asked about once it is the one on screen.
         val showing = open.viewing?.let(::onScreen)
-        val left = open.viewing?.pages.orEmpty().filter { page ->
-            placeOf(page).let { it in ended || uncovered(it) && !others(it) }
-        }.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
+        val left = open.viewing?.pages.orEmpty().filter { placeOf(it) in ended }.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
         val page = open.viewing?.pages?.firstOrNull { com.hushos.app.ui.viewers.ViewerPages.key(it) == showing && showing in left }
         if (archive != null) closeArchive()
         if (reading != null) closeReading()
@@ -2074,10 +2098,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             s.copy(viewing = viewing.copy(pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, showing, viewing.start)))
         }
         (archive?.name ?: reading?.name ?: page?.name)?.let { notifyUntilRead("“$it” is no longer shared with you.") }
-        val gone = copies.filterNotTo(HashSet()) { it in undecided || within(now, it) }
-        if (gone.isNotEmpty()) withContext(Dispatchers.IO) {
-            synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) { if (vault === from) ShareCopies.forget(context.cacheDir, gone) }
-        }
     }
 
     /*
@@ -3901,7 +3921,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The file the viewer came to rest on, by the viewer that shows it: a swipe never changes `viewing`. */
     private var viewerAt: Pair<Long, String>? = null
-    fun viewerShows(token: Long, key: String) { viewerAt = token to key }
+    fun viewerShows(token: Long, key: String) {
+        viewerAt = token to key
+        val from = vault
+        if (openPlaces(showing = true).any { it in undecided(from) }) viewModelScope.launch { settleOpened(from) }
+    }
     private fun onScreen(viewing: com.hushos.app.ui.viewers.Viewing): String? =
         viewerAt?.takeIf { it.first == viewing.token }?.second ?: viewing.pages.getOrNull(viewing.start)?.let(com.hushos.app.ui.viewers.ViewerPages::key)
 

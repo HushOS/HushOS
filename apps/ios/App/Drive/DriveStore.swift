@@ -533,8 +533,8 @@ final class DriveStore {
     @ObservationIgnored private var sharesListed = false
     var mountsError: String?
     var mountsLoaded = false
-    /* A file out of a share is in the viewer, which says so: a zip read there leaves no copy to be asked about. */
-    @ObservationIgnored var shareOnScreen = false
+    /* The file out of a share in the viewer, which says so: a zip read there leaves no copy to be asked about. */
+    @ObservationIgnored var sharedOnScreen: NodeRef?
     /* Moved on by each answer of what is shared with this account. */
     private(set) var mountsSeen = 0
     var busy = false
@@ -1226,24 +1226,31 @@ final class DriveStore {
     }
 
     /*
-     * The share, of those just listed, that names `item` or holds it. Nil is no word that it ended: a folder above it may
-     * not be held here just now (its keys are changing). `shareEnded` asks that of the share that held it.
+     * The share, of those just listed, that names each of `items` or holds it. One without is no word that it ended: a folder
+     * above it may not be held here just now (its keys are changing). `shareEnded` asks that of the share that held it.
      */
-    func throughShare(_ item: Opened) async -> NodeRef? {
-        for share in mounts.map(\.place) {
-            if await !vault.within([share], [item.ref]).isEmpty { return share }
-        }
-        return nil
+    func sharesHolding(_ items: [Opened]) async -> [NodeRef: NodeRef] {
+        await vault.holders(Set(mounts.map(\.place)), of: Set(items.map(\.ref)))
     }
 
     /*
-     * Whether `item`, which `share` held, is no longer shared. A file can be shared by itself and with a folder above it that
+     * Whether `file`, which `share` held, is no longer shared. A file can be shared by itself and with a folder above it that
      * isn't known here, so while anything else of that drive is shared, only the server's answer for the file ends it.
      */
-    func shareEnded(_ share: NodeRef, holding item: Opened) async -> Bool {
-        guard !mounts.contains(where: { $0.place == share }) else { return false }
-        guard mounts.contains(where: { $0.place.workspaceId == share.workspaceId }) else { return true }
-        return await vault.sharedItemGone(item.ref, isFolder: item.isFolder)
+    func shareEnded(_ share: NodeRef, holding file: NodeRef) async -> Bool {
+        if mounts.contains(where: { $0.place == share }) { return false }
+        return await goneFromShares(file)
+    }
+
+    /* The server's answers for files, once for each list of shares: the viewer closes and the copy under it goes by the same one. */
+    @ObservationIgnored private var sharesAsked: (seen: Int, files: [NodeRef: Task<Bool, Never>]) = (0, [:])
+    private func goneFromShares(_ file: NodeRef) async -> Bool {
+        guard mounts.contains(where: { $0.place.workspaceId == file.workspaceId }) else { return true }
+        if sharesAsked.seen != mountsSeen { sharesAsked = (mountsSeen, [:]) }
+        let vault = vault
+        let asked = sharesAsked.files[file] ?? Task { await vault.sharedItemGone(file, isFolder: false) }
+        sharesAsked.files[file] = asked
+        return await asked.value
     }
 
     /* The shares as the server listed them, the session they were asked for in, and what this phone kept or had opened before that. */
@@ -2392,7 +2399,7 @@ final class DriveStore {
         sayFamilyRemovals()
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
-                || !TemporaryCopies.shareCopies().isEmpty || shareOnScreen else { return }
+                || !TemporaryCopies.shareCopies().isEmpty || sharedOnScreen != nil else { return }
         if let look = await refreshMounts() { await settleKeptShares(look) }
         refreshKeptFolders(includingShares: true)
     }
@@ -2424,11 +2431,14 @@ final class DriveStore {
 
     /*
      * What was opened from a share that ended goes from the temporary copies too: of those here before the shares were asked
-     * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again.
+     * for, each that isn't in one of them now. One whose folders aren't known here goes as well: it comes down again. The one
+     * in the viewer stays as long as the viewer does.
      */
     private func dropOpenedCopies(_ look: SharesLook) async {
         guard !look.copies.isEmpty, current(look.session) else { return }
-        let gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
+        var gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
+        guard current(look.session) else { return }
+        if let open = sharedOnScreen, gone.contains(open), !(await goneFromShares(open)) { gone.remove(open) }
         await Offline.apart { [copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
 

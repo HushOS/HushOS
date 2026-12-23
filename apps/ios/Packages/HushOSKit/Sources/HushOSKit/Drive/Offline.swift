@@ -706,9 +706,18 @@ extension Vault {
         await goneByItself(NodeRef(workspaceId: folder.workspaceId, nodeId: folder.id), isFolder: true)
     }
 
-    /* Whether the server says that no share reaches this item any more: it is shared further up as well, or was, and only it knows. */
+    /*
+     * Whether the server says that no share reaches this item any more: it is shared further up as well, or was, and only it
+     * knows. In its owner's Trash no share opens it either, but a file's versions are served from there: asked what is in it,
+     * the server says so. Only its own 409: a file that is there is answered 404, as no folder.
+     */
     public func sharedItemGone(_ ref: NodeRef, isFolder: Bool) async -> Bool {
-        await goneByItself(ref, isFolder: isFolder)
+        if await goneByItself(ref, isFolder: isFolder) { return true }
+        guard !isFolder else { return false }
+        do {
+            _ = try await api.children(of: ref.nodeId, workspaceId: ref.workspaceId, after: nil, certain: true)
+        } catch DriveAPIError.trashed { return true } catch {}
+        return false
     }
 
     /*
