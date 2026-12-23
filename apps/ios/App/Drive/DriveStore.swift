@@ -2439,7 +2439,7 @@ final class DriveStore {
         var gone = look.copies.subtracting(await look.session.owner.within(Set(look.mounts.map(\.place)), look.copies))
         guard current(look.session) else { return }
         if let open = sharedOnScreen, gone.contains(open), !(await goneFromShares(open)) { gone.remove(open) }
-        await Offline.apart { [copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
+        await Offline.apart { [gone, copies = look.session.owner.copySession] in TemporaryCopies.forgetShareCopies(gone, session: copies) }
     }
 
     /* Copies kept from shares that are no longer shared with this account go, and the notice says so. */
