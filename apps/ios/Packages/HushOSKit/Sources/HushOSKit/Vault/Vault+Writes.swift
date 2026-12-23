@@ -1903,6 +1903,8 @@ extension Vault {
         // this batch says the folder went, else only when the same row fails again on the retry.
         let goneHere = Self.goneHere(feed)
         var unsettled = false
+        // The folders known to be gone, not made sure of again for each row in them.
+        var went = goneHere
         for change in feed.changes {
             switch change.kind {
             case "node":
@@ -1913,17 +1915,16 @@ extension Vault {
                     continue
                 }
                 if let parent = node.parentId { rememberParent(node.id, parent: parent) }
+                let folder = (node.parentId ?? node.id).lowercased()
                 do {
-                    let found = try await listedNow(node.id)
+                    let found = went.contains(folder) ? try await listedNow(node.id) : try await surely { try await listedNow(node.id) }
                     // Not in the folder the feed names (moved or trashed since the feed was read): no verdict, and the batch
                     // fails so Files asks again from the same cursor, where the node's newer row names where it is now.
                     guard found.listed else { throw Self.catchingUp }
                     // Listed without a row: itself no longer openable here, it leaves the Files location.
                     if let row = found.row { updated.append(row) } else { deleted.append(node.id) }
                 } catch where DiskSaver<Vault>.gone(error) {
-                    // The server's own word that the folder is gone or in the trash, of a drive it serves. No other 404 is one.
-                    let said = await verdict(of: error)
-                    guard DiskSaver<Vault>.gone(said) else { throw said }
+                    went.insert(folder)
                     if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
                 } catch where Damage.explains(error) {
                     // Its folder is what doesn't open, which says nothing about the node: nothing is answered for it. The folder's

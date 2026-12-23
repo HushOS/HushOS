@@ -40,8 +40,6 @@ extension OfflineStore {
             root.appendingPathComponent("share-staging/sheet-1/Scan.pdf"),
             root.appendingPathComponent("state/offline-entries.json"),
             root.appendingPathComponent("local/files-parents.json"),
-            root.appendingPathComponent(DiskUnsent.path),
-            root.appendingPathComponent(DriveRefusal.path),
             // The rollback marks, sealed, and the plaintext ones an earlier version kept across sign-outs.
             root.appendingPathComponent("local/marks/dm3BIs9g8rvG3OeM5lsOQA.json"),
             // An editor's draft, sealed.

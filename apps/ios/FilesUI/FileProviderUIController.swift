@@ -38,7 +38,7 @@ final class FileProviderUIController: FPUIActionExtensionViewController {
             else { return }
             // A sign-in in the sheet meanwhile owns the location now: only the session checked is registered.
             guard let self, !self.ended, SharedKeychain.session == session else { return }
-            await FilesDomain.register(for: session)
+            await FilesDomain.register(for: AccountOwner(session))
             self.complete()
         }
     }
@@ -157,10 +157,10 @@ struct SignInView: View {
                 guard let origin = SharedKeychain.config?.origin else {
                     throw AuthError.message("Open the HushOS app once on this iPhone, then sign in here.")
                 }
-                try await Auth.signIn(origin: origin, email: address, password: password)
+                let user = try await Auth.signIn(origin: origin, email: address, password: password)
                 // Another account signed in here: its location replaces the last one's (removed with everything
                 // Files kept in it, pending changes included); the same account keeps its own.
-                if let session = SharedKeychain.session { await FilesDomain.register(for: session) }
+                await FilesDomain.register(for: AccountOwner(userId: user.id, origin: origin))
                 onDone()
             } catch {
                 if let words = ErrorWords.say(error) { self.error = words }

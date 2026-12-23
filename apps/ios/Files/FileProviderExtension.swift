@@ -28,7 +28,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         },
         // The drive's location is another account's (before the app replaces it): copies not of the account signed in go.
         refusedForeign: { owner in TemporaryCopies.claim(owner) },
-        make: { Vault(api: DriveAPI(session: $0), session: $0, refused: FilesDomain.onceRefused($0), servedAgain: FilesDomain.onceServed($0)) }
+        make: { Vault(api: DriveAPI(session: $0), session: $0) }
     )
 
     /* The family this location is for (FamilyFileIds); nil for the drive's. */
@@ -212,7 +212,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 }
                 completionHandler(FileProviderItem(opened, rootId: rootId), nil)
             } catch {
-                completionHandler(nil, Self.translate(await Self.said(error, asked)))
+                completionHandler(nil, Self.translate(await Self.said(error, of: identifier, asked)))
             }
             progress.completedUnitCount = 1
         }
@@ -263,7 +263,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let opened = try await vault.resolve(itemIdentifier.rawValue)
                 completionHandler(file, FileProviderItem(opened, rootId: rootId), nil)
             } catch {
-                completionHandler(nil, nil, Self.translate(await Self.said(error, asked)))
+                completionHandler(nil, nil, Self.translate(await Self.said(error, of: itemIdentifier, asked)))
             }
         }
         progress.cancellationHandler = { task.cancel() }
@@ -328,10 +328,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         #endif
     }
 
-    /* What `error` of a request to `vault` says: an item of a refused drive is said to be gone and isn't (`Vault.verdict`). */
-    static func said(_ error: Error, _ vault: Vault?) async -> Error {
+    /* What `error` of a request about an item says. The system lets go of one that is gone, so only the drive's own word is that (`Vault.verdict`). */
+    static func said(_ error: Error, of item: NSFileProviderItemIdentifier, _ vault: Vault?) async -> Error {
         guard let vault else { return error }
-        return await vault.verdict(of: error)
+        return await vault.verdict(of: error, on: [.rootContainer, .workingSet, .trashContainer].contains(item) ? nil : item.rawValue)
     }
 
     /* An error of a change made on disk. A name that is taken is the system's to settle, and no room is said as that. */
@@ -390,8 +390,6 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             do {
                 let vault = try requireVault()
                 admitted = vault
-                // Before the server is asked: what waits, if the drive is refused.
-                vault.diskUnsent.note(itemTemplate.itemIdentifier.rawValue, name: itemTemplate.filename, folder: itemTemplate.parentItemIdentifier.rawValue)
                 #if os(macOS)
                 if isDirectory, !isFolder { throw Self.folderDocument }
                 #endif
@@ -418,7 +416,6 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 } else if mayExist {
                     // A file the system has only the name of: HushOS's, or nobody's.
                     let known = try await vault.knownOnDisk(itemTemplate.filename, in: parentId)
-                    vault.diskUnsent.sent(key)
                     completionHandler(known.map { FileProviderItem($0, rootId: top) }, [], false, nil)
                     return
                 } else {
@@ -430,10 +427,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let pending: NSFileProviderItemFields = []
                 #endif
                 told(itemTemplate, nil, vault)
-                vault.diskUnsent.sent(key)
                 completionHandler(FileProviderItem(created, rootId: top), pending, fetch, nil)
             } catch {
-                let said = Self.translateChange(await Self.said(error, admitted), rootId: rootId)
+                let said = Self.translateChange(await Self.said(error, of: itemTemplate.parentItemIdentifier, admitted), rootId: rootId)
                 if let admitted { told(itemTemplate, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -532,7 +528,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 guard let current else { throw NSFileProviderError(.noSuchItem) }
                 completionHandler(FileProviderItem(current, rootId: top), pending, false, nil)
             } catch {
-                let said = Self.translateChange(await Self.said(error, admitted), rootId: rootId)
+                let said = Self.translateChange(await Self.said(error, of: item.itemIdentifier, admitted), rootId: rootId)
                 if changedFields.contains(.contents), let admitted { told(item, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -560,7 +556,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 try await vault.trashFromDisk(identifier.rawValue, withContents: options.contains(.recursive))
                 completionHandler(nil)
             } catch {
-                completionHandler(Self.translateChange(await Self.said(error, asked)))
+                completionHandler(Self.translateChange(await Self.said(error, of: identifier, asked)))
             }
             progress.completedUnitCount = 1
         }
@@ -599,7 +595,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         let data = try await vault.thumbnail(identifier.rawValue)
                         perThumbnailCompletionHandler(identifier, data, nil)
                     } catch {
-                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await Self.said(error, vault)))
+                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await Self.said(error, of: identifier, vault)))
                     }
                     progress.completedUnitCount += 1
                 }

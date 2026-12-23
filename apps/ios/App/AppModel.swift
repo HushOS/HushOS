@@ -368,7 +368,7 @@ final class AppModel {
         self.user = user
         if !user.email.isEmpty { lastEmail = user.email }
         SessionVerdicts.confirm(user, at: origin, for: session)
-        if let shown = vault?.api.session { Task { await FilesDomain.register(for: shown) } }
+        if let owner { Task { await FilesDomain.register(for: owner) } }
         // Notifications this account turned on here: the token again, in case iOS replaced it, then what no push showed.
         Task {
             await PhonePush.shared.refresh()
@@ -413,8 +413,6 @@ final class AppModel {
                 }
             } else {
                 Task { await sessionWatch.again() }
-                // One that went as the server refused the drive, and couldn't be added when it was served again.
-                if let shown { Task { await FilesDomain.bringBack(for: shown) } }
             }
             return
         case .adopt:
@@ -429,7 +427,7 @@ final class AppModel {
             if SharedKeychain.sessionInUse == nil { break }
             if case let .signedIn(fresh, _)? = check { setUser(fresh) } else { sessionWatch.keep(next.api.session) }
             vault = next
-            await FilesDomain.register(for: next.api.session)
+            if let owner { await FilesDomain.register(for: owner) }
             return
         case .another:
             await BackgroundTransfers.shared.cancelAll()
