@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FileProvider)
 import FileProvider
 import os
+import UniformTypeIdentifiers
 #endif
 
 /*
@@ -41,10 +42,12 @@ public struct FilesDomainOwner: Sendable {
         case replace
         /* None yet. */
         case add
+        /* The same account's, which went without a sign-out: the server refused the drive (`letGo`), or it was never added. */
+        case restore
     }
 
     public static func plan(domainExists: Bool, recorded: AccountOwner?, signingIn: AccountOwner) -> Plan {
-        guard domainExists else { return .add }
+        guard domainExists else { return recorded == signingIn ? .restore : .add }
         return recorded == signingIn ? .keep : .replace
     }
 
@@ -143,30 +146,46 @@ public enum FilesDomain {
      * owner is recorded only once the old location is gone, so the extension refuses the old
      * one's pending work until then.
      *
+     * `served`: whether the server serves the drive now (`Vault.served`), asked before this account's own location is added
+     * back. One that went as the server refused the drive would only be refused and go again.
+     *
      * A new domain on iOS starts disabled until the person turns it on in Files (Browse, the
      * ... menu, Edit). Simulator debug builds skip that step through the testing mode, which
      * needs the testing-mode entitlement the app carries.
      */
-    public static func register(for owner: AccountOwner, record: FilesDomainOwner = .shared, families: FamilyFilesDomains = .shared) async {
+    public static func register(for owner: AccountOwner, record: FilesDomainOwner = .shared, families: FamilyFilesDomains = .shared,
+                                system: System = System(), signedIn: @escaping @Sendable () -> AccountOwner? = { AccountOwner.signedIn },
+                                served: @escaping @Sendable () async -> Bool?, downloads: URL = Unbacked.downloads) async {
         // Unknown is not "none": adding over a domain that exists would keep it, whatever it holds.
-        guard let existing = try? await NSFileProviderManager.domains() else { return }
+        guard let existing = try? await system.domains() else { return }
         // Asked again after every wait before anything is removed or recorded: a sign-in to someone else meanwhile (the Files
         // sheet, a switch) is that sign-in's to register, never this one's to undo.
-        func still() -> Bool { AccountOwner.signedIn == owner }
+        func still() -> Bool { signedIn() == owner }
         guard still() else { return }
         let ours = existing.first { $0.identifier == identifier }
         switch FilesDomainOwner.plan(domainExists: ours != nil, recorded: record.read(), signingIn: owner) {
         case .keep:
             // Added under another name by an older version: adding it again by its identifier renames it, and keeps what it holds.
             if let ours, ours.displayName != name, still() {
-                try? await NSFileProviderManager.add(NSFileProviderDomain(identifier: identifier, displayName: name))
+                try? await system.add(NSFileProviderDomain(identifier: identifier, displayName: name))
             }
             // The same account: its families' locations stay, any other account's (or one a revocation left without a record) go.
             await families.reconcile(owner: owner).value
-            await signedIn()
+            await Self.signedIn()
+            return
+        case .restore:
+            // Downloads cut off as the location went (`letGo`): no extension runs for a location that isn't there, so nothing
+            // uses them, and none is left to sweep them.
+            try? FileManager.default.removeItem(at: downloads)
+            guard await served() == true, still() else { return }
+            // The account never left, so its families' locations stand.
+            await families.reconcile(owner: owner).value
+            guard still(), record.read() == owner else { return }
+            try? await system.add(anew())
+            await Self.signedIn()
             return
         case .replace:
-            guard let ours, await removeAll(ours), still() else { return }
+            guard let ours, await system.remove(ours), still() else { return }
         case .add:
             break
         }
@@ -174,15 +193,34 @@ public enum FilesDomain {
         await families.removeAll()
         for stale in existing where stale.identifier != identifier && FamilyFileIds.group(ofDomain: stale.identifier.rawValue) == nil {
             guard still() else { return }
-            _ = await removeAll(stale)
+            _ = await system.remove(stale)
         }
         guard still(), (try? record.write(owner)) != nil else { return }
+        try? await system.add(anew())
+        await Self.signedIn()
+    }
+
+    /* The location of whoever `session` signs in, as `register` has it. */
+    public static func register(for session: SharedKeychain.Session) async {
+        await register(for: AccountOwner(session), served: { await Vault.served(by: DriveAPI(session: session)) })
+    }
+
+    private static func anew() -> NSFileProviderDomain {
         let domain = NSFileProviderDomain(identifier: identifier, displayName: name)
         #if DEBUG && targetEnvironment(simulator)
         domain.testingModes = .alwaysEnabled
         #endif
-        try? await NSFileProviderManager.add(domain)
-        await signedIn()
+        return domain
+    }
+
+    /* The system's locations; a test's own in a test. */
+    public struct System: Sendable {
+        var domains: @Sendable () async throws -> [NSFileProviderDomain] = { try await NSFileProviderManager.domains() }
+        var add: @Sendable (NSFileProviderDomain) async throws -> Void = { try await NSFileProviderManager.add($0) }
+        var remove: @Sendable (NSFileProviderDomain) async -> Bool = { await FilesDomain.removeAll($0) }
+        var waits: @Sendable () async -> Bool = { await FilesDomain.waits() }
+
+        public init() {}
     }
 
     /*
@@ -226,10 +264,159 @@ public enum FilesDomain {
     }
 
     /*
+     * What a vault of `session` does as the server refuses its drive (`Vault.init`), in the app and in the extension alike:
+     * once the refusal has stood for a while (`DriveRefusal`), and every two minutes after that, the location goes if it may.
+     */
+    public static func onceRefused(_ session: SharedKeychain.Session) -> @Sendable () -> Void {
+        let owner = AccountOwner(session)
+        return {
+            Task {
+                await DriveRefusal.shared.whileItStands(owner) {
+                    await letGo(of: owner, served: { await Vault.served(by: DriveAPI(session: session)) })
+                }
+            }
+        }
+    }
+
+    /* The drive is served again: the location that went is back, and one that stayed is read again, so what waits in it is sent. */
+    public static func onceServed(_ session: SharedKeychain.Session) -> @Sendable () -> Void {
+        {
+            signal()
+            Task { await bringBack(for: session) }
+        }
+    }
+
+    /* The location of the account signed in, where it went and the account didn't. A sign-in adds its own (`register`). */
+    public static func bringBack(for session: SharedKeychain.Session) async {
+        guard FilesDomainOwner.shared.read() == AccountOwner(session), let there = try? await NSFileProviderManager.domains(),
+              !there.contains(where: { $0.identifier == identifier }) else { return }
+        await register(for: session)
+    }
+
+    enum LetGo: Equatable { case gone, stays, notOurs }
+
+    /*
+     * The server refused `owner`'s drive (`Vault.letGoOfRefused`): its location goes, as the system would otherwise go on
+     * showing every name it had. Only the drive's: the account is still signed in, so its families' locations stay, and so does
+     * the record, which says whose location comes back once the server serves the drive again (`register`).
+     *
+     * With something in it that waits to be sent it stays whole, names and all, and is asked about again: a phone keeps nothing
+     * of a location that goes, and on a Mac the person would have to put it back by hand. The names are this person's own.
+     * `served` (`Vault.served`) is asked first, as the refusal may be older than an answer another process had since.
+     */
+    @discardableResult
+    static func letGo(of owner: AccountOwner, record: FilesDomainOwner = .shared, system: System = System(), limit: Duration = .seconds(30),
+                      signedIn: @Sendable () -> AccountOwner? = { AccountOwner.signedIn }, served: @Sendable () async -> Bool?) async -> LetGo {
+        // Another account's by now, or nobody's: that sign-in or sign-out replaces or removes it.
+        func ours() -> Bool { record.read() == owner && signedIn() == owner }
+        guard ours() else { return .notOurs }
+        guard let there = await within(limit, { (try? await system.domains())?.contains { $0.identifier == identifier } }) else { return .stays }
+        guard there else { return .gone }
+        guard await served() == false, await within(limit * 3, { await system.waits() }) == false else { return .stays }
+        guard ours() else { return .notOurs }
+        return await within(limit, { await system.remove(NSFileProviderDomain(identifier: identifier, displayName: name)) }) == true ? .gone : .stays
+    }
+
+    /* `ask`'s answer, or nil once `limit` is over: the system may never give one, and nothing else waits for it then. */
+    static func within<T: Sendable>(_ limit: Duration, _ ask: @escaping @Sendable () async -> T?) async -> T? {
+        await withCheckedContinuation { done in
+            let once = OSAllocatedUnfairLock<CheckedContinuation<T?, Never>?>(initialState: done)
+            let say: @Sendable (T?) -> Void = { answer in
+                once.withLock { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume(returning: answer)
+            }
+            Task { say(await ask()) }
+            Task {
+                try? await Task.sleep(for: limit)
+                say(nil)
+            }
+        }
+    }
+
+    /*
+     * Whether something in the location waits to be sent. The system has it in two places, and neither has all: its list of what
+     * is pending leaves out what HushOS never got, and its count of uploads has the bytes of that, but no new folder. Those
+     * are in the extension's own list (`DiskUnsent`). All follow a change after a moment, so they are asked twice.
+     * No list, or not all of it, is a yes. What HushOS never sends (`staysOnDisk`) is in none of them.
+     */
+    static func waits() async -> Bool {
+        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: name)) else { return true }
+        // Out of reach until now, the system may have stopped handing over what is new: it does so again, for the second look.
+        manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { _ in }
+        let uploads = manager.globalProgress(for: .uploading)
+        nonisolated(unsafe) let pending = manager.enumeratorForPendingItems()
+        defer { pending.invalidate() }
+        return await waits(apart: .seconds(max(1, min(20, pending.refreshInterval)) + 3), uploading: { !uploads.isFinished }) {
+            guard await !unsent(at: place) else { return false }
+            return await withCheckedContinuation { done in
+                pending.enumerateItems(for: Nothing { done.resume(returning: $0) }, startingAt: NSFileProviderPage(NSFileProviderPage.initialPageSortedByName as Data))
+            }
+        }
+    }
+
+    /*
+     * Whether something of `list` is still in the folder. What was taken away leaves the list here, as the extension is never
+     * told of it. `url`: where the system has an item; one under another name or in another folder now is found by its own.
+     */
+    static func unsent(_ list: DiskUnsent = DiskUnsent(), at url: @escaping @Sendable (String) async throws -> URL) async -> Bool {
+        guard let items = list.read() else { return true }
+        var gone: [DiskUnsent.Item] = []
+        for item in items where await isGone(item, url) { gone.append(item) }
+        list.gone(gone)
+        return gone.count < items.count
+    }
+
+    /* Only where its folder was looked into and has no such name, or is gone itself. */
+    private static func isGone(_ item: DiskUnsent.Item, _ url: (String) async throws -> URL) async -> Bool {
+        if let now = try? await url(item.id), seen(now, from: now) == true { return false }
+        do {
+            let folder = try await url(item.folder)
+            return seen(folder, from: folder) == true && seen(folder.appendingPathComponent(item.name), from: folder) == false
+        } catch { return (error as? NSFileProviderError)?.code == .noSuchItem }
+    }
+
+    /* Whether something is at `url`; nil when that can't be seen. `scope`: what the system gave leave for. */
+    private static func seen(_ url: URL, from scope: URL) -> Bool? {
+        let held = scope.startAccessingSecurityScopedResource()
+        defer { if held { scope.stopAccessingSecurityScopedResource() } }
+        var there = stat()
+        if lstat(url.path, &there) == 0 { return true }
+        return errno == ENOENT ? false : nil
+    }
+
+    private static func place(of id: String) async throws -> URL {
+        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: name)) else { throw NSFileProviderError(.providerNotFound) }
+        return try await manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(id))
+    }
+
+    /* `nothing`: whether nothing is in either list, both whole. */
+    static func waits(apart: Duration, limit: Duration = .seconds(30), uploading: () -> Bool, nothing: @escaping @Sendable () async -> Bool) async -> Bool {
+        for look in 1 ... 2 {
+            if look > 1 { try? await Task.sleep(for: apart) }
+            guard await within(limit, nothing) == true, !uploading() else { return true }
+        }
+        return false
+    }
+
+    /* Hears one of the system's lists, and says once whether nothing is in it. */
+    final class Nothing: NSObject, NSFileProviderEnumerationObserver, @unchecked Sendable {
+        private var found = false
+        private let done: (Bool) -> Void
+
+        init(_ done: @escaping (Bool) -> Void) { self.done = done }
+
+        func didEnumerate(_ items: [any NSFileProviderItemProtocol]) { if !items.isEmpty { found = true } }
+        func finishEnumerating(upTo nextPage: NSFileProviderPage?) { done(!found && nextPage == nil) }
+        func finishEnumeratingWithError(_ error: any Error) { done(false) }
+    }
+
+    /*
      * Removes a domain and everything Files kept in it; whether it went. (`.removeAll` preserves nothing, so its URL is always nil.)
      * On a Mac what never reached HushOS is kept: a file put in Finder's folder may be the only copy, and is the person's.
      */
-    private static func removeAll(_ domain: NSFileProviderDomain) async -> Bool {
+    fileprivate static func removeAll(_ domain: NSFileProviderDomain) async -> Bool {
         do {
             #if os(macOS)
             let kept = try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData)

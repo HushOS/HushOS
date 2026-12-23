@@ -377,3 +377,70 @@ public final class DiskRefusals: Sendable {
         }
     }
 }
+
+/*
+ * What is new in the drive's folder on disk and not in HushOS yet. A refused drive's location stays while something of it is
+ * there (`FilesDomain.waits`): the system says nowhere that a new folder waits, nor a file that can't be saved. The extension
+ * notes each before it asks the server, so none is between two lists while the location is judged.
+ */
+public final class DiskUnsent: Sendable {
+    struct Item: Codable, Equatable { let id, name, folder: String }
+
+    static let path = "local/disk-unsent.json"
+    /* With that many the rest isn't noted. The system asks for each again, and it is once there is room. */
+    static let most = 500
+
+    private let file: URL
+    private let writes: DiskWrites
+
+    init(file: URL = Unbacked.group.appendingPathComponent(path), writes: @escaping DiskWrites = { $0(); return true }) {
+        self.file = file
+        self.writes = writes
+    }
+
+    /*
+     * Nil when it can't be read, or something couldn't be noted: then nobody knows what waits. For a day at most, in which the
+     * system has asked again for all that does, and it is noted then.
+     */
+    func read(now: Date = Date()) -> [Item]? {
+        guard let written = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date else { return [] }
+        if let items = (try? Data(contentsOf: file)).flatMap({ try? JSONDecoder().decode([Item].self, from: $0) }) { return items }
+        return now.timeIntervalSince(written) > 24 * 3600 ? [] : nil
+    }
+
+    public func note(_ id: String, name: String, folder: String) {
+        let item = Item(id: id, name: name, folder: folder)
+        change(anew: true) { items in
+            // Asked for once more, as the system does for as long as it isn't sent.
+            guard !items.contains(item) else { return }
+            items.removeAll { $0.id == id }
+            if items.count < Self.most { items.append(item) }
+        }
+    }
+
+    /* In HushOS now. */
+    public func sent(_ id: String) { change { $0.removeAll { $0.id == id } } }
+
+    /* No longer in the folder. One noted anew meanwhile, under another name, stays. */
+    func gone(_ these: [Item]) { change { $0.removeAll(where: these.contains) } }
+
+    /* `anew`: a list nobody can read begins again. */
+    private func change(anew: Bool = false, _ body: (inout [Item]) -> Void) {
+        let locked = FileLock.withLock(file.path + ".lock") {
+            let before = read()
+            guard before != nil || anew else { return }
+            var now = before ?? []
+            body(&now)
+            guard now != before else { return }
+            if let data = try? JSONEncoder().encode(now) { write(data, to: file, writes) }
+            if read() != now { unreadable() }
+        }
+        if !locked { unreadable() }
+    }
+
+    /* Something isn't in it that should be: emptied, which takes no room, so that `read` knows. */
+    private func unreadable() {
+        guard !writes({ close(open(file.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)) }) else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
+}

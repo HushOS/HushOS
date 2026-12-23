@@ -341,9 +341,14 @@ public actor FamilySync: FamilyJudge {
     /* Families a leave from this phone is being sent for. */
     var leavingNow: Set<String> = []
 
+    /* Since when the server says not-member of a family it hasn't let go of here yet, and how long that has to stand (`notMemberStill`). */
+    private var notMemberSince: [String: Date] = [:]
+    var secondAsk: TimeInterval
+
     public init(vault: Vault, api: GroupsAPI? = nil, records: FamilyRecords = .shared, now: @escaping @Sendable () -> Date = { Date() },
-                temporary: URL = Unbacked.familyCopies, filesDomains: FamilyFilesDomains? = nil) {
+                temporary: URL = Unbacked.familyCopies, filesDomains: FamilyFilesDomains? = nil, secondAsk: TimeInterval = 60) {
         self.vault = vault
+        self.secondAsk = secondAsk
         // Whoever finds a family let go of (this process's sync, its reconcile, a leave), its Files location goes with it.
         let owner = AccountOwner(vault.session)
         let domains = filesDomains ?? Self.defaultFilesDomains
@@ -771,11 +776,17 @@ public actor FamilySync: FamilyJudge {
                     reset = true
                     continue
                 case .accepted(let chain, let pin):
-                    return try await afterAcceptance(groupId, chain: chain, pin: pin, reset: reset)
+                    let state = try await afterAcceptance(groupId, chain: chain, pin: pin, reset: reset)
+                    notMemberSince[groupId] = nil
+                    return state
                 }
             }
             throw FamilyFailure(message: "This device’s saved check of the family could not be opened.")
         } catch let error as GroupsAPIError where error.isNotMember {
+            guard await notMemberStill(groupId) else {
+                failureCause[groupId] = .noAnswer
+                return .failed(FamilyWords.noAnswer)
+            }
             do {
                 try await wipe(groupId)
             } catch {
@@ -784,6 +795,7 @@ public actor FamilySync: FamilyJudge {
                 await refuse(groupId)
                 return .failed(FamilyWords.error(error))
             }
+            notMemberSince[groupId] = nil
             return .wiped
         } catch {
             // Refused (a rollback, a race that kept losing, keys that didn't check): the ledger kept nothing of this run, and
@@ -796,6 +808,29 @@ public actor FamilySync: FamilyJudge {
             failureCause[groupId] = Self.cause(of: error)
             return .failed(FamilyWords.error(error))
         }
+    }
+
+    /*
+     * On a Mac a family let go of takes its location in Finder, and a file put at the top of it, which is only there, has to be
+     * put back by hand. So a not-member has to stand for a minute (a fault at the server passes), and then the server is asked
+     * once more; no answer decides nothing. On an iPhone everything a family's location holds is in HushOS. One the server
+     * stopped listing has two answers already (`askUnlisted`).
+     */
+    private func notMemberStill(_ groupId: String) async -> Bool {
+        #if os(macOS)
+        let since = notMemberSince[groupId].flatMap { $0 <= now() ? $0 : nil } ?? now()
+        notMemberSince[groupId] = since
+        guard now().timeIntervalSince(since) >= secondAsk else { return false }
+        do {
+            _ = try await api.rosters(groupId, after: Int(records.read(userId: userId, groupId: groupId)?.rosterVersion ?? 0))
+            _ = try await api.group(groupId)
+            return false
+        } catch {
+            return (error as? GroupsAPIError)?.isNotMember == true
+        }
+        #else
+        return true
+        #endif
     }
 
     /*

@@ -195,6 +195,29 @@ import Testing
         #expect(await drive.texts() == ["Budget.txt": "mine"])
     }
 
+    /*
+     * What is new and waits can't be noted, as the phone is full, or the note can't be read. Fails if that is taken for nothing
+     * waiting, if another file that was saved makes the list whole again, or if a list nobody can read is one for good.
+     */
+    @Test func aListThatMissesSomethingIsNoEmptyOne() throws {
+        let file = folder.appendingPathComponent("unsent.json")
+        let unsent = DiskUnsent(file: file)
+        #expect(unsent.read() == [])
+        // Written, and not there afterwards.
+        DiskUnsent(file: file, writes: { write in write(); try? Data("[".utf8).write(to: file); return true }).note("a", name: "Trip", folder: "top")
+        #expect(unsent.read() == nil)
+        unsent.sent("b")
+        unsent.gone([])
+        #expect(unsent.read() == nil)
+        #expect(unsent.read(now: Date().addingTimeInterval(25 * 3600)) == [])
+        unsent.note("a", name: "Trip", folder: "top")
+        unsent.note("a", name: "Paris", folder: "top")
+        #expect(unsent.read() == [.init(id: "a", name: "Paris", folder: "top")])
+        // Another account's by now, or nobody's.
+        DiskUnsent(file: file, writes: { write in write(); return false }).note("c", name: "Late", folder: "top")
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     /* Its folder went with it: at the top, beside what has the name there. */
     @Test func aFileWhoseFolderWasDeletedGoesToTheTop() async throws {
         await drive.put("Budget.txt", "another")

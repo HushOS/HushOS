@@ -15,6 +15,24 @@ public struct DiskFolderNotEmpty: Error {}
  * each is the same when it was already done.
  */
 extension Vault: DiskDrive {
+    /* Asked again in a moment by the system itself, and taken for no answer about the item. */
+    static let askAgain = DriveAPIError.server(503, "HushOS is catching up with a change. Try again.")
+
+    /*
+     * What `error` says of an item. Every item of a drive the server refuses is said to be gone too, and is there all the same:
+     * that is so only when the server answers for the drive as well, and no refusal of it was noted until then. What the drive
+     * said otherwise is the answer.
+     */
+    public func verdict(of error: Error) async -> Error {
+        guard DiskSaver<Vault>.gone(error) else { return error }
+        let refused = refusal.noted(AccountOwner(session))
+        do {
+            let workspace = try await loadWorkspace()
+            _ = try await ownChanges(workspace.workspaceId, since: workspace.changeSeq ?? 0, limit: 1)
+        } catch { return error }
+        return refused ? Self.askAgain : error
+    }
+
     /* A row this process has never met, nor the folder it was in, is for `now` to find. */
     func held(_ id: String) async throws -> Opened? {
         if opened[id] == nil, lastSeen(id) == nil, try await rootId() != id { return nil }
@@ -80,6 +98,8 @@ extension Vault: DiskDrive {
             guard let row = opened[id] else { return .absent }
             return .found(row)
         } catch where DiskSaver<Vault>.gone(error) {
+            let said = await verdict(of: error)
+            guard DiskSaver<Vault>.gone(said) else { throw said }
             return .folderGone
         }
     }
@@ -121,6 +141,8 @@ extension Vault: DiskDrive {
             diskListed[folderId] = (before, Set(listing.children.map(\.id)))
             return listing.children.compactMap { opened[$0.ref] }
         } catch where DiskSaver<Vault>.gone(error) {
+            let said = await verdict(of: error)
+            guard DiskSaver<Vault>.gone(said) else { throw said }
             diskListed[folderId] = nil
             return nil
         }
@@ -219,6 +241,7 @@ extension Vault: DiskDrive {
 
     private nonisolated var diskJournal: DiskJournal { DiskJournal(writes: diskWrites) }
     public nonisolated var diskRefusals: DiskRefusals { DiskRefusals(writes: diskWrites) }
+    public nonisolated var diskUnsent: DiskUnsent { DiskUnsent(writes: diskWrites) }
 
     private func saver(_ journal: DiskJournal) -> DiskSaver<Vault> {
         let today = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: Date())
@@ -329,7 +352,11 @@ extension Vault: DiskDrive {
         // By the server's rows: one that doesn't open here is in the folder all the same. Something put in it between this and
         // the next line goes to the trash with it, and can be put back from there.
         if row.isFolder, !withContents, try await !listChildren(of: id).children.isEmpty { throw DiskFolderNotEmpty() }
-        do { try await trash(id) } catch where DiskSaver<Vault>.gone(error) {}
+        do { try await trash(id) } catch where DiskSaver<Vault>.gone(error) {
+            // Said of an item in a drive that is refused too, where it is there all the same: only the feed knows. Never thrown
+            // as it was said: the system takes an item that is gone for deleted.
+            guard try await now(id) == nil else { throw Self.askAgain }
+        }
     }
 }
 

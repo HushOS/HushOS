@@ -28,7 +28,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         },
         // The drive's location is another account's (before the app replaces it): copies not of the account signed in go.
         refusedForeign: { owner in TemporaryCopies.claim(owner) },
-        make: { Vault(api: DriveAPI(session: $0), session: $0) }
+        make: { Vault(api: DriveAPI(session: $0), session: $0, refused: FilesDomain.onceRefused($0), servedAgain: FilesDomain.onceServed($0)) }
     )
 
     /* The family this location is for (FamilyFileIds); nil for the drive's. */
@@ -197,8 +197,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return progress
         }
         Task {
+            var asked: Vault?
             do {
                 let vault = try requireVault()
+                asked = vault
                 let rootId = try await vault.rootId()
                 let opened: Opened
                 if identifier == .rootContainer {
@@ -210,7 +212,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 }
                 completionHandler(FileProviderItem(opened, rootId: rootId), nil)
             } catch {
-                completionHandler(nil, Self.translate(error))
+                completionHandler(nil, Self.translate(await Self.said(error, asked)))
             }
             progress.completedUnitCount = 1
         }
@@ -234,10 +236,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return progress
         }
         let task = Task {
+            var asked: Vault?
             do {
                 // The vault first (opening may claim this folder for the account), then the copy's gate, kept to that
                 // vault's session: an account change after it writes nothing, and the claim itself never refuses this download.
                 let vault = try self.gate.open()
+                asked = vault
                 let copyGate = vault.copyGate(familyWorkspace: nil)
                 let rootId = try await vault.rootId()
                 // Decrypted into the extension's own temporary directory; Files moves it into place. The path is the
@@ -259,7 +263,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let opened = try await vault.resolve(itemIdentifier.rawValue)
                 completionHandler(file, FileProviderItem(opened, rootId: rootId), nil)
             } catch {
-                completionHandler(nil, nil, Self.translate(error))
+                completionHandler(nil, nil, Self.translate(await Self.said(error, asked)))
             }
         }
         progress.cancellationHandler = { task.cancel() }
@@ -324,6 +328,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         #endif
     }
 
+    /* What `error` of a request to `vault` says: an item of a refused drive is said to be gone and isn't (`Vault.verdict`). */
+    static func said(_ error: Error, _ vault: Vault?) async -> Error {
+        guard let vault else { return error }
+        return await vault.verdict(of: error)
+    }
+
     /* An error of a change made on disk. A name that is taken is the system's to settle, and no room is said as that. */
     private static func translateChange(_ error: Error, rootId: String? = nil) -> Error {
         switch error {
@@ -380,6 +390,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             do {
                 let vault = try requireVault()
                 admitted = vault
+                // Before the server is asked: what waits, if the drive is refused.
+                vault.diskUnsent.note(itemTemplate.itemIdentifier.rawValue, name: itemTemplate.filename, folder: itemTemplate.parentItemIdentifier.rawValue)
                 #if os(macOS)
                 if isDirectory, !isFolder { throw Self.folderDocument }
                 #endif
@@ -406,6 +418,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 } else if mayExist {
                     // A file the system has only the name of: HushOS's, or nobody's.
                     let known = try await vault.knownOnDisk(itemTemplate.filename, in: parentId)
+                    vault.diskUnsent.sent(key)
                     completionHandler(known.map { FileProviderItem($0, rootId: top) }, [], false, nil)
                     return
                 } else {
@@ -417,9 +430,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let pending: NSFileProviderItemFields = []
                 #endif
                 told(itemTemplate, nil, vault)
+                vault.diskUnsent.sent(key)
                 completionHandler(FileProviderItem(created, rootId: top), pending, fetch, nil)
             } catch {
-                let said = Self.translateChange(error, rootId: rootId)
+                let said = Self.translateChange(await Self.said(error, admitted), rootId: rootId)
                 if let admitted { told(itemTemplate, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -518,7 +532,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 guard let current else { throw NSFileProviderError(.noSuchItem) }
                 completionHandler(FileProviderItem(current, rootId: top), pending, false, nil)
             } catch {
-                let said = Self.translateChange(error, rootId: rootId)
+                let said = Self.translateChange(await Self.said(error, admitted), rootId: rootId)
                 if changedFields.contains(.contents), let admitted { told(item, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -539,11 +553,14 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
         log.notice("delete \(identifier.rawValue, privacy: .public): options \(options.rawValue)")
         Task {
+            var asked: Vault?
             do {
-                try await requireVault().trashFromDisk(identifier.rawValue, withContents: options.contains(.recursive))
+                let vault = try requireVault()
+                asked = vault
+                try await vault.trashFromDisk(identifier.rawValue, withContents: options.contains(.recursive))
                 completionHandler(nil)
             } catch {
-                completionHandler(Self.translateChange(error))
+                completionHandler(Self.translateChange(await Self.said(error, asked)))
             }
             progress.completedUnitCount = 1
         }
@@ -582,7 +599,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                         let data = try await vault.thumbnail(identifier.rawValue)
                         perThumbnailCompletionHandler(identifier, data, nil)
                     } catch {
-                        perThumbnailCompletionHandler(identifier, nil, Self.translate(error))
+                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await Self.said(error, vault)))
                     }
                     progress.completedUnitCount += 1
                 }

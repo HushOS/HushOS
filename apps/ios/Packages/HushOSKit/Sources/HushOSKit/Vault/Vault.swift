@@ -292,6 +292,15 @@ public actor Vault {
     /* Moves on with every refusal of the own drive (`letGoOfRefused`), and the last one: a feed session under way ends with it. */
     var driveRefusals: UInt64 = 0
     var lastRefusal: Error?
+    /* The requests the drive can be refused by (`askingDrive`), numbered as they leave, and the latest of them that was served. */
+    private var driveAsks: UInt64 = 0
+    private var driveServed: UInt64 = 0
+    /* Told of each such refusal, once the copy went: Finder and the Files app stop showing the drive too (`FilesDomain.onceRefused`). */
+    private let onRefused: (@Sendable () -> Void)?
+    /* And once it is served again (`FilesDomain.onceServed`). */
+    private let onServedAgain: (@Sendable () -> Void)?
+    /* Since when, for them; a test's own in a test. */
+    let refusal: DriveRefusal
     /* The copy of a refused drive that the disk didn't let go of: tried again before the copy is read or written over. */
     private var refusedCopy: RefusedCopy?
     private struct RefusedCopy { let workspaceId: String? }
@@ -330,8 +339,8 @@ public actor Vault {
     var afterOpenBatch: (@Sendable () async -> Void)?
     func setAfterOpenBatch(_ hook: (@Sendable () async -> Void)?) { afterOpenBatch = hook }
     /* A test's turn just before a feed batch is written to the mirror, after the session was last looked at. */
-    var beforeMirrorCommit: (@Sendable () async -> Void)?
-    func setBeforeMirrorCommit(_ hook: (@Sendable () async -> Void)?) { beforeMirrorCommit = hook }
+    var beforeMirrorCommit: (@Sendable () async throws -> Void)?
+    func setBeforeMirrorCommit(_ hook: (@Sendable () async throws -> Void)?) { beforeMirrorCommit = hook }
     /* Why the build's pull of the server failed, for the syncs that waited for it (`sync`). */
     var catalogueBuildError: Error?
     /*
@@ -423,8 +432,12 @@ public actor Vault {
      * `account`: the copies' session epoch the vault keeps to (the process's; a test's own in a test). `copies`: the epoch
      * taken before `session` was read, for a caller that read it (`fromKeychain`).
      */
-    public init(api: DriveAPI, session: SharedKeychain.Session, account: CopyEpoch = .process, copies: CopySession? = nil) {
+    public init(api: DriveAPI, session: SharedKeychain.Session, account: CopyEpoch = .process, copies: CopySession? = nil,
+                refused: (@Sendable () -> Void)? = nil, servedAgain: (@Sendable () -> Void)? = nil, refusal: DriveRefusal = .shared) {
         self.api = api
+        onRefused = refused
+        onServedAgain = servedAgain
+        self.refusal = refusal
         self.session = session
         copySession = copies ?? TemporaryCopies.session(account)
         serial = Self.made.next()
@@ -484,6 +497,15 @@ public actor Vault {
     final class Current: @unchecked Sendable {
         private let lock = NSLock()
         private var held: Vault?
+        private let configuration: URLSessionConfiguration
+        /* What each vault made here does as the server refuses its drive; a test's own in a test. */
+        private let refused: @Sendable (SharedKeychain.Session) -> (@Sendable () -> Void)?
+
+        init(configuration: URLSessionConfiguration = .ephemeral,
+             refused: @escaping @Sendable (SharedKeychain.Session) -> (@Sendable () -> Void)? = { FilesDomain.onceRefused($0) }) {
+            self.configuration = configuration
+            self.refused = refused
+        }
 
         /*
          * The epoch first, then the session: one read just before a sign-out, whose vault was made just after it, got the next
@@ -501,7 +523,7 @@ public actor Vault {
             lock.withLock {
                 // A vault whose session ended (a sign-out or sign-in since) is never handed out again, whatever it holds.
                 if let held, held.session == session, held.copySession.stands { return held }
-                let made = Vault(api: DriveAPI(session: session), session: session, copies: copies)
+                let made = Vault(api: DriveAPI(session: session, configuration: configuration), session: session, copies: copies, refused: refused(session), servedAgain: FilesDomain.onceServed(session))
                 held = made
                 return made
             }
@@ -619,11 +641,16 @@ public actor Vault {
         // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
         let asked = mirror?.driveRefusals
         do {
-            view = try await api.workspace()
+            view = try await askingDrive(nil) {
+                let view = try await api.workspace()
+                // One served without a key for this account isn't this account's.
+                if view.grant == nil { throw DriveAPIError.notFound(DriveAPIError.unloaded) }
+                return view
+            }
         } catch let error where Self.ends(error) {
             // Refused, or the session ended: what was drawn from the copy kept here goes, wherever the read came from (the
-            // screens' confirmation, a sync, a write); refused, the copy itself too, also where nothing was drawn from it.
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
+            // screens' confirmation, a sync, a write); refused, the copy itself went already (`askingDrive`).
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) }
             throw error
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
@@ -636,11 +663,7 @@ public actor Vault {
             if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
             throw ended
         }
-        guard let grant = view.grant else {
-            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
-            throw refused
-        }
+        guard let grant = view.grant else { throw DriveAPIError.notFound(DriveAPIError.unloaded) }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
         keepWorkspace(view, as: key, asked: asked)
@@ -684,6 +707,41 @@ public actor Vault {
     }
 
     /*
+     * What `ask` asks of the own drive (`workspaceId`, nil for whichever this account has): the only way a refusal takes the
+     * copy kept here. An error from anything else, whatever it says, never does. A refusal of a request that left before one
+     * served since says nothing of the drive now: asked once more, and an old answer again is one to try later.
+     */
+    func askingDrive<T>(_ workspaceId: String?, _ ask: () async throws -> T) async throws -> T {
+        for _ in 1 ... 2 {
+            driveAsks &+= 1
+            let number = driveAsks
+            do {
+                let answer = try await ask()
+                driveServed = max(driveServed, number)
+                // Either may be served where the other isn't, so a refusal ends with all of it served, not with this answer.
+                let owner = AccountOwner(session)
+                if workspaceId != nil, refusal.noted(owner), await Self.served(by: api) == true, refusal.served(owner) { onServedAgain?() }
+                return answer
+            } catch {
+                guard Self.failure(error) == .refused else { throw error }
+                guard number < driveServed else {
+                    let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
+                    driveRefused(workspaceId, because: refused)
+                    throw refused
+                }
+            }
+        }
+        throw DriveAPIError.transport("HushOS is catching up with a change. Try again.")
+    }
+
+    /* The refused drive's copy goes, and what was drawn from it. */
+    private func driveRefused(_ workspaceId: String?, because error: Error) {
+        let drawn = workspaceId != nil || savedWorkspace != nil || feedHasTree
+        letGoOfRefused(workspaceId, because: error)
+        if drawn { withdrawCatalogue(because: error) }
+    }
+
+    /*
      * The server's own refusal of the drive (this account no longer has it, or it is gone) takes the copy kept here off the
      * disk, and out of this vault with it: left on disk, the next build, or the next start without a network, would show it
      * again. The disk first, in one step, so a process stopped in between starts without it. `workspaceId` is the drive
@@ -691,7 +749,7 @@ public actor Vault {
      * (`failure`; a sign-out wipes it all), nor does a vault whose session ended here: the copy is the next session's by then.
      * Files kept offline are not of this copy, and go by their own rules (Offline).
      */
-    func letGoOfRefused(_ workspaceId: String?, because error: Error) {
+    private func letGoOfRefused(_ workspaceId: String?, because error: Error) {
         guard Self.failure(error) == .refused else { return }
         driveRefusals &+= 1
         lastRefusal = error
@@ -703,6 +761,23 @@ public actor Vault {
         if of(feedClientWorkspace) {
             if feedHasTree { rowsOutlivedTree = true }
             (feedClient, feedClientWorkspace, feedHasTree, catalogueWhole) = (nil, nil, false, false)
+        }
+        onRefused?()
+    }
+
+    /*
+     * Whether the server serves this account its drive now, workspace, key and feed; nil when it gave no answer. Asked
+     * afresh, as a vault may hold a workspace from before a refusal another process heard, or hear one older than what another
+     * was served since.
+     */
+    public static func served(by api: DriveAPI) async -> Bool? {
+        do {
+            let view = try await api.workspace()
+            guard view.grant != nil else { return false }
+            _ = try await api.changes(workspaceId: view.workspaceId, since: view.changeSeq ?? 0, limit: 1, certain: true)
+            return true
+        } catch {
+            return failure(error) == .refused ? false : nil
         }
     }
 
@@ -1572,7 +1647,11 @@ public actor Vault {
 
     /* The sealed thumbnail trailer of a file's current version, decrypted; nil when it has none. */
     public func thumbnail(_ nodeId: String) async throws -> Data? {
-        try await thumbnail(of: try await resolve(nodeId))
+        let item = try await resolve(nodeId)
+        if let made = try await thumbnail(of: item) { return made }
+        // A refused drive gives no address for one: asked again, or the system would remember that there is none.
+        if item.hasThumbnail, refusal.noted(AccountOwner(session)) { throw Self.askAgain }
+        return nil
     }
 
     /*

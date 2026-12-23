@@ -179,11 +179,15 @@ final class MacModel {
     /* MARK: Finder */
 
     private func addToFinder() async {
-        guard let owner = AccountOwner.signedIn else { return }
-        await FilesDomain.register(for: owner)
+        await register()
         showLeftBehind()
         await readFinder()
         await readFamilies()
+    }
+
+    private func register() async {
+        guard let session = SharedKeychain.session else { return }
+        await FilesDomain.register(for: session)
     }
 
     private func readFinder() async {
@@ -278,6 +282,11 @@ final class MacModel {
         if !user.email.isEmpty { remember(user.email) }
         if let device { try? await Auth.registerDevice(if: device, as: session, email: user.email) }
         if finder != .adding { await readFinder() }
+        // This account's location isn't there: it went with a drive the server refused, or was never added. Back once the server serves it.
+        if finder == .failed, FilesDomainOwner.shared.read() == AccountOwner(session) {
+            await register()
+            await readFinder()
+        }
         // A family left meanwhile took its location, whoever of us found it.
         showLeftBehind()
         // Finder pauses the location when it is refused, and goes on only when told that is over.

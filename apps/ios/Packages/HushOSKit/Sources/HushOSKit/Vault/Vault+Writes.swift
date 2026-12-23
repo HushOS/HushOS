@@ -1919,7 +1919,10 @@ extension Vault {
                     guard found.listed else { throw Self.catchingUp }
                     // Listed without a row: itself no longer openable here, it leaves the Files location.
                     if let row = found.row { updated.append(row) } else { deleted.append(node.id) }
-                } catch DriveAPIError.notFound, DriveAPIError.trashed {
+                } catch where DiskSaver<Vault>.gone(error) {
+                    // The server's own word that the folder is gone or in the trash, of a drive it serves. No other 404 is one.
+                    let said = await verdict(of: error)
+                    guard DiskSaver<Vault>.gone(said) else { throw said }
                     if settles(node, goneHere) { deleted.append(node.id) } else { unsettled = true }
                 } catch where Damage.explains(error) {
                     // Its folder is what doesn't open, which says nothing about the node: nothing is answered for it. The folder's

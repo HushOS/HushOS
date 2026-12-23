@@ -262,7 +262,8 @@ public final class DriveAPI: Sendable {
             }
             if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
-            if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
+            // One without the server's words is from something in between, and says nothing of the item (`DiskSaver.gone`).
+            if status == 404 { throw DriveAPIError.notFound(message ?? DriveAPIError.noReply) }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
                 throw DocumentKeyChanged(message: message ?? "This folder is being updated. Try again in a moment.")

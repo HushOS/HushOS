@@ -1203,7 +1203,7 @@ struct FamilyFixture {
         held.key = server.guardKey
         // Opened copies in a folder of the test's own, beside the guard: a relaunch passing the same guard finds them.
         let temporary = guards.folder.deletingLastPathComponent().appendingPathComponent(guards.folder.lastPathComponent + "-tmp", isDirectory: true)
-        return Phone(vault: vault, sync: FamilySync(vault: vault, api: GroupsAPI(drive: api), records: store, temporary: temporary, filesDomains: filesDomains),
+        return Phone(vault: vault, sync: FamilySync(vault: vault, api: GroupsAPI(drive: api), records: store, temporary: temporary, filesDomains: filesDomains, secondAsk: 0),
                      records: store, guards: guards, held: held, temporary: temporary)
     }
 
@@ -2107,4 +2107,9 @@ final class FoundState: @unchecked Sendable {
 extension Vault {
     /* Tests: a step run after a listing page arrives and before it is opened. */
     func listingPage(_ hook: (@Sendable () async -> Void)?) { afterListingPage = hook }
+}
+
+extension FamilySync {
+    /* How long not-member has to stand from here on. */
+    func ask(again seconds: TimeInterval) { secondAsk = seconds }
 }

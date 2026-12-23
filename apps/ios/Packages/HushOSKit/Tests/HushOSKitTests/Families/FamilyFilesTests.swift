@@ -1200,6 +1200,54 @@ extension OnFakeDrive {
             #expect(s.server.count("/api/groups") == traffic, "a let-go location asked the server again")
         }
 
+        #if os(macOS)
+        /*
+         * One not-member, and the server serves the family when it is asked again: its location in Finder stays, with what was
+         * put at its top. Fails if a single refusal takes it.
+         */
+        @Test func aFamilyRefusedOnceKeepsItsLocation() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            _ = try await s.source.folders()
+            let answers = HookLog<Int>()
+            let rosters = "/groups/\(s.family.groupId)/rosters"
+            s.server.keptRoute = { method, parts, _, _ in
+                guard method == "GET", ("/groups/" + parts.joined(separator: "/")) == rosters else { return nil }
+                answers.add(1)
+                return answers.all.count == 1 ? (404, ["code": "not-member", "message": "You are not in this group."]) : nil
+            }
+            s.clock.now = s.clock.now.addingTimeInterval(120)
+            #expect(try await s.source.folders().count == 1)
+            #expect(answers.all.count == 2, "asked again, or never refused")
+            await s.domains.settled()
+            #expect(s.manager.removals.isEmpty)
+            #expect(s.records.admission(s.family.groupId, owner: s.owner) == .admitted)
+        }
+
+        /*
+         * Not a member, twice within the minute that has to stand: the location stays, and goes at the next such answer after
+         * it. Fails if a fault at the server, which says the same twice in a breath, takes a location with its unsent files.
+         */
+        @Test func aFamilysLocationGoesOnlyOnceNotMemberHasStood() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            _ = try await s.source.folders()
+            await s.phone.sync.ask(again: 60)
+            s.server.notMember = true
+            for _ in 1 ... 2 {
+                s.clock.now = s.clock.now.addingTimeInterval(120)
+                #expect(try await s.source.folders().count == 1)
+            }
+            await s.domains.settled()
+            #expect(s.manager.removals.isEmpty)
+            await s.phone.sync.ask(again: 0)
+            s.clock.now = s.clock.now.addingTimeInterval(120)
+            await #expect(throws: (any Error).self) { _ = try await s.source.folders() }
+            await s.domains.settled()
+            #expect(s.manager.removals.count == 1)
+        }
+        #endif
+
         /*
          * A revocation that lands while a file comes down leaves no copy behind. Fails if the
          * decrypted file is handed on (or kept) once the location's record is gone.
