@@ -3,6 +3,7 @@
 pub(crate) mod area_ledger;
 pub(crate) mod area_open;
 pub(crate) mod device_ledger;
+pub(crate) mod device_people;
 pub(crate) mod family_shares;
 #[cfg(test)]
 mod family_v3_cases_tests;

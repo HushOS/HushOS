@@ -27,12 +27,13 @@ use crate::primitives::signatures::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 /// A writer as a family verdict takes them: the reader's pin of them (with
 /// its origin), their identity and links as served (`None` when they did not
 /// load), and the personal keys the reader trusts for them, used where the
 /// roster does not speak.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct GroupWriter {
     pub user_id: String,
@@ -44,7 +45,7 @@ pub struct GroupWriter {
 
 /// The account reading: its user id and its own signing keys (the current
 /// one, and its earlier ones as retired), as its open identity proves them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RecordReader {
     pub user_id: String,
@@ -212,6 +213,34 @@ impl Judge {
                 };
                 GroupIntegrity { verdict: integrity.into(), via: None }
             }
+        }
+    }
+
+    /* One record's verdict; `node_key` is its item's at `key_epoch`, where that is held. */
+    pub(crate) fn record(
+        &self,
+        record: &ServedRecord,
+        node_key: Option<Zeroizing<Vec<u8>>>,
+    ) -> RecordVerdict {
+        match &record.rekey {
+            Some(rekey) => RecordVerdict::Rekeyed {
+                verdict: self.rekeyed(
+                    &record.statement,
+                    record.key_epoch.unwrap_or(0),
+                    &record.envelope,
+                    rekey,
+                    record.signer.as_deref(),
+                    node_key.as_ref().map(|key| key.to_vec()),
+                ),
+            },
+            None => RecordVerdict::Signed {
+                verdict: self.signed(
+                    &record.statement,
+                    &record.envelope,
+                    record.signer.as_deref(),
+                    record.signature.as_deref(),
+                ),
+            },
         }
     }
 
