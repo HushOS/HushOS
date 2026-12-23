@@ -1086,6 +1086,8 @@ object TransferQueue {
         val dir = file?.let { File(it).parentFile }
         val queue = File(context.filesDir, "queue")
         if (dir == null || dir.parentFile != queue || !WriteBacks.isSlot(dir.name)) {
+            // Asked for before the job ends: the app clears an ended job's row as soon as it sees it.
+            val row = WorkManager.getInstance(context).getWorkInfoById(id)
             val cancelled = WorkManager.getInstance(context).cancelWorkById(id)
             com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "cancelled", id.toString())
             val generation = Reservations.generation
@@ -1100,8 +1102,7 @@ object TransferQueue {
                 }
                 runCatching {
                     cancelled.result.get()
-                    val tags = WorkManager.getInstance(context).getWorkInfoById(id).get()?.tags.orEmpty()
-                    GivenUp.of(tags)?.let { dropCutOff(context, it) }
+                    GivenUp.of(row.get()?.tags.orEmpty())?.let { dropCutOff(context, it) }
                 }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
             }
         }
@@ -1283,7 +1284,7 @@ object TransferQueue {
     @Volatile internal var beforeSlotFails: (() -> Unit)? = null
 
     /* Where a cancel's copies go: one thread, in the order the cancels came. */
-    private val cleanups = java.util.concurrent.Executors.newSingleThreadExecutor()
+    internal val cleanups = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /*
      * The ongoing notification Android requires while a job runs: the up arrow for uploads,
@@ -1727,9 +1728,10 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     }
                 }
                 JobEnd.Stopped -> {
-                    // Stopped by its own cancel: until here it was writing. Any other stop goes on where it was.
+                    // Stopped by its own cancel: until here it was writing. Any other stop goes on where it was, and keeps its row
+                    // for that; a cancelled job's may be cleared by now, so none says cancelled too.
                     runCatching {
-                        if (WorkManager.getInstance(applicationContext).getWorkInfoById(id).get()?.state == androidx.work.WorkInfo.State.CANCELLED)
+                        if (WorkManager.getInstance(applicationContext).getWorkInfoById(id).get().let { it == null || it.state == androidx.work.WorkInfo.State.CANCELLED })
                             TransferQueue.GivenUp.of(tags)?.let { TransferQueue.dropCutOff(applicationContext, it) }
                     }.onFailure { android.util.Log.w("HushOS", "a cancelled keep's part stayed: ${it.javaClass.name}") }
                     Result.retry()

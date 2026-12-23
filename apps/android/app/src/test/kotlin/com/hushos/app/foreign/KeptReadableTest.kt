@@ -650,6 +650,38 @@ class KeptReadableTest {
         assertNull(TransferQueue.GivenUp.of(row.copy(workspace = null)))
     }
 
+    /*
+     * Cancelled while a piece is coming: its job ends only after that piece, and the app has cleared its row from the queue by
+     * then. Its part goes all the same, with the cancel or with the job. A job the phone only stopped still has its row, and goes
+     * on from its part. Fails if a cancel is known by its row alone.
+     */
+    @Test
+    fun aCancelledKeepsPartGoesThoughItsRowIsCleared() {
+        val queue = androidx.work.testing.WorkManagerTestInitHelper.let { it.initializeTestWorkManager(app); androidx.work.WorkManager.getInstance(app) }
+        val row = file("plan.txt")
+        fun request() = TransferQueue.keepRequest(row.id, folder = false, shareRoot = null, session = TransferQueue.accountTag(Shared.session(app)!!), workspaceId = row.node.workspaceId)
+        for (cleared in listOf(false, true)) {
+            val request = request()
+            if (!cleared) queue.enqueue(request).result.get()
+            val worker = androidx.work.testing.TestListenableWorkerBuilder<com.hushos.app.data.KeepWorker>(app).setId(request.id)
+                .setInputData(request.workSpec.input).setTags(request.tags.toList()).build()
+            server.storeStatus = { _, _ -> worker.stop(androidx.work.WorkInfo.STOP_REASON_CANCELLED_BY_APP); null }
+            runBlocking { worker.doWork() }
+            server.storeStatus = null
+            assertEquals("cleared: $cleared", if (cleared) 0 else 1, parts().size)
+        }
+        // The cancel itself, of a job that waits for its next try.
+        val waiting = request().also { queue.enqueue(it).result.get() }
+        part(KeptPlace.of(row.node.workspaceId, row.id, row.node.currentVersion!!.id)!!)
+        val cleared = java.util.concurrent.CountDownLatch(1)
+        TransferQueue.cleanups.execute { cleared.await() }
+        val cancelled = TransferQueue.cancel(app, waiting.id, null)
+        try { queue.pruneWork().result.get() } finally { cleared.countDown() }
+        cancelled.get()
+        assertNull(queue.getWorkInfoById(waiting.id).get())
+        assertEquals(emptyList<File>(), parts())
+    }
+
     /* A folder's keep doesn't say which file it was at: what is unfinished in its drive goes, but not a file's whose own row can still be tried again. */
     @Test
     fun aFoldersKeepGivenUpTakesWhatNothingElseWants() {
