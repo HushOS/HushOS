@@ -5,7 +5,10 @@ import SwiftUI
 @MainActor @Observable
 final class UpdateOwed {
     static let shared = UpdateOwed()
-    private var changes = 0
+    /* Moves whenever what is on disk may have changed; `held` is read again then. */
+    private var changes = 0 { didSet { held = [:] } }
+    /* As it is on disk, read once: every row on a screen may ask. */
+    @ObservationIgnored private var held: [String: Bool] = [:]
 
     private init() {
         NotificationCenter.default.addObserver(forName: AppUpdate.changed, object: nil, queue: .main) { [weak self] _ in
@@ -15,7 +18,10 @@ final class UpdateOwed {
 
     func of(_ origin: String) -> Bool {
         _ = changes
-        return AppUpdate.owed(origin)
+        if let known = held[origin] { return known }
+        let owed = AppUpdate.owed(origin)
+        held[origin] = owed
+        return owed
     }
 
     /* The app starts or comes to the front: Files or Save to HushOS may have heard it meanwhile, and the server is asked again. */
