@@ -212,6 +212,7 @@ export const adminApi = new Elysia().use(guards).guard({ mutation: true, admin: 
                         hold: t.Boolean(),
                         nodeIds: removedItems,
                         peoples: t.Integer({ minimum: 0 }),
+                        latest: t.Integer({ minimum: 0 }),
                     }),
                     t.Object({
                         status: t.Literal('filed'),

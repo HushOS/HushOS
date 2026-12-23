@@ -68,6 +68,7 @@ async function saving(onto: Awaited<ReturnType<typeof sentIn>>) {
         expect(status).toBe('published');
     };
 }
+const saved = async (onto: Awaited<ReturnType<typeof sentIn>>) => (await saving(onto))();
 async function renamed({ id, keyEpoch }: Item) {
     const metadataEnvelope = randomBytes(100);
     const given = {
@@ -79,6 +80,16 @@ async function renamed({ id, keyEpoch }: Item) {
         metadataVersion: 1,
     };
     expect((await signed.renameNode(given, signed.SAVED)).status).toBe('ok');
+}
+async function into(item: Item, folder: Item) {
+    const { status } = await drive.moveNode({
+        ...at(item.id),
+        parentId: folder.id,
+        parentKeyEpoch: folder.keyEpoch,
+        keyEnvelope: randomBytes(72),
+        keyEpoch: item.keyEpoch,
+    });
+    expect(status).toBe('ok');
 }
 async function report({ id, keyEpoch }: Item) {
     const made = await reports.createReport({
@@ -98,9 +109,19 @@ async function report({ id, keyEpoch }: Item) {
     if (made.status !== 'ok') throw new Error(made.status);
     return made.report.id;
 }
-const remove = async (reportId: string, peoples: number, ...items: { id: string }[]) => {
+const goes = async (reportId: string, ...items: { id: string }[]) =>
+    (await reports.countRemoval(
+        reportId,
+        items.map(({ id }) => id),
+    ))!;
+/* Removes them, as whoever was `told` that would go. */
+const remove = async (
+    reportId: string,
+    told: { peoples: number; latest: number },
+    ...items: { id: string }[]
+) => {
     const nodeIds = items.map(({ id }) => id);
-    const resolution = { status: 'removed', hold: true, nodeIds, peoples } as const;
+    const resolution = { status: 'removed', hold: true, nodeIds, ...told } as const;
     return (await reports.resolveReport(reportId, operatorId, resolution)).status;
 };
 const row = async ({ id }: { id: string }) =>
@@ -112,9 +133,7 @@ const marks = async (reportId: string) =>
 test('a report says of each file whether a link wrote what it holds, and who touched it since', async () => {
     const [untouched, named, written] = [await sentIn(), await sentIn(), await sentIn()];
     await renamed(named);
-    await (
-        await saving(written)
-    )();
+    await saved(written);
     const own = await d.folder(d.inbox);
     const reportId = await report(d.inbox);
 
@@ -129,14 +148,35 @@ test('a report says of each file whether a link wrote what it holds, and who tou
     expect((await marks(reportId)).get(untouched.id)).toMatchObject({ linkAlone: true });
 });
 
+test('a file counts as shared since when a folder it is in was, but not by a share from before it came', async () => {
+    const guest = await createTestAccount();
+    await createTestIdentity(guest.userId);
+    const [before, after] = [await sentIn(), await sentIn()];
+    const share = async ({ id, keyEpoch }: Item) => {
+        const { status } = await drive.createShare({
+            workspaceId,
+            nodeId: id,
+            granterUserId: userId,
+            granteeUserId: guest.userId,
+            role: 'viewer',
+            keyEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        expect(status).toBe('ok');
+    };
+    await share(d.inbox);
+    const later = await sentIn();
+    const said = await marks(await report(d.inbox));
+    for (const { id } of [before, after]) expect(said.get(id)!.linkAlone).toBe(false);
+    expect(said.get(later.id)!.linkAlone).toBe(true);
+});
+
 test('whose Drive it is may report what a link wrote, not what they wrote over it themselves', async () => {
     const file = await sentIn();
     expect(await reports.cameThroughLink(file.id)).toBe(true);
     // The folder is theirs, whatever is in it.
     expect(await reports.cameThroughLink(d.inbox.id)).toBe(false);
-    await (
-        await saving(file)
-    )();
+    await saved(file);
     expect(await reports.cameThroughLink(file.id)).toBe(false);
 });
 
@@ -148,8 +188,11 @@ describe('removing', () => {
         const held = await heldByAddLink(on.id);
         const reportId = await report(d.inbox);
 
-        expect(await reports.countPeoples(reportId, [bad.id])).toBe(0);
-        expect(await remove(reportId, 0, bad)).toBe('ok');
+        const told = await goes(reportId, bad);
+        expect(told).toMatchObject({ peoples: 0, unseen: 0 });
+        // Whoever keeps renaming a file can't put off its removal.
+        await renamed(bad);
+        expect(await remove(reportId, told, bad)).toBe('ok');
         expect(await removed(bad)).toBe(true);
         for (const item of [d.inbox, own, good]) expect(await removed(item)).toBe(false);
         expect(await heldByAddLink(on.id)).toEqual(held);
@@ -179,22 +222,71 @@ describe('removing', () => {
         await drive.purgeNode(at(purged.id));
         const reportId = await report(d.inbox);
         // The folder, the one in its Trash and what is in that; not one deleted for good.
-        const count = () => reports.countPeoples(reportId, [d.inbox.id]);
-        expect(await count()).toBe(3);
-        await (
-            await saving(written)
-        )();
-        expect(await count()).toBe(4);
-        // Being written counts as well: the person would lose it as it arrives.
+        expect((await goes(reportId, d.inbox)).peoples).toBe(3);
+        await saved(written);
+        const told = await goes(reportId, d.inbox);
+        expect(told.peoples).toBe(4);
+        // Being written counts as well, though nothing has changed yet: it would be lost as it arrives.
         await saving(open);
-        expect(await count()).toBe(5);
+        const now = await goes(reportId, d.inbox);
+        expect(now).toEqual({ ...told, peoples: 5 });
 
-        expect(await remove(reportId, 4, d.inbox)).toBe('more-peoples');
+        expect(await remove(reportId, told, d.inbox)).toBe('changed');
         for (const item of [d.inbox, untouched]) expect(await removed(item)).toBe(false);
         expect((await reports.getReport(reportId))!.report.status).toBe('open');
-        expect(await remove(reportId, 5, d.inbox)).toBe('ok');
+        expect(await remove(reportId, now, d.inbox)).toBe('ok');
         expect(await removed(d.inbox)).toBe(true);
         expect(await heldByAddLink(on.id)).toEqual([]);
+    });
+
+    test('of a folder says what else is in it that the report doesn’t show, from any link', async () => {
+        const reportId = await report(d.inbox);
+        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 1, unseen: 0 });
+        const elsewhere = await d.folder(d.top);
+        const moved = await d.takenIn(await d.waiting(on), elsewhere);
+        await sentIn();
+        await d.takenIn(await d.waiting(await d.link()));
+        await into(moved, d.inbox);
+        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 1, unseen: 3 });
+        // What waits to be taken in goes too.
+        await d.waiting(on);
+        expect(await goes(reportId, d.inbox)).toMatchObject({ peoples: 1, unseen: 4 });
+    });
+
+    test('is refused once one item was moved out and another in, though there are as many', async () => {
+        const [out, elsewhere] = [await d.folder(d.inbox), await d.folder(d.top)];
+        const reportId = await report(d.inbox);
+        const told = await goes(reportId, d.inbox);
+        await into(out, d.top);
+        await into(elsewhere, d.inbox);
+        expect((await goes(reportId, d.inbox)).peoples).toBe(told.peoples);
+        expect(await remove(reportId, told, d.inbox)).toBe('changed');
+        expect(await removed(d.inbox)).toBe(false);
+    });
+
+    test('says of each item of the report whether it went, whatever was named', async () => {
+        const [inner, gone, out] = [
+            await d.folder(d.inbox),
+            await d.folder(d.inbox),
+            await d.folder(d.inbox),
+        ];
+        const file = await d.takenIn(await d.waiting(on), inner);
+        const stays = await sentIn();
+        const reportId = await report(d.inbox);
+        await drive.trashNode(at(gone.id));
+        await drive.purgeNode(at(gone.id));
+        await into(out, d.top);
+        const another = await report(inner);
+        const told = await goes(reportId, inner, gone);
+        expect(await remove(reportId, told, inner, gone)).toBe('ok');
+        const went = [...(await marks(reportId)).values()].flatMap(({ nodeId, removedAt }) =>
+            removedAt ? [nodeId] : [],
+        );
+        expect(went.sort()).toEqual([inner.id, file.id].sort());
+        expect(went).not.toContain(stays.id);
+        // The other report says only what was done on it.
+        const others = [...(await marks(another)).values()];
+        expect(others.map(({ removedAt }) => removedAt)).toEqual([null]);
     });
 
     test('takes nothing that isn’t in the report, however the others are', async () => {
@@ -202,8 +294,9 @@ describe('removing', () => {
         const reportId = await report(d.inbox);
         const later = await sentIn();
         for (const other of [elsewhere, later, d.top, { id: randomUUID() }]) {
-            expect(await reports.countPeoples(reportId, [bad.id, other.id])).toBeNull();
-            expect(await remove(reportId, 100, bad, other)).toBe('not-in-report');
+            expect(await reports.countRemoval(reportId, [bad.id, other.id])).toBeNull();
+            const told = await goes(reportId, bad);
+            expect(await remove(reportId, told, bad, other)).toBe('not-in-report');
         }
         expect(await removed(bad)).toBe(false);
         expect((await reports.getReport(reportId))!.report.status).toBe('open');
@@ -215,7 +308,8 @@ describe('removing', () => {
         const file = await sentIn();
         const reportId = await report(d.inbox);
         const { changeSeq: before } = await row(file);
-        expect(await remove(reportId, 2, within, inner, file)).toBe('ok');
+        const told = await goes(reportId, within, inner, file);
+        expect(await remove(reportId, told, within, inner, file)).toBe('ok');
         const events = (await reports.getReport(reportId))!.events.map(({ note }) => note);
         expect(events).toContain('2 removed, 0 shares and 0 links revoked');
         expect(await removed(within)).toBe(false);

@@ -3418,12 +3418,12 @@ export async function getReport(reportId: string) {
     };
 }
 
-/* What people put there would go too, if these items of the report were removed. */
+/* What would go, if these items of the report were removed. */
 export async function reportRemoval(reportId: string, nodeIds: string[]) {
     await loadHeldReport(reportId);
-    const peoples = await reportsRepository.countPeoples(reportId, nodeIds);
-    if (peoples === null) throw notInReport();
-    return { peoples };
+    const removal = await reportsRepository.countRemoval(reportId, nodeIds);
+    if (!removal) throw notInReport();
+    return removal;
 }
 const notInReport = () =>
     new DriveError('not-found', 'This report has no such item. Refresh and try again.', 404);
@@ -3568,12 +3568,12 @@ export async function recordPacket(operatorUserId: string, reportId: string) {
 
 export type ReportResolution =
     | { status: 'dismissed'; hold: boolean }
-    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number }
+    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
  * Closes an open report. Removal takes the items named down with it: trashed, unrestorable, every
- * share and link on them revoked. Refused when more that people put there would go than was asked for.
+ * share and link on them revoked. Refused when something came or changed since the operator was told.
  */
 export async function resolveReport(
     operatorUserId: string,
@@ -3585,10 +3585,10 @@ export async function resolveReport(
     if (result.status === 'released') throw reportReleased();
     if (result.status === 'closed') throw reportClosed();
     if (result.status === 'not-in-report') throw notInReport();
-    if (result.status === 'more-peoples')
+    if (result.status === 'changed')
         throw new DriveError(
             'stale',
-            'People have put more there since. Look at what would go, and try again.',
+            'Something in it has changed since. Look at what would go, and try again.',
             409,
         );
     if (result.status !== 'ok') throw reportGone();

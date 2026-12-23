@@ -151,21 +151,22 @@ describe('what came through a link', () => {
         const body = report(d.owner, d.inbox, operator, { reason: 'Look.', via: { share: true } });
         const from = { userId: reporter.userId, address: '198.51.100.7', network: '198.51.100.7' };
         await server.fileReport(from, body);
-        const { peoples } = await server.reportRemoval(body.id, [d.inbox.id]);
-        expect(peoples).toBe(2);
+        const { unseen, ...told } = await server.reportRemoval(body.id, [d.inbox.id]);
+        expect([told.peoples, unseen]).toEqual([2, 0]);
         await d.folder(d.inbox);
         const removing = (nodeIds: string[]) =>
             server.resolveReport(operator.userId, body.id, {
                 status: 'removed',
                 hold: true,
                 nodeIds,
-                peoples,
+                ...told,
             });
         expect(await refusal(removing([d.inbox.id]))).toEqual({ status: 409, code: 'stale' });
         expect(await refusal(removing([d.top.id]))).toEqual({ status: 404, code: 'not-found' });
         expect((await removing([sent.id])).report.status).toBe('removed');
         expect((await server.getReport(body.id)).items).toEqual([
-            { nodeId: sent.id, fromLink: true, changedSince: false, removed: true },
+            // Its folder was shared since.
+            { nodeId: sent.id, fromLink: true, changedSince: true, removed: true },
         ]);
     });
 });

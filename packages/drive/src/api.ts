@@ -1536,7 +1536,7 @@ export type ReportView = {
 /*
  * An item of a report's snapshot that isn't as every other: one that came through a link people can
  * add to, so that nobody knows who sent it, or one an operator removed. `changedSince`: somebody has
- * renamed, moved or shared it since it came.
+ * renamed, moved or shared it since it came, or shared a folder it is in.
  */
 export type ReportItemMark = {
     nodeId: string;
@@ -1556,10 +1556,10 @@ export type ReportEventView = {
 export type ReportResolution =
     | { status: 'dismissed'; hold: boolean }
     /*
-     * Which items: the reported one, or some in it. `peoples` is what the operator was told would go
-     * with them that people put there (`removal`); more by then, and it is refused.
+     * Which items: the reported one, or some in it. `peoples` and `latest` are what the operator was
+     * told of (`removal`); refused when something came or changed since.
      */
-    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number }
+    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
@@ -1575,8 +1575,14 @@ export interface ReportApi {
     get(
         reportId: string,
     ): Promise<{ report: ReportView; events: ReportEventView[]; items: ReportItemMark[] }>;
-    /* How many items people put there would go with these. */
-    removal(reportId: string, nodeIds: string[]): Promise<{ peoples: number }>;
+    /*
+     * What would go with these: how many items people put there, how many the report doesn't show
+     * (files sent there that wait among them), and the newest change in them, to hand back.
+     */
+    removal(
+        reportId: string,
+        nodeIds: string[],
+    ): Promise<{ peoples: number; unseen: number; latest: number }>;
     open(
         reportId: string,
     ): Promise<{ report: ReportView; node: NodeView; keyEnvelope: string | null }>;

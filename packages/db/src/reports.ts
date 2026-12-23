@@ -2,8 +2,8 @@ import { SIZES } from '@hushos/crypto/sizes';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import {
+    goesWith,
     lockWorkspace,
-    peoplesIn,
     removeNodesIn,
     selectNodes,
     signerOf,
@@ -140,12 +140,29 @@ async function snapshotSubtree(tx: Tx, root: NodeRow & { currentVersion: Version
     return { items: out, truncated };
 }
 
-/* Of the versions `which` names, those a link wrote: by item, and whether the item is still its alone. */
+/*
+ * Of the versions `which` names, those a link wrote: by item, and whether the item is as it came.
+ * Somebody who shared a folder it is in, once it was there, has shared it too.
+ */
 async function throughLinks(tx: Tx | typeof db, which: SQL) {
     const rows = await tx
         .select({
             id: driveNodes.id,
-            alone: sql<boolean>`${driveNodes.createdLink} is not null and ${driveNodes.othersSeq} is null`,
+            alone: sql<boolean>`${driveNodes.createdLink} is not null and ${driveNodes.othersSeq} is null
+                and not exists (
+                    with recursive up as (
+                        select ${driveNodes.parentId} as id
+                        union
+                        select n.parent_id from up join drive_nodes n on n.id = up.id
+                    )
+                    select 1 from up join (
+                        select node_id, workspace_id, created_at from drive_shares
+                        union all
+                        select node_id, workspace_id, created_at from drive_links
+                    ) opened on opened.node_id = up.id
+                    where opened.workspace_id = ${driveNodes.workspaceId}
+                      and opened.created_at > ${driveNodes.createdAt}
+                )`,
         })
         .from(fileVersions)
         .innerJoin(driveNodes, eq(driveNodes.id, fileVersions.nodeId))
@@ -373,15 +390,36 @@ export async function getReport(reportId: string) {
 }
 
 /*
- * What removing these items of a report would take away that people put there. Null when one of
- * them isn't in its snapshot: nobody removes what no operator was shown.
+ * What removing these items of a report would take (goesWith). Null when one of them isn't in its
+ * snapshot: nobody names what no operator was shown.
  */
-export async function countPeoples(reportId: string, nodeIds: string[]) {
+export async function countRemoval(reportId: string, nodeIds: string[]) {
     return db.transaction(async (tx) => {
         const report = await lockReport(tx, reportId);
         if (!report || !(await inSnapshot(tx, reportId, nodeIds))) return null;
-        return peoplesIn(tx, report.workspaceId, nodeIds);
+        return goesWith(tx, report.workspaceId, nodeIds, reportId);
     });
+}
+/*
+ * Says of each item of the snapshot that went with these: one of them, or in one, there and then. Not
+ * of one that was deleted for good before, or had been moved out.
+ */
+async function markRemoved(tx: Tx, reportId: string, nodeIds: string[]) {
+    await tx.execute(sql`
+        with recursive up as (
+            select n.id as item, n.id, n.parent_id, n.purged_at, n.removed_at
+            from drive_report_items i join drive_nodes n on n.id = i.node_id
+            where i.report_id = ${reportId}
+            union all
+            select up.item, n.id, n.parent_id, n.purged_at, n.removed_at
+            from up join drive_nodes n on n.id = up.parent_id
+        ), went as (
+            select item from up group by item
+            having bool_and(purged_at is null)
+               and bool_or(removed_at is not null and id in ${nodeIds})
+        )
+        update drive_report_items set removed_at = now()
+        from went where report_id = ${reportId} and node_id = went.item`);
 }
 async function inSnapshot(tx: Tx, reportId: string, nodeIds: string[]) {
     const found = await tx.$count(
@@ -622,17 +660,17 @@ async function release(tx: Tx, reportId: string, now: Date) {
 export type Resolution =
     | { status: 'dismissed'; hold: boolean }
     /*
-     * Which items of the snapshot, the reported one or some in it, and how many that people put
-     * there the operator was told would go with them (peoplesIn).
+     * Which items of the snapshot, the reported one or some in it, and what the operator was told
+     * would go: how many that people put there, and the newest change among them (goesWith).
      */
-    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number }
+    | { status: 'removed'; hold: boolean; nodeIds: string[]; peoples: number; latest: number }
     | { status: 'filed'; filedWith: string; filedReference: string | null };
 
 /*
  * Closes an open report; a filed one is always held, since someone else now
  * relies on the bytes. Removal takes what the operator named down in the same
  * transaction: trashed, unrestorable, every share and link on it revoked. It is
- * refused when more that people put there would go than the operator was told:
+ * refused when what would go isn't what the operator was told of:
  * a stranger who can add to a folder, and then reports it, must not have
  * anybody's own files taken with what they added. A report that is
  * already closed is refused rather than closed again, so a second resolve can
@@ -651,18 +689,11 @@ export async function resolveReport(reportId: string, actorUserId: string, resol
                 return { status: 'not-in-report' as const };
             // Before the count, so that nobody puts more there between it and the removal.
             await lockWorkspace(tx, workspaceId);
-            const peoples = await peoplesIn(tx, workspaceId, nodeIds);
-            if (peoples > resolution.peoples) return { status: 'more-peoples' as const };
+            const { peoples, latest } = await goesWith(tx, workspaceId, nodeIds, reportId);
+            if (peoples > resolution.peoples || latest > resolution.latest)
+                return { status: 'changed' as const };
             const { removed, shares, links } = await removeNodesIn(tx, workspaceId, nodeIds);
-            await tx
-                .update(driveReportItems)
-                .set({ removedAt: sql`now()` })
-                .where(
-                    and(
-                        eq(driveReportItems.reportId, reportId),
-                        inArray(driveReportItems.nodeId, nodeIds),
-                    ),
-                );
+            await markRemoved(tx, reportId, nodeIds);
             // Two events in one transaction: the clock, not now(), keeps them in order.
             await tx.insert(driveReportEvents).values({
                 reportId,

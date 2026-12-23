@@ -121,8 +121,12 @@ export const reportDetailResponse = t.Object({
     ),
 });
 
-/* POST /admin/reports/:id/removal: how many items people put there would go with these. */
-export const reportRemovalResponse = t.Object({ peoples: t.Integer() });
+/* POST /admin/reports/:id/removal: what would go with these items, and the newest change in them. */
+export const reportRemovalResponse = t.Object({
+    peoples: t.Integer(),
+    unseen: t.Integer(),
+    latest: t.Integer(),
+});
 
 /*
  * POST /admin/reports/:id/open: the reported node from the snapshot (changeSeq null, never

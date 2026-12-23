@@ -706,7 +706,7 @@ These are defaults for ordering, not legal advice.
 Opening a report's content decrypts on the operator's device under their own identity. It writes a "viewed" entry to the report's record. Every action is on the record with who took it:
 
 - Dismiss.
-- Remove content: what was reported, or items picked in it. It is trashed in the owner's workspace where they cannot restore it, with every share and link on it revoked, in the same step that closes the report. The page first says how many items people put there would go too, and nothing is removed if there are more by then.
+- Remove content: what was reported, or items picked in it. It is trashed in the owner's workspace where they cannot restore it, with every share and link on it revoked, in the same step that closes the report. The page first says how many items people put there would go too, and how many the report doesn't show. Nothing is removed if something came or changed there by then.
 - Mark as filed with an authority and their reference.
 - Keep on or release a hold.
 - Suspend or reinstate the owner of the Drive it is in. Their sessions end at once and sign-in is refused until reinstated.

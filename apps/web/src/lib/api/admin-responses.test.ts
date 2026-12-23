@@ -485,9 +485,11 @@ const cases: Record<string, Case> = {
     },
     'POST /admin/reports/:id/removal': {
         schema: reportRemovalResponse,
-        samples: { some: { peoples: 3 } satisfies Reply<typeof drive.reportRemoval> },
+        samples: {
+            some: { peoples: 3, unseen: 1, latest: 40 } satisfies Reply<typeof drive.reportRemoval>,
+        },
         stray: (v) => [v],
-        required: ['some', (v) => delete v.peoples],
+        required: ['some', (v) => delete v.unseen],
     },
     'POST /admin/reports/:id/open': {
         schema: openedReportResponse,

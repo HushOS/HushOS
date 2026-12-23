@@ -686,6 +686,8 @@ function EvidenceTools({
 
 type Action = 'dismiss' | 'remove' | 'file' | 'suspend' | 'note';
 
+const countOf = (count: number) => `${count} ${count === 1 ? 'item' : 'items'}`;
+
 function Actions({
     report,
     marks,
@@ -745,7 +747,7 @@ function Actions({
         staleTime: 0,
         gcTime: 0,
     });
-    const peoples = removal.isFetching ? undefined : removal.data?.peoples;
+    const goes = removal.isFetching ? undefined : removal.data;
     /* Something in it came from who knows whom: the owner may be the one it was done to. */
     const strangers = [...marks.values()].some(({ fromLink }) => fromLink);
     const suspend = () =>
@@ -844,7 +846,7 @@ function Actions({
                                 () => reportApi.resolve(report.id, { status: 'dismissed', hold }),
                                 'Report dismissed',
                             );
-                        if (action === 'remove' && peoples !== undefined)
+                        if (action === 'remove' && goes)
                             void run(
                                 'resolve',
                                 () =>
@@ -852,7 +854,8 @@ function Actions({
                                         status: 'removed',
                                         hold,
                                         nodeIds,
-                                        peoples,
+                                        peoples: goes.peoples,
+                                        latest: goes.latest,
                                     }),
                                 'Content removed',
                             );
@@ -909,11 +912,13 @@ function Actions({
                             ) : (
                                 // Of one ordinary file there is nothing to say.
                                 (folder || strangers) &&
-                                peoples !== undefined && (
+                                goes && (
                                     <p className="text-sm font-medium">
-                                        {peoples === 0
+                                        {goes.peoples === 0
                                             ? 'Includes nothing people put there.'
-                                            : `Includes ${peoples} ${peoples === 1 ? 'item' : 'items'} people put there.`}
+                                            : `Includes ${countOf(goes.peoples)} people put there.`}
+                                        {goes.unseen > 0 &&
+                                            ` ${countOf(goes.unseen)} ${goes.unseen === 1 ? 'isn’t' : 'aren’t'} in this report.`}
                                     </p>
                                 )
                             )}
@@ -997,7 +1002,7 @@ function Actions({
                             }
                             disabled={
                                 pending !== null ||
-                                (action === 'remove' && peoples === undefined) ||
+                                (action === 'remove' && !goes) ||
                                 (action === 'file' && !authority.trim()) ||
                                 (action === 'note' && !note.trim())
                             }

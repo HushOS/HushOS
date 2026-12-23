@@ -1286,12 +1286,13 @@ export const driveReportItems = pgTable(
         versionUnopened: boolean('version_unopened').notNull().default(false),
         /*
          * What came through a link people can add to (docs/editable-links-design.md 7), as it was:
-         * whether a link wrote the version, and whether nobody else had done anything to the item.
+         * whether a link wrote the version, and whether nobody else had done anything to the item,
+         * nor shared a folder it was in.
          * Which link isn't kept.
          */
         linkWrote: boolean('link_wrote').notNull().default(false),
         linkAlone: boolean('link_alone').notNull().default(false),
-        // An operator had it removed, by itself or with the whole of what was reported.
+        // An operator had it removed, by itself or with a folder it was in.
         removedAt: timestamp('removed_at', { withTimezone: true }),
         evidenceCopiedAt: timestamp('evidence_copied_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

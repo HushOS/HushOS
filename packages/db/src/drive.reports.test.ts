@@ -133,7 +133,11 @@ async function report(
 }
 
 /* All that was reported, however much of it people put there. */
-const whole = ({ nodeId }: { nodeId: string }) => ({ nodeIds: [nodeId], peoples: 100 });
+const whole = ({ nodeId }: { nodeId: string }) => ({
+    nodeIds: [nodeId],
+    peoples: 100,
+    latest: 1000,
+});
 
 beforeEach(async () => {
     await resetDatabase();

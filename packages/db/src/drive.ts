@@ -2029,13 +2029,20 @@ async function openedWithin(tx: Tx, workspaceId: string, nodeIds: string[]) {
 }
 
 /*
- * How many items people put there, among the nodes and all that is in them, the Trash included: one
- * a person made, or one a link brought that a person has since saved a version of, or is saving one
- * to. What came through a link and nobody wrote to is not among them, also when somebody renamed or
- * shared it.
+ * What removing these items of a report takes, their contents and what is in the Trash there
+ * included, for the operator who is asked first.
+ *
+ * `peoples`: the items people put there: one a person made, or one a link brought that a person has
+ * since saved a version of, or is saving one to. What came through a link and nobody wrote to is not
+ * among them, also when somebody renamed or shared it.
+ * `unseen`: the items the report doesn't show, whoever put them there (they came after it, or were
+ * more than it holds), and the files sent there that wait.
+ * `latest`: the newest change among what is in the items, theirs left out: a number that has moved
+ * says that something came or changed, where a count can stay the same. Whoever keeps changing a
+ * file can't put off the removal of that file so; in a folder they can, until they are suspended.
  */
-export async function peoplesIn(tx: Tx, workspaceId: string, nodeIds: string[]) {
-    const { rows } = await tx.execute<{ count: number }>(sql`
+export async function goesWith(tx: Tx, workspaceId: string, nodeIds: string[], reportId: string) {
+    const { rows } = await tx.execute<{ peoples: number; unseen: number; latest: string }>(sql`
         with recursive down as (
             select id, created_link, change_seq from drive_nodes
             where id in ${nodeIds} and workspace_id = ${workspaceId} and purged_at is null
@@ -2044,14 +2051,26 @@ export async function peoplesIn(tx: Tx, workspaceId: string, nodeIds: string[]) 
             from down join drive_nodes n on n.parent_id = down.id
             where n.purged_at is null
         )
-        select count(*)::int as count from down
-        where change_seq is not null and (
-            created_link is null or exists (
+        select
+            count(*) filter (where created_link is null or exists (
                 select 1 from file_versions v
                 where v.node_id = down.id and v.writer_link is null and v.status <> 'purged'
-            )
-        )`);
-    return rows[0]!.count;
+            ))::int as peoples,
+            count(*) filter (where not exists (
+                select 1 from drive_report_items i
+                where i.report_id = ${reportId} and i.node_id = down.id
+            ))::int as unseen,
+            coalesce(max(change_seq) filter (where id not in ${nodeIds}), 0) as latest
+        from down where change_seq is not null`);
+    const { peoples, unseen, latest } = rows[0]!;
+    const held = await openedWithin(tx, workspaceId, nodeIds);
+    const [sent] = held.length
+        ? await tx
+              .select({ waiting: sql<number>`coalesce(sum(${driveAddLinks.waiting}), 0)::int` })
+              .from(driveAddLinks)
+              .where(inArray(driveAddLinks.nodeId, held))
+        : [];
+    return { peoples, unseen: unseen + (sent?.waiting ?? 0), latest: Number(latest) };
 }
 
 /* Why a node may not come back from the trash, by its walk; null when it may. */
