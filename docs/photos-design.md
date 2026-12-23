@@ -405,6 +405,8 @@ The web's page the same day, on the built app: 50,000 photos in the real databas
 | Ten years on, by the handle: rows, then every picture         | 0.02 s, 0.9 s                     |
 | Frames while scrolling: half of them within, 95%, the longest | 17, 21 and 47 ms                  |
 | Photos in the page at once                                    | 115                               |
+| Selecting one, then all 50,000                                | 0.03 s, 0.07 s                    |
+| Frames while dragging over photos: half of them within, 95%   | 17, 22 ms                         |
 | **First rows on a device that holds nothing yet**             | **14 to 33 s**                    |
 
 The last one misses the budget of 2 seconds. A new device reads the whole list of files, 118 MB in 100 requests one after the other, before it opens the first. My files' search and Home's Recent wait for the same.

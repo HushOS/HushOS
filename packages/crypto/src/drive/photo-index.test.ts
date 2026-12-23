@@ -11,7 +11,9 @@ import {
     PHOTO_ENTRY_BYTES,
     photoAt,
     photoEntryOf,
+    photoHalves,
     photoIdAt,
+    PHOTO_SHOWN,
     photosShown,
     photoStillAt,
     putPhoto,
@@ -221,6 +223,34 @@ describe('which photos are in the timeline', () => {
             photos.map((photo) => [photo.standing.name, photo.shown]),
         );
     });
+});
+
+test('a photo has the files hidden behind it by their pair, and those alone', () => {
+    const pair = (state: string, n: number) => ({ state, id: String(n).padStart(32, '0') });
+    const made = (n: number, marks: number, half: object) => ({
+        ...FULL[0]!,
+        id: `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`,
+        marks,
+        pair: half,
+    });
+    const halves = photoHalves(
+        tableOf([
+            made(1, 0, pair('live-video', 7)),
+            made(2, PHOTO_SHOWN, pair('live-still', 7)),
+            made(3, 0, pair('raw', 8)),
+            made(4, PHOTO_SHOWN, pair('raw-jpeg', 8)),
+            // A number of a pair of the other kind, one of nobody's, and a video that is shown itself.
+            made(5, PHOTO_SHOWN, pair('live-still', 8)),
+            made(6, 0, pair('live-video', 9)),
+            made(7, PHOTO_SHOWN, pair('live-video', 10)),
+            made(8, PHOTO_SHOWN, pair('live-still', 10)),
+        ]),
+    );
+    const last = (id: string) => Number(id.slice(-2));
+    expect([...halves].map(([id, behind]) => [last(id), behind.map(last)])).toEqual([
+        [2, [1]],
+        [4, [3]],
+    ]);
 });
 
 describe('the order and the months', () => {

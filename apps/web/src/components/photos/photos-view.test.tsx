@@ -31,9 +31,6 @@ const world = vi.hoisted(() => ({
     backup: 'read',
     familyIndex: 'whole',
     again: [] as string[],
-    /* What Info is open on. */
-    info: null as { id: string } | null,
-    closed: 0,
     share: true,
     preview: {} as Record<string, unknown>,
 }));
@@ -85,12 +82,6 @@ vi.mock('@/components/drive/list-actions', () => ({
         dialogs: null,
         capsOf: () => ({ share: world.share, edit: true }),
         share: () => {},
-        about: world.info ? [world.info] : [],
-        close: () => {
-            world.info = null;
-            world.closed++;
-        },
-        openInfo: (of: Node) => void (world.info = of),
         download: () => {},
     }),
 }));
@@ -171,8 +162,8 @@ beforeEach(() => {
     world.spaces = { own: [node('mine', 'own')], house: [node('theirs', 'house')] };
     world.asked = [];
     world.share = true;
-    Object.assign(world, { drive: 'whole', backup: 'read', familyIndex: 'whole', info: null });
-    Object.assign(world, { again: [], closed: 0 });
+    Object.assign(world, { drive: 'whole', backup: 'read', familyIndex: 'whole' });
+    world.again = [];
     server.capabilities = async () => ({ photos: true, groups: true });
     server.families = async () => [LEE];
 });
@@ -245,20 +236,6 @@ test('“Only you” is said once it is known, and Share is there where it does 
     act(() => void client.setQueryData(['sharing'], { shares: [], links: [] }));
     await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('Only you'));
     expect(world.preview.onShare).toBeUndefined();
-});
-
-test('Info over a photo closes with the photo’s folder, and not with another', async () => {
-    const { client } = await open('?preview=mine');
-    await screen.findByText('mine.jpg');
-    const draw = (drawn: number) =>
-        act(() => void client.setQueryData(['families'], [{ ...LEE, drawn }]));
-    world.info = node('mine', 'own');
-    delete world.spaces.house;
-    draw(1);
-    expect(world.closed).toBe(0);
-    world.info = node('theirs', 'house');
-    draw(2);
-    await waitFor(() => expect(world.closed).toBe(1));
 });
 
 test('a family’s photo is never said to be only this person’s, also once its folder is gone', async () => {

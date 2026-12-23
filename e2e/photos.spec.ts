@@ -3,11 +3,12 @@ import { newContext, registerAccount } from './helpers';
 import { photoTaken } from './photo-files';
 
 /*
- * Photos (docs/photos-design.md 4.1): pictures by the month their camera says, whatever folder they are in,
- * and no other file; the viewer goes through them in that order and back to the one that was open; the date's
- * handle goes to a month with the keyboard alone. What is drawn before the drive is open never outlives it: a
- * photo moved to the Trash in another tab goes from the page. The small pictures are kept sealed on the
- * device, so a second visit asks the store for none, and a sign-out leaves none.
+ * Photos (docs/photos-design.md 4.1, 4.4): pictures by the month their camera says, whatever folder they are
+ * in, and no other file; the viewer goes through them in that order and back to the one that was open; the
+ * date's handle goes to a month with the keyboard alone. Dragging selects, and the page scrolls along. What is
+ * drawn before the drive is open never outlives it: a photo moved to the Trash in another tab goes from the
+ * page. The small pictures are kept sealed on the device, so a second visit asks the store for none, and a
+ * sign-out leaves none.
  */
 
 test.describe.configure({ mode: 'serial' });
@@ -101,6 +102,38 @@ test('the viewer goes through them in that order, and closes on the photo it was
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
     await expect(second).toBeFocused();
+});
+
+test('photos are selected by dragging, past the edge of the screen and back, and go to the Trash together', async () => {
+    const all = tiles(page);
+    // Its check is there once the mouse is over it.
+    await all.first().hover();
+    const check = (await all.first().locator('xpath=..').getByRole('checkbox').boundingBox())!;
+    const from = { x: check.x + check.width / 2, y: check.y + check.height / 2 };
+    const said = page.getByText(/^\d selected$/).filter({ visible: true });
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    // Held at the foot of the screen, the page goes on to its last photo by itself; at the top, back again.
+    await page.mouse.move(SCREEN.width - 20, SCREEN.height - 2, { steps: 5 });
+    await expect(said.first()).toHaveText(`${TAKEN.length} selected`, { timeout: 20_000 });
+    await expect(all.last()).toBeInViewport();
+    await page.mouse.move(from.x, 2, { steps: 5 });
+    await expect(said.first()).toHaveText('1 selected', { timeout: 20_000 });
+    await page.mouse.up();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await page.keyboard.press('Shift+ArrowRight');
+    await expect(all.nth(1)).toBeFocused();
+    await expect(all.nth(1)).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Delete');
+    const toast = page.getByText('2 items moved to Trash');
+    await expect(toast).toBeVisible();
+    await expect(all).toHaveCount(TAKEN.length - 2);
+    await expect(all.first()).toBeFocused();
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect(all).toHaveCount(TAKEN.length, { timeout: 60_000 });
+    await page.keyboard.press('Escape');
+    await expect(all.first()).not.toHaveAttribute('aria-pressed');
 });
 
 test('the date goes to a month with the keyboard alone, and shows only while it’s used', async () => {

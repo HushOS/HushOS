@@ -1,6 +1,8 @@
 import {
     deviceZone,
     photoAt,
+    photoHalves,
+    photoIdAt,
     PHOTO_ENTRY_BYTES,
     PHOTO_OWN,
     PHOTO_SHOWN,
@@ -178,10 +180,15 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             clock: local ? moment : moment + deviceZone(moment) * 60_000,
         };
     };
+    const ids: string[] = [];
+    let halves: ReadonlyMap<string, readonly string[]>[] | undefined;
     return {
         months,
         count: slot.length,
         at,
+        /* Its id alone: spelled out once, as a selection reads thousands of them. */
+        idAt: (photo: number) =>
+            (ids[photo] ??= photoIdAt(tables[source[photo]!]!.table, slot[photo]!)),
         /* Where a photo stands in the order, or -1. */
         indexOf(id: string) {
             // By its first bytes: spelling out 50,000 ids to compare them would hold the page.
@@ -212,6 +219,30 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             const { client } = those[source[photo]!]!;
             const node = this.row(photo);
             return node && client.rowSettled(node.id) ? node : null;
+        },
+        /*
+         * Photos with what stands hidden behind each: a Live Photo's video, a JPEG's RAW, where they are
+         * in one folder and settled too. What moves, copies, downloads or deletes a photo takes them along.
+         */
+        whole: (nodes: readonly DriveNode[]): DriveNode[] => {
+            halves ??= tables.map(({ table }) => photoHalves(table));
+            // Once each: a copy of a JPEG beside it has the same RAW.
+            const whole = nodes.flatMap((node) => {
+                const at = those.findIndex((space) => space.workspaceId === node.workspaceId);
+                if (at < 0) return [node];
+                const { client } = those[at]!;
+                const behind = (halves![at]!.get(node.id) ?? []).flatMap((id) => {
+                    const half = client.catalogued(id);
+                    return half &&
+                        half.parentId === node.parentId &&
+                        isLive(client, half) &&
+                        client.rowSettled(id)
+                        ? [half]
+                        : [];
+                });
+                return [node, ...behind];
+            });
+            return [...new Map(whole.map((node) => [node.id, node])).values()];
         },
         clients: those.map(({ client }) => client),
         /* Whether a space's photos are among these: no more, once it closed. */

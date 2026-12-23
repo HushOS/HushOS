@@ -288,6 +288,33 @@ export function photosShown(table: PhotoTable, standing: readonly (PhotoStanding
     });
 }
 
+/*
+ * The files that stand hidden behind a photo that is shown, by the shown one's id: a Live Photo's video, a
+ * JPEG's RAW. Whether they are in one folder is for whoever has the rows to say, as the table doesn't.
+ */
+export function photoHalves(table: PhotoTable) {
+    const { bytes } = table;
+    const pairId = (slot: number) => hexAt(bytes, slot * PHOTO_ENTRY_BYTES + 64, 16);
+    const pairOf = (slot: number) => PAIRS[bytes[slot * PHOTO_ENTRY_BYTES + 50]!];
+    const hidden = new Map<string, string[]>();
+    for (let slot = 0; slot < table.count; slot++) {
+        if (photoMarksAt(table, slot) & PHOTO_SHOWN) continue;
+        const pair = pairOf(slot);
+        if (pair !== 'live-video' && pair !== 'raw') continue;
+        const key = `${pair} ${pairId(slot)}`;
+        hidden.set(key, [...(hidden.get(key) ?? []), photoIdAt(table, slot)]);
+    }
+    const halves = new Map<string, readonly string[]>();
+    if (!hidden.size) return halves;
+    for (let slot = 0; slot < table.count; slot++) {
+        const pair = pairOf(slot);
+        const other = pair === 'live-still' ? 'live-video' : pair === 'raw-jpeg' ? 'raw' : null;
+        const found = other && hidden.get(`${other} ${pairId(slot)}`);
+        if (found) halves.set(photoIdAt(table, slot), found);
+    }
+    return halves;
+}
+
 /* How far, in minutes east, this device's clock is from UTC at a moment. */
 export type Zone = (at: number) => number;
 export const deviceZone: Zone = (at) => -new Date(at).getTimezoneOffset();

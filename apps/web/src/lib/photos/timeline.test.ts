@@ -20,9 +20,10 @@ import { createPhotoSpaces, photosOf } from './timeline';
 const id = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const JUNE = Date.UTC(2024, 5, 14);
 const DAY = 86_400_000;
-const table = (...photos: [n: number, marks: number][]): PhotoTable => {
+/* `half`: which half of a pair it is, by the pair's number. */
+const table = (...photos: [n: number, marks: number, half?: [string, number]][]): PhotoTable => {
     const made = emptyPhotoTable();
-    for (const [slot, [n, marks]] of photos.entries())
+    for (const [slot, [n, marks, half]] of photos.entries())
         putPhoto(made, slot, {
             id: id(n),
             versionId: id(n + 500),
@@ -32,7 +33,9 @@ const table = (...photos: [n: number, marks: number][]): PhotoTable => {
             taken: { state: 'local', at: JUNE - n * DAY, offsetMinutes: 0 },
             place: { state: 'unknown' },
             lengthMs: null,
-            pair: { state: 'unknown' },
+            pair: half
+                ? { state: half[0], id: String(half[1]).padStart(32, '0') }
+                : { state: 'unknown' },
         } as Parameters<typeof putPhoto>[2]);
     return made;
 };
@@ -295,5 +298,55 @@ describe('a photo the index still has', () => {
         // Kept but not shown; and in the family's alone.
         expect(photos(at).indexOf(id(3))).toBe(-1);
         expect(photos(at).indexOf(id(5))).toBe(-1);
+    });
+});
+
+describe('what goes along with a photo', () => {
+    const LIVE = 1;
+    const RAW = 2;
+    /* Files 1 and 2 are a Live Photo, 3 and 4 a JPEG and its RAW, 5 stands alone; 6 is a video of another pair. */
+    const at = () => {
+        const made = page(
+            table(
+                [1, PHOTO_SHOWN, ['live-still', LIVE]],
+                [2, 0, ['live-video', LIVE]],
+                [3, PHOTO_SHOWN, ['raw-jpeg', RAW]],
+                [4, 0, ['raw', RAW]],
+                [5, PHOTO_SHOWN],
+                [6, 0, ['live-video', 9]],
+            ),
+            table([11, PHOTO_SHOWN, ['live-still', LIVE]]),
+        );
+        for (const n of [1, 2, 3, 4, 5, 6]) {
+            made.mine.file(n);
+            put(made.mine, n, { workspaceId: 'own', parentId: 'camera' });
+        }
+        made.theirs.file(11);
+        put(made.theirs, 11, { workspaceId: 'house', parentId: 'camera' });
+        return made;
+    };
+    const put = ({ rows }: ReturnType<typeof drive>, n: number, over: Partial<DriveNode>) =>
+        rows.set(id(n), { ...rows.get(id(n))!, ...over });
+    const whole = (made: ReturnType<typeof page>, ...picked: number[]) =>
+        photosOf(made.spaces.spaces(), null)
+            .whole(picked.map((n) => made.mine.rows.get(id(n)) ?? made.theirs.rows.get(id(n))!))
+            .map((node) => Number(node.id.slice(-2)));
+
+    test('is the file hidden behind it, and nothing of any other', () => {
+        expect(whole(at(), 5, 1)).toEqual([5, 1, 2]);
+        expect(whole(at(), 3)).toEqual([3, 4]);
+    });
+
+    test('is never one in another folder, in the Trash, or not the server’s word yet; nor of another drive', () => {
+        const moved = at();
+        put(moved.mine, 2, { parentId: 'elsewhere' });
+        expect(whole(moved, 1)).toEqual([1]);
+        const trashed = at();
+        put(trashed.mine, 2, { trashedAt: '2026-01-01T00:00:00Z' });
+        expect(whole(trashed, 1)).toEqual([1]);
+        const unsure = at();
+        unsure.mine.settled.delete(id(2));
+        expect(whole(unsure, 1)).toEqual([1]);
+        expect(whole(at(), 11)).toEqual([11]);
     });
 });
