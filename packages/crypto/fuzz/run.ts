@@ -115,6 +115,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     photo: 256,
     // The same with what the items hold beside them.
     look: 32768,
+    // With what was replaced of each, and what the item's versions are now.
+    replaced: 32768,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.

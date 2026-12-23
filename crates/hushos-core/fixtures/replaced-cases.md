@@ -14,7 +14,7 @@ As in `kept-cases.md`, and always of a family folder. `changing` true: asked in 
 - `replaced.keys` of an item: the wrapped keys it had when a batch replaced something of it.
 - `replaced.parts` of an item: what was replaced, at most one for each name (`metadataVersion`) and one for each version (`versionId`): the first since the item was last confirmed. `keyEpoch` is the key it is sealed under, `replacedBy` everyone whose batch has replaced it since.
 
-A page is refused whole for the reasons in `kept-cases.md`.
+A page is refused whole for the reasons in `kept-cases.md`, and where one of `versions` or `replaced.parts` is no honest server's: an id that isn't a lower-case UUID, a number below 1, a name's version above the item's, a part that is of a name and a version or of neither, or two for the same one.
 
 ## In two steps
 

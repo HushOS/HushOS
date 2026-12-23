@@ -490,6 +490,8 @@ extension Vault {
             if sent { forgetRows(made, in: workspaceId) }
         }
         var batch: [[String: Any]] = []
+        /* Those of it that something of what a member's batch replaced goes back of. */
+        var goingBack: [ItemAt] = []
         for entry in sending {
             // Sealed in a format this app doesn't read: it waits, never sealed again as if it were this one.
             if (try? entry.node.checkEnvelopeSuite()) == nil { continue }
@@ -504,6 +506,7 @@ extension Vault {
             let node = {
                 var node = Self.rotating(entry, under: under, workspaceId: workspaceId)
                 node.parts = looked?.parts
+                if let at = node.changeSeq, !look.walk.putsBack(id: id, changeSeq: at) { node.changeSeq = nil }
                 if let again { node.takeAgain(again, entry) }
                 return node
             }()
@@ -573,6 +576,9 @@ extension Vault {
             made.append(id)
             if judge != nil { carried[id.lowercased()] = rotated }
             if !rotated.node.rewrap, let metadata = rotated.node.metadata, !metadata.carried, metadata.signature == nil, metadata.rekey == nil { throw WalkStopped.couldNotSign }
+            if let at = node.changeSeq, rotated.node.metadataFromReplaced != nil || rotated.node.versions.contains(where: \.fromReplaced) {
+                goingBack.append(ItemAt(id: id, changeSeq: at))
+            }
             batch.append(Self.wire(entry, rotated.node, under: under, again: node.againAt))
         }
         guard !batch.isEmpty else { return [] }
@@ -580,10 +586,14 @@ extension Vault {
         _ = try await familyTarget(workspaceId)
         sent = true
         // Sent in parts by size, in order; what one part applied is kept (and committed above) even if a later part fails.
+        var refused = Set<String>()
         for part in try rotationParts(workspaceId: workspaceId, nodes: batch, limit: rotationPartBytes) {
             let results = try await api.rotateNodes(workspaceId: workspaceId, nodeId: rootId, nodes: part)
             kept.formUnion(results.filter { $0.status == "ok" || $0.status == "already" }.map { $0.id.lowercased() })
+            refused.formUnion(results.map { $0.id.lowercased() }.filter { !kept.contains($0) })
         }
+        // One that was to go back goes on without: sent so again, it would be refused again.
+        _ = look.walk.backRefused(items: goingBack.filter { refused.contains($0.id.lowercased()) })
         look.walk.landed(ids: Array(kept))
         for (id, outcome) in carried where kept.contains(id) {
             totals.add(outcome)
@@ -696,7 +706,9 @@ extension Vault {
                              // One no version can be is another derivation (the link ends), never none, which reads as the current one.
                              kdfVersion: link.kdfVersion.map { UInt32(exactly: $0) ?? .max }, record: link.record?.signed)
             },
-            metadataUnopened: node.metadataUnopened == true
+            metadataUnopened: node.metadataUnopened == true,
+            // By which the core knows the row it was to put something back of.
+            changeSeq: node.changeSeq.flatMap { UInt64(exactly: $0) }
         )
     }
 
@@ -722,6 +734,7 @@ extension Vault {
                                           "signature": version.record.signature.map { base64urlEncode(bytes: $0) } ?? NSNull(),
                                           "rekey": rekey(version.record.rekey)]
                 if version.record.dropOrigin { out["dropOrigin"] = true }
+                if version.fromReplaced { out["fromReplaced"] = true }
                 return out
             },
             // What the walk carried (a family folder's verified, listed shares and links); the rest end with the old key.
@@ -736,6 +749,7 @@ extension Vault {
         ]
         if metadata.dropOrigin { sealed["metadataDropOrigin"] = true }
         if let kept = rotated.metadataFromKept { sealed["metadataFromKept"] = kept }
+        if let replaced = rotated.metadataFromReplaced { sealed["metadataFromReplaced"] = replaced }
         if rotated.hold { sealed["hold"] = true }
         if let again { sealed["againAt"] = again }
         if let before = rotated.prevKeyEnvelope { sealed["prevKeyEnvelope"] = base64urlEncode(bytes: before) }

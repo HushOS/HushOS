@@ -187,7 +187,7 @@ class KeptFamilyTest {
         phone = family.phone()
         accepted()
         val routes = server.extraRoutes
-        server.extraRoutes = { method, path, query, body -> if (path.last() == "look") 404 to JSONObject().put("message", "Not found") else routes?.invoke(method, path, query, body) }
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "look") 501 to JSONObject().put("code", "unsupported").put("message", "This server needs an update first.") else routes?.invoke(method, path, query, body) }
         var late = false
         server.dropReply = { _, path ->
             if (!late && path.endsWith("/kept") && shelf.asked.last().startsWith("page:")) {

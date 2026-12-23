@@ -38,6 +38,11 @@ pub mod kept;
 #[path = "../../tests/common/look.rs"]
 pub mod look;
 
+/// The shared cases of what a key change's batch replaced, judged as the case test does.
+#[allow(dead_code, clippy::all)]
+#[path = "../../tests/common/replaced.rs"]
+pub mod replaced;
+
 /// Join previews, typed-words checks and consent, run as the fixture tests run them.
 #[allow(dead_code, clippy::all)]
 #[path = "../../tests/common/join.rs"]

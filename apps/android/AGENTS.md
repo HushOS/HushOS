@@ -694,6 +694,14 @@ What someone else's move or rename replaced, which the server keeps for the owne
 - A 409 `owner-first` is said in the server's words (`Problems`). Every other 409 has the app's own.
 - Tests: `KeptTest`, `KeptFamilyTest`, `RestoredMarksTest`, against `KeptShelf`, which keeps by the server's rules.
 
+### What a key change's batch replaced
+
+The iPhone's rules (apps/ios/AGENTS.md, "What a key change's batch replaced"), in `data/vault/Replaced.kt`, with the core comparing.
+
+- The files that decide are read on a network that isn't metered only (`filesCost`).
+- What it could do nothing about is in `replaced-looks.json`, deleted at sign-out.
+- Tests: `ReplacedFamilyTest`, against `ReplacedShelf`, which keeps by the server's rules.
+
 ### What doesn't open in a key change
 
 The iPhone's rules (apps/ios/AGENTS.md, "What doesn't open in a key change"), in `data/vault/Looks.kt`, with the core's `WalkLooks` deciding.

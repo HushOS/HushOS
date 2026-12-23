@@ -1,6 +1,6 @@
-import { GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
+import { GUARD_LATE, GUARD_NOT_KEPT } from '@hushos/crypto/protocol';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { GUARD_LATE, GUARD_WAIT_MS, guardsKept, guardTurn, pastGuard } from './guard-turn';
+import { GUARD_WAIT_MS, guardsKept, guardTurn, pastGuard } from './guard-turn';
 
 /* What join.test.ts can't hold still: a lock while a write waits, and a store that never answers. */
 
