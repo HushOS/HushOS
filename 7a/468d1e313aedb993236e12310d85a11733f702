@@ -1,0 +1,35 @@
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_f3ca16217148fe 4039-4040,4044,4065-4066,4079,4193-4194
+apps/web/src/components/drive/frozen-line.tsx
+  s_4677cab5ae2f49::t_f638d23a1432a1 21,73
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_68944c0da5c4d3 802-803,807-814,816,818,820,823,826-833,837-862
+  s_4677cab5ae2f49::t_a32bc0a1e6d0ae 122-123,769-801,804-806,815,817,819,821-822,824-825,834-836,863-890
+apps/web/src/lib/drive/kept-items.test.ts
+  s_4677cab5ae2f49::t_be252ea49395ee 22-25,44,59-63,113,324,328-371
+apps/web/src/components/drive/frozen-line.test.tsx
+  s_4677cab5ae2f49::t_b8527f4d6fdc29 48-53
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_e845af1ac167e3 69,285,307,310-314
+  s_4677cab5ae2f49::t_46e750f6bac699 89-91,96,100,153-158,198-199,207-208,210,216,219,283-284,287,303-306,308-309,315
+apps/web/src/lib/drive/kept-items.ts
+  s_4677cab5ae2f49::t_bcf31cc6bbcfbf 2,230-234,236,239,241-246
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_5ab67362a5f10a 1311-1335
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7a468d1e313aedb993236e12310d85a11733f702",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
