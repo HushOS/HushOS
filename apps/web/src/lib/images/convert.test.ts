@@ -22,9 +22,15 @@ vi.mock('@/lib/drive/runs/save-runs', () => ({
 }));
 vi.mock('@hushos/drive/save-runs', () => ({ endRun: async () => true }));
 vi.mock('@/components/drive/dialogs/storage-full-dialog', () => ({ openStorageFull: vi.fn() }));
+/* Each source as it checks now, which is what a result is signed by, not what its row said. */
+const NOW = vi.hoisted(() => ({ metadata: 'verified', version: 'retired-key' }));
+const clientFor = vi.hoisted(() => () => ({
+    checkNow: async (nodes: { id: string }[]) => new Map(nodes.map(({ id }) => [id, NOW])),
+}));
 vi.mock('@/lib/drive/drive', async (original) => ({
     ...(await original<typeof drive>()),
     nodeSize: () => 1000,
+    clientFor,
 }));
 vi.mock('./vips-module', () => ({ vipsModule: async () => ({}) }));
 const rows = vi.hoisted(() => ({ lines: [] as string[] }));
@@ -115,5 +121,5 @@ test('each converted image is signed only by images its worker could read', asyn
     }
     // And the verified image's result keeps its own mark: its worker never saw the other.
     const verified = run.file.mock.calls.find(([call]) => call.name === 'verified.png')![0];
-    expect(verified.sources.map((source) => source.node.id)).toEqual(['verified']);
+    expect(verified.sources).toMatchObject([{ node: { id: 'verified', integrity: NOW } }]);
 });

@@ -285,6 +285,7 @@ async function browser(
     fault: Fault = (_, send) => send(),
     /* As a family folder's client opens: the workspace's view, and no grant of its own. */
     asFamily = false,
+    signers = async () => ({}),
 ) {
     const ws = owner.workspaceId;
     const me = owner.userId;
@@ -329,7 +330,7 @@ async function browser(
     } as unknown as DriveApi;
     const rpc = (call ?? (await unlocked())) as unknown as Rpc;
     const client = createDriveClient(rpc, api, {
-        signers: async () => ({}),
+        signers,
         ...(asFamily ? { view: () => api.workspace() } : {}),
     });
     await client.open(me);
@@ -869,6 +870,24 @@ describe('a name an editor wrote over', () => {
         expect(requests).not.toContain('start');
         expect(await tree(trips)).toEqual({ Album: 'folder' });
         expect(await keptNow()).toBe(0);
+    });
+
+    test('waits while whom the owner trusts doesn’t load: put back then, it would carry a warning for good', async () => {
+        await herName(photos, 'noise');
+        let reachable = true;
+        const { client, requests, sent } = await browser(undefined, undefined, false, async () => {
+            if (!reachable) throw new Error('Try again.');
+            return {};
+        });
+        reachable = false;
+        expect(await pass(client)).toMatchObject({ restored: 0, left: 1, retry: true });
+        expect(requests).not.toContain('rename');
+        reachable = true;
+        expect(await pass(client)).toMatchObject({ restored: 1, left: 0 });
+        expect(sent.filter(({ what }) => what === 'rename')).toHaveLength(1);
+        const { children } = await (await browser()).client.listFolder(shared.id);
+        const back = children.find(({ id }) => id === photos.id)!;
+        expect([back.name, back.integrity]).toMatchObject(['Photos', { metadata: 'verified' }]);
     });
 
     test('with another name is hers to give: it stays, and is confirmed', async () => {

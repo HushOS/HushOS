@@ -45,6 +45,7 @@ import type { DriveApi, NodeView, RotationView } from '../src/api';
 import { DriveApiError } from '../src/api';
 import { createDriveClient, type FamilySharing, type Rpc } from '../src/client';
 import * as server from '../src/server';
+import { RECORD_UNSURE } from '../src/trust';
 import { minted } from './fixtures';
 
 /*
@@ -374,6 +375,8 @@ export async function family() {
             answered: (_operation: keyof CryptoRequests, answer: unknown): unknown => answer,
             /* False for one who may walk a key change and be shown nothing kept, as a member is. */
             holder: true,
+            /* False while the server doesn't give the members' keys (see `judging` in rotationTrust). */
+            membersKeys: true,
         };
         const asked = <T>(what: string, ids: string[], answer: Promise<unknown>) => {
             requests.push({ what, ids });
@@ -476,7 +479,10 @@ export async function family() {
             signers: async () => ({}),
             verify: async (workspaceId, nodes) =>
                 (await call('groupVerify', { groupId, workspaceId, writers: [], nodes })).nodes,
-            rotationTrust: async () => ({ groupId, staged: null, writers: [] }),
+            rotationTrust: async (judging) => {
+                if (judging && !hooks.membersKeys) throw new Error(RECORD_UNSURE);
+                return { groupId, staged: null, writers: [] };
+            },
             view: async () => ({
                 workspaceId: ws,
                 changeSeq: 0,

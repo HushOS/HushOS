@@ -2267,15 +2267,14 @@ export function createCryptoSession() {
         const decided = looked.get(`${workspaceId}/${node.id}`);
         if (!decided || decided.changeSeq !== node.changeSeq) return null;
         const { name, back } = decided;
+        let named: CarriedParts['name'];
+        if (typeof name !== 'number') named = name;
+        // Looked at by a walk that ended before it could say how the name goes back (who wrote it couldn't
+        // be checked then): nothing is signed by that look, and this walk comes to its own.
+        else if (!node.putBackAs) return null;
+        else named = { metadataVersion: name, metadataEnvelope: back!, signAs: node.putBackAs };
         return {
-            name:
-                typeof name !== 'number'
-                    ? name
-                    : {
-                          metadataVersion: name,
-                          metadataEnvelope: back!,
-                          signAs: node.putBackAs ?? 'resealed',
-                      },
+            name: named,
             versions: new Set(decided.carried),
             hold: decided.partial,
         };

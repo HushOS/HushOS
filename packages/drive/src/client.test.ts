@@ -609,6 +609,25 @@ describe('signatures', () => {
         expect(h.verified).toEqual([]);
     });
 
+    test('a link to something of one’s own, opened in the same tab, changes nothing about how it is signed', async () => {
+        const h = harness();
+        const client = createDriveClient(h.rpc, h.api, {
+            signers: async () => ({}),
+            linkApi: {
+                open: async () => ({
+                    link: { id: 'l', workspaceId: WS, keyEpoch: 2, kdfVersion: 2 },
+                    node: node(A, ROOT),
+                }),
+            } as never,
+        });
+        await client.openLink('token', 'secret', null);
+        await client.open('owner');
+        const { folder } = await client.listFolder(ROOT);
+        expect((await client.checkNow([folder])).get(ROOT)?.metadata).toBe('verified');
+        await client.rename(folder, 'top');
+        expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'ordinary' }]);
+    });
+
     test('a rename re-signs as one’s own only metadata that verified', async () => {
         const h = harness();
         const client = createDriveClient(h.rpc, h.api, { signers: async () => ({}) });
@@ -634,22 +653,6 @@ describe('signatures', () => {
             { nodeId: ROOT, signAs: 'saved' },
             { nodeId: A, signAs: 'resealed' },
         ]);
-    });
-
-    test('a rename that cannot check the record re-locks it rather than vouch for it', async () => {
-        const h = harness();
-        let failing = false;
-        const client = createDriveClient(h.rpc, h.api, {
-            signers: async () => {
-                if (failing) throw new Error('settings refused as rolled back');
-                return {};
-            },
-        });
-        await client.open('owner');
-        const listing = await client.listFolder(ROOT);
-        failing = true;
-        await client.rename(listing.folder, 'top');
-        expect(h.sealedMetadata).toEqual([{ nodeId: ROOT, signAs: 'resealed' }]);
     });
 
     test('a share sealed under keys the granter replaced asks for it to be shared again', async () => {
