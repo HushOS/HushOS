@@ -105,25 +105,25 @@ class FakeDrive : AutoCloseable {
     /* Runs as each settings save lands (another process acting meanwhile, say). */
     var onSettingsPut: (() -> Unit)? = null
     /* Shares the account made (createShare), and the shares a rotation's work lists per node. */
-    val sharesMade = ArrayList<JSONObject>()
+    val sharesMade = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     /* Each share request as it was sent, envelope and all. */
-    val sharesSent = ArrayList<JSONObject>()
+    val sharesSent = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     /* Each share's and link's envelope as the server holds it now, with its key epoch: as made, then as a key change sealed it again. */
     val sharesNow = HashMap<String, Pair<String, Long>>()
     val linksNow = HashMap<String, Pair<String, Long>>()
     /* Nodes a test wrapped under a key their label doesn't name. */
     val planted = HashSet<String>()
     /* The shares live now, by node: what GET .../shares lists (each with the record it was made with), DELETE ends. */
-    val liveShares = java.util.Collections.synchronizedList(ArrayList<Pair<String, JSONObject>>())
+    val liveShares = java.util.concurrent.CopyOnWriteArrayList<Pair<String, JSONObject>>()
     val rotationShares = HashMap<String, MutableList<JSONObject>>()
     /* The links rotation work serves beside a node, likewise. */
     val rotationLinks = HashMap<String, MutableList<JSONObject>>()
     /* Settings reads fail (a 500) once a rotation's work has been listed: a check mid-batch that can't run. */
     var failSettingsOnceWorkListed = false
     /* Each request with the `HushOS-Client` it named, in order. */
-    val clients = java.util.Collections.synchronizedList(ArrayList<Pair<String, String?>>())
+    val clients = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
     /* Each request with the `HushOS-Group-Write` it named, in order. */
-    val groupWrites = java.util.Collections.synchronizedList(ArrayList<Pair<String, String?>>())
+    val groupWrites = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
     /* Every settings read fails with a 503 while set (the server or the connection down for that route). */
     @Volatile var failSettingsReads = false
     /* Every settings read answered with this while set (a refusal, not a server down). */
@@ -147,7 +147,7 @@ class FakeDrive : AutoCloseable {
     /* The rotation sends (counted from 1) applied whose answer is lost (a 500), as a process killed mid-send leaves them. */
     var loseRotationAnswers: Set<Int> = emptySet()
     /* The ids each rotation send carried, in order. */
-    val rotationBatches = ArrayList<List<String>>()
+    val rotationBatches = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
     private var rotationSends = 0
     /* The feed as the server pages it: at most this many changes a page (null: all at once). */
     var changesPage: Int? = null
@@ -167,7 +167,7 @@ class FakeDrive : AutoCloseable {
      */
     @Volatile var moveSourceChangesAfterBegin = false
     /* Every upload begin's body, in order. */
-    val begins = ArrayList<JSONObject>()
+    val begins = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     /* Every amend a begin names is refused for the amend alone (409 `stale` with `amendRefused`), as past the hour. */
     @Volatile var refuseAmends = false
 
@@ -306,10 +306,10 @@ class FakeDrive : AutoCloseable {
     /* Epochs are drawn past `epoch` from now, as they are once a change ran to it. */
     fun epochsPast(epoch: Long) = synchronized(lock) { nextEpoch = maxOf(nextEpoch, epoch + 1) }
     private var changeSeq = 1
-    /* Every request as "METHOD /path", in order. */
-    val requests = ArrayList<String>()
+    /* Every request as "METHOD /path", in order. As the other lists a test reads while the server still answers: a copy at each write. */
+    val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
     /* Requests no route answered: a test that ends with one here drove a path the fake does not know. */
-    val unknown = ArrayList<String>()
+    val unknown = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     /*
      * Everything thrown off the test's thread while this fake runs: by a handler (a route, a hook a test set such as
@@ -651,7 +651,7 @@ class FakeDrive : AutoCloseable {
     private val completedUploads = HashMap<String, String>()
     private val abortedUploads = HashSet<String>()
     /* The records completions brought along, taken or not; and whether the server leaves the one there (someone else's file). */
-    val completedNames = ArrayList<JSONObject>()
+    val completedNames = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     @Volatile var keepsNames = false
     /* What every rename is refused with, when set. */
     @Volatile var refusesRenames: Pair<Int, JSONObject>? = null
@@ -721,8 +721,8 @@ class FakeDrive : AutoCloseable {
     }
 
     /* The item's change number each share and link named, in order: null for one that named none; and the links made, as sent. */
-    val grantsNamed: MutableList<Int?> = java.util.Collections.synchronizedList(ArrayList())
-    val linksMade = ArrayList<JSONObject>()
+    val grantsNamed: MutableList<Int?> = java.util.concurrent.CopyOnWriteArrayList()
+    val linksMade = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
 
     /*
      * Whether a share or link is of the item as it is now, as packages/db's createShare and createLink ask; one taken moves
@@ -737,7 +737,7 @@ class FakeDrive : AutoCloseable {
     }
 
     /* The item's epoch each move and restore to the top folder named, in order: null for one that named none. */
-    val wrapsNamed: MutableList<Long?> = java.util.Collections.synchronizedList(ArrayList())
+    val wrapsNamed: MutableList<Long?> = java.util.concurrent.CopyOnWriteArrayList()
 
     /*
      * `node` under `parent` by the envelope sent, as packages/db's moveNode and restoreNode write it; false (`stale`) when an
@@ -854,7 +854,7 @@ class FakeDrive : AutoCloseable {
     /* What other members' batches of key changes replaced: kept, served and dropped as the server does, once a test sets it. */
     @Volatile var replaced: ReplacedShelf? = null
     /* The items of the key changes started to put something of it back, in order. */
-    val repairs = java.util.Collections.synchronizedList(ArrayList<String>())
+    val repairs = java.util.concurrent.CopyOnWriteArrayList<String>()
     /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
     @Volatile var refusesBack: String? = null
     val refusedBack = java.util.concurrent.atomic.AtomicInteger()
@@ -862,12 +862,12 @@ class FakeDrive : AutoCloseable {
     @Volatile var holds: (ws: String) -> Boolean = { true }
     private fun notHolder() = 403 to JSONObject().put("code", "forbidden").put("message", "Only the owner can do this.")
     /* The items each look asked for, and what each request to set aside named, in order. */
-    val looks = java.util.Collections.synchronizedList(ArrayList<List<String>>())
-    val freezes = java.util.Collections.synchronizedList(ArrayList<List<String>>())
+    val looks = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+    val freezes = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
     /* What every item to be set aside is answered, with nothing set aside. */
     @Volatile var freezeAnswer: String? = null
     /* Whether each key change was started for an item set aside, by item, in order. */
-    val starts = java.util.Collections.synchronizedList(ArrayList<Pair<String, Boolean>>())
+    val starts = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
     private fun inFrozen(node: Node, but: String? = null) = (listOf(node) + above(node)).any { it.frozen && it.id != but }
     /* An item as a key change's work has it. */
     private fun work(node: Node) = node.json().put("versions", JSONArray(listOfNotNull(node.version).map { v ->
