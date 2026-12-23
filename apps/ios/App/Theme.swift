@@ -288,20 +288,19 @@ struct WordBadge: View {
 
 /* The filled primary capsule the board draws for an empty state's action. */
 struct PrimaryCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Capsule_(configuration: configuration) }
+    var height = Theme.control
+    func makeBody(configuration: Configuration) -> some View { Capsule_(configuration: configuration, height: height) }
 
     /* Off, it fades to a quiet fill with muted text, so it never reads as ready. */
     private struct Capsule_: View {
         let configuration: Configuration
+        let height: CGFloat
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             configuration.label
-                .font(.body.weight(.semibold))
-                .multilineTextAlignment(.center)
                 .foregroundStyle(enabled ? Alpine.onPrimary : Alpine.inkMuted)
-                .padding(.horizontal, 20)
-                .frame(minHeight: Theme.control)
+                .capsuleLabel(height)
                 .background(enabled ? (configuration.isPressed ? Alpine.primaryPressed : Alpine.primary) : Alpine.ink.opacity(0.08), in: Capsule())
         }
     }
@@ -309,14 +308,21 @@ struct PrimaryCapsuleStyle: ButtonStyle {
 
 /* The quiet capsule beside it. */
 struct SecondaryCapsuleStyle: ButtonStyle {
+    var height = Theme.control
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.body.weight(.semibold))
-            .multilineTextAlignment(.center)
             .foregroundStyle(Alpine.ink)
-            .padding(.horizontal, 20)
-            .frame(minHeight: Theme.control)
+            .capsuleLabel(height)
             .background(Alpine.ink.opacity(configuration.isPressed ? 0.12 : 0.07), in: Capsule())
+    }
+}
+
+private extension View {
+    /* As tall as its text asks for: large text never touches the capsule's edge, one line or two. `height` is the least. */
+    func capsuleLabel(_ height: CGFloat) -> some View {
+        font(.body.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(.horizontal, 20).padding(.vertical, 11)
+            .frame(minHeight: height)
     }
 }
 

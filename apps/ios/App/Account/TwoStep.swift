@@ -366,9 +366,9 @@ struct SignInStepView: View {
                     // The button under the field, as the web has it. Another device has none while it is asked: its approval signs in.
                     if step.shown != nil, !(step.shown == .device && step.lost == nil && (asking.out || asking.phase == .approved)) {
                         Button(action: { submit() }) {
-                            Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
+                            Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(PrimaryCapsuleStyle())
+                        .buttonStyle(PrimaryCapsuleStyle(height: 52))
                         .disabled(busy)
                     }
                     // One row under it: the other ways at the start, Start again at the end, in line with the field's text.
