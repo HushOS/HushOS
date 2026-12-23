@@ -133,8 +133,9 @@ class PhotoFamilyTest {
         assertEquals(PhotoFound.MayBeThere(PhotoRef("9")), look(PhotoRef("9")))
         val folder = server.folder(family.rootId, "2026")
         server.missedByFeed += folder
-        Phone.text = "b photo"
-        server.fileAs(server.me, folder, "IMG_2.jpg", "b photo".toByteArray())
+        // Of another length than the one above, which doesn't open and may be any photo of its own.
+        Phone.text = "b photo".repeat(1000)
+        server.fileAs(server.me, folder, "IMG_2.jpg", Phone.text.toByteArray())
         val two = PhotoRef("2")
         // The feed read from its beginning doesn't name the folder either, so the row in it isn't even handed out to be opened.
         assertEquals(PhotoFound.MayBeThere(two), look(two))
