@@ -14,6 +14,7 @@ import {
     nextRoster,
     ownEntry,
     ownRosterEntry,
+    pastKeySigner,
     pinAfter,
     trustAsGroupDoes,
     type AcceptInput,
@@ -24,6 +25,7 @@ import {
     type RosterChain,
     type ServedIdentity,
 } from './group-trust';
+import { historyListBy, signHistoryList } from '../drive/history';
 import {
     areaWriteVersion,
     groupKeyDigest,
@@ -1990,6 +1992,55 @@ describe('scoped verdicts', () => {
             integrity: 'former-member',
             via: null,
         });
+    });
+
+    test('a past key is closed by anybody who is or was a member, under any key of theirs, and by nobody else', async () => {
+        const f = await setting();
+        const { next: adult2, link } = await succeed(f.adult);
+        const listed = new Uint8Array(64).fill(6);
+        const listedDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', listed));
+        const by = async (
+            who: Person,
+            over: Partial<Parameters<typeof groupWriterTrust>[0]> = {},
+            signedBy = who,
+        ) => {
+            const list = {
+                version: 1,
+                workspaceId: AREA,
+                nodeId: NODE,
+                closes: { key: new Uint8Array(16).fill(9) },
+                signer: { userId: who.userId, keyVersion: 1 },
+            };
+            const signed = await signHistoryList(list, 2, listedDigest, signedBy.signer.signingKey);
+            const input = {
+                groupId: GROUP,
+                areas: { [AREA]: 1 },
+                reading: { status: 'accepted', chain: f.chain } as const,
+                workspaceId: AREA,
+                writerUserId: who.userId,
+                pinned: null,
+                served: who.served,
+                links: [],
+                ...over,
+            };
+            const signer = pastKeySigner(input.reading, who.userId, await groupWriterTrust(input));
+            const held = await historyListBy(list, listed, signed.signature, signer);
+            if (held instanceof Uint8Array) expect(held).toEqual(signed.statementDigest);
+            return held instanceof Uint8Array ? 'holds' : held;
+        };
+        expect(await by(f.adult)).toBe('holds');
+        // Who has left closed it when they were here, or not: the entry says which list it is.
+        expect(await by(f.holder)).toBe('holds');
+        // New keys since: nobody signs it again.
+        expect(await by(f.adult, { served: adult2.served, links: [link] })).toBe('holds');
+        expect(await by(f.outsider)).toBeNull();
+        expect(await by(f.adult, {}, f.outsider)).toBeNull();
+        // Under a key that may be theirs, or with the member list not here: not known, never refused.
+        expect(await by(f.adult, { links: null }, adult2)).toBe('unchecked');
+        for (const status of ['fork', 'unavailable'] as const)
+            expect(await by(f.outsider, { reading: { status } })).toBe('unchecked');
+        const pinned = await f.outsider.pinned();
+        expect(await by(f.adult, { pinned })).toBe('unchecked');
     });
 
     test('a removal rotation keeps a former member’s file theirs, never the re-keyer’s', async () => {

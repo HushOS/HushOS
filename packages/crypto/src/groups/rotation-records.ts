@@ -19,6 +19,7 @@ import {
     wrapOriginKey,
 } from '../drive/drive';
 import { readName } from '../drive/kept';
+import { rekeyRing, type Ring, type ServedHistory } from '../drive/ring';
 import { decode, encode } from '../primitives/keys';
 import { LINK_KDF_VERSION, openLinkSecret, sealLinkKeyWith, sealLinkSecret } from '../drive/links';
 import { decodeKemPublicKey } from '../primitives/identity-signatures';
@@ -115,6 +116,11 @@ export type RotateNodeInput = {
         signature: string | null;
         rekey?: ServedRekey | null;
     })[];
+    /*
+     * A file's past, in a change that carries past keys (drive/ring.ts; null where it has none):
+     * `versions` is then the present one alone. Absent in any other change, and of a folder.
+     */
+    history?: ServedHistory | null;
     shares: {
         id: string;
         granteeUserId: string;
@@ -270,6 +276,8 @@ export type RotatedNode =
           metadataDropOrigin?: true;
           /* Each re-sealed version and how this account signed it. */
           versions: RotatedVersion[];
+          /* Its past keys, where the work served its past. */
+          ring?: Ring;
           shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
           links: (
               | { id: string; linkEnvelope: string; secretEnvelope: string }
@@ -284,8 +292,9 @@ export type RotatedNode =
 
 /*
  * The open identity a rotation signs with, as the session holds it at each
- * signature: its user id, its Ed25519 secret key (libsodium's 64 bytes), and
- * its hybrid keys and their version, which seal shares. Throws when no identity is open.
+ * signature: its user id, its Ed25519 secret key (libsodium's 64 bytes), its
+ * key version, which a list of versions names, and its hybrid keys, which seal
+ * shares. Throws when no identity is open.
  */
 export type RotationSigner = () => {
     userId: string;
@@ -640,6 +649,7 @@ export type RekeyedNode = {
     metadataRekey?: RekeyOut | null;
     metadataDropOrigin?: true;
     versions: RotatedVersion[];
+    ring?: Ring;
     shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
     links: Extract<RotatedNode, { links: unknown }>['links'];
 };
@@ -922,6 +932,19 @@ export async function rekeyNode(input: {
             ...(kept ? { fromReplaced: true as const } : {}),
         });
     }
+    const ring =
+        node.history === undefined
+            ? null
+            : await rekeyRing({
+                  workspaceId,
+                  nodeId,
+                  history: node.history,
+                  keys,
+                  keyEpoch: node.keyEpoch,
+                  fresh,
+                  targetEpoch,
+                  signer: by(),
+              });
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
     for (const share of node.shares) {
         if (!granterUserId || by().userId !== granterUserId)
@@ -1015,6 +1038,7 @@ export async function rekeyNode(input: {
         ...(parts?.hold ? { hold: true as const } : {}),
         metadataSignature: metadata.signature,
         metadataRekey: metadata.rekey,
+        ...(ring ? { ring } : {}),
         ...(metadata.dropOrigin ? { metadataDropOrigin: true as const } : {}),
         versions,
         shares,

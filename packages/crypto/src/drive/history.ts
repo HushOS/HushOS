@@ -2,7 +2,7 @@ import { decryptKey, encryptKey } from '../primitives/aead';
 import { encodeStatement, sameBytes, uuid } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
 import { encode } from '../primitives/keys';
-import { writerParts, type Writer } from '../primitives/signature-batch';
+import type { Writer } from '../primitives/signature-batch';
 import { count, digest, signStatement, verifyStatement } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
 import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
@@ -16,11 +16,15 @@ import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
  *   entry       24 || seal(past key || sha256(its list's statement) || sha256(the file's upgrade list's statement)),
  *               zeros where there is no such list,
  *               for ["hushos/drive/history-key", 1, workspaceId, nodeId, keyId, keyEpoch]
- *   list        32 bytes for each signed version under the key when it was closed:
+ *   list        32 bytes for each signed version under the key when it was closed, one after another. A version
+ *               without a signature isn't on it and isn't counted, and never reads better than unsigned:
  *               sha256(["hushos/drive/listed", 1, versionId, objectId, contentSuite, sha256(contentKeyEnvelope),
  *                       writer, sha256(signature)])
  *   statement   ["hushos/drive/sig/history", 1, "written", ["account", userId, keyVersion], workspaceId, nodeId,
  *                ["key", keyId], count, sha256(list)]
+ *
+ * 1 is the statement's version, the only one there is. Under it a list closes a key and nothing else, and the entry's
+ * third part stays zeros.
  *
  * The list closes a key once, in the key change that ends it. Whoever was shut out by that change still has the key:
  * a version put under it since is on no list the entry names. The hushos-core crate is held to the same cases
@@ -32,6 +36,12 @@ export const LISTED_BYTES = 32;
 export const HISTORY_ENTRY_BYTES = SIZES.historyEntry;
 const KEY_ID_LABEL = new TextEncoder().encode('hushos/drive/key-id/v1');
 const NONE = new Uint8Array(LISTED_BYTES);
+
+/* The one place that says which versions of a list and its statement this app makes and reads. */
+function known(version: number) {
+    if (version !== 1) throw new CryptoError('Invalid list.');
+    return version;
+}
 
 const sha256 = async (bytes: Uint8Array) =>
     new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice()));
@@ -58,29 +68,35 @@ export async function historyKeyId(key: Uint8Array) {
     }
 }
 
-/* A version as its row has it: who made the signature that is in the row, and that signature. */
+/*
+ * A version as its row has it. One that a key change sealed again has that change's signature, and `writer` is whose
+ * device made it: its statement names the version's origin, so the origin is covered too. An older signature that
+ * is still beside it covers no origin and counts for nothing.
+ */
 export type ListedVersion = {
     versionId: string;
     objectId: string;
     contentSuite: number;
     contentKeyEnvelope: Uint8Array;
-    writer: Writer;
-    signature: Uint8Array;
+    writer: { kind: 'account'; userId: string } | Extract<Writer, { kind: 'link' }>;
+    signature: Uint8Array | null;
+    rekeySignature: Uint8Array | null;
 };
 
-/* A version's 32 bytes on a list. */
-export async function listedVersion(version: ListedVersion) {
-    if (version.signature.length === 0) throw new CryptoError('Invalid signature.');
+/* A version's 32 bytes on a list; null for one nobody signed, which is on none. */
+export async function listedVersion(listVersion: number, version: ListedVersion) {
+    const signature = version.rekeySignature ?? version.signature;
+    if (signature === null) return null;
     return sha256(
         encodeStatement([
             'hushos/drive/listed',
-            1,
+            known(listVersion),
             uuid(version.versionId, 'version id'),
             uuid(version.objectId, 'object id'),
             suite(version.contentSuite),
             await digest(version.contentKeyEnvelope),
             listedWriter(version.writer),
-            await digest(version.signature),
+            await digest(signature),
         ]),
     );
 }
@@ -90,9 +106,9 @@ export async function listedVersion(version: ListedVersion) {
  * does the statement that was signed: that is found by checking the signature, as for any version. A link
  * signs none of these.
  */
-function listedWriter(writer: Writer) {
+function listedWriter(writer: ListedVersion['writer']) {
     if (writer.kind !== 'account') throw new CryptoError('Invalid writer.');
-    return writerParts(writer).slice(0, 2);
+    return ['account', uuid(writer.userId, 'user id')];
 }
 
 /* Whether a version is on a list. */
@@ -109,11 +125,13 @@ function checkList(listed: Uint8Array) {
     return listed.length / LISTED_BYTES;
 }
 
-/* Which key a list closes, and who signs it. */
+/* What a list closes, and who signs it. */
 export type HistoryList = {
+    version: number;
     workspaceId: string;
     nodeId: string;
-    keyId: Uint8Array;
+    /* One of the file's keys, or everything there was before the upgrade, which no list of version 1 may say. */
+    closes: { key: Uint8Array } | 'upgrade';
     signer: { userId: string; keyVersion: number };
 };
 
@@ -123,15 +141,21 @@ export type HistoryList = {
  * that turns up under the key later is not on it.
  */
 export function historyStatement(list: HistoryList, versions: number, listedDigest: Uint8Array) {
+    const version = known(list.version);
     if (!Number.isSafeInteger(versions) || versions < 0) throw new CryptoError('Invalid list.');
+    if (list.closes === 'upgrade') throw new CryptoError('Invalid list.');
     return encodeStatement([
         'hushos/drive/sig/history',
-        1,
+        version,
         'written',
-        writerParts({ kind: 'account', ...list.signer }),
+        [
+            'account',
+            uuid(list.signer.userId, 'user id'),
+            count(list.signer.keyVersion, 'key version'),
+        ],
         uuid(list.workspaceId, 'workspace id'),
         uuid(list.nodeId, 'node id'),
-        ['key', encode(sized(list.keyId, KEY_ID_BYTES, 'key id'))],
+        ['key', encode(sized(list.closes.key, KEY_ID_BYTES, 'key id'))],
         versions,
         encode(sized(listedDigest, LISTED_BYTES, 'list')),
     ]);
@@ -170,6 +194,27 @@ export async function checkedHistoryList(
     return (await verifyStatement(statement, signature, signingPublicKey))
         ? sha256(statement)
         : null;
+}
+
+/*
+ * Whose keys may have signed a list: all that somebody who may has had. `linksLoaded` false says that one of theirs may
+ * be missing. Null for nobody who may; `unchecked` while that can't be told.
+ */
+export type ListSigner = { keys: readonly Uint8Array[]; linksLoaded: boolean } | 'unchecked' | null;
+
+/* checkedHistoryList by whoever may sign it: the statement's digest, null for a list that doesn't hold. */
+export async function historyListBy(
+    list: HistoryList,
+    listed: Uint8Array,
+    signature: Uint8Array,
+    signer: ListSigner,
+): Promise<Uint8Array | 'unchecked' | null> {
+    if (signer === null || signer === 'unchecked') return signer;
+    for (const key of signer.keys) {
+        const held = await checkedHistoryList(list, listed, signature, key);
+        if (held) return held;
+    }
+    return signer.linksLoaded ? null : 'unchecked';
 }
 
 export type HistoryEntryContext = {
