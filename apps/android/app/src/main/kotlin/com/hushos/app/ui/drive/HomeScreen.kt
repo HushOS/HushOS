@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,6 +76,7 @@ import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.AlpineChip
+import com.hushos.app.ui.Button
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.EmptyState
 import com.hushos.app.ui.UnloadedState
