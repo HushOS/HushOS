@@ -27,9 +27,12 @@ const world = vi.hoisted(() => ({
     asked: undefined as string | undefined,
     /* Tells Home that something of From others' is open over it. */
     layer: (_open: boolean) => {},
+    /* What From others lists that may be selected. */
+    others: [] as object[],
     /* What the transfers panel holds. */
     uploads: [] as object[],
 }));
+const NONE = vi.hoisted(() => [] as object[]);
 vi.mock('@/lib/drive/transfers/transfers', () => ({
     useUploadsInto: () => world.uploads,
 }));
@@ -107,6 +110,12 @@ vi.mock('@/components/drive/add-menu', () => ({
     DROP_HINT: '',
 }));
 vi.mock('@/components/drive/from-others', () => ({
+    useFromOthers: (enabled: boolean) => ({
+        nodes: enabled ? world.others : NONE,
+        isShare: (node: { workspaceId: string }) => node.workspaceId === 'sam',
+        isEditor: () => false,
+        setPreviewing: () => {},
+    }),
     FromOthers: ({ onLayer }: { onLayer: (open: boolean) => void }) => {
         world.layer = onLayer;
         return null;
@@ -206,6 +215,7 @@ beforeEach(() => {
         previewing: null,
         asked: undefined,
         uploads: [],
+        others: [],
     });
     forgetFamilyIndex();
 });
@@ -513,6 +523,33 @@ test('nothing on Home acts on the picked tile while something of From others is 
     expect(isPicked('mine')).toBe(true);
     expect(world.acted).toEqual([]);
     act(() => world.layer(false));
+    await press('Delete');
+    expect(world.acted).toEqual(['trash mine']);
+});
+
+/* A family folder's new file is in Recent and in From others: one item, trashed once. */
+test('Home’s two lists are one selection: an item in both counts once, an unsettled one never', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine'), recentRow('unsettled', 'family')];
+    world.others = [
+        recentRow('mine', 'mine'),
+        recentRow('unsettled', 'family'),
+        recentRow('minutes', 'sam'),
+    ];
+    await show();
+    await press('a', { ctrlKey: true, metaKey: false });
+    await press('a', { metaKey: true });
+    await press('Delete');
+    expect(world.acted).toEqual(['trash mine,minutes']);
+});
+
+test('all recent files selects nothing of From others, which isn’t there', async () => {
+    world.families = [];
+    world.rows = [recentRow('mine', 'mine')];
+    world.others = [recentRow('minutes', 'sam')];
+    await show(RecentFilesView);
+    await press('a', { ctrlKey: true, metaKey: false });
+    await press('a', { metaKey: true });
     await press('Delete');
     expect(world.acted).toEqual(['trash mine']);
 });

@@ -1,27 +1,34 @@
 import type { DriveNode, ShareMount } from '@hushos/drive/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { NotificationsAsk } from '@/components/account/notifications-ask';
 import { useDrive } from '@/components/drive/drive-shell';
+import {
+    CornerCheck,
+    ROW_FOCUS,
+    ROW_FOCUS_WITHIN,
+    type Modifiers,
+} from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
-import { useListActions } from '@/components/drive/list-actions';
-import { NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
+import type { useListActions } from '@/components/drive/list-actions';
+import { NodeContextMenu, NodeMoreMenu, type MenuEntry } from '@/components/drive/node-actions';
 import { SectionTitle } from '@/components/drive/section-title';
 import { UnverifiedMark, useSignerNames } from '@/components/drive/sharing/unverified-mark';
 import { Preview } from '@/components/drive/viewers/preview';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Badge } from '@/components/ui/badge';
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import {
     addedByOthers,
     driveKeys,
     familySpaceOf,
     formatAgo,
+    groupOfSpace,
     sharedQueryOptions,
     useCataloguesVersion,
 } from '@/lib/drive/drive';
-import { downloadNodes } from '@/lib/drive/transfers/downloads';
 import { nodeTarget, type Added } from '@/lib/drive/everywhere';
 import { familyQueryOptions } from '@/lib/families/families-shell';
 import { useClosesWithShare } from '@/lib/drive/share-ended';
@@ -53,89 +60,130 @@ function sharedBy(share: ShareMount) {
 
 type Row = { at: string } & ({ share: ShareMount } | { added: Added });
 
-/* `onLayer`: something of these rows is open over the page, whose own shortcuts then rest. */
-export function FromOthers({ now, onLayer }: { now: number; onLayer: (open: boolean) => void }) {
+const keyOf = (node: DriveNode) => `${node.workspaceId}:${node.id}`;
+
+/*
+ * What From others lists, for the page to select along with its own rows: `nodes` are those that
+ * may be acted on, never a share that didn't open or a row the server has yet to settle. `hidden`:
+ * what the page has just trashed. `enabled`: off on a page without the section.
+ */
+export function useFromOthers(enabled: boolean, hidden: (node: DriveNode) => boolean) {
     const { userId } = useDrive();
-    const shares = useQuery(sharedQueryOptions);
+    const shares = useQuery({ ...sharedQueryOptions, enabled });
     const catalogues = useCataloguesVersion();
     const added = useMemo(
         () =>
-            addedByOthers((node) => {
-                const writer = nameWriter(node)?.id.toLowerCase() ?? null;
-                return writer === userId.toLowerCase() ? null : writer;
-            }, ROWS),
+            enabled
+                ? addedByOthers((node) => {
+                      if (hidden(node)) return null;
+                      const writer = nameWriter(node)?.id.toLowerCase() ?? null;
+                      return writer === userId.toLowerCase() ? null : writer;
+                  }, ROWS)
+                : [],
         // The version stands in for the catalogues' contents, which it follows.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [catalogues, userId],
+        [enabled, hidden, catalogues, userId],
     );
-    const rows = [
-        ...(shares.data ?? []).map((share): Row => ({ at: share.createdAt, share })),
-        ...added.map((entry): Row => ({ at: entry.at, added: entry })),
-    ]
-        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-        .slice(0, ROWS);
-    // Mounted with no rows too: what was open when the last share ended still has to say so.
-    return (
-        <Rows rows={rows} now={now} onLayer={onLayer} received={(shares.data?.length ?? 0) > 0} />
+    const mounts = enabled ? shares.data : undefined;
+    const rows = useMemo(
+        () =>
+            [
+                ...(mounts ?? []).map((share): Row => ({ at: share.createdAt, share })),
+                ...added.map((entry): Row => ({ at: entry.at, added: entry })),
+            ]
+                .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+                .slice(0, ROWS),
+        [mounts, added],
     );
+    const nodes = useMemo(
+        () =>
+            rows.flatMap((row) =>
+                'share' in row
+                    ? row.share.error
+                        ? []
+                        : [row.share.node]
+                    : row.added.settled
+                      ? [row.added.node]
+                      : [],
+            ),
+        [rows],
+    );
+    // Kept once a share has ended: what is open over it still has to say so.
+    const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+    if (mounts?.some((share) => !seen.has(keyOf(share.node))))
+        setSeen(new Set([...seen, ...mounts.map((share) => keyOf(share.node))]));
+    const [previewing, setPreviewing] = useState<DriveNode | null>(null);
+    return {
+        rows,
+        nodes,
+        /* Something is shared with this account, listed here or not. */
+        any: (mounts?.length ?? 0) > 0,
+        /* The top of a share received. In a family folder open here, it is that folder's item. */
+        isShare: (node: DriveNode) =>
+            seen.has(keyOf(node)) && groupOfSpace(node.workspaceId) === null,
+        isEditor: (node: DriveNode) =>
+            mounts?.some((share) => share.role === 'editor' && keyOf(share.node) === keyOf(node)) ??
+            false,
+        /* The shared file open in the viewer over the page. */
+        previewing,
+        setPreviewing,
+    };
 }
 
 /*
- * One list by date of two kinds of row, each with menus of its own: what may be done to a share
- * received differs from what a family folder's item allows (list-actions.tsx).
+ * One list by date of two kinds of row, a share received and a family folder's item, selected and
+ * acted on with the rest of the page (`list`: each by its own place, list-actions.tsx). Mounted
+ * with no rows too: what was open when the last share ended still has to say so.
  */
-function Rows({
-    rows,
+export function FromOthers({
+    others,
+    list,
     now,
     onLayer,
-    received,
+    selected,
+    focusShown,
+    revealed,
+    entriesFor,
+    onSelect,
+    onToggle,
+    onOpen,
 }: {
-    rows: Row[];
+    others: ReturnType<typeof useFromOthers>;
+    list: Pick<ReturnType<typeof useListActions>, 'about' | 'close' | 'download' | 'openInfo'>;
     now: number;
+    /* Something of these rows is open over the page, whose own shortcuts then rest. */
     onLayer: (open: boolean) => void;
-    /* Something is shared with this account, listed here or not. */
-    received: boolean;
+    selected: ReadonlySet<string>;
+    focusShown: (id: string) => boolean;
+    /* The empty check shows without a hover: a touch screen with a selection under way. */
+    revealed: boolean;
+    entriesFor: (node: DriveNode) => MenuEntry[][];
+    onSelect: (id: string, event?: Modifiers) => void;
+    onToggle: (id: string) => void;
+    onOpen: (node: DriveNode) => void;
 }) {
     const { userId, rootId } = useDrive();
-    const navigate = useNavigate();
     const queryClient = useQueryClient();
-    const [previewing, setPreviewing] = useState<DriveNode | null>(null);
+    const { rows, isShare, previewing, setPreviewing } = others;
     const shares = rows.flatMap((row) => ('share' in row ? [row.share] : []));
     const added = rows.flatMap((row) => ('added' in row ? [row.added.node] : []));
     const [menuOpen, setMenuOpen] = useState(false);
 
-    const editors = new Set(
-        shares
-            .filter((share) => share.role === 'editor')
-            .map((share) => `${share.node.workspaceId}:${share.node.id}`),
-    );
-    const openShared = (node: DriveNode) =>
-        node.kind === 'folder'
-            ? void navigate({ to: '/app/drive/f/$folderId', params: { folderId: node.id } })
-            : setPreviewing(node);
-    const forShares = useListActions({
-        onOpen: openShared,
-        received: { editor: (node) => editors.has(`${node.workspaceId}:${node.id}`) },
-    });
+    /* The shares the open dialogs are about. */
+    const about = list.about.filter(isShare);
     // Renamed or coloured from here: the shares are read again, as on the Shared page.
+    const dialogOpen = about.length > 0;
     const dialogWasOpen = useRef(false);
     useEffect(() => {
-        if (dialogWasOpen.current && !forShares.open)
+        if (dialogWasOpen.current && !dialogOpen)
             void queryClient.invalidateQueries({ queryKey: driveKeys.shared });
-        dialogWasOpen.current = forShares.open;
-    }, [forShares.open, queryClient]);
-
-    const forAdded = useListActions({
-        onOpen: (node) => {
-            const target = nodeTarget(node, { rootId, family: true });
-            if (target) void navigate(target);
-        },
-    });
-    useClosesWithShare(previewing ? [previewing, ...forShares.about] : forShares.about, () => {
+        dialogWasOpen.current = dialogOpen;
+    }, [dialogOpen, queryClient]);
+    useClosesWithShare(previewing ? [previewing, ...about] : about, () => {
         setPreviewing(null);
-        forShares.close();
+        list.close();
     });
-    const layer = menuOpen || previewing !== null || forShares.open || forAdded.open;
+    const layer = menuOpen || previewing !== null;
     useEffect(() => {
         if (!layer) return;
         onLayer(true);
@@ -153,6 +201,16 @@ function Rows({
         ]),
     );
 
+    /* What a row shows of the page's selection. */
+    const stateOf = (node: DriveNode) => ({
+        selected: selected.has(node.id),
+        focusShown: focusShown(node.id),
+        revealed,
+        onSelect: (event?: Modifiers) => onSelect(node.id, event),
+        onToggle: () => onToggle(node.id),
+        onOpen: () => onOpen(node),
+        onMenu: setMenuOpen,
+    });
     const sharedRow = (share: ShareMount) => {
         const { node } = share;
         // Not opened yet (someone to check, an account that changed): the Shared page says why.
@@ -164,14 +222,21 @@ function Rows({
                 {word}
             </Link>
         ) : node.kind === 'folder' ? (
-            <Link to="/app/drive/f/$folderId" params={{ folderId: node.id }} className={NAME}>
+            <Link to="/app/drive/f/$folderId" params={{ folderId: node.id }} {...NAME_LINK}>
                 {node.name}
             </Link>
         ) : (
             <button
                 type="button"
-                className={cn('cursor-pointer text-left', NAME)}
-                onClick={() => openShared(node)}
+                data-row-name
+                className={cn('cursor-pointer text-left', NAME, 'outline-none')}
+                // It has no page of its own for another tab, so with a modifier it selects.
+                onClick={(event) =>
+                    event.metaKey || event.ctrlKey || event.shiftKey
+                        ? onSelect(node.id, event)
+                        : onOpen(node)
+                }
+                onDoubleClick={(event) => event.stopPropagation()}
             >
                 {node.name}
             </button>
@@ -193,8 +258,8 @@ function Rows({
                     person ? `${firstName(person.name)} shared this with you` : 'Shared with you'
                 }
                 when={capital(formatAgo(share.createdAt, now))}
-                entries={opened ? forShares.entriesFor(node) : null}
-                onMenu={setMenuOpen}
+                entries={opened ? entriesFor(node) : null}
+                {...stateOf(node)}
             />
         );
     };
@@ -210,7 +275,7 @@ function Rows({
                 key={node.id}
                 node={node}
                 name={
-                    <Link {...(target ?? { to: '/app/family/folders' })} className={NAME}>
+                    <Link {...(target ?? { to: '/app/family/folders' })} {...NAME_LINK}>
                         {node.name}
                     </Link>
                 }
@@ -218,9 +283,9 @@ function Rows({
                 person={who ? { name: who, seed: writer.id } : null}
                 words={who ? `${firstName(who)} added it to ${place}` : `Added to ${place}`}
                 when={capital(formatAgo(at, now))}
-                entries={forAdded.entriesFor(node)}
-                onMenu={setMenuOpen}
+                entries={entriesFor(node)}
                 inert={!settled}
+                {...stateOf(node)}
             />
         );
     };
@@ -243,23 +308,29 @@ function Rows({
             <ul aria-labelledby="from-others" className="flex flex-col border-t border-rule">
                 {rows.map((row) => ('share' in row ? sharedRow(row.share) : addedRow(row.added)))}
             </ul>
-            {forShares.dialogs}
-            {forAdded.dialogs}
             <Preview
                 files={shares.flatMap((share) =>
                     share.node.kind === 'file' && !share.error ? [share.node] : [],
                 )}
                 current={previewing}
                 onChange={setPreviewing}
-                onDownload={(node) => downloadNodes([node])}
-                onInfo={forShares.openInfo}
+                onDownload={(node) => list.download([node])}
+                onInfo={list.openInfo}
             />
-            {received && <NotificationsAsk key={userId} userId={userId} />}
+            {others.any && <NotificationsAsk key={userId} userId={userId} />}
         </section>
     );
 }
 
 const NAME = 'block truncate text-[14px] font-medium hover:underline md:text-[15px]';
+/* A name that is a link: its row draws the outline while it has the keys, as a list's row does. */
+const NAME_LINK = {
+    className: cn(NAME, 'outline-none'),
+    draggable: false,
+    'data-row-name': '',
+    // The first click has opened it.
+    onDoubleClick: (event: MouseEvent) => event.stopPropagation(),
+} as const;
 
 function OtherRow({
     node,
@@ -269,8 +340,14 @@ function OtherRow({
     words,
     when,
     entries,
-    onMenu,
     inert = false,
+    selected,
+    focusShown,
+    revealed,
+    onSelect,
+    onToggle,
+    onOpen,
+    onMenu,
 }: {
     node: DriveNode;
     name: ReactNode;
@@ -278,43 +355,90 @@ function OtherRow({
     person: { name: string; seed: string } | null;
     words: string;
     when: string;
-    /* Its menu; null for a share not opened yet. */
+    /* Its menu; null for a share not opened yet, which nothing selects or acts on. */
     entries: MenuEntry[][] | null;
-    onMenu: (open: boolean) => void;
     /* Drawn from the device's copy, not yet the server's: nothing acts on it. */
     inert?: boolean;
+    selected: boolean;
+    focusShown: boolean;
+    revealed: boolean;
+    onSelect: (event?: Modifiers) => void;
+    onToggle: () => void;
+    onOpen: () => void;
+    onMenu: (open: boolean) => void;
 }) {
+    const fileMark = <FileMark node={node} size="list" />;
     return (
-        <li
-            data-from-others={node.id}
-            inert={inert}
-            aria-busy={inert || undefined}
-            className="grid min-h-14 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-rule py-1 pr-3 pl-5 hover:bg-hover sm:pr-5 sm:pl-8 md:grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_7rem_auto] md:gap-x-4"
-        >
-            <FileMark node={node} size="list" />
-            <span className="flex min-w-0 flex-col">
-                <span className="flex min-w-0 items-center gap-1">
-                    {name}
-                    {mark}
+        <ContextMenu disabled={!entries}>
+            <ContextMenuTrigger
+                render={
+                    <li
+                        data-from-others={node.id}
+                        data-node-id={entries ? node.id : undefined}
+                        data-selected={(entries && selected) || undefined}
+                        inert={inert}
+                        aria-busy={inert || undefined}
+                    />
+                }
+                onDoubleClick={entries ? onOpen : undefined}
+                onContextMenu={(event) => {
+                    if (!entries) return;
+                    event.stopPropagation();
+                    if (!selected) onSelect();
+                }}
+                className={cn(
+                    'group/row grid min-h-14 cursor-default grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-rule py-1 pr-3 pl-5 select-none sm:pr-5 sm:pl-8 md:grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_7rem_auto] md:gap-x-4',
+                    ROW_FOCUS_WITHIN,
+                    entries && selected ? 'bg-accent' : 'hover:bg-hover',
+                    focusShown && ROW_FOCUS,
+                )}
+            >
+                {entries ? (
+                    <button
+                        type="button"
+                        tabIndex={-1}
+                        data-row-thumb
+                        className="relative size-9 cursor-default outline-none"
+                        onClick={onSelect}
+                    >
+                        {fileMark}
+                        <CornerCheck
+                            name={node.name}
+                            checked={selected}
+                            revealed={revealed}
+                            onToggle={onToggle}
+                            className="-right-0.5 -bottom-0.5 size-4 ring-2 ring-panel"
+                            iconClassName="size-2.5"
+                        />
+                    </button>
+                ) : (
+                    fileMark
+                )}
+                <span className="flex min-w-0 flex-col">
+                    <span className="flex min-w-0 items-center gap-1">
+                        {name}
+                        {mark}
+                    </span>
+                    <span className="truncate text-[13px] text-muted-foreground md:hidden">
+                        {words} · {when}
+                    </span>
                 </span>
-                <span className="truncate text-[13px] text-muted-foreground md:hidden">
-                    {words} · {when}
+                <span className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground max-md:hidden">
+                    {person && <PersonAvatar name={person.name} seed={person.seed} size={24} />}
+                    <span className="truncate" title={words}>
+                        {words}
+                    </span>
                 </span>
-            </span>
-            <span className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground max-md:hidden">
-                {person && <PersonAvatar name={person.name} seed={person.seed} size={24} />}
-                <span className="truncate" title={words}>
-                    {words}
+                <span className="text-right text-[13px] text-muted-foreground tabular-nums max-md:hidden">
+                    {when}
                 </span>
-            </span>
-            <span className="text-right text-[13px] text-muted-foreground tabular-nums max-md:hidden">
-                {when}
-            </span>
-            {entries ? (
-                <NodeMoreMenu name={node.name} entries={entries} onOpenChange={onMenu} />
-            ) : (
-                <span className="size-9" />
-            )}
-        </li>
+                {entries ? (
+                    <NodeMoreMenu name={node.name} entries={entries} onOpenChange={onMenu} />
+                ) : (
+                    <span className="size-9" />
+                )}
+            </ContextMenuTrigger>
+            {entries && <NodeContextMenu entries={entries} />}
+        </ContextMenu>
     );
 }

@@ -10,7 +10,7 @@ import { useHotkey } from '@tanstack/react-hotkeys';
 import { Link, useNavigate, useRouter, useSearch } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { ArrowLeftIcon, CheckIcon, ClockIcon, FileUpIcon, HouseIcon, TagIcon } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sharing/access';
 import { AddFirst, AddMenu, DROP_HINT } from '@/components/drive/add-menu';
 import { CreateFolderDialog } from '@/components/drive/dialogs/create-folder-dialog';
@@ -30,7 +30,7 @@ import {
     useWidthInRem,
 } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
-import { FromOthers } from '@/components/drive/from-others';
+import { FromOthers, useFromOthers } from '@/components/drive/from-others';
 import { useListActions } from '@/components/drive/list-actions';
 import {
     NodeContextMenu,
@@ -179,18 +179,23 @@ function RecentView({ page }: { page: RecentPage }) {
     // The catalogue knows every folder; the top folder's own listing is fresher right after
     // something is added here, and a row put back is ahead of it until the refresh, so both win
     // for the items they hold. A folder stands in for what it holds, after the tag.
+    // What was inside a folder trashed from here goes with it, not into the folder's place:
+    // its folders as its own place's catalogue knows them (a family folder's too).
+    const hidden = useCallback(
+        (node: DriveNode) =>
+            gone.size > 0 &&
+            (gone.has(node.id) || ancestorsOf(node).some((folder) => gone.has(folder.id))),
+        [gone],
+    );
     const latest = useMemo(() => {
         const keep = (node: DriveNode) =>
-            !gone.has(node.id) &&
-            // What was inside a folder trashed from here goes with it, not into the folder's place:
-            // its folders as its own place's catalogue knows them (a family folder's too).
-            (gone.size === 0 || !ancestorsOf(node).some((folder) => gone.has(folder.id))) &&
+            !hidden(node) &&
             (!tag || (registry !== null && tagsOf(registry, node.id).includes(tag.id)));
         const fresher = [...pendingRows, ...back.values(), ...(top.data?.children ?? [])];
         return (count: number) => recentEverywhere(count, keep, fresher);
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [catalogue, catalogues, top.data, tag, registry, gone, back, pendingRows]);
+    }, [catalogue, catalogues, top.data, tag, registry, hidden, back, pendingRows]);
     // Each sorts every catalogue, so neither is worked out again as the viewer goes from file to file.
     const recent = useMemo(() => latest(limit), [latest, limit]);
     const listed = useMemo(() => {
@@ -241,11 +246,38 @@ function RecentView({ page }: { page: RecentPage }) {
         // The catalogue states stand in for the catalogues' contents, which they follow.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [viewable, top.data, back, catalogue, catalogues]);
-    // Only settled rows can be selected, so no key, menu or bar acts on the others.
-    const ids = useMemo(
-        () => rows.filter((row) => !unsettled.has(row.id)).map((row) => row.id),
-        [rows, unsettled],
-    );
+    // A brand-new account: nothing in the top folder means nothing anywhere.
+    const firstRun =
+        top.data !== undefined &&
+        top.data.children.length === 0 &&
+        gone.size === 0 &&
+        // Unfiltered: a tag that matches nothing keeps its pills and says so (FilterEmpty).
+        tag === null &&
+        // A family folder's files show here too: no rows says so only once every folder is in.
+        rows.length === 0 &&
+        (familyIndex === 'none' || familyIndex === 'whole');
+    const building =
+        catalogue.phase === 'idle' ||
+        catalogue.phase === 'pulling' ||
+        catalogue.phase === 'opening' ||
+        // The tags are My files', so a tag's rows never wait for the family's.
+        (tag === null && familyIndex === 'pending');
+    const loading = rows.length === 0 && (building || top.isPending);
+    // After the page's own rows, so it never holds them up; a new account can have something
+    // from others already.
+    const showOthers = home && (firstRun || !loading);
+    const others = useFromOthers(showOthers, hidden);
+    const recentIds = useMemo(() => new Set<string>(rows.map((row) => row.id)), [rows]);
+    // Everything on the page is one selection, in the order it stands. Something in both lists
+    // is one item, at its place in Recent, and shows as selected in both. Only settled rows can be
+    // selected, so no key, menu or bar acts on the others.
+    const items = useMemo(() => {
+        const all = new Map<string, DriveNode>();
+        for (const row of rows) if (!unsettled.has(row.id)) all.set(row.id, row);
+        for (const node of others.nodes) if (!recentIds.has(node.id)) all.set(node.id, node);
+        return [...all.values()];
+    }, [rows, unsettled, others.nodes, recentIds]);
+    const ids = useMemo(() => items.map((item) => item.id), [items]);
     const dropRef = useRef<HTMLDivElement>(null);
     const mobile = useIsMobile();
     const {
@@ -253,6 +285,7 @@ function RecentView({ page }: { page: RecentPage }) {
         selected,
         setSelected,
         marquee,
+        marqueeRef,
         select,
         toggle,
         clear,
@@ -266,9 +299,9 @@ function RecentView({ page }: { page: RecentPage }) {
     const paletteOpen = usePaletteOpen();
     const pushedPreview = useRef(false);
 
-    const selection = rows.filter((row) => selected.has(row.id) && !unsettled.has(row.id));
+    const selection = items.filter((item) => selected.has(item.id));
     const single = selection.length === 1 ? selection[0]! : null;
-    const allSelected = rows.length > 0 && selection.length === rows.length;
+    const allSelected = items.length > 0 && selection.length === items.length;
     const previewing = useMemo(
         () =>
             search.preview && !unsettled.has(search.preview)
@@ -304,31 +337,36 @@ function RecentView({ page }: { page: RecentPage }) {
     }
     function open(node: DriveNode) {
         restoredSeen(node.id);
-        if (inFamily(node)) {
+        if (others.isShare(node) && node.kind === 'file') others.setPreviewing(node);
+        else if (inFamily(node)) {
             const target = nodeTarget(node, { rootId, family: true });
             if (target) void navigate(target);
         } else if (node.kind === 'folder') void navigate(folderLink(rootId, node.id));
         else showPreview(node);
     }
+    // Beside the rows where there is room; an empty Recent has no list for it to stand beside.
+    const panel = wide && !firstRun;
     function showInfo(node: DriveNode) {
-        if (wide) {
+        if (panel) {
             setSelected(new Set([node.id]));
             if (!detailsOpen) setKept(rows.length);
             setDetailsOpen(true);
         } else list.showInfo(node);
     }
     function toggleInfo() {
-        if (wide && detailsOpen) setDetailsOpen(false);
+        if (panel && detailsOpen) setDetailsOpen(false);
         else if (selection.length === 1) showInfo(selection[0]!);
     }
     // What each row offers, by its own place, and the dialogs it opens (list-actions.tsx).
     const list = useListActions({
         onOpen: open,
-        onInfo: wide ? showInfo : undefined,
+        onInfo: panel ? showInfo : undefined,
         siblings,
         inherited,
         clear,
         optimistic: { setGone, setBack },
+        // From others' shares, among this account's own items and its family folders'.
+        received: { top: others.isShare, editor: others.isEditor },
     });
     const { trashing, download } = list;
     const can = list.capsOf(selection);
@@ -405,24 +443,7 @@ function RecentView({ page }: { page: RecentPage }) {
     const folder = top.data?.folder;
     const over = useDropZone(dropRef, folder, top.data?.children ?? []);
     usePasteUpload(dropRef, folder, top.data?.children ?? [], enabled);
-    // A brand-new account: nothing in the top folder means nothing anywhere.
-    const firstRun =
-        top.data !== undefined &&
-        top.data.children.length === 0 &&
-        gone.size === 0 &&
-        // Unfiltered: a tag that matches nothing keeps its pills and says so (FilterEmpty).
-        tag === null &&
-        // A family folder's files show here too: no rows says so only once every folder is in.
-        rows.length === 0 &&
-        (familyIndex === 'none' || familyIndex === 'whole');
-    const building =
-        catalogue.phase === 'idle' ||
-        catalogue.phase === 'pulling' ||
-        catalogue.phase === 'opening' ||
-        // The tags are My files', so a tag's rows never wait for the family's.
-        (tag === null && familyIndex === 'pending');
     const now = useNow();
-    const loading = rows.length === 0 && (building || top.isPending);
     const nameOf = (node: DriveNode) => (
         <HomeName
             node={node}
@@ -434,12 +455,29 @@ function RecentView({ page }: { page: RecentPage }) {
         />
     );
 
+    const fromOthers = showOthers && (
+        <FromOthers
+            others={others}
+            list={list}
+            now={now}
+            onLayer={setLayer}
+            selected={selected}
+            // One place wears the arrows' outline, though both wear the selection.
+            focusShown={(id) => !recentIds.has(id) && focusShown(id)}
+            revealed={coarse && selection.length > 0}
+            entriesFor={entriesFor}
+            onSelect={select}
+            onToggle={toggle}
+            onOpen={open}
+        />
+    );
+
     return (
         <div
             ref={dropRef}
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
-            <MarqueeBox marquee={marquee} />
+            <MarqueeBox ref={marqueeRef} />
             {over && folder && (
                 <div
                     aria-hidden="true"
@@ -739,10 +777,9 @@ function RecentView({ page }: { page: RecentPage }) {
                                     others in this browser.
                                 </p>
                             )}
-                            {/* After the page's own rows, so it never holds them up. */}
-                            {home && !loading && <FromOthers now={now} onLayer={setLayer} />}
+                            {fromOthers}
                         </div>
-                        {wide && detailsOpen && (
+                        {panel && detailsOpen && (
                             <DetailsPanel
                                 node={single}
                                 location={single ? list.location(single) : undefined}
@@ -762,15 +799,14 @@ function RecentView({ page }: { page: RecentPage }) {
                 </>
             )}
 
-            {/* A new account can have something from others already. */}
-            {firstRun && home && <FromOthers now={now} onLayer={setLayer} />}
+            {firstRun && fromOthers}
 
             {selection.length > 0 && (
                 <NodeSelectionBar
                     selection={selection}
                     allSelected={allSelected}
                     trashing={trashing}
-                    infoOpen={wide && detailsOpen}
+                    infoOpen={panel && detailsOpen}
                     {...list.barFor(selection)}
                     onInfo={toggleInfo}
                     onSelectAll={selectAll}

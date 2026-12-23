@@ -282,6 +282,62 @@ test('a Shift-click range spans rows that were never drawn together', async () =
     await expect(row(page, 249)).toHaveAttribute('aria-selected', 'true');
 });
 
+/*
+ * Draws a box from `from` to `to`, turns the wheel by `wheel` with the button still down, and lets
+ * go once the number picked is what `expected` reads from the item then under the pointer.
+ */
+async function boxAcross(
+    p: Page,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    wheels: number[],
+    expected: (at: { x: number; y: number }) => Promise<number | null>,
+) {
+    await p.mouse.move(from.x, from.y);
+    await p.mouse.down();
+    await p.mouse.move(to.x, to.y, { steps: 5 });
+    const picked = async () => Number.parseInt(await selection(p).innerText());
+    const counts: number[] = [];
+    for (const wheel of wheels) {
+        await p.mouse.wheel(0, wheel);
+        await settledScroll(p);
+        await expect(async () => {
+            const want = await expected(to);
+            expect(want).toBeGreaterThan(0);
+            expect(await picked()).toBe(want);
+        }).toPass({ timeout: 10_000 });
+        counts.push(await picked());
+    }
+    await p.mouse.up();
+    return counts;
+}
+
+test('a box takes every row it crosses as the list scrolls under it, drawn or not, and gives them back', async () => {
+    await reset(page);
+    const first = (await row(page, 0).boundingBox())!;
+    const [far, back] = await boxAcross(
+        page,
+        // Beside the folder's name, above the column names.
+        { x: first.x + first.width / 2, y: first.y - 60 },
+        { x: first.x + 300, y: first.y + 200 },
+        [6_000, -4_000],
+        // The row under the pointer, counted from the top of the list.
+        ({ x, y }) =>
+            page.evaluate(
+                ([x, y]) => {
+                    const at = document.elementFromPoint(x!, y!)?.closest('[aria-rowindex]');
+                    return at ? Number(at.getAttribute('aria-rowindex')) - 1 : null;
+                },
+                [x, y],
+            ),
+    );
+    // Far past what a screen draws, then fewer again.
+    expect(far).toBeGreaterThan(80);
+    expect(back).toBeLessThan(far! - 40);
+    await scrollToRow(page, 0);
+    await expect(row(page, 0)).toHaveAttribute('aria-selected', 'true');
+});
+
 test('a right-click on a row deep in the list selects it and its menu acts on it', async () => {
     await reset(page);
     await scrollToRow(page, 178);
@@ -410,6 +466,38 @@ test('the grid draws only the tiles near the screen, each placed in the whole li
     } finally {
         await page.getByRole('button', { name: 'Show as list' }).click();
     }
+});
+
+test('in the grid a box takes only the columns it covers, on every line it crosses', async () => {
+    await page.getByRole('button', { name: 'Show as grid' }).click();
+    const tiles = page.locator('ul > [data-node-id]');
+    await expect(tiles.first()).toHaveAttribute('aria-posinset', '1');
+    await settledItems(page);
+    const [one, two] = [(await tiles.nth(0).boundingBox())!, (await tiles.nth(1).boundingBox())!];
+    await page.keyboard.press('Escape');
+    const [far] = await boxAcross(
+        page,
+        // In the margin left of the first tile.
+        { x: one.x - 6, y: one.y + 20 },
+        { x: two.x + two.width / 2, y: one.y + 300 },
+        [3_000],
+        // The tile under the pointer is in the second column: two for each line down to it.
+        ({ x, y }) =>
+            page.evaluate(
+                ([x, y]) => {
+                    const tile = document.elementFromPoint(x!, y!)?.closest('[aria-posinset]');
+                    if (!tile) return null;
+                    const columns = getComputedStyle(tile.parentElement!).gridTemplateColumns;
+                    const index = Number(tile.getAttribute('aria-posinset')) - 1;
+                    return (Math.floor(index / columns.split(' ').length) + 1) * 2;
+                },
+                [x, y],
+            ),
+    );
+    expect(far).toBeGreaterThan(20);
+    await page.keyboard.press('Escape');
+    await scrollToRow(page, 0);
+    await page.getByRole('button', { name: 'Show as list' }).click();
 });
 
 test('as Info opens and closes, the item it is about stays where it is, and the top does when that is off screen', async () => {

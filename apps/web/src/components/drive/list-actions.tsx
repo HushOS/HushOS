@@ -94,11 +94,15 @@ export type ListActionsOptions = {
         setBack: Dispatch<SetStateAction<ReadonlyMap<string, DriveNode>>>;
     };
     /*
-     * Shared with me: every item is the top of a share received, and `editor` says whose
-     * (listCapabilities' `top`). Elsewhere these lists hold this account's own items and its
-     * family folders' (the catalogues on this device); anything else is taken for a viewer's.
+     * The list holds shares received: which items are the top of one (listCapabilities' `top`),
+     * every one by default, as on Shared with me, and whose `editor` this person is. Elsewhere
+     * these lists hold this account's own items and its family folders' (the catalogues on this
+     * device); anything else is taken for a viewer's.
      */
-    received?: { editor: (node: DriveNode) => boolean };
+    received?: {
+        top?: (node: DriveNode) => boolean;
+        editor: (node: DriveNode) => boolean;
+    };
 };
 
 export function useListActions({
@@ -148,7 +152,7 @@ export function useListActions({
             nodes.map((node) => ({
                 workspaceId: node.workspaceId,
                 place: placeOf(node),
-                top: received !== undefined,
+                top: received !== undefined && (received.top?.(node) ?? true),
             })),
         );
     /* The tag list an item's tags are in: its family folder's, or My files' (null). */
@@ -340,6 +344,8 @@ export function useListActions({
             onTags: may.onTags ? () => setTagging(selection) : null,
             onTrash: may.onTrash ? () => void trash(selection) : null,
             onVersions: may.onVersions,
+            onSaveCopy: may.onSaveCopy,
+            onReport: may.onReport,
             onColour: may.onColour ? () => setColouring(selection) : null,
             onImagesPdf: may.onImagesPdf,
             onConvertImages: may.onConvertImages,
