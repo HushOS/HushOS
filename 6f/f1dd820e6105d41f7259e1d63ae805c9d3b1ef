@@ -1,0 +1,27 @@
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_cfe2b92e87c63d 37,67,600-603,605,608,630-639,665-666,673-675,679,699-700,932-933,1068-1069,1133
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_4677cab5ae2f49::t_5fe96756fa32d2 51,66,72,1231-1248,1250,1258,1347,1352,1507,1526,1539,1564-1565,1588
+apps/web/src/lib/editor/save-place.ts
+  s_4677cab5ae2f49::t_a573c6c750210f 11-13
+apps/web/src/test/kept-edits.test.tsx
+  s_4677cab5ae2f49::t_fe806c6d31eb63 5-7,29,44-50,56,58,60,88-97,122-126,134-135,151,156,166-167,179,350-392
+docs/editing-design.md
+  s_4677cab5ae2f49::t_d3a2d73d2f59cf 110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6ff1dd820e6105d41f7259e1d63ae805c9d3b1ef",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
