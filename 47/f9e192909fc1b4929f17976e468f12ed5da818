@@ -1,0 +1,43 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ShareListsTests.swift
+  s_4677cab5ae2f49::t_03f7d8e19c355a 1-69
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_2b870f03b78286 233,235
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_fd2ad52b83905d 240-242,259
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_bfab38714d89ed 685-686,696-697,702
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_550cff0574b776 435
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_aad2e0120714ef 1261
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_6b9831b99d2932 153
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_c55e7864392756 564,566,1235,1237,1242,1244-1251,1262,1274-1276,1302,1319-1321,1327,2517,2521-2522,2524-2525,2562,2572-2574
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ShareLists.swift
+  s_4677cab5ae2f49::t_73947e09ef21bd 1-32
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_8369e3ad3e9773 2074,2076-2078,2122-2137,2155,2157,2164-2169,2171-2172,2177,2179-2182,2185-2187,2193,2195-2197,2200,2205,2229-2231,2233,2235-2236,2238,2240-2242,2245-2247,2251,2255-2257,3158,3161-3162,4207
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/SharesListedTest.kt
+  s_4677cab5ae2f49::t_dc25f1ff5ae2b2 1-200
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_8a16741f63bef5 782
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_7e6c7fc35a65a3 1-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "47f9e192909fc1b4929f17976e468f12ed5da818",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
