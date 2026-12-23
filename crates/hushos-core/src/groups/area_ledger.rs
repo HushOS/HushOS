@@ -3358,7 +3358,8 @@ impl AreaLedger {
     }
 
     /* Whether a workspace is still as `open_listed_nodes` left it: the same session, its folder held or
-     * not as it was, none of its keys held back. */
+     * not as it was, none of its keys held back. A refusal that an accepted list followed in the meantime is
+     * not seen: the rows are then the accepted family's again, as for a row opened alone. */
     pub(crate) fn still_opens(&self, workspace_id: &str, left: LeftAs) -> bool {
         let state = self.lock();
         state.generation == left.generation
