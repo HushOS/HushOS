@@ -227,7 +227,8 @@ class DriveViewModelTest {
         model.refresh(trips)
         eventually("it says so") { trips in model.state.value.failedFolders }
         server.extraRoutes = null
-        val (asked, let) = heldBack("changes")
+        // Not the feed's own request: one pull at a time for the whole process (Mirror.feedLock) would hold the next session's too.
+        val (asked, let) = heldBack("storage")
         try {
             model.loadAgain()
             eventually("the first is under way") { asked.count == 0L }
@@ -235,6 +236,8 @@ class DriveViewModelTest {
             model.signOut()
             eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
             server.beforeAnswer = null
+            // The sign-out took the account's key off the phone; a sign-in brings it back.
+            Shared.writeDevice(app, com.hushos.core.deviceRemember(server.userId, server.accountKey, 1uL, 1uL, java.util.UUID.randomUUID().toString()))
             signedInAgain(first)
             model.resumed()
             eventually("the next session opens") { model.state.value.gate == Gate.SIGNED_IN }
