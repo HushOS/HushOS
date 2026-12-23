@@ -50,6 +50,8 @@ final class ManageStub: @unchecked Sendable {
     var links: [String: [[String: Any]]] = [:]
     /* The phone's own account's keys since it replaced them on another device. */
     var renewed: FamilyPerson?
+    /* Those it had between its first ones and `renewed`. */
+    var between: [FamilyPerson] = []
     /* Route 9: the seals of the family's key each call carried. */
     var keySealPuts: [[[String: Any]]] = []
     /* What it answers instead. */
@@ -186,10 +188,12 @@ extension FamilyServer {
 
     /* The phone's own account did, on another device. */
     func replaceOwnKeys() throws -> FamilyPerson {
-        let (person, link) = try onLargeStackNow { [family] in try family.member.replacingKeys() }
+        let before = lock.withLock { manage.renewed }
+        let (person, link) = try onLargeStackNow { [family] in try (before ?? family.member).replacingKeys() }
         lock.withLock {
+            if let before { manage.between.append(before) }
             manage.renewed = person
-            manage.links[person.userId.lowercased()] = [link]
+            manage.links[person.userId.lowercased(), default: []].append(link)
             dueFoldIn.append(person.userId.lowercased())
         }
         return person

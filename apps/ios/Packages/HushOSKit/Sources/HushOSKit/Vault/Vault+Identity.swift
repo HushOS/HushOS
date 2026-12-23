@@ -7,7 +7,7 @@ extension Auth {
      * Wi-Fi sign-in page's) isn't the server's, and never means there are none.
      */
     static func identityHistory(as owner: SharedKeychain.Session? = nil) async throws -> [IdentityEnvelope] {
-        let reply = try await call("/api/auth/identity/history", as: owner)
+        let reply = try await read("/api/auth/identity/history", as: owner)
         guard let identities = reply["identities"] as? [[String: Any]] else { throw AuthError.message(AuthError.unreachable) }
         return identities.map { identityEnvelope(from: $0) }
     }

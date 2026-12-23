@@ -595,7 +595,9 @@ extension FamilySync {
                     // A removal marks them itself, and only then goes on.
                     if case .remove = route { return .stale }
                     if saysLater || finishing.contains(groupId) { return .stale }
-                    switch try await finishDepartures(groupId) {
+                    let marked: CallEnd?
+                    do { marked = try await finishDepartures(groupId) } catch is RemovalFirst { marked = .pending(ManageWords.earlierWaiting(familyName(groupId))) }
+                    switch marked {
                     case nil: return .stale
                     case .wiped?: return .wiped
                     // This call is gone, so neither is said as kept; a removal it was a step of waits for the leaving.
@@ -935,6 +937,20 @@ extension FamilySync {
     func stageCall(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
                    kept: (() throws -> Void)? = nil,
                    build: (FamilyView, UInt64, [String: String]) async throws -> RosterCall) async throws -> Staged {
+        try await stageOver(summary, operation: operation, check: check, kept: kept) { view, revision, identities in
+            try await build(view, revision, Self.kems(identities))
+        }
+    }
+
+    /* The ML-KEM keys of one answer of route 6, by lowercase user id. */
+    static func kems(_ identities: [String: MemberIdentity]) -> [String: String] {
+        identities.compactMapValues { $0.identity?.kemPublicKey }
+    }
+
+    /* `stageCall` for a build that needs more of the members than those keys: the one answer of route 6 this call is made from. */
+    func stageOver(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
+                   kept: (() throws -> Void)? = nil,
+                   build: (FamilyView, UInt64, [String: MemberIdentity]) async throws -> RosterCall) async throws -> Staged {
         let groupId = summary.id
         summaries[groupId] = summary
         families[groupId] = summary.name
@@ -974,10 +990,9 @@ extension FamilySync {
             if version != view.rosterVersion { continue }
             _ = try await pinRead
             let identities = try await identitiesRead
-            let kems = Dictionary(identities.compactMap { id, member in member.identity.map { (id, $0.kemPublicKey) } }, uniquingKeysWith: { a, _ in a })
             let staged: RosterCall
             do {
-                staged = try await build(view, revision, kems)
+                staged = try await build(view, revision, identities)
             } catch let refused as StageRefused {
                 return .refused(refused.words)
             } catch let error as CoreError {

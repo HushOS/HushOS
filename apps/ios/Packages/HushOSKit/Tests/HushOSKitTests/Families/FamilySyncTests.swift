@@ -1292,6 +1292,12 @@ final class FamilyServer: @unchecked Sendable {
     var detailFails = false
     /* What the history of the account's identities answers instead of it; status 0: the connection is lost. */
     var historyAnswer: (Int, [String: Any])?
+    /* The same for the identity it has now. */
+    var identityAnswer: (Int, [String: Any])?
+    /* Runs once, as that identity is next asked for. */
+    var beforeIdentity: (@Sendable () -> Void)?
+    /* Each member's row of route 6 before it leaves: a server that leaves something out. */
+    var memberRow: (@Sendable (inout [String: Any]) -> Void)?
     /* The member list version route 3 says, where it isn't the one it serves. */
     var headVersion: Int?
     /* The one request this picks waits, once, for `heldRelease` before the server answers it; `heldArrived` says it came. */
@@ -1711,11 +1717,13 @@ final class FamilyServer: @unchecked Sendable {
                           "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }, "foldIn": lock.withLock { dueFoldIn },
                                   "holds": lock.withLock { manage.holds }]])
         case ("GET", "/api/auth/identity"):
+            lock.withLock { () -> (@Sendable () -> Void)? in defer { beforeIdentity = nil }; return beforeIdentity }?()
+            if let answer = lock.withLock({ identityAnswer }) { return answer }
             return (200, ["identity": Auth.json((lock.withLock { manage.renewed } ?? f.member).envelope)])
         // The account's identities before the one it has (replaceOwnKeys), as the history route serves them.
         case ("GET", "/api/auth/identity/history"):
             if let answer = lock.withLock({ historyAnswer }) { return answer }
-            return (200, ["identities": lock.withLock { manage.renewed } == nil ? [] : [Auth.json(f.member.envelope)]])
+            return (200, ["identities": lock.withLock { manage.renewed == nil ? [] : ([f.member] + manage.between).map { Auth.json($0.envelope) } }])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
@@ -1726,7 +1734,12 @@ final class FamilyServer: @unchecked Sendable {
             }
             // Each asks for the lock itself.
             let people = lock.withLock { manage.people.values.map(\.person) }
-            let others = people.map { identity($0) }
+            let edit = lock.withLock { memberRow }
+            let others = people.map { person in
+                var row = identity(person)
+                edit?(&row)
+                return row
+            }
             return (200, ["identities": ([creator, identity(lock.withLock { manage.renewed } ?? f.member)] + others).sorted { ($0["userId"] as! String) < ($1["userId"] as! String) }, "next": NSNull()])
         case ("PUT", "/api/groups/\(f.groupId)/areas/\(f.workspaceId)/self-grant"):
             return lock.withLock {

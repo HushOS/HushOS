@@ -149,7 +149,16 @@ class FakeDrive : AutoCloseable {
     @Volatile var settingsReadAnswer: Pair<Int, JSONObject>? = null
     /* People besides Grace that `lookup` answers for, by address (lowercase): their keys and name. */
     val others = java.util.concurrent.ConcurrentHashMap<String, Pair<Person, String>>()
-    fun another(email: String, name: String): Person = person(UUID.randomUUID().toString(), randomBytes(32u)).also { others[email.lowercase()] = it to name }
+    fun another(email: String, name: String): Person {
+        val key = randomBytes(32u)
+        return person(UUID.randomUUID().toString(), key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
+    private val otherKeys = HashMap<String, ByteArray>()
+    /* `another`'s, on their own device. */
+    fun replaceKeysOf(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        replaced(before, otherKeys.getValue(before.id)).also { others[email.lowercase()] = it to name }
+    }
     /* Runs once, as the next settings read is answered (another process acting right after it). */
     var onNextSettingsGet: (() -> Unit)? = null
     /*

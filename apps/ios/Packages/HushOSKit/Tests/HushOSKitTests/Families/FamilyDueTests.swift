@@ -225,6 +225,51 @@ extension OnFakeDrive {
         }
 
         /*
+         * The account's keys were replaced on another device, and the creator took them into the member list before this phone,
+         * open with the earlier ones, looked again: the page never says the account is wrong there, now or after a restart.
+         * With no answer about its keys nothing is accepted. Fails if the list is judged, for good, by the keys the phone
+         * happened to have open.
+         */
+        @Test func aListNamingOnesOwnNewKeysIsRightFromTheStart() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys()
+            try m.server.creatorEdits(own.userId) { $0 = try own.entry($0.roles, since: $0.sinceVersion) }
+            m.server.lock.withLock {
+                m.server.dueFoldIn = []
+                m.server.identityAnswer = (503, ["message": "No."])
+            }
+            let unsure = await m.phone.sync.syncRevised(m.summary)
+            #expect(unsure.cause == .noAnswer, "\(unsure.state)")
+            m.server.lock.withLock { m.server.identityAnswer = nil }
+            #expect(try await Self.view(m).ownEntryWrong == false)
+            let next = try await m.family.phone(m.server, records: m.phone.records, guards: m.phone.guards, renewed: own)
+            #expect(try await Self.view(m, on: next).ownEntryWrong == false)
+        }
+
+        /*
+         * This phone found no link to Grace's keys. A manager let her back in on the web, and she then replaced those keys,
+         * which this phone never saw in between: they are taken in. Fails if what was found about one entry is held against
+         * the next.
+         */
+        @Test func anotherEntryIsLookedAtAnew() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let changed = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+            #expect(await !m.phone.sync.hasDue(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
+            try m.server.creatorEdits(changed.userId) { $0 = try changed.entry($0.roles, since: $0.sinceVersion) }
+            m.server.lock.withLock { m.server.dueFoldIn = [] }
+            let again = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            #expect(await m.phone.sync.hasDue(try await Self.view(m), try await m.phone.sync.members(m.family.groupId)))
+            #expect(try await Self.due(m) == FamilySync.DueDone(changed: true))
+            let entry = try #require(try m.server.lock.withLock { try m.server.creatorChain() }.roster().members.first { $0.userId.lowercased() == again.userId.lowercased() })
+            #expect(entry.signingPublicKey == again.keys.signingPublicKey)
+        }
+
+        /*
          * Another manager's device marks her left first: this one reads the family again and says nothing. Fails if the one who
          * lost is told a refusal, or marks her again over it.
          */

@@ -189,6 +189,12 @@ extension FamilyLapsedPlan {
 /* A removal's member list isn't the one confirmed: thrown before anything is signed over it. */
 private struct NotConfirmed: Error { let present: Bool }
 
+/*
+ * A list would take in the keys of someone whose removal a manager confirmed on this phone (`people`): that removal goes
+ * first, and nothing is staged. Their entry stays the one it was confirmed over.
+ */
+struct RemovalFirst: Error { let people: Set<String> }
+
 /* One removal's turn: it as it was last kept, and the family as it was last read. */
 private final class RemovalTurn {
     var removal: KeptRemoval
@@ -242,12 +248,15 @@ extension FamilySync {
     /*
      * The removals that stopped part way, each as it was asked for, once no call of the family is left unresolved. How each
      * ended is kept to be said before the removal is let go of. By user id, for the page: `landed` or `stale` when the family
-     * is to be read again.
+     * is to be read again. Whoever has other keys than the list names goes first: removing anyone else would take those keys
+     * in (`RemovalFirst`).
      */
     func continueRemovals(_ groupId: String, names: [String: String]) async throws -> [String: CallEnd] {
         guard let summary = summaries[groupId], try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return [:] }
         var out: [String: CallEnd] = [:]
-        for removal in try records.removals(userId: userId, groupId: groupId) {
+        let kept = try records.removals(userId: userId, groupId: groupId)
+        let changed = kept.count < 2 ? [] : Self.changedKeys(try await api.group(groupId).due)
+        for removal in kept.filter({ changed.contains($0.userId) }) + kept.filter({ !changed.contains($0.userId) }) {
             let end = try await removeKept(summary, removal, pressed: false, saying: { RemovalWords.continued($0, of: removal, family: summary.name, names: names) })
             switch end {
             case .pending: return out
@@ -418,13 +427,23 @@ extension FamilySync {
         if let stop = try await finishWalks(summary, turn, onStep: onStep) { return stop }
 
         onStep(.remove)
+        // Found with other keys than the list names while the departed were being marked left: from then on they go on that list.
+        var changedKeys = false
         for _ in 0 ..< Self.removalRounds {
             // Whoever left goes first: what the folders list of theirs now must never pass as seen while they were in.
             // Not where the one being removed has other keys now (`together`): the removal itself marks whoever left then, and
             // what is on those lists isn't counted as seen.
-            let (departed, changed, together) = try await others(groupId, than: person)
+            let (departed, together) = try await others(groupId, than: person, changed: changedKeys)
             if !departed.isEmpty, !together {
-                switch try await finishDepartures(groupId, check: noting) {
+                let marked: CallEnd?
+                do {
+                    marked = try await finishDepartures(groupId, check: noting)
+                } catch let first as RemovalFirst {
+                    guard first.people.contains(person) else { return later }
+                    changedKeys = true
+                    continue
+                }
+                switch marked {
                 case nil: break
                 case .wiped?: return .wiped
                 case .refused(let words)?: return refusalWaits(groupId) ? later : .failed(words)
@@ -453,20 +472,26 @@ extension FamilySync {
                 continue
             }
             var managers: [String: String] = [:]
-            let staged = try await stageCall(summary, check: noting) { view, revision, kems in
-                guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
-                // The very list it is signed over.
-                try self.confirmed(turn, view)
-                let (call, sealAgain) = try await self.takingKeys(groupId, view, changed: changed) { members, history in
-                    try self.ledger.removalBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
-                                                groupId: groupId, expectedRevision: revision, userId: person, rotations: try await self.liveRotations(groupId),
-                                                endsLapsed: turn.removal.endsLapsed,
-                                                also: AlsoOnList(left: together ? departed : [], members: members, history: history),
-                                                accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
+            let left = together ? departed : []
+            let staged: Staged
+            do {
+                staged = try await stageOver(summary, check: noting) { view, revision, identities in
+                    guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
+                    // The very list it is signed over.
+                    try self.confirmed(turn, view)
+                    let (call, sealAgain) = try await self.takingKeys(groupId, view, identities, going: left + [person]) { members, history in
+                        try self.ledger.removalBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
+                                                    groupId: groupId, expectedRevision: revision, userId: person, rotations: try await self.liveRotations(groupId),
+                                                    endsLapsed: turn.removal.endsLapsed,
+                                                    also: AlsoOnList(left: left, members: members, history: history),
+                                                    accountKeyVersion: try await self.vault.accountKeyVersion(), kems: Self.kems(identities))
+                    }
+                    if case .needsCheck(let people) = call { throw StageRefused(words: ManageWords.accountChanged(try await self.firstName(groupId, people))) }
+                    managers = sealAgain
+                    return call
                 }
-                if case .needsCheck(let people) = call { throw StageRefused(words: ManageWords.accountChanged(try await self.firstName(groupId, people))) }
-                managers = sealAgain
-                return call
+            } catch is RemovalFirst {
+                return later
             }
             switch staged {
             case .wiped: return .wiped
@@ -601,15 +626,19 @@ extension FamilySync {
     }
 
     /*
-     * Beside a removal: who left and isn't marked left yet, and the others whose keys are other ones than the list names. A
-     * list that keeps the one being removed gives them the folders' new keys, so theirs would have to be judged; nobody
-     * accepts someone's keys to remove them. With new keys of theirs, one list therefore marks the departed and removes them
-     * (`together`). As route 3 says: no answer throws, and the removal waits.
+     * Beside a removal: who left and isn't marked left yet. A list that keeps the one being removed gives them the folders'
+     * new keys, so theirs would have to be judged; nobody accepts someone's keys to remove them. With new keys of theirs, one
+     * list therefore marks the departed and removes them (`together`). As route 3 says (`changed`: known already to have other
+     * keys): no answer throws, and the removal waits.
      */
-    private func others(_ groupId: String, than person: String) async throws -> (departed: [String], changed: [String], together: Bool) {
+    private func others(_ groupId: String, than person: String, changed: Bool = false) async throws -> (departed: [String], together: Bool) {
         let due = try await api.group(groupId).due
         let departed = Self.gone(due)
-        let changed = Self.changedKeys(due).filter { !departed.contains($0) }
-        return (departed, changed.filter { $0 != person }, !departed.isEmpty && changed.contains(person))
+        return (departed, !departed.isEmpty && !departed.contains(person) && (changed || Self.changedKeys(due).contains(person)))
+    }
+
+    /* Whom the removals kept on this phone are about. One that can't be read throws, never read as none. */
+    func removing(_ groupId: String) throws -> Set<String> {
+        Set(try records.removals(userId: userId, groupId: groupId).map { $0.userId.lowercased() })
     }
 }

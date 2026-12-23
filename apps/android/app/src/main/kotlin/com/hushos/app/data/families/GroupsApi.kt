@@ -257,6 +257,9 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
             keys.mlDsaPublicKey, keys.kemPublicKey, it), links.map { link -> com.hushos.core.IdentityLink.Succession(link) }) }
     }
 
+    /* Their keys as a member list entry's `commitment` puts them; null when they make none. */
+    val commitment: String? get() = identity?.let { keys -> runCatching { com.hushos.core.keyCommitment(com.hushos.core.pinOfServed(keys, false)) }.getOrNull() }
+
     companion object {
         /*
          * Null where the server didn't answer for them. Only an explicit null says the account is gone; a field left out

@@ -231,6 +231,12 @@ public struct MemberIdentity: Codable, Sendable {
         }
     }
 
+    /* Their keys as a member list entry's `commitment` puts them; nil when they make none. */
+    var commitment: String? {
+        guard let identity, let keys = try? pinOfServed(served: identity.served, verified: false) else { return nil }
+        return keyCommitment(pin: keys)
+    }
+
     /* As the core takes them into the member list; nil for an account that is gone, or keys served without their signature. */
     var memberKeys: MemberKeys? {
         guard let identity, let signature = identity.keysSignature else { return nil }

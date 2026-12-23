@@ -286,6 +286,7 @@ class FamilyFixture(val server: FakeDrive) {
     /* Grace or Maya replaced their keys on another device: route 6 serves them, and route 3 tells managers they are due. */
     fun graceReplacesHerKeys() = keysMoved(server.replaceGraceKeys())
     fun mayaReplacedHerKeys() = keysMoved(server.replaceMyKeys())
+    fun replacesTheirKeys(email: String) = keysMoved(server.replaceKeysOf(email))
     /* Grace started her account over: keys no link leads to. */
     fun graceStartsOver() = run { server.startOverGrace(); keysMoved(server.grace) }
     private fun keysMoved(person: FakeDrive.Person) {

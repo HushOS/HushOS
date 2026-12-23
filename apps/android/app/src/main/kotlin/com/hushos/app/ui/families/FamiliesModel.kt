@@ -350,7 +350,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         var continuedAny = false
         val continued = { removal: com.hushos.app.data.families.FamilyOutbox.Removal, end: com.hushos.app.data.families.RemovalEnd ->
             if (end !is com.hushos.app.data.families.RemovalEnd.Pending) continuedAny = true
-            if (gate.current(s)) removalNotice(end, removal.first, summary.name, removal.userId)?.let { model.notice(it, untilRead = true) }
+            sayContinued(summary, s, removal, end)
         }
         // A handover the app stopped in the middle of, finished: said as the web's Make them the organizer says it, and the
         // family read again so its page shows who the organizer is now.
@@ -408,6 +408,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         else -> null
     }
 
+    /* A removal that went on by itself, said as it ended. */
+    private fun sayContinued(summary: GroupSummary, s: FamilySession, removal: com.hushos.app.data.families.FamilyOutbox.Removal, end: com.hushos.app.data.families.RemovalEnd) {
+        if (gate.current(s)) removalNotice(end, removal.first, summary.name, removal.userId)?.let { model.notice(it, untilRead = true) }
+    }
+
     /*
      * Documents landed rotations carried on empty (FamilySync.takeCleared), and what kept calls the staging gate sent first came
      * to (takeKeptEnds), each said until read.
@@ -458,7 +463,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (dueRunning[summary.id] == true) return
         dueRunning[summary.id] = true
         val done = try {
-            gate.run(s) { s.owner.families.runDue(summary, names) } ?: return
+            gate.run(s) { s.owner.families.runDue(summary, names) { removal, end -> sayContinued(summary, s, removal, end) } } ?: return
         } finally {
             dueRunning.remove(summary.id)
         }
@@ -473,7 +478,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
-        val landed = did.markedLeft || did.tookKeys || did.rotated > 0
+        val landed = did.markedLeft || did.tookKeys || did.removed || did.rotated > 0
         if (landed || did.said.isNotEmpty()) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
@@ -489,7 +494,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (dueSettled[summary.id]?.let { now() - it < DUE_AGAIN_MS } == true) return
         val detail = gate.run(s) { s.owner.families.members(summary.id) }?.getOrNull() ?: return
         val due = detail.due ?: return
-        if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty() && s.owner.families.newKeysDue(summary.id, due).isEmpty())) return
+        // Not the keys of someone a removal kept here is about: that goes on when the family is opened.
+        val newKeys = gate.run(s) { s.owner.families.newKeysDue(summary.id, due) }?.getOrNull().orEmpty()
+        if (!gate.current(s) || (due.markLeft.isEmpty() && due.rotations.isEmpty() && newKeys.isEmpty())) return
         details[summary.id] = detail
         runDue(summary, ::memberName, s, sayAgain = false)
     }

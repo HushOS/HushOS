@@ -1127,7 +1127,15 @@ internal class StageRefused(val words: String) : Exception(words)
  * asks (route 8), and `build` given the head's revision. Kept in the outbox before anything is sent.
  */
 internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: String) -> Unit = {}, operation: RoleOperation? = null,
-    vet: (com.hushos.core.StagedCall) -> String? = { null }, build: (view: FamilyView, revision: ULong, kems: Map<String, String>) -> RosterCall): Staged {
+    vet: (com.hushos.core.StagedCall) -> String? = { null }, build: (view: FamilyView, revision: ULong, kems: Map<String, String>) -> RosterCall): Staged =
+    stageOver(summary, beforeKept, operation, vet) { view, revision, identities -> build(view, revision, identities.kems()) }
+
+/* The ML-KEM keys of one answer of route 6, by lowercase user id. */
+internal fun Map<String, MemberIdentity>.kems(): Map<String, String> = mapNotNull { (id, member) -> member.identity?.kemPublicKey?.let { id to it } }.toMap()
+
+/* `stageCall` for a build that needs more of the members than those keys: the one answer of route 6 this call is made from. */
+internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: String) -> Unit = {}, operation: RoleOperation? = null,
+    vet: (com.hushos.core.StagedCall) -> String? = { null }, build: (view: FamilyView, revision: ULong, identities: Map<String, MemberIdentity>) -> RosterCall): Staged {
     val groupId = summary.id
     // The outbox's one gate, for every roster call: whatever is kept for the family goes first, each as it was signed (what
     // it comes to is said: takeKeptEnds). If anything is still unresolved, nothing new is staged: a new roster would overtake
@@ -1159,9 +1167,8 @@ internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: 
         } catch (failed: java.util.concurrent.ExecutionException) {
             throw failed.cause ?: failed
         }
-        val kems = identities.mapNotNull { (id, member) -> member.identity?.kemPublicKey?.let { id to it } }.toMap()
         val call = try {
-            build(view, revision.toULong(), kems)
+            build(view, revision.toULong(), identities)
         } catch (refused: StageRefused) {
             return Staged.Refused(refused.words)
         } catch (refused: CoreException) {
