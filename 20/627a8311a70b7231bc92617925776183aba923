@@ -1,0 +1,53 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactTrust.kt
+  s_4677cab5ae2f49::t_0a949d14010ce5 142
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Contacts.kt
+  s_4677cab5ae2f49::t_fc41bc48ad7f52 67
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/UpgradedContactTest.kt
+  s_4677cab5ae2f49::t_d7694dfdce48c2 113,124,126,128-130,186-189
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_efc0983417a873 230,234,239
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Trust.swift
+  s_4677cab5ae2f49::t_80270a2fffe3c9 398
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ContactGuardTests.swift
+  s_4677cab5ae2f49::t_e6d80105127f4c 1639-1640,1735
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/UpgradedContactTests.swift
+  s_4677cab5ae2f49::t_197dcaa6d3018d 134,137-138,220-226
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_711d68800f1cd5 1464,1467
+apps/web/src/lib/trust/contacts.upgrade.test.ts
+  s_4677cab5ae2f49::t_258d797e4f131b 423-427,564-565
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_3d8e9f954eacbe 528,534
+crates/hushos-core/fixtures/pin-cases.json
+  s_4677cab5ae2f49::t_fbcc54e8042a2b 2,1435-1586
+crates/hushos-core/src/trust/contact_follow.rs
+  s_4677cab5ae2f49::t_75a403580ebff5 16,174-176,178-183,196
+crates/hushos-core/tests/pin_cases.rs
+  s_4677cab5ae2f49::t_e376fc5e3c08e1 10-11,15-18,227-281
+packages/crypto/scripts/pin-cases.ts
+  s_4677cab5ae2f49::t_64d1900904901f 10-12,487-538,595,603-604
+packages/crypto/src/account/identity-links.ts
+  s_4677cab5ae2f49::t_68a2d120b84089 25-59
+packages/crypto/src/account/identity-v3.ts
+  s_4677cab5ae2f49::t_ae1d48a5df2ed7 32,380-392,791-793,803
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_d46fb14f76baaf 26,312-313,2973-2974
+packages/drive/src/pin-cases.test.ts
+  s_4677cab5ae2f49::t_d7937be29eb7ea 5-6,26-32,58-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "20627a8311a70b7231bc92617925776183aba923",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
