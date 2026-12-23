@@ -462,7 +462,11 @@ describe('attributes when a record is sealed again', () => {
                         id: n.id,
                         metadata: 'unchecked' as const,
                         via: null,
-                        versions: [],
+                        versions: (n.versions ?? []).map(({ id }) => ({
+                            id,
+                            integrity: 'unchecked' as const,
+                            via: null,
+                        })),
                     }));
                 },
             },
