@@ -28,6 +28,8 @@ final class Mirror {
     /* Whether the session this mirror is for is still the one stored. */
     let stands: @Sendable () -> Bool
     let path: String
+    /* Beside the database: the refused drive it couldn't let go of (`owedForget`). */
+    private var owedFile: URL { URL(fileURLWithPath: path).appendingPathExtension("refused") }
 
     convenience init?(url: URL, stands: @escaping @Sendable () -> Bool = { true }) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -261,10 +263,10 @@ final class Mirror {
     }
 
     /*
-     * The workspace that opens the drive's rows. Not kept once the drive was refused, whichever process heard it, since the
-     * answer was asked for: `asked` is `driveRefusals` from before that.
+     * The workspace that opens the drive's rows, or the drive's tags. Not kept once the drive was refused, whichever process
+     * heard it, since the answer was asked for: `asked` is `driveRefusals` from before that.
      */
-    func putWorkspace(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
+    func putDriveDocument(_ key: String, _ json: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
             try writing {
                 guard let asked, driveRefusals == asked else { return false }
@@ -294,6 +296,12 @@ final class Mirror {
             Int(String(decoding: blob(statement, 1), as: UTF8.self)).map { (String(text(statement, 0).dropFirst(prefix.count)), $0) }
         }
         return read.map { Dictionary($0, uniquingKeysWith: { first, _ in first }) }
+    }
+
+    /* How often thumbnails of `workspaceId` went from here: with a let-go of it, or with a refused drive. For `putThumbnail`. */
+    func thumbnailsGone(of workspaceId: String) -> Int? {
+        guard let letGoes = letGoes(of: workspaceId), let driveRefusals else { return nil }
+        return letGoes + driveRefusals
     }
 
     private static func letGoesKey(_ workspaceId: String) -> String { "let-goes:\(workspaceId.lowercased())" }
@@ -625,13 +633,14 @@ final class Mirror {
     }
 
     /*
-     * The drive kept here goes: its rows, where they stood, and the workspace document `key` that opens them, all of it or
-     * none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays when it is of
-     * another by now; nil is whichever drive the document names. Counted (`driveRefusals`), so that what any process asked for
-     * before isn't written after. Nothing of it is left where another process wiped the store.
+     * The drive kept here goes: its rows, where they stood, its thumbnails and tags, and the workspace document `key` that opens
+     * them, all of it or none; whether none of it is left. `workspaceId` is the drive the server refused, whose document stays
+     * when it is of another by now; nil is whichever drive the document names. Counted (`driveRefusals`), so that what any
+     * process asked for before isn't written after. Nothing of it is left where another process wiped the store. Where the
+     * disk refuses, a file beside the database says what is owed (`owedForget`), for the next process as well.
      */
     func forgetDrive(_ workspaceId: String?, document key: String) -> Bool {
-        transaction {
+        let gone = transaction {
             guard let unwiped = unwiped() else { return false }
             guard unwiped else { return true }
             guard let refusals = driveRefusals,
@@ -642,10 +651,26 @@ final class Mirror {
                 guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
             }
             guard let drive = workspaceId ?? named else { return true }
-            return run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
-                && run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive])
+            guard run("DELETE FROM feed_rows WHERE workspace_id = ? COLLATE NOCASE", bind: [drive]),
+                  run("DELETE FROM feed_states WHERE workspace_id = ? COLLATE NOCASE", bind: [drive]),
+                  run("DELETE FROM documents WHERE key = ? COLLATE NOCASE", bind: [Self.tagsKey(drive)]) else { return false }
+            addWhose()
+            return run("DELETE FROM thumbnails WHERE workspace_id = ? OR workspace_id IS NULL", bind: [drive.lowercased()])
         }
+        // Said on the disk, or no longer: the next process to open the copy takes it away before it reads it.
+        if gone { try? FileManager.default.removeItem(at: owedFile) } else {
+            let owed = OwedForget(workspaceId: workspaceId, document: key)
+            try? JSONEncoder().encode(owed).write(to: owedFile, options: .atomic)
+            Unbacked.protect(owedFile)
+        }
+        return gone
     }
+
+    /* The refused drive a `forgetDrive` left here, in this process or one that has ended; nil when nothing is owed. */
+    struct OwedForget: Codable { let workspaceId: String?, document: String }
+    var owedForget: OwedForget? { (try? Data(contentsOf: owedFile)).flatMap { try? JSONDecoder().decode(OwedForget.self, from: $0) } }
+
+    static func tagsKey(_ workspaceId: String) -> String { "tags:\(workspaceId)" }
 
     /*
      * An account leaving the phone: every row goes, and no mirror opened before, in any process, writes again (`writing`). The
@@ -665,6 +690,7 @@ final class Mirror {
             }
         }
         guard gone else { return false }
+        try? FileManager.default.removeItem(at: owedFile)
         exec("VACUUM")
         exec("PRAGMA wal_checkpoint(TRUNCATE)")
         return true
@@ -680,13 +706,13 @@ final class Mirror {
     }
 
     /*
-     * Refused once the session it was asked for in ended, or the family whose folder `workspaceId` is was let go of. `asked`:
-     * `letGoes(of:)` from before it was: another process let go of the folder since, and it isn't kept.
+     * Refused once the session it was asked for in ended, the family whose folder `workspaceId` is was let go of, or the drive
+     * was refused. `asked`: `thumbnailsGone(of:)` from before it was: another process heard so since, and it isn't kept.
      */
     func putThumbnail(_ versionId: String, of workspaceId: String, _ sealed: Data, gate: FamilyCopyGate, asked: Int?) throws {
         try gate.perform {
             try writing {
-                guard let asked, letGoes(of: workspaceId) == asked else { return false }
+                guard let asked, thumbnailsGone(of: workspaceId) == asked else { return false }
                 addWhose()
                 return run("INSERT OR REPLACE INTO thumbnails (version_id, bytes, workspace_id) VALUES (?, ?, ?)", bind: [versionId, sealed, workspaceId.lowercased()])
             }

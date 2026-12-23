@@ -244,6 +244,11 @@ extension Vault {
      */
     func withdrawCatalogue(because error: Error, of workspaceId: String? = nil) {
         letGoOfRefused(workspaceId, because: error)
+        stopCatalogue(because: error)
+    }
+
+    /* Of the copy on the disk it takes nothing. */
+    func stopCatalogue(because error: Error) {
         catalogueWithdrawals &+= 1
         // On a vault superseded here, a sync waiting for the build hears a cancellation, never the session's end: the
         // session stored now is another's, and nothing refused it.
@@ -318,12 +323,14 @@ extension Vault {
 
     /*
      * Whether the catalogue may answer a read now. Not once the session is out, however that was heard: ended, removed or
-     * suspended in any process (the app's session check, Files' or Finder's, a 401 anywhere), or signed out here. The first
-     * read after it withdraws what was drawn (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md,
-     * rule 9).
+     * suspended in any process (the app's session check, Files' or Finder's, a 401 anywhere), or signed out here; nor once
+     * another process heard the server refuse the drive. The first read after it withdraws what was drawn
+     * (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md, rule 9).
      */
     private func catalogueStands() -> Bool {
-        guard let ended = sessionEnded() else { return true }
+        guard let ended = sessionEnded() else {
+            return !((catalogueState == .ready || catalogueState == .building) && refusedElsewhere())
+        }
         if catalogueState == .ready || catalogueState == .building { withdrawCatalogue(because: ended) }
         return false
     }
@@ -406,6 +413,7 @@ extension Vault {
                     case .readState:
                         // Not from rows of a refused copy the disk still holds: they go first.
                         asked = refusedCopyGone() ? mirror.driveRefusals : nil
+                        refusalsRead = asked
                         let state = asked == nil ? nil : mirror.state(workspaceId)
                         step = try feed.answer(answer: state.map { .state($0) } ?? .failed(.storage))
                     case .ask(let since, let limit):
@@ -997,8 +1005,8 @@ extension Vault {
     func sealedThumbnail(for item: Opened, opened version: OpenedVersion) async throws -> Data? {
         guard let current = item.node.currentVersion else { return nil }
         if let kept = mirror?.thumbnail(current.id) { return kept }
-        // Before anything is asked: what a sign-out, or a let-go of its family, overtakes is neither kept nor shown.
-        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.letGoes(of: item.node.workspaceId))
+        // Before anything is asked: what a sign-out, a let-go of its family or a refusal of the drive overtakes is neither kept nor shown.
+        let (gate, asked) = (copyGate(familyWorkspace: item.node.workspaceId), mirror?.thumbnailsGone(of: item.node.workspaceId))
         let urls = try await api.thumbnails(workspaceId: item.node.workspaceId, versionIds: [current.id])
         guard let entry = urls.urls.first, let url = URL(string: entry.url) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.

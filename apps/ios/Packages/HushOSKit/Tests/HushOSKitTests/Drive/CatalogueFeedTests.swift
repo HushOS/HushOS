@@ -2191,6 +2191,83 @@ extension OnFakeDrive {
     }
 
     /*
+     * The same, and the app is closed before the disk lets go: its next start, without a network, takes the copy away before it
+     * reads it. Fails if only the process that heard the refusal knows that the copy is still to go.
+     */
+    @Test func aCopyTheDiskHeldOnToGoesAtTheNextStart() async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        answers(drive, refusedBy: "workspace")
+        let disk = try #require(Mirror(url: drive.file))
+        var other: OpaquePointer?
+        #expect(sqlite3_open(drive.file.path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        let vault = try await launched(drive)
+        await #expect(throws: DriveAPIError.self) { _ = try await vault.loadWorkspace() }
+        #expect(!disk.workspaces().isEmpty, "the disk let go at once: nothing is tested")
+        #expect(sqlite3_exec(other, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+
+        outOfReach(drive)
+        let next = try await launched(drive)
+        #expect(await !next.buildCatalogue())
+        #expect(await next.contentsFromDevice(of: server.root) == nil, "the next start showed the refused drive")
+        #expect(disk.workspaces().isEmpty && disk.document("workspace:\(server.session.userId)") == nil)
+
+        // Paid once: the copy of a drive served again stays.
+        answers(drive, refusedBy: nil)
+        drive.feed.failing = []
+        #expect(await (try launched(drive)).buildCatalogue())
+        #expect(await (try launched(drive)).buildCatalogue())
+        #expect(!disk.workspaces().isEmpty)
+    }
+
+    /*
+     * The app is open with nothing under way when Finder hears the refusal in its own process: the next folder asked for isn't
+     * answered from the tree the app still holds, and the screens are told. Fails if the app goes on showing it until it next
+     * asks the server.
+     */
+    @Test func anOpenAppLetsGoOfADriveAnotherProcessHeardRefused() async throws {
+        let drive = try await openable()
+        let server = drive.feed.drive
+        answers(drive, refusedBy: nil)
+        let (app, files) = (try await launched(drive), try await launched(drive))
+        #expect(await app.buildCatalogue())
+        #expect(await app.catalogueChildren(of: server.root) != nil)
+        _ = try await files.loadWorkspace()
+        answers(drive, refusedBy: "feed")
+        await #expect(throws: DriveAPIError.self) { try await files.changes(since: 0) }
+        #expect(await app.catalogueChildren(of: server.root) == nil)
+        #expect(await app.takeCatalogueWithdrawn())
+        // Served again: asked for afresh, and shown.
+        answers(drive, refusedBy: nil)
+        #expect(await app.buildCatalogue())
+        #expect(await listed(app) == drive.feed.all)
+    }
+
+    /*
+     * The thumbnails and the tags kept of a refused drive go with its rows; what is kept of a family's folder stays, and an
+     * answer asked for before the refusal isn't kept after it. Fails if either is left behind, or the family's goes too.
+     */
+    @Test func thumbnailsAndTagsGoWithARefusedDrive() async throws {
+        let drive = try await openable()
+        let (own, user) = (drive.feed.drive.workspace, drive.feed.drive.session.userId)
+        let disk = try #require(Mirror(url: drive.file))
+        let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
+        let (before, refusals) = (disk.thumbnailsGone(of: own), disk.driveRefusals)
+        try disk.putThumbnail("own", of: own, Data([1]), gate: gate, asked: before)
+        try disk.putThumbnail("family", of: "a family's", Data([2]), gate: gate, asked: disk.thumbnailsGone(of: "a family's"))
+        try disk.putDriveDocument(Mirror.tagsKey(own), Data([3]), gate: gate, asked: refusals)
+        try disk.putDocument(Mirror.tagsKey("a family's"), Data([4]), gate: gate)
+        #expect(disk.forgetDrive(own, document: "workspace:\(user)"))
+        #expect(disk.thumbnail("own") == nil && disk.document(Mirror.tagsKey(own)) == nil)
+        #expect(disk.thumbnail("family") != nil && disk.document(Mirror.tagsKey("a family's")) != nil)
+        try? disk.putThumbnail("late", of: own, Data([5]), gate: gate, asked: before)
+        try? disk.putDriveDocument(Mirror.tagsKey(own), Data([6]), gate: gate, asked: refusals)
+        #expect(disk.thumbnail("late") == nil && disk.document(Mirror.tagsKey(own)) == nil)
+    }
+
+    /*
      * The app has asked for the drive, and the server has answered, when Finder hears the refusal in its own process: that
      * answer, from before, isn't written over the copy that has just gone. The app may be closed before it asks again, so the
      * next start without a network is what counts. A workspace, and the whole of a mirror's first page, after which nothing

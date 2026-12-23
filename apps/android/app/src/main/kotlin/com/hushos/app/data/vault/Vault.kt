@@ -750,7 +750,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var served = false
         val since = mirror.refusals
         val json = try {
-            askingWorkspace().also { keepDocument(key, it.toString(), since); served = true; refusedCopy = null }
+            askingWorkspace().also { keepDocument(key, it.toString(), since); served = true; refusedCopy = null; mirror.nothingOwed() }
         } catch (error: Unreachable) {
             savedCopy()?.let { JSONObject(it) } ?: throw error
         } catch (error: Exception) {
@@ -871,9 +871,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /* Whether nothing is left on disk of a drive the server refused, tried again here when the disk failed. */
     private fun refusedCopyGone(): Boolean {
-        val (workspaceId, because) = refusedCopy ?: return true
+        val key = "workspace:${api.session.userId}"
+        // One heard before this process began, when the disk refused too.
+        val (workspaceId, because) = refusedCopy ?: mirror.owedForget(key)?.let { it.first to NotFound("This drive was refused.", said = true) } ?: return true
         try {
-            mirror.forgetDrive(workspaceId, "workspace:${api.session.userId}", because)
+            mirror.forgetDrive(workspaceId, key, because)
         } catch (_: NotAuthenticated) {
             // The account left the phone, and its whole mirror with it.
         } catch (error: android.database.SQLException) {
@@ -3144,6 +3146,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val item = if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null
         // The folder's invalidation count before anything is asked: a picture a removal overtook is not kept.
         val epoch = familyEpoch(item.node.workspaceId)
+        val since = mirror.refusals.takeIf { !isFamilyWorkspace(item.node.workspaceId) }
         if (isFamilyWorkspace(item.node.workspaceId) && !nodes.viaLedger(item.node.workspaceId, item.id)) return null
         if (!item.hasThumbnail) return null
         val v = openVersion(item)
@@ -3155,7 +3158,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             window.copyOfRange(maxOf(0, window.size - v.content.thumbnailBytes.toInt() - 16), window.size).also {
                 synchronized(familyCopiesLock) {
                     requireFamilyEpoch(item.node.workspaceId, epoch)
-                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it)
+                    mirror.putThumbnail(v.versionId, item.node.workspaceId, it, since)
                 }
             }
         }

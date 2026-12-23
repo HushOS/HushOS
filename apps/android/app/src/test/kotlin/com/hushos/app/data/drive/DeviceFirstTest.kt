@@ -1323,4 +1323,59 @@ class DeviceFirstTest {
         assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
         answeringAgain()
     }
+
+    /*
+     * The same, and the app ends before the disk lets go: its next start, without a network, takes the copy away before it
+     * reads it, once. Fails if only the run that heard the refusal knows that the copy is still to go.
+     */
+    @Test
+    fun aCopyTheDiskHeldOnToGoesAtTheNextStart() {
+        oneFolder()
+        val vault = drawn()
+        fun disk(sql: String) = android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath("mirror.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+        disk("CREATE TRIGGER held BEFORE DELETE ON nodes BEGIN SELECT RAISE(ABORT, 'held'); END")
+        answering("workspace", said(404, "not-found"))
+        assertTrue(refusesDrive(asking(vault, "workspace")!!))
+        assertNotNull("the disk let go at once: nothing is tested", document())
+        disk("DROP TRIGGER held")
+
+        answering("workspace", null)
+        val next = vault()
+        next.savedWorkspaceFirst = true
+        assertNull("the next start, offline", next.loadSavedWorkspace())
+        assertNull(document())
+        assertEquals(0, Mirror.shared(context).rows(server.workspace).size)
+        answeringAgain()
+
+        // Paid once: the copy of a drive served again stays.
+        assertTrue(vault().buildCatalogue())
+        val later = vault()
+        later.savedWorkspaceFirst = true
+        assertNotNull("served again, and kept", later.loadSavedWorkspace())
+    }
+
+    /*
+     * The thumbnails and the tags kept of a refused drive go with its rows; what is kept of a family's folder stays, and an
+     * answer asked for before the refusal isn't kept after it. Fails if either is left behind, or the family's goes too.
+     */
+    @Test
+    fun thumbnailsAndTagsGoWithARefusedDrive() {
+        oneFolder()
+        drawn()
+        val mirror = Mirror.shared(context)
+        val since = mirror.refusals
+        mirror.putThumbnail("own", server.workspace, byteArrayOf(1))
+        mirror.putThumbnail("family", "a family's", byteArrayOf(2))
+        mirror.putDocument(Mirror.tagsKey(server.workspace), "own")
+        mirror.putDocument(Mirror.tagsKey("a family's"), "family")
+        mirror.forgetDrive(server.workspace, "workspace:${server.userId}", NotFound("refused", said = true))
+        assertNull(mirror.thumbnail("own"))
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+        assertNotNull(mirror.thumbnail("family"))
+        assertNotNull(mirror.document(Mirror.tagsKey("a family's")))
+        assertTrue(runCatching { mirror.putThumbnail("late", server.workspace, byteArrayOf(3), since) }.isFailure)
+        assertTrue(runCatching { mirror.putDocument(Mirror.tagsKey(server.workspace), "late", since) }.isFailure)
+        assertNull(mirror.thumbnail("late"))
+        assertNull(mirror.document(Mirror.tagsKey(server.workspace)))
+    }
 }
