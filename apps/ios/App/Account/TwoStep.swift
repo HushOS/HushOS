@@ -371,7 +371,7 @@ struct SignInStepView: View {
         // Back from a way picked in the list is the list; from the list, the way it was opened over; from the first way, the password.
         .navigationBarBackButtonHidden(busy || listing || step.picked)
         .toolbar {
-            if listing || step.picked, !busy { ToolbarItem(placement: .topBarLeading) { Button("Back", systemImage: "chevron.backward") { back() } } }
+            if listing || step.picked, !busy { ToolbarItem(placement: .topBarLeading) { Button("Back", systemImage: "chevron.backward") { back() }.tint(.primary) } }
         }
         // Left (answered, started again, timed out): nothing goes on asking behind a screen that is gone.
         .onDisappear { asking.stop() }
