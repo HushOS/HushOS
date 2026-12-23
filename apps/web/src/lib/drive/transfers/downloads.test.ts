@@ -50,7 +50,7 @@ const file = (name: string, version = 'v1', sent = true) =>
     }) as unknown as DriveNode;
 
 async function page() {
-    const { answerRunQuestion, downloadNodes, useRunQuestion } =
+    const { answerRunQuestion, downloadNodes, mayRunItem, useRunQuestion } =
         await import('@/lib/drive/transfers/downloads');
     const { result } = renderHook(() => useRunQuestion());
     /* One that begins; what it found comes later. */
@@ -68,6 +68,12 @@ async function page() {
         asked: () => result.current?.files.map(({ name }) => name) ?? null,
         /* A download that found these files. */
         found: (...files: DriveNode[]) => begin()(...files),
+        /* An item saved out of this archive. */
+        item: (archive: DriveNode, index: number, saveName: string) => {
+            let answer!: ReturnType<Confirm>;
+            act(() => void (answer = mayRunItem(archive, { index, saveName })));
+            return answer;
+        },
         say: (yes: boolean) => act(() => answerRunQuestion(result.current!, yes)),
     };
 }
@@ -85,6 +91,21 @@ test('only a stranger’s file that can run is asked about, once for each versio
     expect(asked()).toEqual(['setup.exe']);
     say(false);
     expect(await newer).toBe(false);
+});
+
+test('an item out of a stranger’s archive is asked about by its own name, and each for itself', async () => {
+    const { asked, item, say } = await page();
+    const zip = file('Photos.zip');
+    expect(item(zip, 0, 'beach.jpg')).toBe(true);
+    expect(item(file('Mine.zip', 'v1', false), 1, 'setup.exe')).toBe(true);
+    const first = item(zip, 1, 'setup.exe');
+    expect(asked()).toEqual(['setup.exe']);
+    say(true);
+    expect(await first).toBe(true);
+    expect(item(zip, 1, 'setup.exe')).toBe(true);
+    void item(zip, 2, 'other.exe');
+    expect(asked()).toEqual(['other.exe']);
+    say(false);
 });
 
 test('two at once are asked about one after the other, each answered for itself', async () => {

@@ -181,6 +181,7 @@ export function Preview({
     access,
     version,
     editable,
+    unasked = false,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
@@ -209,6 +210,8 @@ export function Preview({
      * folder this device may write): its text files then offer Edit. Absent: nothing is edited.
      */
     editable?: (node: DriveNode) => boolean;
+    /* A visitor's page and a report's: downloads there ask nothing about files that can run. */
+    unasked?: boolean;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -691,6 +694,7 @@ export function Preview({
                                                     key={current.currentVersion?.id ?? current.id}
                                                     node={current}
                                                     onDownload={onDownload}
+                                                    unasked={unasked}
                                                 />
                                             </SniffedText.Provider>
                                         </SourceSwitch.Provider>
@@ -844,9 +848,11 @@ export function PreviewBody({
     node,
     onDownload,
     open,
+    unasked = false,
 }: {
     node: DriveNode;
     onDownload: (node: DriveNode) => void;
+    unasked?: boolean;
     /* Where the bytes come from instead of the node's version: an entry of an archive. */
     open?: (signal: AbortSignal) => Promise<FileReader>;
 }) {
@@ -913,7 +919,9 @@ export function PreviewBody({
     if (kind === 'archive' && !held)
         return (
             <Late from={archiveView}>
-                {({ ArchiveView }) => <ArchiveView node={node} onDownload={download} />}
+                {({ ArchiveView }) => (
+                    <ArchiveView node={node} onDownload={download} unasked={unasked} />
+                )}
             </Late>
         );
     if (held && cardKind)

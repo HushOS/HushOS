@@ -112,6 +112,9 @@ function mayRun(planned: DriveNode[]): boolean | Promise<boolean> {
     if (!files.length) return true;
     return new Promise((answer) => tell([...questions, { files, answer }]));
 }
+/* The same of an item saved out of an archive: it came as the archive did. */
+export const mayRunItem = (archive: DriveNode, item: { index: number; saveName: string }) =>
+    mayRun([{ ...archive, id: `${archive.id}/${item.index}`, name: item.saveName }]);
 export function answerRunQuestion(asked: RunQuestion, yes: boolean) {
     if (!questions.includes(asked)) return;
     tell(questions.filter((one) => one !== asked));

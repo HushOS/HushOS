@@ -18,6 +18,7 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { openSink } from '@/lib/drive/transfers/download-sinks';
+import { mayRunItem } from '@/lib/drive/transfers/downloads';
 import { formatBytes, formatWhen, nodeSize } from '@/lib/drive/drive';
 import {
     archiveReader,
@@ -66,7 +67,15 @@ type Download = {
 
 let downloadIds = 0;
 
-export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
+export function ArchiveView({
+    node,
+    onDownload,
+    unasked,
+}: {
+    node: DriveNode;
+    onDownload: () => void;
+    unasked: boolean;
+}) {
     const [session, setSession] = useState<ArchiveSession | null>(null);
     const [listing, setListing] = useState<Listing | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
@@ -90,6 +99,8 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
         waitingNow.current = askFor;
     });
     const versionId = node.currentVersion?.id ?? node.id;
+    // The session that is open, for an answer that comes after the archive was closed.
+    const sessionNow = useRef<ArchiveSession | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -109,6 +120,7 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
                     archiveFormatOf(node.name, node.metadata?.mime) ?? 'zip',
                 );
                 setSession(current);
+                sessionNow.current = current;
                 const read = await current.listing;
                 if (active) setListing(read);
             } catch (cause) {
@@ -118,6 +130,7 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
         return () => {
             active = false;
             leaving.abort();
+            sessionNow.current = null;
             current?.close();
             // What it showed of its locked entries goes with it.
             if (current) forgetEntryPreviews(current.tag);
@@ -158,7 +171,17 @@ export function ArchiveView({ node, onDownload }: { node: DriveNode; onDownload:
           (listed?.listing === listing && listed.id === shown ? listed.rows : null))
         : [];
 
+    /* Asked about first where a stranger sent the archive and the item can run. */
     function startDownload(entry: ArchiveEntry) {
+        const answer = unasked || mayRunItem(node, entry);
+        if (answer === true) save(entry);
+        else if (answer)
+            void answer.then((yes) => {
+                if (yes && session && sessionNow.current === session) save(entry);
+            });
+    }
+
+    function save(entry: ArchiveEntry) {
         if (!session) return;
         // The sink first, while the click still counts as one (a save dialog needs it). Under the
         // name made safe in the worker: no bidi override can make "…exe" read as "…txt".
