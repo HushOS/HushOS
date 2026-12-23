@@ -97,11 +97,13 @@ export async function keepAreas(
     const named = (version: number) => `${began}:${groupId}:${version}:${family}`;
     return ctx.store.putState(ctx.userId, groupId, async (row) => {
         const kept = new Map(row?.keys?.map((key) => [key.workspaceId, key]));
-        const due = opened.filter(
-            ({ workspaceId, version }) =>
-                kept.get(workspaceId)?.keyVersion !== version ||
-                sealed.get(workspaceId) !== named(version),
-        );
+        // Never over a later key, which another tab's check kept meanwhile.
+        const due = opened.filter(({ workspaceId, version }) => {
+            const held = kept.get(workspaceId)?.keyVersion ?? 0;
+            return (
+                held < version || (held === version && sealed.get(workspaceId) !== named(version))
+            );
+        });
         if (!row || !due.length) return null;
         const state = await openState(ctx, groupId, row);
         if (!state || !mayShow(state)) return null;

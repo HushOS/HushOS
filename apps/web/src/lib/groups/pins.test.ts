@@ -200,7 +200,12 @@ describe('areas in the pin', () => {
         };
         const result = await afterAccept(h.ctx, GROUP, {
             status: 'accepted',
-            view: { rosterVersion: 6, areas: { [AREA]: 1, [AREA_2]: 1 }, members: [] } as never,
+            view: {
+                rosterVersion: 6,
+                areas: { [AREA]: 1, [AREA_2]: 1 },
+                retiredAreas: [],
+                members: [],
+            } as never,
             record: 'record-6',
             pin: pinAt(6),
             history: historyOf(pinAt(6)),
