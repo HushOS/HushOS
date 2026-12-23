@@ -80,7 +80,7 @@ END $$;--> statement-breakpoint
 REVOKE ALL ON FUNCTION "drive_past_keys_guard"() FROM PUBLIC;--> statement-breakpoint
 CREATE TRIGGER "drive_nodes_past_keys" BEFORE UPDATE OF "key_epoch" ON "drive_nodes"
     FOR EACH ROW WHEN (NEW.kind = 'file' AND NEW.key_epoch IS DISTINCT FROM OLD.key_epoch
-                       AND current_setting('hushos.carries_past_keys', true) IS DISTINCT FROM 'yes')
+                       AND current_setting('drive.carries_past_keys', true) IS DISTINCT FROM 'yes')
     EXECUTE FUNCTION "drive_past_keys_guard"();--> statement-breakpoint
 CREATE TRIGGER "file_versions_past_keys" BEFORE UPDATE OF "superseded_at" ON "file_versions"
     FOR EACH ROW WHEN (OLD.superseded_at IS NOT NULL AND NEW.superseded_at IS NULL)

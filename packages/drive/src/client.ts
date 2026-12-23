@@ -6434,7 +6434,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     const { results } = await rotating;
                     for (const r of results)
                         if (r.status === 'ok' || r.status === 'already') kept.add(r.id);
-                        else refused.add(r.id);
+                        else {
+                            refused.add(r.id);
+                            // A past key or an earlier version it couldn't open: a manager's device can go on.
+                            const source = sending.find(({ id }) => id === r.id);
+                            const { ring } = batch.find(({ id }) => id === r.id)?.rotated ?? {};
+                            if (r.status === 'unsupported' && source && ring && !isWhole(ring))
+                                pages.shut(source, 'version');
+                        }
                     applied = kept.size;
                 }
             } catch (error) {

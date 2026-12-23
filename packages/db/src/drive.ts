@@ -33,7 +33,7 @@ import {
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
-import { dropHistory, dropUnusedKeys, hasPastKeys, pastKeysOf } from './history';
+import { dropHistory, dropUnusedKeys, hasPastKeys, isPastKey, pastKeysOf } from './history';
 import {
     dropKept,
     dropReplaced,
@@ -2737,7 +2737,10 @@ async function beginUploadOnce(input: UploadBegin) {
             // Every `stale` below names the version current now (docs/editing-design.md section 6):
             // one that is still the version the save started from is a key that moved, or an amend
             // refused (which says so), never someone else's save.
-            if (chain.node.key_epoch !== input.node.keyEpoch)
+            if (
+                chain.node.key_epoch !== input.node.keyEpoch ||
+                (await isPastKey(tx, input.node.id, input.version.keyId))
+            )
                 return { status: 'stale' as const, currentVersionId };
             expectedVersionId = currentVersionId;
             if (expectedVersionId !== input.node.expectedVersionId)
@@ -3939,7 +3942,11 @@ async function attachUploadOnce(
                 await releaseUpload(tx, row, 'aborted');
                 return { status: 'frozen' as const };
             }
-            if (chain.node.key_epoch !== input.keyEpoch) return { status: 'stale' as const };
+            if (
+                chain.node.key_epoch !== input.keyEpoch ||
+                (await isPastKey(tx, row.nodeId, input.keyId))
+            )
+                return { status: 'stale' as const };
             const [node] = await tx
                 .select({
                     currentVersionId: driveNodes.currentVersionId,

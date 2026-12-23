@@ -341,3 +341,49 @@ test('a manager’s app from before past keys lets go of nothing a member’s ke
         integrity: { metadata: 'verified', version: 'verified' },
     });
 });
+
+test('a member’s app leaves a file whose past key it can’t open to a manager’s, which finishes the change', async () => {
+    const f = await family();
+    const plans = await f.folder(f.top, 'Plans');
+    const { id } = await f.file(plans, 'Will');
+    const drives = driveOf(f.ws, f.manager.userId);
+    const present = async (nodeId: string): Promise<Item> => ({
+        id: nodeId,
+        key: await f.keyOf(nodeId),
+        epoch: (await rowOf(nodeId)).keyEpoch,
+    });
+    const past = await older(drives, await present(id), f.member.userId);
+    const change = async () => {
+        await server.startRotation(f.manager.userId, f.ws, plans.id);
+        const { client } = await f.browser(await f.device(), { pastKeys: true });
+        return client.walkRotation((await f.running())!);
+    };
+    await change();
+    expect(await f.running()).toBeNull();
+    // Its past is under a key that is kept beside the present one, which the name and the present version open with.
+    const before = await present(id);
+    const other = { ...before, key: generateKey() };
+    const by = f.member.userId;
+    const moved = await drives.move(before, await present(plans.id), by, { key: other.key });
+    expect(moved.status).toBe('ok');
+    const renamed = await drives.rename(other, by, 'Our will', undefined, SAVED);
+    expect(renamed.status).toBe('ok');
+    await sealedUnder(drives, before, other.key, by);
+
+    const may = (roles: Parameters<typeof setTestMember>[0]['roles']) =>
+        setTestMember({ groupId: f.groupId, userId: f.manager.userId, state: 'active', roles });
+    await may([]);
+    const [entry] = await entriesOf(id);
+    await expect(change()).rejects.toMatchObject({
+        name: 'RotationUnopenedError',
+        items: [{ id, what: 'earlier-version' }],
+    });
+    expect(await f.running()).not.toBeNull();
+    expect(await entriesOf(id)).toEqual([entry]);
+
+    await may(['billing', 'guardian', 'members']);
+    await change();
+    expect(await f.running()).toBeNull();
+    const read = await readsPast(drives, await present(id), past);
+    expect(buffer(read.contentKey).equals(buffer(past.contentKey))).toBe(true);
+});

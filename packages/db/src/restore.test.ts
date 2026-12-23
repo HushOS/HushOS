@@ -256,9 +256,13 @@ describe('a restore of a file as it no longer is, changes nothing', () => {
         const above = await run.send(folder, root);
         // The folder has its new key and the file not yet: nothing new goes under the old one.
         expect(await refused(input)).toBe('rotating');
-        await run.send(file, above.now);
+        const { now } = await run.send(file, above.now);
         await run.finish();
         expect(await refused(input)).toBe('stale');
+        // Read again but for the key: a record is never put under one that ended.
+        const { version, ...rest } = await restoring(own, now, past);
+        const { keyId } = input.version;
+        expect(await refused({ ...rest, version: { ...version, keyId } })).toBe('stale');
     });
     test('another file’s version, the present one, one deleted, or one that isn’t in its form', async () => {
         const past = await older(own, file, owner.userId);

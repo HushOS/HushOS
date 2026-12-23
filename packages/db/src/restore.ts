@@ -13,6 +13,7 @@ import {
     walk,
 } from './drive';
 import { inFrozen } from './kept';
+import { isPastKey } from './history';
 import { driveNodes, driveObjects, fileVersions } from './schema';
 
 /*
@@ -53,7 +54,7 @@ export async function restoreAsNew(input: RestoreInput) {
         const { refused } = await standing(tx, userId, chain);
         if (refused) return { status: refused };
         if (chain.trashed) return { status: 'trashed' as const };
-        // A new record goes under the file's own key: one a removed member may still hold is none for it.
+        // A new record goes under the file's own key, which a key change that hasn't reached it is about to end.
         if (await underUnrotatedParent(tx, workspaceId, chain))
             return { status: 'rotating' as const };
         if (await inFrozen(tx, nodeId)) return { status: 'frozen' as const };
@@ -68,7 +69,11 @@ export async function restoreAsNew(input: RestoreInput) {
             .for('update');
         const presentId = node?.currentVersionId ?? null;
         if (!node || presentId === null) return { status: 'not-found' as const };
-        if (presentId !== input.expectedVersionId || node.changeSeq !== input.changeSeq)
+        if (
+            presentId !== input.expectedVersionId ||
+            node.changeSeq !== input.changeSeq ||
+            (await isPastKey(tx, nodeId, version.keyId))
+        )
             return { status: 'stale' as const, currentVersionId: presentId };
         const [from] = await tx
             .select({

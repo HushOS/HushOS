@@ -26,8 +26,8 @@ import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
  * 1 is the statement's version, the only one there is. Under it a list closes a key and nothing else, and the entry's
  * third part stays zeros.
  *
- * The list closes a key once, in the key change that ends it. Whoever was shut out by that change still has the key:
- * a version put under it since is on no list the entry names. The hushos-core crate is held to the same cases
+ * The list closes a key once, in the key change that ends it, and is of the versions under the key then: one that
+ * turns up there later is on no list the entry names. The hushos-core crate is held to the same cases
  * (fixtures/history-cases.json).
  */
 

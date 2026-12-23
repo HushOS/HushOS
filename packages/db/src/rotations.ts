@@ -1488,7 +1488,7 @@ export async function rotateNodeIn(
             },
             plan,
         );
-    await dropKeptNames(tx, item.id, rotated.hold);
+    await dropKeptNames(tx, item.id, rotated.hold || plan?.incomplete);
     // Every drop, as evidence that outlives the record: whose signature, which, who, when, and
     // every field of the previous re-keyer's statement that this rotation overwrites or a purge
     // takes (the envelope they sealed, its epoch, the node's kind or the version's object and

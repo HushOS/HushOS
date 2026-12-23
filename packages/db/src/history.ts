@@ -30,6 +30,7 @@ type Earlier = {
     key_id: Buffer | null;
     key_epoch: number | null;
     key_id_waits: boolean;
+    unopened: boolean;
 };
 type EntryRow = {
     node_id: string;
@@ -44,7 +45,7 @@ const named = (keyId: Uint8Array) => Buffer.from(keyId).toString('base64url');
 async function earlierOf(tx: Tx, nodeIds: readonly string[]) {
     const { rows } = await tx.execute<Earlier>(sql`
         select v.node_id, v.id, v.object_id, o.content_suite, v.content_key_envelope, v.signer, v.signature,
-               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits
+               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits, v.unopened
         from file_versions v join drive_objects o on o.id = v.object_id
         where v.node_id = any(${uuids(nodeIds)}) and v.status = 'ready' and v.superseded_at is not null
         order by v.node_id, v.id`);
@@ -77,7 +78,7 @@ export function listOf(versions: readonly Earlier[]) {
     );
 }
 
-/* A key that an earlier version is under and no list closes yet. */
+/* A key that an earlier version is under and no list closes yet, or only one by a device that didn't have the key. */
 export type OpenKey = {
     keyId: Buffer;
     count: number;
@@ -107,7 +108,8 @@ export async function historyWork(tx: Tx, nodeIds: readonly string[]) {
         if (!work) out.set(nodeId, (work = { entries: [], open: [], unnamed: [] }));
         return work;
     };
-    const entries = await entriesOf(tx, nodeIds);
+    // One without an envelope was closed by a device that didn't have the key: it is closed again by one that does.
+    const entries = (await entriesOf(tx, nodeIds)).filter((entry) => entry.key_envelope);
     const closed = new Set(entries.map((entry) => `${entry.node_id}:${named(entry.key_id)}`));
     for (const entry of entries)
         of(entry.node_id).entries.push({
@@ -158,6 +160,8 @@ export type RingPlan = {
     entries: { keyId: Buffer; keyEnvelope: Buffer | null; had: boolean }[];
     closes: Map<string, { listed: Buffer; signature: Buffer }>;
     signerKeyVersion: number;
+    /* A past key goes along as it is, or a version without a name: what is kept of the file may open it. */
+    incomplete: boolean;
 };
 export type RingRefusal = 'stale' | 'bad-signature' | 'unsupported';
 
@@ -165,7 +169,9 @@ const once = (ids: readonly string[]) => new Set(ids).size === ids.length;
 
 /*
  * A batch's ring against the rows, with nothing written yet. `stale`: it isn't of the versions and keys that are
- * here, and the device reads again.
+ * here, and the device reads again. `unsupported`: a part of it is for the owner, or someone who manages the family,
+ * as it is of the item's other records (rotateNodeIn): what waits, and what the device couldn't open, but for what one
+ * of theirs has left as it is before.
  */
 export async function planRing(
     tx: Tx,
@@ -217,6 +223,8 @@ export async function planRing(
               .from(accountIdentities)
               .where(eq(accountIdentities.userId, signer.userId))
         : [];
+    // As for a signature that doesn't hold: the account has no keys that could have made one.
+    if (ring.closes.length && !identity) return 'bad-signature';
     const signerKeyVersion = identity?.keyVersion ?? 0;
     const closes: RingPlan['closes'] = new Map();
     for (const { keyId, signature } of ring.closes) {
@@ -224,9 +232,9 @@ export async function planRing(
         const there = under.get(key);
         if (!there) return 'stale';
         const row = had.get(key);
-        // A list is made once, but for one that nobody who may has compared yet.
-        if (row && !row.waits) return 'stale';
-        if (row && !holder) return 'unsupported';
+        // A list is made once, but for one that nobody who may has compared yet, and by a device that has the key.
+        if (row?.key_envelope && !row.waits) return 'stale';
+        if (row?.key_envelope && !holder) return 'unsupported';
         const listed = listOf(there);
         const statement = historyListStatement({
             workspaceId,
@@ -240,11 +248,22 @@ export async function planRing(
         closes.set(key, { listed, signature });
     }
     if ([...under.keys()].some((key) => !had.has(key) && !closes.has(key))) return 'stale';
+    const shut = ring.entries
+        .filter((entry) => !entry.keyEnvelope)
+        .map((entry) => named(entry.keyId));
+    const nameless = [...names].flatMap(([id, key]) => (key ? [] : [byId.get(id)!]));
+    const leftBefore = (key: string) => {
+        const row = had.get(key);
+        return row !== undefined && (!row.key_envelope || row.key_epoch !== input.keyEpoch);
+    };
+    if (!holder && !(shut.every(leftBefore) && nameless.every((version) => version.unopened)))
+        return 'unsupported';
     return {
         input: ring,
         entries: ring.entries.map((entry) => ({ ...entry, had: had.has(named(entry.keyId)) })),
         closes,
         signerKeyVersion,
+        incomplete: shut.length + nameless.length > 0,
     };
 }
 
@@ -302,13 +321,17 @@ export async function withPastKeys(tx: Tx, nodeIds: readonly string[]) {
 }
 export const hasPastKeys = async (tx: Tx, nodeId: string) =>
     (await withPastKeys(tx, [nodeId])).length > 0;
+/* Whether the key an app names for a new record of the file is one of its past ones: the app has to read it again. */
+export async function isPastKey(tx: Tx, nodeId: string, keyId: Buffer | null | undefined) {
+    return !!keyId && (await pastKeysOf(tx, nodeId, [keyId])).length > 0;
+}
 
 /*
  * Said in the transaction before a file with past keys gets another key: the database takes that only from a release
  * that says so (the triggers in the migration 20261223020813_past_keys).
  */
 export async function carriesPastKeys(tx: Tx) {
-    await tx.execute(sql`select set_config('hushos.carries_past_keys', 'yes', true)`);
+    await tx.execute(sql`select set_config('drive.carries_past_keys', 'yes', true)`);
 }
 
 /* The batch's ring written: `waits` for one a manager's device has still to compare. */
@@ -361,6 +384,7 @@ export async function writeRing(
                           }
                         : {}),
                     ...list,
+                    ...(list && waits ? { waits } : {}),
                 })
                 .where(at);
     }
@@ -370,8 +394,9 @@ export async function writeRing(
             .set({
                 keyId: key?.id ?? null,
                 keyEpoch: key?.epoch ?? null,
-                // Without a name still, it waits on: a kept key this device hasn't got may open it.
-                keyIdWaits: key ? waits : sql`${fileVersions.keyIdWaits} or ${waits}`,
+                // Without a name still, it waits on if it did: a kept key this device hasn't got may open it.
+                ...(key ? { keyIdWaits: waits } : {}),
+                unopened: !key,
             })
             .where(and(eq(fileVersions.id, versionId), eq(fileVersions.nodeId, nodeId)));
     await dropUnusedKeys(tx, [nodeId]);
@@ -379,7 +404,8 @@ export async function writeRing(
 
 /*
  * The past keys nothing is under any more: their last version was deleted, or was given another key's name. They
- * stay while the file waits to be compared, as everything that is kept of it does.
+ * stay while the file waits to be compared, as everything that is kept of it does, and while it has an earlier
+ * version nobody knows the key of: that may be one of them.
  */
 export async function dropUnusedKeys(tx: Tx, nodeIds: readonly string[]) {
     if (!nodeIds.length) return;
@@ -387,7 +413,8 @@ export async function dropUnusedKeys(tx: Tx, nodeIds: readonly string[]) {
         delete from drive_history_keys k
         where k.node_id = any(${uuids(nodeIds)})
           and not exists (select 1 from file_versions v
-                          where v.node_id = k.node_id and v.key_id = k.key_id and v.status = 'ready')
+                          where v.node_id = k.node_id and v.status = 'ready'
+                            and (v.key_id = k.key_id or (v.key_id is null and v.superseded_at is not null)))
           and not exists (select 1 from drive_replaced_parts p where p.node_id = k.node_id)`);
 }
 

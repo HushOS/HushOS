@@ -97,10 +97,13 @@ export async function hasKeptKey(tx: Tx, nodeId: string) {
 
 /*
  * Kept rows that outlive a key change of their item: it carried a part of it that opened with nothing,
- * while some of what is kept was out of reach. They stay for as long as that part does.
+ * while some of what is kept was out of reach. They stay for as long as that part does. A past key that isn't
+ * sealed under the item's present one (history.ts) is such a part.
  */
 const HELD = sql`k.held and (n.metadata_unopened or exists (
-    select 1 from file_versions v where v.node_id = n.id and v.unopened and v.status = 'ready'))`;
+    select 1 from file_versions v where v.node_id = n.id and v.unopened and v.status = 'ready')
+    or exists (select 1 from drive_history_keys h where h.node_id = n.id
+               and (h.key_envelope is null or h.key_epoch <> n.key_epoch)))`;
 
 type Replacing = {
     workspaceId: string;
@@ -466,7 +469,7 @@ export async function hasReplacedIn(tx: Tx, workspaceId: string, nodeId: string)
  * In a family folder a member who doesn't manage the family may run the key change an ended share
  * owes, and so drops what was kept, unchecked by a manager.
  *
- * `hold`: something of it was carried that a key out of reach may open, and all that is kept stays
+ * `hold`: something of it was carried that a key out of reach may open, a past key say, and all that is kept stays
  * (HELD). Called once the item has its new records and marks.
  */
 export async function dropKeptNames(tx: Tx, nodeId: string, hold = false) {
