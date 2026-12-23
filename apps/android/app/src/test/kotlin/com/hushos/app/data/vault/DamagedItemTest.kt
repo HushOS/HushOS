@@ -527,6 +527,29 @@ class DamagedItemTest {
         assertEquals("owed no more", emptyList<Pair<String, String>>(), PendingRotations.of(app).all())
     }
 
+    /*
+     * The server takes no key change from this version, and the first item owed doesn't open here. Fails if the refusal is lost
+     * with its name, or if what is owed after it is never asked about: nobody would be told that only an update helps.
+     */
+    @Test
+    fun aRefusalOfThisVersionIsToldWithoutTheItemsName() {
+        val first = server.folder(server.root, "First")
+        val second = server.folder(server.root, "Second")
+        server.damage(first)
+        val pending = PendingRotations.of(app)
+        pending.add(server.workspace, first)
+        Thread.sleep(2)
+        pending.add(server.workspace, second)
+        vault.buildCatalogue()
+        server.extraRoutes = { _, segments, _, _ ->
+            if ("rotation" in segments) 426 to org.json.JSONObject().put("code", "unsupported").put("message", "Update HushOS to finish this.") else null
+        }
+        val told = try { org.junit.Assert.assertThrows(KeysNeedUpdate::class.java) { vault.finishRotations() } } finally { server.extraRoutes = null }
+        assertEquals(listOf(null, "Second"), told.names)
+        assertEquals(listOf(first, second), pending.all().map { it.second })
+        assertEquals("Some keys haven’t changed yet. Update HushOS to finish it.", com.hushos.app.ui.drive.StopWords.tooOld(listOf(null)))
+    }
+
     /* Two changes owed, the first's item damaged: the second finishes, and the first stays owed. Fails if it waits, or is dropped as deleted. */
     @Test
     fun anOwedKeyChangeThatCantFinishHoldsUpNoOther() {

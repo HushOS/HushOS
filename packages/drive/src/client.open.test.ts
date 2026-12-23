@@ -835,7 +835,11 @@ describe('an own-drive operation and the drive it was asked of', () => {
         const l = ledger();
         const h = await setup('saved', {
             ledger: l.ledger,
-            trustGrantee: async () => ({ encryptionPublicKey: 'x', kemPublicKey: 'k' }),
+            trustGrantee: async () => ({
+                keyVersion: 1,
+                encryptionPublicKey: 'x',
+                kemPublicKey: 'k',
+            }),
         });
         await h.client.open(USER);
         h.identity.resolve();
@@ -971,7 +975,7 @@ describe('what was asked of a drive the server replaced', () => {
         await client.ready();
         const sharing = client.share(
             { ...root, name: 'Drive' } as DriveNode,
-            { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+            { userId: 'sam', keyVersion: 1, encryptionPublicKey: 'x', kemPublicKey: 'k' },
             'viewer',
             {
                 signal: stop.signal,
@@ -1389,7 +1393,7 @@ describe('sharing through the write gate', () => {
         await expect(
             h.client.share(
                 notes,
-                { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+                { userId: 'sam', keyVersion: 1, encryptionPublicKey: 'x', kemPublicKey: 'k' },
                 'viewer',
                 {
                     onSend: () => {
@@ -1438,7 +1442,7 @@ describe('sharing through the write gate', () => {
         h.net.held = deferred();
         await h.client.share(
             notes,
-            { userId: 'sam', encryptionPublicKey: 'x', kemPublicKey: 'k' },
+            { userId: 'sam', keyVersion: 1, encryptionPublicKey: 'x', kemPublicKey: 'k' },
             'viewer',
         );
         await h.client.changesSince(WS, 2);

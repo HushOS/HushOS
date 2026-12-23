@@ -452,6 +452,7 @@ describe('a folder shared outside the family, set aside after a member’s batch
                 trustGranters: async (asked) =>
                     asked.map(() => ({
                         keys: {
+                            keyVersion: trusts.keyVersion,
                             signingPublicKey: trusts.signingPublicKey,
                             mlDsaPublicKey: trusts.mlDsaPublicKey,
                         },

@@ -392,8 +392,15 @@ export type Granter = SharedWithMeView['granter'];
  * stays shut until they seal it again.
  */
 export type TrustedGranter = {
+    /* The version those keys are, which a share to or from version 3 keys names. */
+    keyVersion: number;
     signingPublicKey: string;
     mlDsaPublicKey: string;
+    /*
+     * The link of their own upgrade, as served: the worker checks it, and a share
+     * signed before that upgrade then opens too (docs/identity-v3-design.md 3).
+     */
+    upgrade?: ServedIdentity['upgrade'];
     /*
      * Set when the pin followed keys the granter has since replaced: a share
      * that will not open under the current key is then most likely one sealed
@@ -401,8 +408,12 @@ export type TrustedGranter = {
      */
     replaced?: { name: string };
 };
-/* A grantee's keys as a pin vouches for them: share suite 4 needs the KEM key. */
-export type TrustedGrantee = { encryptionPublicKey: string; kemPublicKey: string | null };
+/* A grantee's keys as a pin vouches for them, and the version they are: a share needs the KEM key. */
+export type TrustedGrantee = {
+    keyVersion: number;
+    encryptionPublicKey: string;
+    kemPublicKey: string | null;
+};
 /*
  * Records checked by a verifier other than driveVerify (a family folder's,
  * groupVerify): each node's metadata and versions, with the group whose
@@ -822,6 +833,11 @@ export type GrantOptions = {
     signal?: AbortSignal;
     /* Told as the request goes out: from then on only its answer says whether anything was granted. */
     onSend?: () => void;
+    /*
+     * A share's: the person's keys as the server has them now, checked against their pin. Asked when
+     * the server says something changed and the item didn't, and the share goes once more if they moved.
+     */
+    keysAgain?: () => Promise<TrustedGrantee>;
 };
 
 /*
@@ -4360,13 +4376,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * grantees mount what was shared with them as roots of their own, opening
      * each envelope with the granter's key the app has decided to trust.
      */
-    function share(
+    async function share(
         node: DriveNode,
-        contact: { userId: string; encryptionPublicKey: string; kemPublicKey: string | null },
+        contact: { userId: string } & TrustedGrantee,
         role: ShareRole,
         bound: GrantOptions = {},
     ) {
-        return grantSeen(node, (now, startedIn) => shareOnce(now, contact, role, bound, startedIn));
+        const grant = (to: TrustedGrantee) =>
+            grantSeen(node, (now, startedIn) =>
+                shareOnce(now, { ...to, userId: contact.userId }, role, bound, startedIn),
+            );
+        try {
+            return await grant(contact);
+        } catch (error) {
+            // The item is as it was shown: then their keys may be what moved, by an upgrade just now.
+            if (!bound.keysAgain || !(error instanceof DriveApiError) || error.code !== 'stale')
+                throw error;
+            const now = await bound.keysAgain();
+            if (now.kemPublicKey === contact.kemPublicKey) throw error;
+            return grant(now);
+        }
     }
     /*
      * A share or a link of `node` as it was shown. The server refuses one that names a row it has
@@ -4426,7 +4455,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         startedIn: number,
     ) {
         if (!currentUserId) throw new Error('Open Drive first.');
-        // Share suite 4 seals to the KEM key too; there is no sealing to X25519 alone any more.
+        // A share is sealed to the KEM key too; there is no sealing to X25519 alone any more.
         if (!contact.kemPublicKey)
             throw new Error('Nothing was shared. They need to sign in to HushOS once more first.');
         const ws = node.workspaceId;
@@ -4438,6 +4467,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             granteeUserId: contact.userId,
             granteePublicKey: contact.encryptionPublicKey,
             granteeKemPublicKey: contact.kemPublicKey,
+            granteeKeyVersion: contact.keyVersion,
             role,
         });
         const changeSeq = seenSeq(node);
@@ -4485,8 +4515,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         return api.workspaceGrants(ws);
     }
     /*
-     * Seals shares again in suite 4, signed by this account's current keys: any
-     * share in an older suite, any whose grantee's pin followed a succession
+     * Seals shares again, signed by this account's current keys: any
+     * share in a suite that no longer opens (1 to 3), any whose grantee's pin followed a succession
      * (their new keys), and with `all`, every share in the ledger (after this
      * account replaced its own keys). Runs in the background after Drive opens;
      * a grantee whose served keys the pin refuses is skipped and counted, never
@@ -4536,7 +4566,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         for (const share of mine.shares) {
             const grantee = share.grantee.id;
             if (waiting.has(grantee) && !owed.has(grantee)) owed.set(grantee, true);
-            if (share.suite === 4 && !all && !waiting.has(grantee)) continue;
+            if (share.suite >= 4 && !all && !waiting.has(grantee)) continue;
             // Only a share in this account's own Drive: one it made elsewhere is in a family folder,
             // where sharing is not offered (design 3.4) and the worker and server refuse to seal.
             if (options.view || share.node.workspaceId !== ownWorkspace) {
@@ -4573,6 +4603,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     granteeUserId: grantee,
                     granteePublicKey: keys.encryptionPublicKey,
                     granteeKemPublicKey: keys.kemPublicKey,
+                    granteeKeyVersion: keys.keyVersion,
                 });
                 await api.resealShare(node.workspaceId, share.id, {
                     keyEpoch: node.keyEpoch,
@@ -6152,6 +6183,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                             granteeUserId: share.granteeUserId,
                                             granteePublicKey: share.grantee.encryptionPublicKey,
                                             granteeKemPublicKey: share.grantee.kemPublicKey,
+                                            granteeKeyVersion: share.grantee.keyVersion,
                                             record: share.record ?? null,
                                         };
                                     // The server names the grantee; the ledger says whether the
@@ -6180,6 +6212,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                                         granteeUserId: share.granteeUserId,
                                         granteePublicKey: keys.encryptionPublicKey,
                                         granteeKemPublicKey: keys.kemPublicKey,
+                                        granteeKeyVersion: keys.keyVersion,
                                     };
                                 }),
                             )
@@ -6832,17 +6865,19 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 let waiting = false;
                 try {
                     if (!granteeUserId) throw new Error('Shares cannot be opened on this client.');
-                    // The granter's current key only: a share signed before they replaced
-                    // their keys waits for them to seal it again.
-                    const { signingPublicKey, mlDsaPublicKey, replaced } = trusted[at]!();
+                    // The granter's current keys, or those their own upgrade replaced: a share
+                    // signed before they replaced their keys waits for them to seal it again.
+                    const { replaced, ...keys } = trusted[at]!();
                     try {
                         await rpc('driveOpenShare', {
                             workspaceId: received.workspaceId,
                             nodeId: received.node.id,
                             keyEpoch: received.keyEpoch,
                             granterUserId: received.granter.id,
-                            granterSigningPublicKey: signingPublicKey,
-                            granterMlDsaPublicKey: mlDsaPublicKey,
+                            granterKeyVersion: keys.keyVersion,
+                            granterSigningPublicKey: keys.signingPublicKey,
+                            granterMlDsaPublicKey: keys.mlDsaPublicKey,
+                            granterUpgrade: keys.upgrade,
                             granteeUserId,
                             // Not recorded on the share: the worker tries this account's identities in turn.
                             granteeKeyVersion: null,
@@ -6920,6 +6955,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 record: received.family.record,
                 sharer: {
                     userId: maker.id,
+                    keyVersion: keys.keyVersion,
+                    upgrade: keys.upgrade,
                     signingPublicKey: keys.signingPublicKey,
                     mlDsaPublicKey: keys.mlDsaPublicKey,
                 },

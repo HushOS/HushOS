@@ -118,7 +118,8 @@ The device ledger has no write functions at all. It needs no identity and holds 
 
 - **Several workspaces per store.**
     - The iPhone's mirror is already keyed by `(workspace_id, id)`.
-    - Android's needs a migration to the same key, with every lookup, tombstone and purge scoped by workspace.
+    - Android's gives families tables of their own in the same file, shaped as the iPhone's, and leaves the own drive's `nodes` and `purged` as they are (decided 2026-12-23): a migration of somebody's own copy would be a risk for no gain today. Two shapes are not the aim. They end when Android's own drive moves to the shared feed (`docs/client-design.md`, step 4).
+    - Whatever empties the store empties those tables too: a sign-out, a wipe, an account removed, another account signing in.
     - Thumbnails say whose they are on both phones, and a removed family's go by workspace (built, #645).
     - A build clears only workspaces that are neither the own nor in the inventory.
     - Family pulls move onto the crate's `Feed`, one per workspace: they resume from their cursor and take the feed turn.
@@ -366,15 +367,19 @@ The web goes first: it already has a copy of each family folder and the write ga
     - Who wrote a row, judged by the kept list, came after it with the members' keys and names (`crates/hushos-core/src/groups/device_people.rs`). A signature that fits none of the kept keys reads "Couldn't check" there and never "Unverified": its writer may have new keys since, or have joined since. Nor does the device vouch for anyone the list doesn't name, whoever this person checked. An answer of the check, accepted or refused, closes the record, so no mark from the device stays beside it. Words that aren't the ones a kept signature covers, and a member whose keys differ from the ones this person checked, are said as online.
     - The core won't keep a folder's key unless the app hands it the guard it stored, and that guard covers the accepted list.
 9. `AreaLedger::open_batch`, with the TypeScript twin, fixtures and fuzz.
+    - Built (`crates/hushos-core/src/groups/area_batch.rs`), with `read_device_batch` for a family read from the device. Nothing calls them yet.
+    - It decides nothing of its own. Every row goes through `open_listed_node`, in the batch's order and under one hold of the ledger. What runs in parallel before that is only the opening of each envelope under the parent key it is likely wrapped under, and the ledger takes the result only where it comes to the same parent key. So the cache, the roots, the previous keys and a walk's pending keys follow the serial rules without a second copy of them.
+    - The web has no batch: libsodium runs on the worker's one thread, so there is nothing to spread. Its twin is the same rows opened one at a time, in shared scenarios and in the fuzz target (`openBatch` in `area-ledger-scenarios.json`).
+    - Timed once on GitHub's 4-core Linux machine (2026-12-23): 10,000 rows with names take 62 ms on 4 threads and 117 ms one at a time. The ledger is held for about 16 of the 62, one row after another, so that is where to look first if a phone is slow.
 
 **The phones,** after the sealed kept files are in:
 
-10. **The store:** the Android migration, the schema, the inventory and states, the kept keys and the members' keys and names, family pulls on `Feed`. Nothing draws from it yet. `Family rows` and `Build family index` signposts and Android's `Trace` sections come with it, for the numbers before.
+10. **The store:** Android's tables for families, the schema, the inventory and states, the kept keys and the members' keys and names, family pulls on `Feed`. Nothing draws from it yet. `Family rows` and `Build family index` signposts and Android's `Trace` sections come with it, for the numbers before.
 11. **The draw from the device,** with batches, on the iPhone and Android together. The server requires `keyEpoch` in family folders before this one is released. That turns away moves and restores from phone apps up to 1.15.0, so the owner hears of it first.
     - An accepted newer list ends nothing by itself. A folder it re-keyed or deleted stays readable from the device until the app calls `close_device` for it, so both apps do that when the check answers, for the folders whose key or place in the list changed. A refused list ends it in the core, and nothing opens from the device again in that session until a list is accepted.
 12. **The numbers after,** written here.
 
-Measured apart on the phones: a reopen; a launch into a family folder; a cold check, a warm one, and one with a missing self-grant; the own drive's first rows with families present. On the iPhone 16 Pro and the Android emulator; the Mac by an interval in `FamilyEnumerator`.
+Measured apart on the phones: a reopen; a launch into a family folder; a cold check, a warm one, and one with a missing self-grant; the own drive's first rows with families present. On the iOS simulator and the Android emulator, before and after on the same machine at a similar load, and on a real phone if the owner offers one; the Mac by an interval in `FamilyEnumerator`. A simulator's numbers compare only with each other, and are never given as a phone's.
 
 ## 6. Decided
 

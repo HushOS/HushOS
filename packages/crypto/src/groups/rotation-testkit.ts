@@ -727,6 +727,7 @@ export async function walk(c: RotationCase) {
                     signer: () => ({
                         userId: walker.userId,
                         signingKey: walker.signer.signingKey,
+                        keyVersion: walker.served.keyVersion,
                         hybridKeys: () => walker.signer,
                     }),
                 }),

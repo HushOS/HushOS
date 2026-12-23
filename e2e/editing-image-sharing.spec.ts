@@ -187,8 +187,8 @@ test('the question before a save holds through a close, and is asked again by Sa
     await expect(stage(page)).toBeVisible({ timeout: 60_000 });
     await removeDetails(page, false, true);
     const held = Promise.withResolvers<void>();
-    const waiting = page.waitForRequest('**/api/drive/shares/mine');
-    await page.route('**/api/drive/shares/mine', async (route) => {
+    const waiting = page.waitForRequest('**/api/drive/shares/given');
+    await page.route('**/api/drive/shares/given', async (route) => {
         await held.promise;
         await route.continue();
     });
@@ -201,10 +201,10 @@ test('the question before a save holds through a close, and is asked again by Sa
     await expect(dialog(page).getByRole('button', { name: 'More', exact: true })).toBeDisabled();
     await dialog(page).getByRole('button', { name: 'Close preview' }).click();
     await expect(asked).toContainText('Discard your changes?');
-    const answered = page.waitForResponse('**/api/drive/shares/mine');
+    const answered = page.waitForResponse('**/api/drive/shares/given');
     held.resolve();
     await answered;
-    await page.unroute('**/api/drive/shares/mine');
+    await page.unroute('**/api/drive/shares/given');
     // Only this person can open the photo, so that answer would have saved it, behind the question.
     await asked.getByRole('button', { name: 'Keep editing' }).click();
     await expect(save(page)).toBeEnabled();

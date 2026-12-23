@@ -1160,7 +1160,12 @@ final class DriveStore {
         return chain
     }
 
-    func isOwn(_ item: Opened) -> Bool { !isFamily(item) && (myWorkspace == nil || item.node.workspaceId == myWorkspace) }
+    /* Whose `item` is, for what is said about who can open it; `.unknown` until this account's own workspace is loaded. */
+    func owner(of item: Opened) -> ItemOwner {
+        ItemOwner.of(workspace: item.node.workspaceId, family: isFamily(item), own: myWorkspace, received: mounts.lazy.map(\.share.workspaceId))
+    }
+
+    func isOwn(_ item: Opened) -> Bool { owner(of: item) == .own }
 
     /*
      * Whether this person may change `item`'s content here (the text editor): their own, a family folder's

@@ -55,6 +55,7 @@ final class FileProviderUIController: FPUIActionExtensionViewController {
     }
 
     private func show<V: View>(_ view: V) {
+        overrideUserInterfaceStyle = Appearance.current.style
         let host = UIHostingController(rootView: view)
         addChild(host)
         host.view.frame = self.view.bounds

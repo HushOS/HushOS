@@ -41,7 +41,7 @@ function node(id: string, parentId: string | null): NodeView {
 }
 
 const identity = (id: string): ServedIdentity => ({
-    keyVersion: 1,
+    keyVersion: 7,
     identityVersion: 2,
     encryptionPublicKey: `x25519-${id}`,
     signingPublicKey: `ed25519-${id}`,
@@ -61,11 +61,13 @@ function ledgerOf(state: Awaited<ReturnType<SharingLedger['read']>>): SharingLed
 }
 
 function harness(
-    shareSuites: Record<string, 1 | 2 | 3 | 4> = {},
+    shareSuites: Record<string, 1 | 2 | 3 | 4 | 5> = {},
     /* What the worker calls the root's metadata; A's is always someone not checked. */
     rootVerdict = 'verified',
 ) {
     const sealedFor: string[] = [];
+    /* The key version each share was sealed to, by the worker's own call or in a key change. */
+    const sealedToVersions: unknown[] = [];
     const resealed: string[] = [];
     const rotated: { shares: string[]; links: string[] }[] = [];
     const wired: unknown[] = [];
@@ -173,6 +175,7 @@ function harness(
                 };
             case 'driveSealShare':
                 sealedFor.push(input.granteeUserId as string);
+                sealedToVersions.push(input.granteeKeyVersion);
                 return { shareEnvelope: 'se' };
             case 'driveVerify': {
                 const nodes = input.nodes as { id: string; versions: { id: string }[] }[];
@@ -199,9 +202,11 @@ function harness(
                 return { metadataEnvelope: 'renamed', metadataSignature: 'rsig' };
             case 'driveRotateNodes': {
                 const nodes = input.nodes as {
-                    shares: { id: string }[];
+                    shares: { id: string; granteeKeyVersion?: number }[];
                     links: { id: string }[];
                 }[];
+                for (const n of nodes)
+                    sealedToVersions.push(...n.shares.map((s) => s.granteeKeyVersion));
                 rotatedWith.push(input.signers);
                 groupWith.push(input.group ?? null);
                 for (const n of nodes)
@@ -234,6 +239,7 @@ function harness(
         }
     }) as unknown as Rpc;
     const trustGrantee = async (granteeUserId: string, served: ServedIdentity) => ({
+        keyVersion: served.keyVersion,
         encryptionPublicKey: `pinned-${granteeUserId}`,
         kemPublicKey: served.kemPublicKey!,
     });
@@ -242,6 +248,7 @@ function harness(
         rpc,
         trustGrantee,
         sealedFor,
+        sealedToVersions,
         resealed,
         rotated,
         rotatedWith,
@@ -312,6 +319,7 @@ describe('sealing again', () => {
         await client.open('owner');
         await client.rotate(node(A, ROOT) as never);
         expect(h.rotated).toEqual([{ shares: ['share-g1'], links: [] }]);
+        expect(h.sealedToVersions).toEqual([7]);
     });
 
     test('without a ledger nothing is sealed again, and without a pin check no share is', async () => {
@@ -326,8 +334,8 @@ describe('sealing again', () => {
 });
 
 describe('sealing again after a succession', () => {
-    test('suite 4 shares are sealed again only for grantees whose pin followed a succession', async () => {
-        const h = harness({ g1: 4, g2: 4 });
+    test('shares of suites 4 and 5 are sealed again only for grantees whose pin followed a succession', async () => {
+        const h = harness({ g1: 5, g2: 4 });
         const done: string[][] = [];
         const client = createDriveClient(h.rpc, h.api, {
             trustGrantee: h.trustGrantee,
@@ -340,6 +348,7 @@ describe('sealing again after a succession', () => {
         await client.open('owner');
         expect(await client.upgradeShares()).toEqual({ resealed: 1, refused: 0 });
         expect(h.sealedFor).toEqual(['g2']);
+        expect(h.sealedToVersions).toEqual([7]);
         // Every share to g2 went through, so the pin may stop asking.
         expect(done).toEqual([['g2']]);
     });
@@ -649,6 +658,7 @@ describe('signatures', () => {
             trustGranters: async (asked) =>
                 asked.map(() => ({
                     keys: {
+                        keyVersion: 2,
                         signingPublicKey: 'ed25519-granter-newer',
                         mlDsaPublicKey: 'ml-dsa-granter-newer',
                         replaced: { name: 'Maya' },
@@ -667,6 +677,7 @@ describe('signatures', () => {
             trustGranters: async (asked) =>
                 asked.map(() => ({
                     keys: {
+                        keyVersion: 2,
                         signingPublicKey: 'ed25519-granter-now',
                         mlDsaPublicKey: 'ml-dsa-granter-now',
                     },

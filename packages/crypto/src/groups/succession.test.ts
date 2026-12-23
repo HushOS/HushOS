@@ -504,6 +504,7 @@ describe('succession in the worker', () => {
             granteeUserId: USER,
             granteePublicKey: first.encryptionPublicKey,
             granteeKemPublicKey: first.kem!.publicKey,
+            granteeKeyVersion: first.keyVersion,
         })) as { shareEnvelope: string };
 
         // My own record, signed by the first identity.
@@ -586,6 +587,7 @@ describe('succession in the worker', () => {
             nodeId: B,
             keyEpoch: 2,
             granterUserId: FRIEND,
+            granterKeyVersion: friendIdentity.keyVersion,
             granterSigningPublicKey: friendIdentity.signingPublicKey,
             granterMlDsaPublicKey: friendIdentity.mlDsa!.publicKey,
             granteeUserId: USER,
@@ -613,6 +615,7 @@ describe('succession in the worker', () => {
         await expect(
             later('driveOpenShare', {
                 ...open,
+                granterKeyVersion: friendSecond.keyVersion,
                 granterSigningPublicKey: friendSecond.signingPublicKey,
                 granterMlDsaPublicKey: friendSecond.mlDsa!.publicKey,
             }),

@@ -1,4 +1,5 @@
 import { DriveApiError, type DriveApi, type LinkApi, type ReportApi } from '@hushos/drive/api';
+import { givenShares, receivedShares } from '@hushos/drive/people';
 import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
 import { createWriteGate } from '@hushos/drive/write-gate';
 import { anonymousApiClient, apiClient } from '@/lib/platform/api-client';
@@ -241,8 +242,8 @@ const serverApi: DriveApi = {
                 .shares({ id: shareId })
                 .envelope.put({ workspaceId, ...input }),
         ),
-    sharedWithMe: () => unwrapDrive(api().shares.get()),
-    sharedByMe: () => unwrapDrive(api().shares.mine.get()),
+    sharedWithMe: async () => receivedShares(await unwrapDrive(api().shares.received.get())),
+    sharedByMe: async () => givenShares(await unwrapDrive(api().shares.given.get())),
     createLink: (workspaceId, nodeId, input) =>
         unwrapDrive(
             api()
