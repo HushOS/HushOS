@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { createDownloadManager, type DownloadsState, type ZipEntry } from '@hushos/drive/downloads';
 import { makeZip, predictLength } from 'client-zip';
 import { useSyncExternalStore } from 'react';
+import { sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     downloadWorker,
@@ -11,6 +12,7 @@ import {
 import { clientFor, clientOfNode, fileNow } from '@/lib/drive/drive';
 import { maybeBeforeSave } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
+import { sentToRun } from '@/lib/drive/sent-by';
 
 /*
  * The app's download manager: the engine from @hushos/drive with the browser's
@@ -65,10 +67,13 @@ export function prepareDownloads() {
 
 /*
  * Downloads what `node` names, whatever its file's newest version is: one picked in Versions, what a
- * link shows, what a report holds.
+ * link shows, what a report holds. `ask`: in one's own drive, as `downloadNodes` asks.
  */
-export function downloadAsShown(node: DriveNode) {
-    return downloads.download([node], undefined, { asPicked: true });
+export function downloadAsShown(node: DriveNode, { ask = false } = {}) {
+    return downloads.download([node], undefined, {
+        asPicked: true,
+        ...(ask ? { confirm: askHere() } : {}),
+    });
 }
 
 /* Downloads a selection: one file as itself, otherwise a zip named after the folder it came from. */
@@ -79,8 +84,54 @@ export function downloadNodes(nodes: DriveNode[], folderName?: string) {
             : folderName && folderName !== 'Drive'
               ? folderName
               : 'HushOS files';
-    return downloads.download(nodes, zipName);
+    return downloads.download(nodes, zipName, { confirm: askHere() });
 }
+
+/*
+ * A file a stranger sent that can run is asked about once, before it is on the computer
+ * (components/drive/dialogs/run-question.tsx): of the files the download itself found, so one that came
+ * into a folder since it was drawn is among them. The questions, one after another, and the answers
+ * are the session's.
+ */
+export type RunQuestion = { files: DriveNode[]; answer: (yes: boolean) => void };
+let questions: RunQuestion[] = [];
+const agreed = new Set<string>();
+const listeners = new Set<() => void>();
+function tell(next: RunQuestion[]) {
+    questions = next;
+    for (const listener of listeners) listener();
+}
+const keyOf = (node: DriveNode) => `${node.id}:${node.currentVersion?.id}`;
+/* For one download, in the session it begins in: once that is over it asks nothing and is given up. */
+function askHere() {
+    const stands = sessionNow();
+    return (planned: DriveNode[]) => stands() && mayRun(planned);
+}
+function mayRun(planned: DriveNode[]): boolean | Promise<boolean> {
+    const files = sentToRun(planned).filter((node) => !agreed.has(keyOf(node)));
+    if (!files.length) return true;
+    return new Promise((answer) => tell([...questions, { files, answer }]));
+}
+export function answerRunQuestion(asked: RunQuestion, yes: boolean) {
+    if (!questions.includes(asked)) return;
+    tell(questions.filter((one) => one !== asked));
+    if (yes) for (const node of asked.files) agreed.add(keyOf(node));
+    asked.answer(yes);
+}
+authClient.store.subscribe((state, previous) => {
+    if (state.unlockedUserId === previous.unlockedUserId) return;
+    agreed.clear();
+    for (const asked of questions) answerRunQuestion(asked, false);
+});
+export const useRunQuestion = () =>
+    useSyncExternalStore(
+        (listener) => {
+            listeners.add(listener);
+            return () => void listeners.delete(listener);
+        },
+        () => questions[0] ?? null,
+        () => null,
+    );
 
 const EMPTY: DownloadsState = { downloads: [], active: 0, bytesPerSecond: 0 };
 export function useDownloads() {

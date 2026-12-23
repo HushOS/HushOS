@@ -237,6 +237,14 @@ export async function deviceOf(who: Person, pins: Person[]) {
         sleep: async () => {},
         now: () => new Date(),
         identities: async () => who.now,
+        openIdentity: async () => {
+            const { kemPublicKey } = await opened.call('identityOpen', {
+                userId: me,
+                ...who.now,
+                refresh: true,
+            });
+            return { kemPublicKey: kemPublicKey! };
+        },
         forgetFolders: async () => {},
         forgetCopies: async () => {},
         rotations,

@@ -218,6 +218,7 @@ extension FamilySync {
                 // An item's key change interrupted after it started: walked to its end first (a manager's device, or the
                 // member who started it), so it never holds the folder's later key changes back.
                 if let target = area.itemWalkTarget, manager || pending.started(in: workspaceId).contains(target.nodeId.lowercased()) {
+                    if leftForUpdate(target) { continue }
                     results.append(.rekeyed(try await vault.resumeItemRotation(target)))
                 } else if area.rotating {
                     // The top folder's key change (a walk's to finish) or someone else's item: the next check takes it up.
@@ -233,6 +234,10 @@ extension FamilySync {
                 if !results.isEmpty { out[workspaceId.lowercased()] = results }
             } catch let stopped as WalkStopped where stopped.waiting {
                 // Its shared items wait for the folder's list: the rest of the folder's due items after it.
+                out[area.workspaceId.lowercased()] = [.busy]
+            } catch let stopped as WalkStopped where stopped == .outdated {
+                // Nothing more is to be had of this folder before an update.
+                if let target = area.itemWalkTarget { leave(target) }
                 out[area.workspaceId.lowercased()] = [.busy]
             } catch {
                 // A session that ended stops here, for the caller to say; anything else leaves the folder's items due.

@@ -1,4 +1,4 @@
-import { contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
+import { lastChanged, contentSize, tagsOf, type DriveNode } from '@hushos/drive/client';
 import { integrityIssues, shownIntegrity, type IntegrityIssue } from '@hushos/drive/trust';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDownIcon, DownloadIcon, PackageIcon, XIcon } from 'lucide-react';
@@ -43,6 +43,7 @@ import {
 import { editableImage } from '@/lib/images/editable';
 import { extensionOf } from '@/lib/viewers/previews';
 import { saveSealedCopy } from '@/lib/drive/sealed-copy';
+import { sentOf, sentWords } from '@/lib/drive/sent-by';
 import { useSharpImage } from '@/lib/viewers/sharp-image';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
@@ -406,6 +407,8 @@ export function ItemDetails({
     const unverified = integrityIssues(node);
     // Written by someone this person's devices first saw and nobody checked: no mark, just so.
     const seenBy = useSeenBy(node);
+    // Sent through a link that lets people add files.
+    const sent = sentOf(node);
     // A re-keyed item names both people: who wrote it and who locked it again.
     const rekeyed = rekeyedLines(node, names);
     const dropped = droppedLines(node, names);
@@ -450,11 +453,11 @@ export function ItemDetails({
                 )}
                 {/*
                  * Two events on two clocks: Changed is the file's own last change, as the
-                 * uploader's device dated it (sealed with its name); Added is when it reached
+                 * device that sent it dated it (lastChanged); Added is when it first reached
                  * HushOS, on the server's clock. Not "Created": the content usually changed
                  * before it was added.
                  */}
-                <Fact label="Changed">{formatWhen(node.metadata?.modified ?? node.updatedAt)}</Fact>
+                <Fact label="Changed">{formatWhen(lastChanged(node))}</Fact>
                 <Fact label="Added">{formatWhen(node.createdAt)}</Fact>
                 {location && <Fact label="Folder">{location}</Fact>}
                 {/* Only when something did not verify: a verified item says nothing about it. */}
@@ -466,8 +469,15 @@ export function ItemDetails({
                         </span>
                     </Fact>
                 )}
-                {seenBy && !rekeyed.writtenBy && (
+                {sent && (
                     <Fact label="Added by">
+                        <span data-sent className="wrap-anywhere">
+                            <bdi>{sentWords(sent)}</bdi>
+                        </span>
+                    </Fact>
+                )}
+                {seenBy && !rekeyed.writtenBy && (
+                    <Fact label={sent ? 'Changed by' : 'Added by'}>
                         <SeenBy seen={seenBy} />
                     </Fact>
                 )}

@@ -19,11 +19,11 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.retain.retain
@@ -103,30 +103,39 @@ fun TwoStepScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) 
     /* Whether this phone holds the account's device key: it asks another device with it. Read with the settings. */
     var ownKey by remember { mutableStateOf(false) }
     var renaming by retain { mutableStateOf<TwoStepStatus.Method?>(null) }
-    /* Changing which kind is asked first: under way, and what the server said if it refused. */
+    /* Changing which kind is asked first is under way. */
     var moving by remember { mutableStateOf(false) }
-    var moveProblem by remember { mutableStateOf<String?>(null) }
+    /* Being read. */
+    var reading by remember { mutableStateOf(true) }
+    /* Changes that closed their page here. Together with `flow.reread`: every change that was made, or may have been. */
+    var changes by remember { mutableIntStateOf(0) }
+    /* Which of them `status` was read after. */
+    var readAfter by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val email = state.user?.email.orEmpty()
     // Whether this phone can use a passkey or security key for this server: only then can one be added.
     val passkeys = model.passkeys
 
     val flow = model.twoStepFlow
-    // Read again after every change, and whenever a reply was lost: nothing else says what the account now is.
-    LaunchedEffect(attempt, flow.reread) {
+    // Read again after every change, and whenever a reply was lost: nothing else says what the account now is. Asking for
+    // that is what puts the last answer out of sight (`Read`), so nobody who asks has to think of it.
+    val asked = changes to flow.reread
+    val stale = readAfter != asked
+    LaunchedEffect(attempt, asked, flow.edits) {
+        reading = true
         model.twoStep { TwoStep.status(it) }.fold(
             { next ->
                 ownKey = model.ownsDeviceKey()
-                status = next; problem = null; loaded = true
+                status = next; problem = null; loaded = true; readAfter = asked; reading = false
                 // The log is beside the settings, never instead of them: a failure there leaves it out.
                 if (next != null) model.twoStep { TwoStep.securityEvents(it) }.getOrNull()?.let { events = it }
             },
-            { failure -> if (failure !is NotAuthenticated) problem = Problems.say(failure, "Two-step sign-in couldn’t be loaded.") },
+            { failure -> reading = false; if (failure !is NotAuthenticated) problem = Problems.say(failure, "Two-step sign-in couldn’t be loaded.") },
         )
     }
-    fun show(next: TwoStepPage) { moveProblem = null; page = next }
+    fun show(next: TwoStepPage) { page = next }
     fun open(next: TwoStepPage) { model.twoStepReset(); from = page; show(next) }
     fun leave() { model.twoStepReset(); page = from; removing = null; attempt++ }
-    fun finish(said: String) { if (said.isNotEmpty()) model.notify(said); leave() }
+    fun finish(said: String) { if (said.isNotEmpty()) model.notify(said); changes++; leave() }
     // A change that has nothing more to show (the app replaced, a method added or removed) closes its page and says so.
     LaunchedEffect(flow.finished) { flow.finished?.let(::finish) }
     // A removal page with nothing left to remove. Its reply was lost and the settings, read again, say the step is off
@@ -170,11 +179,10 @@ fun TwoStepScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) 
     fun askFirst(kind: String) {
         if (moving) return
         moving = true
-        moveProblem = null
+        // Said in a notice, as on the iPhone: the page it was asked on may have been left, and no other one is about it.
         model.makeTwoStepDefault(kind) { failure ->
             moving = false
-            moveProblem = failure
-            if (failure == null) model.notify(TwoStepStatus.firstSaid(kind))
+            if (failure == null) model.notify(TwoStepStatus.firstSaid(kind)) else model.notifyUntilRead(failure)
         }
     }
     /* Ask first, only while there is a choice. The one asked first can't be turned off, only another turned on. */
@@ -224,62 +232,62 @@ fun TwoStepScreen(model: DriveViewModel, state: DriveState, onBack: () -> Unit) 
     val current = status
     val up = { show(if (page == TwoStepPage.ONE_KEY) TwoStepPage.PASSKEY else TwoStepPage.MAIN) }
     if (page != TwoStepPage.MAIN) BackHandler { up() }
+    /* A page of what the account has: nothing of before a change, or that couldn't be read again, is offered as if it stood. */
+    @Composable
+    fun Read(content: @Composable (TwoStepStatus?) -> Unit) = when {
+        problem != null -> NotRead(problem.orEmpty(), trying = reading, colour = alpine.danger) { attempt++ }
+        !loaded || stale -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        else -> content(current)
+    }
     when (page) {
         TwoStepPage.PASSKEY, TwoStepPage.ONE_KEY -> {
             val key = current?.keys?.let { keys -> if (page == TwoStepPage.ONE_KEY) keys.firstOrNull { it.id == keyId } else keys.singleOrNull() }
             AccountPage(if (key == null && current != null) "Passkeys" else TwoStepStatus.kindWords(TwoStepStatus.WEBAUTHN), up) {
-                moveProblem?.let { SettingsNote(it, danger = true) }
-                if (key != null) OnePasskey(key, alone = page == TwoStepPage.PASSKEY)
-                else if (current != null) {
-                    SettingsGroup { for (one in current.keys) SettingsRow(one.shownName, note = one.detail(::twoStepDay).ifEmpty { null }) { keyId = one.id; show(TwoStepPage.ONE_KEY) } }
-                    if (current.choosing) SettingsGroup { AskFirst(TwoStepStatus.WEBAUTHN) }
-                    Another(current)
+                Read { now ->
+                    if (key != null) OnePasskey(key, alone = page == TwoStepPage.PASSKEY)
+                    else if (now != null) {
+                        SettingsGroup { for (one in now.keys) SettingsRow(one.shownName, note = one.detail(::twoStepDay).ifEmpty { null }) { keyId = one.id; show(TwoStepPage.ONE_KEY) } }
+                        if (now.choosing) SettingsGroup { AskFirst(TwoStepStatus.WEBAUTHN) }
+                        Another(now)
+                    }
                 }
             }
         }
         TwoStepPage.APP -> AccountPage(TwoStepStatus.kindWords(TwoStepStatus.TOTP), up) {
-            moveProblem?.let { SettingsNote(it, danger = true) }
-            current?.app?.let { app ->
+            Read { now -> now?.app?.let { app ->
                 SettingsGroup {
-                    if (current.totpFrozen) SettingsRow("Paused", note = "A backup code or your recovery phrase lifts the pause.", noteColour = alpine.warning)
+                    if (now.totpFrozen) SettingsRow("Paused", note = "A backup code or your recovery phrase lifts the pause.", noteColour = alpine.warning)
                     Dates(app)
                     AskFirst(TwoStepStatus.TOTP)
                 }
                 SettingsGroup { SettingsRow("Replace", label = "Replace authenticator app") { open(TwoStepPage.REPLACE_APP) } }
                 Remove(app, "Remove authenticator app")
-            }
+            } }
         }
         TwoStepPage.OTHER_DEVICE -> AccountPage(TwoStepStatus.kindWords(TwoStepStatus.DEVICE), up) {
-            moveProblem?.let { SettingsNote(it, danger = true) }
-            current?.device?.let { device ->
+            Read { now -> now?.device?.let { device ->
                 SettingsGroup {
                     Dates(device)
                     AskFirst(TwoStepStatus.DEVICE)
                 }
                 Remove(device, "Turn off")
-            }
+            } }
         }
         TwoStepPage.BACKUP -> AccountPage("Backup codes", up) {
-            if (current != null) SettingsGroup {
-                SettingsRow("Backup codes", current.codesLeft, valueColour = if (current.codesLow) alpine.warning else alpine.inkMuted)
+            Read { now -> if (now != null) SettingsGroup {
+                SettingsRow("Backup codes", now.codesLeft, valueColour = if (now.codesLow) alpine.warning else alpine.inkMuted)
                 SettingsRow("New codes") { open(TwoStepPage.NEW_CODES) }
-            }
+            } }
         }
         TwoStepPage.ACTIVITY -> AccountPage("Recent activity", up) {
             val context = LocalContext.current
             SettingsGroup { for (event in events) SettingsRow(event.words, note = listOfNotNull(event.device, minute(context, event.createdAt)).joinToString(" · ").ifEmpty { null }) }
         }
-        else -> AccountPage("Two-step sign-in", onBack, badge = "On".takeIf { current?.on == true }) {
-            when {
-                problem != null -> Column(Modifier.padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                    Text(problem.orEmpty(), color = alpine.danger)
-                    OutlinedButton(onClick = { attempt++ }) { Text("Try again") }
-                }
-                !loaded -> Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                current == null -> {}
-                else -> {
-                    if (current.on) Ways(current, passkeys, ownKey, onPage = ::show) { next -> first = false; open(next) }
-                    else Choices(current, passkeys, ownKey) { next -> first = true; open(next) }
+        else -> AccountPage("Two-step sign-in", onBack, badge = "On".takeIf { current?.on == true && !stale && problem == null }) {
+            Read { now ->
+                if (now != null) {
+                    if (now.on) Ways(now, passkeys, ownKey, onPage = ::show) { next -> first = false; open(next) }
+                    else Choices(now, passkeys, ownKey) { next -> first = true; open(next) }
                     if (events.isNotEmpty()) SettingsGroup { SettingsRow("Recent activity") { show(TwoStepPage.ACTIVITY) } }
                 }
             }

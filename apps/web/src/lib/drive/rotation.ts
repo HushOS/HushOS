@@ -1,4 +1,5 @@
 import {
+    RotationOutdatedError,
     RotationRefusedError,
     RotationUnopenedError,
     sameAsShown,
@@ -128,7 +129,13 @@ type KeyChange = {
     stands: () => boolean;
 };
 const unsent = new Set<KeyChange>();
+/*
+ * The running change this page found that only an update finishes, and which holds up every other.
+ * While Drive opens with it, neither it nor a stop left waiting for it is tried again from this page.
+ */
+let forUpdate: RotationOutdatedError | null = null;
 deviceSession.onSignedOut(() => {
+    forUpdate = null;
     unsent.clear();
     waiting.clear();
 });
@@ -166,17 +173,20 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         }
         const item = driveClient.catalogued(change.nodeId);
         const name = item && !item.openError ? item.name : null;
+        // Only a newer version of the page can finish what runs, this one's or another's before it.
+        const outdated = error instanceof RotationOutdatedError;
+        if (outdated) forUpdate = error;
         // Said as it first stops, and once more when the pauses grow no longer.
-        if (attempt === 0 || attempt === RETRY_DELAYS_MS.length) {
+        if (outdated || attempt === 0 || attempt === RETRY_DELAYS_MS.length) {
             toast.add({
                 type: 'error',
                 title: change.stop
                     ? `Stopping access${name ? ` to “${name}”` : ''} didn’t finish`
                     : `Securing ${name ? `“${name}”` : 'a folder'} didn’t finish`,
-                description: `${driveError(error)} HushOS tries again shortly.`,
+                description: `${driveError(error)}${outdated ? '' : ' HushOS tries again shortly.'}`,
             });
         }
-        tryLater(queryClient, change, attempt);
+        if (!outdated) tryLater(queryClient, change, attempt);
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
         await queryClient.invalidateQueries({ queryKey: driveKeys.all });
@@ -270,6 +280,12 @@ export function resumePendingRotation(queryClient: QueryClient) {
     const account = here();
     if (!account || !driveClient.workspace) return;
     const pending = driveClient.pendingRotation();
+    if (
+        pending &&
+        pending.nodeId === forUpdate?.nodeId &&
+        pending.targetEpoch === forUpdate.targetEpoch
+    )
+        return;
     // Not those that wait for their next try in this session: they go by themselves.
     const left = [...unsent].filter(
         (change) => change.account === account && !(change.stands() && waiting.has(change)),

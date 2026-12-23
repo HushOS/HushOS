@@ -10,7 +10,7 @@ import { errorCopy, outcomeCopy } from '@/lib/groups/copy';
 import { replaceKeys } from '@/lib/groups/removal';
 import type { AreaState } from '@/lib/groups/sync';
 import { cue } from '@/lib/platform/sounds';
-import { useFamilyWalks } from '@/lib/families/spaces';
+import { useFamilyWalks, type FamilyWalk } from '@/lib/families/spaces';
 
 /*
  * Key changes on the family page (1c step 7): how far the walk of each family
@@ -38,7 +38,14 @@ export function KeyChangeNotice({
         areas.find((area) => area.workspaceId === workspaceId)?.name ?? 'A family folder';
     const running = areas.filter((area) => area.view.rotation !== null);
     // What only a manager's device can put right: a member is told who finishes it.
-    const failed = walks.filter((walk) => walk.error !== null && !walk.waiting);
+    const failed = walks.filter(
+        (walk) =>
+            walk.error !== null &&
+            !walk.waiting &&
+            // An updated app may have finished it meanwhile, on another device.
+            (walk.retry !== 'update' ||
+                running.some((area) => area.workspaceId === walk.workspaceId)),
+    );
     // Items with a share or link wait for the folder's list: said with the walk, as what comes next.
     const waiting = walks.find((walk) => walk.waiting)?.error ?? null;
     const done = walks.reduce((sum, walk) => sum + walk.done, 0);
@@ -85,7 +92,9 @@ export const MANAGER_FINISHES =
     'This finishes once a family manager opens HushOS on an updated app.';
 
 /* When a stopped walk is tried again, as this tab has it lined up (lib/families/spaces.ts FamilyWalk). */
-function retryWords(retry: number | 'online' | null) {
+function retryWords(retry: FamilyWalk['retry']) {
+    // The walk's own words ask for the update.
+    if (retry === 'update') return '';
     if (retry === 'online') return 'HushOS tries again when you’re back online.';
     if (retry === null) return 'HushOS tries again by itself.';
     const at = new Date(retry).toLocaleTimeString(undefined, {

@@ -208,7 +208,7 @@ test('a folder’s client names a file again with its new version only while the
     const client = areaClient(USER, GROUP, state(false));
     // A manager's gets as far as sealing, which this worker doesn't do.
     const names = () =>
-        client.sealPhotoRecord(file, 'x').then(
+        client.sealPhotoRecord(file, 'x', { size: 1, modified: null }).then(
             (record) => record !== undefined,
             () => true,
         );

@@ -15,6 +15,7 @@ import {
 } from '@hushos/crypto/record-acceptance';
 import {
     GroupApiError,
+    NO_ANSWER,
     isNotMember,
     isRefusal,
     type MemberIdentity,
@@ -340,6 +341,12 @@ export async function acceptServed(
         }
 }
 
+/*
+ * By account and family: the versions of its list that name none of this account's keys, judged with
+ * those the server has. The keys are asked for again only when that changes.
+ */
+const wrongAsServed = new Map<string, string>();
+
 async function acceptOnce(
     ctx: GroupContext,
     groupId: string,
@@ -386,14 +393,37 @@ async function acceptOnce(
     // cache but with the record's pin as a mark, never below the record's version and digest, so
     // a server that gets the cache refused and serves older settings rolls nothing back. The
     // route's answer is the route's, and a lost race is the caller's to read again.
-    let result: Awaited<ReturnType<typeof accept>>;
-    try {
-        result = await acceptFromRecord(
+    const judge = () =>
+        acceptFromRecord(
             row ? (row.rosterVersion ?? 0) : null,
             accept,
             // The route's own answers, and a session or account that changed meanwhile.
             (error) => error instanceof GroupApiError || accountError(error),
         );
+    let result: Awaited<ReturnType<typeof accept>>;
+    // The worker lets go of a call that landed as it names it: once, whichever look that was.
+    const landed = new Set<string>();
+    const look = async () => {
+        const judged = await judge();
+        if (judged.status === 'accepted') for (const id of judged.dropped) landed.add(id);
+        return judged;
+    };
+    try {
+        result = await look();
+        // A list that names none of this account's keys as they are open here: they may be from
+        // another device, and the record keeps what it says of them. Judged again with those the
+        // server has now, before anything of it is stored; and once more where a newer list comes
+        // with that, since the keys were asked for before it was.
+        const wrongAt = () =>
+            result.status === 'accepted' ? result.view.ownEntryWrongAt.join() : '';
+        const mine = `${ctx.userId}:${groupId}`;
+        for (let looks = 0; wrongAt() && wrongAt() !== wrongAsServed.get(mine); looks++) {
+            if (looks === 3) throw new GroupApiError(NO_ANSWER, 0, null, null);
+            const before = wrongAt();
+            await ctx.openIdentity();
+            result = await look();
+            wrongAsServed.set(mine, before);
+        }
         if (result.status === 'record-unreadable') {
             await ctx.store.deleteChain(ctx.userId, groupId);
             return result;
@@ -418,7 +448,7 @@ async function acceptOnce(
             areas: Object.keys(result.view.areas),
         });
         // Served and accepted, so stored: those calls landed, and nothing is left to send.
-        for (const id of result.dropped) if (id !== options.owner) await ctx.store.deleteOutbox(id);
+        for (const id of landed) if (id !== options.owner) await ctx.store.deleteOutbox(id);
     }
     return result;
 }

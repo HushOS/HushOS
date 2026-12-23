@@ -1,4 +1,9 @@
-import { RotationRefusedError, RotationUnopenedError, type DriveNode } from '@hushos/drive/client';
+import {
+    RotationOutdatedError,
+    RotationRefusedError,
+    RotationUnopenedError,
+    type DriveNode,
+} from '@hushos/drive/client';
 import { QueryClient, queryOptions } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -30,7 +35,7 @@ const clients = vi.hoisted(() => ({
         },
         workspace: { workspaceId: 'mine' },
         catalogued: (_id: string): { name: string; openError: string | null } | null => null,
-        pendingRotation: (): { nodeId: string } | null => null,
+        pendingRotation: (): { nodeId: string; targetEpoch?: number } | null => null,
         resumeRotation: async (): Promise<unknown> => null,
         /* As the client's: what the server names now, or nothing when it runs no more. */
         resumeRotationOf: async (_workspaceId: string, id: string): Promise<unknown> =>
@@ -202,6 +207,94 @@ describe('a key change queued behind one resumed on opening Drive', () => {
         }
         await opensAgain(queryClient);
     });
+});
+
+/*
+ * What is left takes a newer version of the page: an old tab said so once, and doesn't walk the whole
+ * change again and again meanwhile, nor promise that it will.
+ */
+test('a key change only an update can finish is said once, and not tried again from this page', async () => {
+    vi.useFakeTimers();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let tries = 0;
+    described.length = 0;
+    const stops = async () => {
+        tries++;
+        throw new RotationOutdatedError(stale.id, 8);
+    };
+    clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+        onStarted!();
+        clients.personal.pendingRotation = () => ({ nodeId: stale.id, targetEpoch: 8 });
+        return stops();
+    };
+    clients.personal.resumeRotation = stops;
+    try {
+        void rotateAfterRevoke(queryClient, stale);
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('online'));
+        // Drive opens again in the same page: in this session, and after a lock and an unlock.
+        for (const locked of [0, 2]) {
+            account.session += locked;
+            resumePendingRotation(queryClient);
+            await vi.advanceTimersByTimeAsync(60 * 60_000);
+        }
+        expect(tries).toBe(1);
+        expect(described).toEqual([
+            'Some keys haven’t changed yet. Reload the page to update HushOS.',
+        ]);
+    } finally {
+        clients.personal.pendingRotation = () => null;
+        vi.useRealTimers();
+    }
+});
+
+/*
+ * The server starts no change beside one that runs. Fails if a stop behind one that only an update
+ * finishes walks that one again and again, or is forgotten though another device finishes it.
+ */
+test('a stop behind another item’s change that only an update can finish asks for it once, and goes once that one is over', async () => {
+    vi.useFakeTimers();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tries = { ahead: 0, own: 0 };
+    said.length = described.length = 0;
+    clients.personal.catalogued = (id) =>
+        id === stale.id ? { name: 'Money', openError: null } : null;
+    clients.personal.pendingRotation = () => ({ nodeId: 'notes', targetEpoch: 8 });
+    clients.personal.resumeRotation = async () => {
+        tries.ahead++;
+        throw new RotationOutdatedError('notes', 8);
+    };
+    clients.personal.rotate = async (_node, _onProgress, onStarted) => {
+        onStarted!();
+        tries.own++;
+        return { rotated: 1 };
+    };
+    const opened = async () => {
+        account.session += 2;
+        resumePendingRotation(queryClient);
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+    };
+    try {
+        void rotateAfterRevoke(queryClient, stale);
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        await opened();
+        expect(tries).toEqual({ ahead: 1, own: 0 });
+        expect(said).toEqual(['Stopping access to “Money” didn’t finish']);
+        expect(described).toEqual([
+            'Some keys haven’t changed yet. Reload the page to update HushOS.',
+        ]);
+        // A newer app elsewhere finished it.
+        clients.personal.pendingRotation = () => null;
+        await opened();
+        expect(tries).toEqual({ ahead: 1, own: 1 });
+        await opened();
+        expect(tries.own).toBe(1);
+    } finally {
+        clients.personal.catalogued = () => null;
+        clients.personal.pendingRotation = () => null;
+        vi.useRealTimers();
+    }
 });
 
 describe('a key change that stopped, with a lock and an unlock before it is tried again', () => {

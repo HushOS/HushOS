@@ -677,6 +677,7 @@ jobs:
               run: |
                   bun run setup
                   echo 'GROUPS_ENABLED=false' >> .env
+                  echo 'PHOTOS_ENABLED=true' >> .env
                   bun run infra:up
             - name: Apply migrations
               run: bun run db:migrate
@@ -774,6 +775,7 @@ jobs:
               run: |
                   bun run setup
                   echo 'GROUPS_ENABLED=true' >> .env
+                  echo 'PHOTOS_ENABLED=true' >> .env
                   bun run infra:up
             - name: Apply migrations
               run: bun run db:migrate

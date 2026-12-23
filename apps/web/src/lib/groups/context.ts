@@ -206,11 +206,16 @@ export type GroupContext = {
     /* This account's identities as just fetched, for creation (groupCreate proves each). */
     identities(): Promise<{ identity: IdentityEnvelope; history: IdentityEnvelope[] }>;
     /*
+     * Opens in the worker the identity the server has for this account now, with every earlier one:
+     * another device may have replaced the keys since this one opened them.
+     */
+    openIdentity(): Promise<{ kemPublicKey: string }>;
+    /*
      * Deletes what this device keeps of family folders, when their family is wiped from it: their
      * uploads, drafts and mirrors (forget-folders.ts). Rejects while any of it is left.
      */
     forgetFolders(workspaceIds: readonly string[]): Promise<void>;
-    /* Only their mirrors, for folders deleted from a family this account stays in. */
+    /* Only their copies (forget-copies.ts), for folders deleted from a family this account stays in. */
     forgetCopies(workspaceIds: readonly string[]): Promise<void>;
     /*
      * The family folders with a mirror on this device, whatever its records say: each of `named`

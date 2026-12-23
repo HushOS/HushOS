@@ -196,6 +196,7 @@ function VersionList({
         currentVersion: version,
         content: version.content,
     });
+    const download = (version: DriveNode) => void downloadAsShown(version, { ask: true });
     const sizeOf = (version: NonNullable<typeof current>) =>
         version.content ? formatBytes(version.content.plaintextSize) : 'Size unknown';
     return (
@@ -233,7 +234,7 @@ function VersionList({
                             size="sm"
                             aria-label="Download current version"
                             disabled={current.objectStatus !== 'ready'}
-                            onClick={() => void downloadAsShown(asOf(current))}
+                            onClick={() => download(asOf(current))}
                         >
                             <DownloadIcon />
                             <span className="max-sm:sr-only">Download</span>
@@ -291,7 +292,7 @@ function VersionList({
                                     aria-label="Download earlier version"
                                     title="Download"
                                     disabled={earlier.objectStatus !== 'ready'}
-                                    onClick={() => void downloadAsShown(asOf(earlier))}
+                                    onClick={() => download(asOf(earlier))}
                                 >
                                     <DownloadIcon />
                                 </Button>
@@ -326,7 +327,7 @@ function VersionList({
                     files={[]}
                     current={viewing ? asOf(earlier) : null}
                     onChange={(next) => !next && setViewing(false)}
-                    onDownload={(version) => void downloadAsShown(version)}
+                    onDownload={download}
                     version={{
                         meta: `Earlier version · ${formatWhen(earlier.readyAt ?? earlier.createdAt)} · ${sizeOf(earlier)}`,
                         banner: `Replaced ${replacedWhen(current?.readyAt ?? current?.createdAt ?? earlier.createdAt)}${

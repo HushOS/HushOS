@@ -68,7 +68,9 @@ export type KeptOptions = {
      * Gives an item new keys. `busy` when another key change runs, and `unopened` when this one can't
      * finish: either ends the pass, since it holds every other up. `refused`: this item can't have any.
      */
-    changeKeys: (node: NodeView) => Promise<'rekeyed' | 'busy' | 'unopened' | 'refused'>;
+    changeKeys: (
+        node: NodeView,
+    ) => Promise<'rekeyed' | 'busy' | 'unopened' | 'outdated' | 'refused'>;
 };
 
 type Repair = Extract<KeptVerdict, { do: 'repair' }>;

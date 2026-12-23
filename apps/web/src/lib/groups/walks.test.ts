@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { RotationOutdatedError } from '@hushos/drive/client';
 import type { SpaceList } from './api';
 import {
     backoffDelay,
@@ -407,7 +408,7 @@ describe('familyWalks', () => {
             outcomes: [] as ((progress: (done: number) => void) => Promise<void>)[],
             /* What each sync answers: the folder still walking, unless a test holds one. */
             syncAnswer: (): Promise<readonly unknown[] | null> => Promise.resolve([state]),
-            scheduled: [] as (number | 'online' | null)[],
+            scheduled: [] as (number | 'online' | 'update' | null)[],
         };
         const endings = walkEndings();
         endings.subscribe(GROUP, () => h.heard++);
@@ -444,6 +445,49 @@ describe('familyWalks', () => {
         h.time.advance(1);
         await settle();
         expect([h.syncs, h.walks, h.heard]).toEqual([1, 2, 1]);
+    });
+
+    test('a run only an update can finish is walked again only once something in its folder changed', async () => {
+        const { h, walks } = harness();
+        const outdated = () => Promise.reject(new RotationOutdatedError('item', 2));
+        h.outcomes.push(outdated, outdated);
+        const { view } = state;
+        const found = (over: object) =>
+            walks.pending('u1', GROUP, [{ ...state, view: { ...view, ...over } } as never]);
+        found({ changeSeq: 5 });
+        await settle();
+        expect(h.scheduled).toEqual(['update']);
+        h.time.advance(24 * 3_600_000);
+        found({ changeSeq: 5 });
+        walks.online();
+        await settle();
+        expect([h.syncs, h.walks]).toEqual([0, 1]);
+        found({ changeSeq: 6 });
+        await settle();
+        expect(h.walks).toBe(2);
+        // A busy folder's changes don't have it walked one after another.
+        found({ changeSeq: 7 });
+        await settle();
+        expect(h.walks).toBe(2);
+        found({ changeSeq: 7, rotation: { ...view.rotation, id: 'run-2' } });
+        await settle();
+        expect(h.walks).toBe(3);
+    });
+
+    test('a run only an update can finish isn’t left for good where the server gives no change number', async () => {
+        const { h, walks } = harness();
+        const outdated = () => Promise.reject(new RotationOutdatedError('item', 2));
+        h.outcomes.push(outdated, outdated);
+        const found = () =>
+            walks.pending('u1', GROUP, [
+                { ...state, view: { ...state.view, changeSeq: undefined } } as never,
+            ]);
+        found();
+        await settle();
+        h.time.advance(24 * 3_600_000);
+        found();
+        await settle();
+        expect(h.walks).toBe(2);
     });
 
     test('a retry that joins a sync already running for an upload still walks, and is heard', async () => {
@@ -623,7 +667,7 @@ describe('familyWalks, round two', () => {
             failSyncs: false,
             answerNothing: false,
             outcomes: [] as ((progress: (done: number) => void) => Promise<void>)[],
-            scheduled: [] as (number | 'online' | null)[],
+            scheduled: [] as (number | 'online' | 'update' | null)[],
         };
         const endings = walkEndings();
         endings.subscribe(GROUP, () => h.heard++);

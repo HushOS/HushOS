@@ -18,7 +18,23 @@ vi.mock('@/components/ui/toast', () => ({
     toast: { add: (said: { title: string }) => toasts.push(said.title) },
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+/* What waits for this person's links, by the folders above each, and whether the server says. */
+const waits = vi.hoisted(() => ({ links: [] as { path: string[]; files: number }[], down: false }));
+vi.mock('@/lib/auth/auth-client', () => ({ authClient: {} }));
+vi.mock('@/lib/groups/api', () => ({ groupsApi: {} }));
+vi.mock('@/lib/families/families-shell', () => ({
+    capabilitiesQueryOptions: {
+        queryKey: ['capabilities'],
+        queryFn: async () => ({ addLinks: true }),
+    },
+}));
 vi.mock('@/lib/drive/drive', () => ({
+    driveClient: {
+        waitingCounts: async () => {
+            if (waits.down) throw new Error('No connection.');
+            return waits.links;
+        },
+    },
     driveKeys: { all: ['drive'] },
     driveError: (error: Error) => error.message,
     clientFor: () => ({
@@ -48,7 +64,7 @@ const node = (over: Partial<DriveNode> = {}) =>
     }) as DriveNode;
 const area = (manager: boolean) => ({ manager }) as FamilyArea;
 function shown(item: DriveNode, family: FamilyArea | null = null) {
-    const queries = new QueryClient();
+    const queries = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
     return render(
         <QueryClientProvider client={queries}>
             <FamilyAreaProvider value={family}>
@@ -64,6 +80,7 @@ beforeEach(() => {
     look.nowhere = false;
     look.outcome = 'shut';
     look.deleted = 'deleted';
+    Object.assign(waits, { links: [], down: false });
 });
 
 test('is said where it doesn’t open here, to whoever may put it right', () => {
@@ -93,6 +110,30 @@ test('offers Delete forever only where this device found nothing opens it, and a
     await vi.waitFor(() => expect(asked).toEqual(['delete']));
     expect(toasts).toEqual(['Deleted forever']);
 });
+test('says how many files sent to a folder go with it, and waits until that is known', async () => {
+    look.nowhere = true;
+    waits.links = [
+        { path: ['top', 'item'], files: 1 },
+        { path: ['top', 'item', 'inside'], files: 2 },
+        { path: ['top', 'other'], files: 5 },
+    ];
+    waits.down = true;
+    const user = userEvent.setup();
+    shown(node({ kind: 'folder' }));
+    await user.click(screen.getByRole('button', { name: 'Delete forever' }));
+    const remove = await screen.findByRole('button', { name: 'Delete forever' });
+    expect(remove).toBeDisabled();
+    expect(
+        await screen.findByText(/Couldn’t check for files sent through its links/),
+    ).toBeVisible();
+    expect(remove).toBeDisabled();
+    waits.down = false;
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/^3 files sent through its links aren’t added/)).toBeVisible();
+    expect(asked).toEqual([]);
+    await user.click(remove);
+    await vi.waitFor(() => expect(asked).toEqual(['delete']));
+});
 test.each([
     ['opens', 'It opens again'],
     ['in-trash', 'It opens again. It’s in the Trash.'],
@@ -111,4 +152,8 @@ test('Try again says what became of it', async () => {
     look.outcome = 'opened';
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await vi.waitFor(() => expect(toasts.at(-1)).toBe('It opens again'));
+    // It opens, and only an update finishes its key change.
+    look.outcome = 'outdated';
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(toasts.at(-1)).toBe('Some keys haven’t changed yet'));
 });
