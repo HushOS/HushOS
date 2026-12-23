@@ -88,12 +88,15 @@ export function PickFolderDialog({
 
 export function MoveDialog({
     nodes,
+    picked,
     rootId,
     mode = 'move',
     open,
     onOpenChange,
 }: {
     nodes: DriveNode[];
+    /* Those of them the person picked, where others go along (a Live Photo's video). */
+    picked?: DriveNode[];
     rootId: string;
     mode?: 'move' | 'copy';
     open: boolean;
@@ -102,7 +105,13 @@ export function MoveDialog({
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-[520px]">
-                <MovePicker nodes={nodes} rootId={rootId} mode={mode} onOpenChange={onOpenChange} />
+                <MovePicker
+                    nodes={nodes}
+                    picked={picked}
+                    rootId={rootId}
+                    mode={mode}
+                    onOpenChange={onOpenChange}
+                />
             </DialogContent>
         </Dialog>
     );
@@ -121,12 +130,14 @@ const counted = (count: number, one: string, many: string) =>
 
 function MovePicker({
     nodes,
+    picked = nodes,
     rootId,
     mode,
     pick,
     onOpenChange,
 }: {
     nodes: DriveNode[];
+    picked?: DriveNode[];
     rootId: string;
     mode: 'move' | 'copy';
     /* PickFolderDialog's: nothing of the drive moves. */
@@ -290,7 +301,7 @@ function MovePicker({
     }
 
     const verb = pick ? 'Add' : mode === 'copy' ? 'Copy' : 'Move';
-    const label = nodes.length === 1 ? `“${nodes[0]!.name}”` : `${nodes.length} items`;
+    const label = picked.length === 1 ? `“${picked[0]!.name}”` : `${picked.length} items`;
     const placeName = (folder: DriveNode) => displayName(folder);
     const already = mode === 'move' && sameParent && destination?.id === currentParent;
     const trail =
