@@ -91,6 +91,17 @@ test('a removal that stopped part way goes on before what is due, and the page r
     expect(continueRemovals).toHaveBeenCalledTimes(1);
 });
 
+test('a removal that ended shows at once, whatever becomes of what is due after it', async () => {
+    continueRemovals.mockResolvedValueOnce(true);
+    const onChanged = vi.fn();
+    runDue.mockImplementationOnce(async () => {
+        expect(onChanged).toHaveBeenCalledTimes(1);
+        throw new Error('Unavailable.');
+    });
+    await check(true, onChanged);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+});
+
 test('a check that comes while a list is still being read is not dropped: its own work runs next, once, from the latest', async () => {
     let finish: () => void = () => {};
     seeFamilyShares.mockImplementationOnce(

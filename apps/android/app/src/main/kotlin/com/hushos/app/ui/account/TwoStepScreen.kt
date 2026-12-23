@@ -102,6 +102,7 @@ import com.hushos.app.data.account.shortName
 import com.hushos.app.data.account.title
 import com.hushos.app.data.platform.Problems
 import com.hushos.app.ui.Alpine
+import com.hushos.app.ui.NameField
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.NoKeyboardLearning
@@ -561,25 +562,23 @@ internal fun RenameKeyDialog(model: DriveViewModel, key: TwoStepStatus.Method, o
     var name by remember(key.id) { mutableStateOf(key.name.orEmpty()) }
     var error by remember(key.id) { mutableStateOf<String?>(null) }
     var saving by remember(key.id) { mutableStateOf(false) }
+    val save: () -> Unit = {
+        val problem = KeyName.problem(name)
+        if (problem != null) error = problem else {
+            saving = true
+            model.renameTwoStepMethod(key.id, name.trim()) { failure ->
+                saving = false
+                if (failure == null) onClose() else error = failure
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = { if (!saving) onClose() },
         title = { Text("Rename passkey or security key") },
         text = {
-            Column {
-                OutlinedTextField(value = name, onValueChange = { name = it; error = null }, singleLine = true, label = { Text("Name") }, enabled = !saving,
-                    isError = error != null, supportingText = error?.let { { Text(it) } })
-            }
+            NameField(name, { name = it; error = null }, error, canSave = !saving, onSave = save, enabled = !saving)
         },
-        confirmButton = {
-            TextButton(enabled = !saving, onClick = {
-                KeyName.problem(name)?.let { error = it; return@TextButton }
-                saving = true
-                model.renameTwoStepMethod(key.id, name.trim()) { failure ->
-                    saving = false
-                    if (failure == null) onClose() else error = failure
-                }
-            }) { Text(if (saving) "Saving" else "Save name") }
-        },
+        confirmButton = { TextButton(enabled = !saving, onClick = save) { Text(if (saving) "Saving" else "Save name") } },
         dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } },
     )
 }

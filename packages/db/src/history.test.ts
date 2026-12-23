@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '@hushos/crypto/history';
+import { judgePast } from '@hushos/crypto/replaced-history';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
@@ -21,7 +23,7 @@ import {
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
-import type { RingInput } from './history';
+import { pastPage, type RingInput } from './history';
 import * as keptRepair from './kept-repair';
 import * as rotations from './rotations';
 import { driveReplacedHistory, driveReplacedKeys, fileVersions, driveNodes } from './schema';
@@ -478,12 +480,26 @@ describe('in a family, a member’s batch', () => {
         expect(waits.get(mine!.keyId.toString('hex'))).toBe(false);
         expect([...waits.values()].filter(Boolean)).toHaveLength(1);
         expect(waits.size).toBe(2);
+        const since = async () =>
+            (await family.replaced([start.id])).items[0]!.past!.kept.map((entry) => [
+                entry.key_id.toString('hex'),
+                entry.since,
+            ]);
+        expect(await since()).toEqual([[mine!.keyId.toString('hex'), false]]);
 
         // Her second one: the first entry stays the one that counts, and the key it ended is kept beside the other.
         await older(family, third, carol.userId);
         await walked(third, carol.userId);
         const twice = await keptOf(start.id);
         expect(twice.entries.find((row) => row.keyId.equals(mine!.keyId))).toEqual(once.entries[0]);
+        // That of the key her first one closed was hers as well.
+        const hers = buffer(await historyKeyId(second.key)).toString('hex');
+        expect(new Map((await since()) as [string, boolean][])).toEqual(
+            new Map([
+                [mine!.keyId.toString('hex'), false],
+                [hers, true],
+            ]),
+        );
         const opened = await family.keysFrom(
             (await family.replaced([start.id])).items[0]!.replaced.keys,
             (await family.replaced([start.id])).replacedSteps,
@@ -608,6 +624,77 @@ describe('in a family, a member’s batch', () => {
             prevSignerKeyVersion: null,
             prevSignature: null,
         });
+    });
+
+    test('and stays the one signed last in a folder set aside, whatever a later batch says of its entries', async () => {
+        const inner = await family.folder(top);
+        const start = await family.file(inner);
+        const past = await older(family, start, carol.userId);
+        const run = await change(family, top, manager.userId);
+        const above = await run.send(top, area);
+        const folder = await run.send(inner, above.now);
+        const hers = await run.send(start, folder.now, { by: carol.userId });
+        expect([hers.status, await run.finish()]).toEqual(['ok', true]);
+        const { keyId } = (await entriesOf(start.id))[0]!;
+
+        // The manager's batch signs its list again, and the folder is set aside with the file in it.
+        const next = await change(family, above.now, manager.userId);
+        const top2 = await next.send(above.now, area);
+        const folder2 = await next.send(folder.now, top2.now);
+        const statement = historyListStatement({
+            workspaceId: family.workspaceId,
+            nodeId: start.id,
+            keyId,
+            signerId: manager.userId,
+            signerKeyVersion: 1,
+            listed: await linesOf(start.id, past.id),
+        });
+        const signature = signerFor(manager.userId).sign(statement);
+        // As a device does, with an entry that names the list it signs.
+        const key = generateKey();
+        const keyEnvelope = buffer(
+            await sealHistoryEntry(
+                {
+                    workspaceId: family.workspaceId,
+                    nodeId: start.id,
+                    keyId,
+                    keyEpoch: next.targetEpoch,
+                },
+                key,
+                {
+                    key: start.key,
+                    list: createHash('sha256').update(statement).digest(),
+                    upgrade: null,
+                    reserved: null,
+                },
+            ),
+        );
+        const his = await next.send(hers.now, folder2.now, {
+            key,
+            ring: (ring) => ({
+                ...ring,
+                entries: ring.entries.map((entry) =>
+                    entry.keyId.equals(keyId) ? { keyId, keyEnvelope } : entry,
+                ),
+                closes: [...ring.closes, { keyId, signature }],
+            }),
+        });
+        expect(his.status).toBe('ok');
+        expect(await setAside(next, folder.now)).toBe('ok');
+        expect(await next.finish()).toBe(true);
+        const entry = async () =>
+            (await entriesOf(start.id)).find((each) => each.keyId.equals(keyId))!;
+        expect((await entry()).prevSignerId).toBe(carol.userId);
+
+        const thaw = await change(family, folder.now, manager.userId, 'every', true);
+        const again = await thaw.send(folder.now, top2.now, { before: folder2.now });
+        const last = await thaw.send(his.now, again.now, {
+            by: carol.userId,
+            ring: (ring) => ({ ...ring, fromBefore: true }),
+        });
+        expect([again.status, last.status]).toEqual(['ok', 'ok']);
+        expect((await entry()).signerId).toBe(manager.userId);
+        expect((await readsPast(family, last.now, past)).listed).toBe(true);
     });
 
     test('of a file given a second key in the change leaves no entry for its own key when it is set aside', async () => {
@@ -1021,6 +1108,113 @@ describe('in a family, a member’s batch', () => {
         expect(his.status).toBe('ok');
         expect((await readsPast(family, his.now, past)).listed).toBe(true);
     });
+
+    test.each([
+        ['with another version under that key', true],
+        ['with nothing else under it', false],
+    ])(
+        'that named a version of an earlier key by the file’s own is put right once set aside, %s',
+        async (_, more) => {
+            const start = await family.file(top);
+            const first = await older(family, start, carol.userId);
+            const file = await walked(start, manager.userId);
+            const found = await older(family, start, carol.userId, { unnamed: true });
+            const own = more ? await older(family, file, carol.userId) : null;
+            const keyId = buffer(await historyKeyId(file.key));
+            const run = await change(family, top, manager.userId);
+            const above = await run.send(top, area);
+            const hers = await run.send(file, above.now, {
+                by: carol.userId,
+                ring: async (ring) => {
+                    const ids = [found.id, ...(own ? [own.id] : [])];
+                    const lines = await Promise.all(ids.map((id) => linesFor(id, file.id)));
+                    const statement = historyListStatement({
+                        workspaceId: family.workspaceId,
+                        nodeId: file.id,
+                        keyId,
+                        signerId: carol.userId,
+                        signerKeyVersion: 1,
+                        listed: Buffer.concat(lines.sort((a, b) => a.compare(b))),
+                    });
+                    const others = ring.entries.filter((entry) => !entry.keyId.equals(keyId));
+                    return {
+                        ...ring,
+                        entries: [...others, { keyId, keyEnvelope: garbage(168) }],
+                        closes: [{ keyId, signature: signerFor(carol.userId).sign(statement) }],
+                        named: [{ versionId: found.id, key: { id: keyId, epoch: file.epoch } }],
+                    };
+                },
+            });
+            expect(hers.status).toBe('ok');
+            expect(await setAside(run, file)).toBe('ok');
+            expect(await run.finish()).toBe(true);
+            top = above.now;
+
+            // The manager's device compares, and its next change puts the name right.
+            const text = (value: Buffer) => value.toString('base64url');
+            const past = (await db.transaction((tx) => pastPage(tx, [file.id]))).get(file.id)!;
+            expect(past.versions).toEqual([{ id: found.id, keyId }]);
+            const [row] = (await versionsOf(file.id)).filter(({ id }) => id === found.id);
+            const at = { workspaceId: family.workspaceId, nodeId: file.id };
+            const { repair, wait } = await judgePast({
+                ...at,
+                past: {
+                    entries: past.entries.map((entry) => ({
+                        keyId: text(entry.key_id),
+                        keyEnvelope: entry.key_envelope && text(entry.key_envelope),
+                        keyEpoch: entry.key_epoch,
+                        ofEpoch: entry.ofEpoch,
+                        waits: entry.waits,
+                        listed: text(entry.listed),
+                        signerId: entry.signer_id,
+                        signerKeyVersion: entry.signer_key_version,
+                        signature: text(entry.signature),
+                        rest: entry.rest && text(entry.rest),
+                    })),
+                    kept: [],
+                    versions: [
+                        {
+                            id: found.id,
+                            objectId: row!.objectId!,
+                            contentSuite: 2,
+                            contentKeyEnvelope: text(row!.contentKeyEnvelope!),
+                            plaintextSize: null,
+                            signer: row!.signerId,
+                            signature: text(row!.signature!),
+                            keyId: text(keyId),
+                        },
+                    ],
+                },
+                present: [file.key],
+                had: [file],
+                missing: false,
+                checked: async () => null,
+                here: () => true,
+            });
+            expect(wait).toBeNull();
+            const next = await change(family, file, manager.userId, 'every', true);
+            const key = generateKey();
+            const his = await next.send(file, top, {
+                by: manager.userId,
+                key,
+                // Its present version went with her batch, and its name came back.
+                before: hers.now,
+                ring: async () => {
+                    const { history } = await next.work(file.id);
+                    const to = { key, epoch: next.targetEpoch };
+                    return ringOf(family, file, manager.userId, to, history, [], repair);
+                },
+            });
+            expect(his.status).toBe('ok');
+            for (const each of [first, found, ...(own ? [own] : [])]) {
+                const read = await readsPast(family, his.now, each);
+                expect(buffer(read.contentKey).equals(buffer(each.contentKey))).toBe(true);
+                // One that was never on the first key's list opens, and isn't confirmed.
+                expect(read.listed).toBe(each !== found);
+            }
+            expect(await entriesOf(file.id)).toHaveLength(more ? 2 : 1);
+        },
+    );
 
     async function linesFor(versionId: string, nodeId: string) {
         const row = (await versionsOf(nodeId)).find((version) => version.id === versionId)!;

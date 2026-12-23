@@ -31,6 +31,7 @@ import {
     type GroupRequests,
     type GroupResults,
     type GroupRotationTrust,
+    type GroupWriter,
     type RecordJudge,
 } from './groups/session-groups';
 import type { ServedIdentity } from './groups/group-trust';
@@ -208,7 +209,8 @@ import {
     sealDocument,
     openDocument,
 } from './drive/drive';
-import type { ListSigner } from './drive/history';
+import { historyKeyId, type ListSigner } from './drive/history';
+import { underPastKey, type Listed, type PastKey } from './drive/past-versions';
 import { READ_HEARTBEAT_MS, readRange, slots } from './drive/store-read';
 import { client, ready } from '@serenity-kit/opaque';
 import { encryptKey, decryptKey } from './primitives/aead';
@@ -717,6 +719,8 @@ type BaseRequests = {
         workspaceId: string;
         signers: DriveSigners;
         nodes: DriveSignedNode[];
+        /* Whose drive it is, when it isn't this account's: they close its files' past keys. */
+        owner?: string;
     };
     /*
      * The same check in a helper worker of the page's pool (docs/fast-open-design.md, rule 6),
@@ -857,6 +861,20 @@ type BaseRequests = {
      * key (opened or created first), for attaching a conflicted upload to a fresh
      * sibling or to the same node after a key rotation. Nothing new is minted.
      */
+    /*
+     * An earlier version's record sealed again as a new version's, `versionId`, under the file's present
+     * key, whose name goes with it. `signAs`: what its check says this person may vouch for.
+     */
+    driveRestoreVersion: {
+        workspaceId: string;
+        nodeId: string;
+        keyEpoch: number;
+        /* As for driveSealMetadata, but refused (ITEM_CHANGED) where that isn't the key the session holds. */
+        row: SeenRow | undefined;
+        version: DriveVersionEnvelope;
+        versionId: string;
+        signAs: SignatureForm;
+    };
     driveUploadRewrap: {
         workspaceId: string;
         objectId: string;
@@ -1100,6 +1118,8 @@ export type DriveSignedVersion = {
     signer: string | null;
     signature: string | null;
     rekey?: ServedRekey | null;
+    /* The past key an earlier version is under, which the node's key opens. */
+    pastKey?: PastKey | null;
 };
 /*
  * A re-keyed record's second verdict: the re-keyer's over the rekeyed
@@ -1111,7 +1131,13 @@ export type DriveVerifiedNode = {
     id: string;
     metadata: Integrity;
     metadataRekey?: RekeyCheck | null;
-    versions: { id: string; integrity: Integrity; rekey?: RekeyCheck | null }[];
+    versions: {
+        id: string;
+        integrity: Integrity;
+        rekey?: RekeyCheck | null;
+        /* Of one under a past key: whether it is on the list that closed the key. */
+        listed?: Listed;
+    }[];
 };
 /* A version as the server hands it over: the envelope, its object's suite, and suite 1's size on the row. */
 export type DriveVersionEnvelope = {
@@ -1123,6 +1149,8 @@ export type DriveVersionEnvelope = {
     plaintextSize: number | null;
     /* A key change carried it as it was: it doesn't open, whatever key the file has since. */
     unopened?: boolean;
+    /* The past key an earlier version is under (drive/past-versions.ts). */
+    pastKey?: PastKey | null;
 };
 /* What the version envelope told us: the size of the file and of its thumbnail trailer. */
 export type DriveContentInfo = { plaintextSize: number; thumbnailBytes: number };
@@ -1338,6 +1366,8 @@ type BaseResults = {
         contentKeyEnvelope: string;
         /* The version statement signed by this account: send as `versionSignature`. */
         versionSignature: string;
+        /* The name of the file's key it is sealed under, which goes with it. */
+        keyId: string;
         chunkCount: number;
         /* The whole object, trailer included: what begin declares and the store must confirm. */
         ciphertextSize: number;
@@ -1374,16 +1404,19 @@ type BaseResults = {
     driveUploadSend: UploadPartResult;
     driveUploadCancel: { cancelled: number };
     driveUploadForget: { forgotten: boolean };
-    driveUploadRewrap: { contentKeyEnvelope: string; versionSignature: string };
+    driveUploadRewrap: { contentKeyEnvelope: string; versionSignature: string; keyId: string };
+    driveRestoreVersion: { contentKeyEnvelope: string; versionSignature: string; keyId: string };
     driveCopyFile: {
         keyEnvelope: string;
         metadataEnvelope: string;
         metadataSignature: string;
         contentKeyEnvelope: string;
         versionSignature: string;
+        keyId: string;
     };
     driveThumbnailFetch: { plaintext: Uint8Array; sealed?: Uint8Array };
-    driveOpenVersions: { versions: DriveOpenedVersion[] };
+    /* `keyEpoch`: of the key they were opened with, which their check goes by. */
+    driveOpenVersions: { versions: DriveOpenedVersion[]; keyEpoch: number };
     driveDownloadOpen: { chunkCount: number } & DriveContentInfo;
     driveDownloadChunk: DownloadChunkResult;
     driveDownloadClose: { closed: boolean };
@@ -1461,6 +1494,14 @@ export const PART_HEARTBEAT_MS = 30_000;
  */
 const CHUNKS_OUT = 3;
 const THUMBNAILS_OUT = 6;
+
+/* Whom a family folder's records are judged by, as a word that changes when any of it does: a pin, a key, a link. */
+async function writersDigest(writers: readonly GroupWriter[]) {
+    const sorted = [...writers].sort((a, b) => (a.userId < b.userId ? -1 : 1));
+    const bytes = new TextEncoder().encode(JSON.stringify(sorted));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return encode(digest.subarray(0, 16));
+}
 
 /* An item's key envelope as a row has it (DriveNodeEnvelopes). */
 export type SeenRow = { parentId: string; parentKeyEpoch: number; keyEnvelope: string };
@@ -4053,10 +4094,24 @@ export function createCryptoSession() {
                 // personal row read as shipped apps read it, by its legacy columns, whatever is served.
                 const readsOrigins = rekeyedFor({ ownerKind: 'personal' });
                 const nodes: DriveVerifiedNode[] = [];
+                // A personal drive's key changes are its owner's. Somebody else's earlier keys may not all be
+                // known here, and a list under one of those is unchecked, never wrong.
+                const me = (
+                    keyless ? message.input.self.userId : identityKey!.userId
+                ).toLowerCase();
+                const owner = (keyless ? undefined : message.input.owner)?.toLowerCase() ?? me;
+                const closer = (userId: string): ListSigner => {
+                    const id = userId.toLowerCase();
+                    if (id !== owner) return null;
+                    const keys = trusted.get(id);
+                    if (!keys) return 'unchecked';
+                    return { keys: [keys.current, ...keys.retired], linksLoaded: id === me };
+                };
                 for (const node of message.input.nodes) {
                     if (
                         keyless &&
-                        (node.metadataRekey || node.versions?.some((version) => version.rekey))
+                        (node.metadataRekey ||
+                            node.versions?.some((version) => version.rekey || version.pastKey))
                     )
                         throw new CryptoError('A re-keyed record is checked where its key is.');
                     // A re-keyed record reads as its origin, opened with the node's key at its epoch.
@@ -4067,9 +4122,10 @@ export function createCryptoSession() {
                     const rekeyed = async (
                         record: RekeyedRecord,
                         rekeyer: string | null,
+                        sealedUnder: Uint8Array | null = key,
                     ): Promise<{ integrity: Integrity; rekey: RekeyCheck }> => {
                         const origin = record.origin.signerId;
-                        const verdict = await rekeyedIntegrityOf(record, key, {
+                        const verdict = await rekeyedIntegrityOf(record, sealedUnder, {
                             origin: origin ? (trusted.get(origin.toLowerCase()) ?? null) : null,
                             rekeyer: rekeyer ? (trusted.get(rekeyer.toLowerCase()) ?? null) : null,
                         });
@@ -4119,21 +4175,34 @@ export function createCryptoSession() {
                             objectId: version.objectId,
                             contentSuite: version.contentSuite,
                         };
+                        // Under a past key: the key the record was sealed at is that one, and it has to be on
+                        // the list the owner's device closed the key with, by any key they have had.
+                        const past = version.pastKey
+                            ? await underPastKey(
+                                  { workspaceId, nodeId: node.id },
+                                  key,
+                                  { ...version, pastKey: version.pastKey },
+                                  closer,
+                              )
+                            : null;
+                        const under = past ? { listed: past.listed } : {};
                         if (readsOrigins && version.rekey) {
                             const checked = await rekeyed(
                                 servedRekeyedRecord(
                                     'version',
                                     statement,
-                                    node.keyEpoch ?? 0,
+                                    past?.epoch ?? node.keyEpoch ?? 0,
                                     version.contentKeyEnvelope,
                                     version.rekey,
                                 ),
                                 version.signer,
+                                past?.key,
                             );
-                            versions.push({ id: version.id, ...checked });
+                            versions.push({ id: version.id, ...checked, ...under });
                         } else
                             versions.push({
                                 id: version.id,
+                                ...under,
                                 integrity: await checkRecord(
                                     trusted,
                                     async () =>
@@ -4145,6 +4214,7 @@ export function createCryptoSession() {
                                     version.signature,
                                 ),
                             });
+                        past?.key?.fill(0);
                     }
                     nodes.push({
                         id: node.id,
@@ -4269,7 +4339,10 @@ export function createCryptoSession() {
             case 'driveReplacedReach': {
                 const { workspaceId, group } = message.input;
                 const { roster } = groups.walkChainOf(workspaceId, group);
-                return { reach: `${roster.rosterVersion}.${identityKey?.keyVersion ?? 0}` };
+                const trust = await writersDigest(group.writers);
+                return {
+                    reach: `${roster.rosterVersion}.${identityKey?.keyVersion ?? 0}.${trust}`,
+                };
             }
             case 'driveSettleReplaced':
                 return replaced.settleFiles(message.input, () => checkGeneration(expected));
@@ -4306,6 +4379,7 @@ export function createCryptoSession() {
                         envelope,
                         message.input.signAs ?? 'ordinary',
                     ),
+                    keyId: encode(await historyKeyId(node.key)),
                     chunkCount: upload.chunkCount,
                     ciphertextSize: ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes),
                     thumbnail: upload.thumbnail?.slice() ?? null,
@@ -4409,7 +4483,7 @@ export function createCryptoSession() {
                         });
                     }
                 }
-                return { versions };
+                return { versions, keyEpoch: node.epoch };
             }
             case 'driveUploadRewrap': {
                 const { workspaceId, objectId, nodeId, versionId } = message.input;
@@ -4436,7 +4510,42 @@ export function createCryptoSession() {
                         envelope,
                         message.input.signAs ?? 'ordinary',
                     ),
+                    keyId: encode(await historyKeyId(node.key)),
                 };
+            }
+            case 'driveRestoreVersion': {
+                const { workspaceId, nodeId, version, versionId, signAs } = message.input;
+                requireWritable(workspaceId);
+                const node = writableNodeKey(workspaceId, nodeId);
+                if (!node) throw new CryptoError('Open the containing folder first.');
+                const { keyEpoch, row } = message.input;
+                if (
+                    node.epoch !== keyEpoch ||
+                    (row &&
+                        !(await ledger.holdsKeyOf(workspaceId, { id: nodeId, keyEpoch, ...row })))
+                )
+                    throw new CryptoError(ITEM_CHANGED);
+                if (!identityKey) throw new CryptoError('Open your identity first.');
+                const { objectId } = version;
+                const opened = await openVersionUnder(node.key, workspaceId, nodeId, version);
+                try {
+                    const at = { workspaceId, nodeId, versionId, objectId };
+                    const envelope = await sealVersion(opened, node.key, {
+                        ...at,
+                        suite: opened.suite,
+                    });
+                    return {
+                        contentKeyEnvelope: encode(envelope),
+                        versionSignature: await signVersion(
+                            { ...at, contentSuite: opened.suite },
+                            envelope,
+                            signAs,
+                        ),
+                        keyId: encode(await historyKeyId(node.key)),
+                    };
+                } finally {
+                    opened.contentKey.fill(0);
+                }
             }
             case 'driveCopyFile': {
                 const { workspaceId, source, node, versionId } = message.input;
@@ -4634,6 +4743,7 @@ export function createCryptoSession() {
                         keyEnvelope: encode(keyEnvelope),
                         metadataEnvelope: encode(metadataEnvelope),
                         contentKeyEnvelope: encode(contentKeyEnvelope),
+                        keyId: encode(await historyKeyId(key)),
                         ...signatures,
                     };
                 } catch (error) {
