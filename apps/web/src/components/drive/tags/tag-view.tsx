@@ -47,7 +47,7 @@ import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/toast';
 import { useDrive } from '@/components/drive/drive-shell';
 import {
-    clientFor,
+    clientHere,
     displayName,
     driveClient,
     driveError,
@@ -118,7 +118,8 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
 function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
     const workspaceId = place.workspaceId;
     const family = workspaceId !== null;
-    const client = family ? clientFor(workspaceId) : driveClient;
+    // Let go of here: nothing is counted for it, and the page over it closes.
+    const client = clientHere(workspaceId) ?? driveClient;
     const drive = useDrive();
     const queryClient = useQueryClient();
     const navigate = useNavigate();

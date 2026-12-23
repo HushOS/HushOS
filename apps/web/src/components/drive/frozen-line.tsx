@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
-import { clientFor, driveError, driveKeys } from '@/lib/drive/drive';
+import { clientFor, clientHere, driveError, driveKeys } from '@/lib/drive/drive';
 import { tryAgain as tryItAgain } from '@/lib/drive/kept-items';
 import { useWaitingLoss, type WaitingLoss } from '@/lib/drive/waiting-loss';
 import { cue } from '@/lib/platform/sounds';
@@ -62,8 +62,8 @@ export function FrozenNote({ node }: { node: DriveNode }) {
     const folder = node.kind === 'folder';
     const loss = useWaitingLoss(asking && folder, ({ path }) => path.includes(node.id));
     const lost: WaitingLoss = folder ? loss : { state: 'known', files: 0 };
-    if (!shown) return null;
-    const client = clientFor(node.workspaceId);
+    const client = clientHere(node.workspaceId);
+    if (!shown || !client) return null;
     const deletable = client.opensNowhere(node);
     const refresh = () => queryClient.invalidateQueries({ queryKey: driveKeys.all });
 
@@ -105,7 +105,7 @@ export function FrozenNote({ node }: { node: DriveNode }) {
         setAsking(false);
         setBusy('deleting');
         try {
-            const outcome = await client.deleteShut(node);
+            const outcome = await clientFor(node.workspaceId).deleteShut(node);
             cue(outcome === 'deleted' ? 'close' : 'success');
             toast.add({
                 type: 'success',
