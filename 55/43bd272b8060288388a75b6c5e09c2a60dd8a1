@@ -1,0 +1,18 @@
+docs/self-hosting.md
+  h_f7ba60a6997566 2639
+packages/db/src/history.ts
+  h_f7ba60a6997566 428
+packages/db/src/readiness.ts
+  h_f7ba60a6997566 14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5543bd272b8060288388a75b6c5e09c2a60dd8a1",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
