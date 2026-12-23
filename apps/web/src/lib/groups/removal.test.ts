@@ -897,6 +897,18 @@ describe('a removal kept on this device', () => {
         expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
     });
 
+    test.each([
+        ['nothing definite', refusal(404, null)],
+        ['that a folder key is changing', refusal(409, 'rotating')],
+    ])('the pause answered %s: it goes on the next time', async (_, answer) => {
+        const { server, ctx, groupId, said } = await keptUnsigned();
+        server.answer('hold', answer);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([]);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
+    });
+
     test('its own call answered that something else goes first: it is made again the next time', async () => {
         const { server, ctx, groupId, said } = await keptUnsigned();
         server.answer('remove', refusal(409, 'succession-due'));
