@@ -406,6 +406,7 @@ const listOf = async (device: Device, ws: string) => {
 };
 const contact = (who: Person) => ({
     userId: who.userId,
+    keyVersion: who.served.keyVersion,
     encryptionPublicKey: who.served.encryptionPublicKey,
     kemPublicKey: who.served.kemPublicKey,
 });

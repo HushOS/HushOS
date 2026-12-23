@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var showingPeople = false
     @State private var signingOut = false
     @State private var notifications = NotificationSettings()
+    @State private var appearance = Appearance.current
     @Environment(\.scenePhase) private var scenePhase
     /* Settings has finished appearing: a link may push onto its stack. */
     @State private var onScreen = false
@@ -87,9 +88,12 @@ struct SettingsView: View {
                         }
                         .alpineRow()
                     }
+                    NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
                     NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
                 }
                 Section {
+                    // Not on a server from before the page.
+                    if store.accountInvite != InviteAnswer.none { NavigationLink(value: SettingsRoute.invite) { SettingsRow(symbol: "gift", title: "Invite friends") }.alpineRow() }
                     // The signed-in server's own help page, as its policies are.
                     Button { PolicyLinks.open(Auth.supportURL(origin: model.origin)) } label: { SettingsRow(symbol: "questionmark.circle", title: "Help", end: .web) }.alpineRow()
                     NavigationLink(value: SettingsRoute.about) { SettingsRow(symbol: "info.circle", title: "About HushOS", value: AboutView.version) }.alpineRow()
@@ -160,8 +164,10 @@ struct SettingsView: View {
         case .twoStep: TwoStepView().onDisappear { Task { await store.loadTwoStep() } }
         case .devices: DevicesView()
         case .notifications: NotificationsView(model: notifications)
+        case .appearance: AppearanceView(chosen: $appearance)
         case .advanced: AdvancedView()
         case .server: SelfHostingView(readOnly: true)
+        case .invite: InviteView()
         case .about: AboutView()
         }
     }

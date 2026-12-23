@@ -1047,4 +1047,69 @@ class DriveViewModelTest {
         other.getCompleted()
         assertEquals("without its camera either", sent())
     }
+
+    /*
+     * A stopped share still owes a folder its new keys, and the server takes no key change from this version any more. The
+     * person is told which folder and what helps, once, and it stays owed. Fails if it is only ever passed over: whoever was
+     * stopped keeps the folder's keys, and nobody knows.
+     */
+    @Test
+    fun keysOnlyAnUpdateCanChangeAreSaid() {
+        val owed = com.hushos.app.data.vault.PendingRotations.of(RuntimeEnvironment.getApplication())
+        owed.add(server.workspace, trips)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.getOrNull(3) == "rotation" && segments.lastOrNull() == "work") {
+                asked.incrementAndGet()
+                426 to org.json.JSONObject().put("code", "unsupported").put("message", "Update HushOS to finish this.")
+            } else null
+        }
+        fun finishOwed() {
+            val job = DriveViewModel::class.java.getDeclaredMethod("resealIfDue").apply { isAccessible = true }.invoke(model) as kotlinx.coroutines.Job
+            eventually("it was tried") { job.isCompleted }
+        }
+        finishOwed()
+        eventually("it is said") { model.state.value.notice != null }
+        assertEquals("The keys of “Trips” haven’t changed yet. Update HushOS to finish it.", model.state.value.notice!!.text)
+        assertEquals(listOf(server.workspace to trips), owed.all())
+        model.dismissNotice()
+        val before = asked.get()
+        finishOwed()
+        assertTrue("it is tried again", asked.get() > before)
+        assertEquals(null, model.state.value.notice)
+        server.extraRoutes = null
+    }
+
+    /*
+     * What stays until it is read says at its end what to do, after a name of any length. Fails if the bar cuts it at three
+     * lines, as a passing notice is.
+     */
+    @Test
+    fun aNoticeToBeReadShowsEveryLine() {
+        val text = "The keys of “a\nname\nas\nlong\nas\nthis” haven’t changed yet. Update HushOS to finish it."
+        fun cut(): Boolean {
+            val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+            activity.setContent { com.hushos.app.ui.NoticeBar(model.state.value.notice!!, model) }
+            var root: androidx.compose.ui.node.RootForTest? = null
+            fun look(view: android.view.View) {
+                if (view is androidx.compose.ui.node.RootForTest) root = view
+                if (view is android.view.ViewGroup) repeat(view.childCount) { look(view.getChildAt(it)) }
+            }
+            eventually("it is drawn") { look(activity.window.decorView); root?.semanticsOwner?.unmergedRootSemanticsNode?.children?.isNotEmpty() == true }
+            val shown = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+            fun read(node: androidx.compose.ui.semantics.SemanticsNode) {
+                node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { null }?.action?.invoke(shown)
+                node.children.forEach(::read)
+            }
+            read(root!!.semanticsOwner.unmergedRootSemanticsNode)
+            return shown.single { it.layoutInput.text.text == text }.didOverflowHeight
+        }
+        model.notifyUntilRead(text)
+        eventually("it is said") { model.state.value.notice?.text == text }
+        assertEquals(false, cut())
+        model.dismissNotice()
+        model.notify(text)
+        eventually("it passes") { model.state.value.notice?.whole == false }
+        assertEquals(true, cut())
+    }
 }

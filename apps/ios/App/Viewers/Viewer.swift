@@ -3,12 +3,10 @@ import QuickLook
 import SwiftUI
 
 /*
- * Opening a file (DESIGN.md): Apple's QuickLook in the middle, which
- * previews more kinds than we could, with HushOS around it; Markdown is drawn by MarkdownView,
- * since QuickLook shows it as raw text. The header has Done, the
- * name and where you are in the folder, Share and More (the same item menu as a
- * long-press); the foot says who can open it, its size and when it changed, with Send
- * a copy. Swipe across, or tap the left or right edge, for the previous or next file. An earlier version
+ * Opening a file (DESIGN.md): images, PDFs, Markdown, text and tables are drawn by the app, and
+ * Apple's QuickLook, which previews more kinds than we could, shows the rest, with HushOS around
+ * it. The header has Done, the name, Edit where it applies, Share and More (the same item menu as a
+ * long-press); the foot says who can open it, with Send a copy. Swipe across, or tap the left or right edge (not over a zip or a table), for the previous or next file. An earlier version
  * opens in the same viewer with a banner saying which it is, and Restore.
  */
 struct FileViewer: View {
@@ -23,7 +21,11 @@ struct FileViewer: View {
     @State private var familyWho: FamilyWhoCanOpen.Answer?
     @State private var familyTries = 0
     @State private var url: URL?
+    /* The copy drawn as a table (drawnHere's key). */
+    @State private var gridOf: String?
     @State private var failed = false
+    /* Why, in words: the server's own reason when it answered. */
+    @State private var failure = ""
     @State private var attempt = 0
     @State private var action: NodeAction?
     /* The text editor over the file on screen (TextEditorScreen). */
@@ -45,6 +47,9 @@ struct FileViewer: View {
     @State private var readAsText: String?
     /* The file on screen, once a loaded listing of its folder showed it: only then can that listing say it's gone. */
     @State private var seenListed: NodeRef?
+    /* The file on screen, once a share held it: that share, and whether a copy is kept here. Only that share's end ends it. */
+    @State private var seenShared: (ref: NodeRef, share: NodeRef, kept: Bool)?
+    @State private var shareEnded = false
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
         self.items = items.isEmpty ? [start] : items
@@ -58,6 +63,8 @@ struct FileViewer: View {
 
     /* A zip's current version opens as its list (ArchiveScreen); an earlier version still comes down to QuickLook. */
     private var isArchive: Bool { version == nil && ArchiveEntries.handles(name: current.name, mime: current.metadata.mime) }
+    /* What is on screen takes taps up to the page's sides. */
+    private var toEdges: Bool { isArchive || (gridOf != nil && gridOf == drawnHere?.key) }
 
     var body: some View {
         NavigationStack {
@@ -69,7 +76,7 @@ struct FileViewer: View {
         .contactHost(.viewer, store: store)
     }
 
-    /* The system's bars: Done, the name and where you are, Share and More above; who can open it and Send a copy below. */
+    /* The system's bars: Done, the name, Edit, Share and More above; who can open it and Send a copy below. */
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button {
@@ -103,18 +110,23 @@ struct FileViewer: View {
             }
             ToolbarItem(placement: .bottomBar) {
                 HStack(spacing: Alpine.Space.s2) {
-                    access.font(Theme.Text.footnote).lineLimit(1)
-                        .task(id: "who-\(current.pageKey)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
+                    Group {
+                        if let granter = received?.share.granter {
+                            SharerLine(item: current, name: granter.name.isEmpty ? granter.email : granter.name, id: granter.id).foregroundStyle(Alpine.inkMuted)
+                        } else {
+                            access.lineLimit(1)
+                        }
+                    }
+                    .font(Theme.Text.footnote)
+                    .task(id: "who-\(current.pageKey)-\(familyTries)-\(store.sessionKey.hashValue)") { familyWho = nil; familyWho = await store.familyWhoCanOpen(current) }
                     if familyWho == .incomplete { Button("Try again") { familyTries += 1 }.font(Theme.Text.footnote).foregroundStyle(Alpine.primary) }
                     Spacer(minLength: 0)
-                    Text([current.size.map { formatBytes(Int64($0)) }, changedLabel(current.modified)].compactMap { $0 }.joined(separator: " · "))
-                        .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
                 }
                 .padding(.horizontal, Alpine.Space.s2)
             }
-            // A zip's list runs to the edges, so the side strips are off over it: the previous and next file are here
-            // instead, or paging onto a zip would leave no way on but Done.
-            if isArchive, items.count > 1 {
+            // A zip's list and a table run to the edges, so the side strips are off over them: the previous and next file are
+            // here instead, or paging onto a zip would leave no way on but Done.
+            if toEdges, items.count > 1 {
                 ToolbarItem(placement: .bottomBar) {
                     Button { step(-1) } label: { HeaderIcon(symbol: "chevron.left") }
                         .accessibilityLabel("Previous file")
@@ -133,11 +145,11 @@ struct FileViewer: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            FileVerdict(item: current, version: version)
+            FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
             ZStack {
                 content.offset(x: dragX)
-                // Not over an archive's list: its rows and crumbs run to the edges, and a tap there must open them.
-                if version == nil, items.count > 1, !isArchive { edges }
+                // Not over an archive's list or a table: rows and cells run to the edges, and a tap there must open them.
+                if version == nil, items.count > 1, !toEdges { edges }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // A swipe across goes to the previous or next file, as the strips do (ViewerSwipe: a quarter of the width or a flick).
@@ -188,7 +200,10 @@ struct FileViewer: View {
                 try Task.checkCancellation()
                 fetched = (sniffKey(current), kind)
                 url = copy
-            } catch where !ErrorWords.isCancellation(error) { failed = true } catch {}
+            } catch {
+                guard let words = ErrorWords.say(error, otherwise: "Try again.") else { return }
+                (failure, failed) = (words, true)
+            }
             // A file of no kind it knows whose bytes read as text (an extensionless README): offered Edit, as the web's
             // viewer does after its sniff. The editor reads and checks it again for itself.
             if let url, version == nil, !TextEditing.opens(current), ItemKind.of(current) == nil, (current.size ?? 0) <= TextEditing.limit {
@@ -216,6 +231,24 @@ struct FileViewer: View {
         // Moved or deleted elsewhere: an editor with the person's text stays over it (Save as a copy keeps it).
         .onChange(of: movedAway) { _, gone in
             if gone, editing == nil, imageEditing == nil { dismiss() }
+        }
+        .onAppear { store.shareOnScreen = received != nil }
+        .onChange(of: received != nil) { _, now in store.shareOnScreen = now }
+        .onDisappear { store.shareOnScreen = false }
+        // Its share ended: the person's text in an open editor stays, as when the file was moved.
+        .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)") {
+            guard received != nil || seenShared?.ref == current.ref else { return }
+            let item = current
+            let through = await store.throughShare(item)
+            guard !Task.isCancelled else { return }
+            if let through {
+                seenShared = (item.ref, through, Offline.isKept(store.keptID(item)))
+            } else if let seen = seenShared, seen.ref == item.ref, await store.shareEnded(seen.share, holding: item), !Task.isCancelled {
+                // What was kept is told of as it is removed (DriveStore.dropUnshared).
+                if !seen.kept { store.notify("“\(item.name)” is no longer shared with you.", important: true) }
+                shareEnded = true
+                if editing == nil, imageEditing == nil { dismiss() }
+            }
         }
         // A family's removal takes everything with it, an open editor and its text included, whatever moved before.
         .onChange(of: familyGone) { _, gone in
@@ -261,12 +294,14 @@ struct FileViewer: View {
                 ZoomableImageView(url: url, name: current.name, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
+            } else if let (key, kind) = drawnHere, kind == .text {
+                TextReader(url: url, name: current.name, mime: current.metadata.mime, table: { gridOf = key }, failed: { unreadable = key })
             } else {
                 QuickLookView(url: url).ignoresSafeArea(edges: .horizontal)
             }
         } else if failed {
             EmptyStateView(title: "“\(current.name)” couldn’t be opened",
-                           message: store.offline ? "You’re offline. Files kept on this phone still open." : "Check your connection and try again.") {
+                           message: store.offline ? "You’re offline. Files kept on this phone still open." : failure) {
                 Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
             }
         } else {
@@ -348,7 +383,7 @@ struct FileViewer: View {
      * listing older than the file, paged to) says nothing, nor does a folder whose listing was merely
      * let go of (a rotation's failure clears them), nor a family whose state isn't known yet.
      */
-    private var removed: Bool { movedAway || familyGone }
+    private var removed: Bool { movedAway || familyGone || shareEnded }
 
     /* Moved or deleted by someone (its folder's listing no longer shows it): the editor, if open, keeps its text. */
     private var movedAway: Bool {
@@ -368,18 +403,16 @@ struct FileViewer: View {
         }
     }
 
-    /* The name, and under it where you are in the folder, or its size and date. */
+    /* The name, and under an earlier version's, which it is. */
     private var title: some View {
         VStack(spacing: 1) {
             Text(current.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
-            Text(subtitle).font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            if let version {
+                Text(["Earlier version", changedLabel(parseDate(version.createdAt))].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            }
         }
         .padding(.horizontal, Alpine.Space.s2)
-    }
-
-    private var subtitle: String {
-        if let version { return "Earlier version · " + (changedLabel(parseDate(version.createdAt)) ?? "") }
-        return items.count > 1 ? "\(index + 1) of \(items.count)" : [current.size.map { formatBytes(Int64($0)) }, changedLabel(current.modified)].compactMap { $0 }.joined(separator: " · ")
     }
 
     /* Narrow strips at the sides: the previous and next file in the folder. Drawn above QuickLook, which keeps its own taps. */
@@ -450,6 +483,12 @@ struct FileViewer: View {
         .padding(.horizontal, Alpine.Space.s4).padding(.bottom, Alpine.Space.s2)
     }
 
+    /* The share the file on screen came through, whose sharer the foot names. */
+    private var received: ShareMount? {
+        guard !store.isFamily(current), !store.isOwn(current) else { return nil }
+        return store.mounts.first { $0.share.workspaceId == current.node.workspaceId }
+    }
+
     /* Who can open it, on the foot's one line in ink; an open link adds the small link icon, as rows do. */
     private var access: Text {
         // A family item: everyone it reaches, as Info says it; never the family alone while that may not be all.
@@ -460,9 +499,10 @@ struct FileViewer: View {
             case nil: return Text("")
             }
         }
+        // Not known yet whose it is: nothing, never "Only you" about someone else's file.
+        guard store.owner(of: current) != .unknown else { return Text("") }
         guard store.isOwn(current) else {
-            let mount = store.mounts.first { $0.share.workspaceId == current.node.workspaceId }
-            return Text(mount.map { "From \($0.share.granter.name.isEmpty ? $0.share.granter.email : $0.share.granter.name)" } ?? "Shared with you").foregroundStyle(Alpine.inkMuted)
+            return Text("Shared with you").foregroundStyle(Alpine.inkMuted)
         }
         if let line = store.accessLine(for: current) {
             return AccessText.line(line.link ?? line.text, link: line.link != nil, colour: Alpine.ink)

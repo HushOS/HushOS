@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, openIdentitySigningKey } from './account/identity';
+import { createIdentityV3, openIdentityV3, publicIdentityV3 } from './account/identity-v3';
+import { openShareWithAny } from './drive/share-form';
 import {
     generateKey,
     metadataContext,
@@ -150,6 +152,7 @@ describe('rotation', () => {
             granteeUserId: GUEST,
             granteePublicKey: guestIdentity.encryptionPublicKey,
             granteeKemPublicKey: guestIdentity.kem!.publicKey,
+            granteeKeyVersion: guestIdentity.keyVersion,
         })) as { shareEnvelope: string };
         const link = (await owner('driveSealLink', {
             workspaceId: WS,
@@ -166,6 +169,10 @@ describe('rotation', () => {
             linkId: OLDER_LINK,
             password: 'open sesame',
         })) as { secretEnvelope: string };
+
+        // Somebody on version 3 keys, at their third version: B is shared with them as well.
+        const moved = await createIdentityV3(guestRoot, 'moved', 3);
+        const movedTo = publicIdentityV3(moved);
 
         // Rotate B (the share root) first, at target epoch 9; C waits for the next batch.
         const first = (await owner('driveRotateNodes', {
@@ -205,6 +212,13 @@ describe('rotation', () => {
                             granteeUserId: GUEST,
                             granteePublicKey: guestIdentity.encryptionPublicKey,
                             granteeKemPublicKey: guestIdentity.kem!.publicKey,
+                        },
+                        {
+                            id: 'share-2',
+                            granteeUserId: 'moved',
+                            granteePublicKey: movedTo.encryptionPublicKey,
+                            granteeKemPublicKey: movedTo.kemPublicKey,
+                            granteeKeyVersion: movedTo.keyVersion,
                         },
                     ],
                     links: [
@@ -294,6 +308,37 @@ describe('rotation', () => {
         expect(rotatedB.shares[0]!.shareEnvelope).not.toBe(shareEnvelope);
         // Re-sealed in suite 3, signed by the owner running the rotation.
         expect(decode(rotatedB.shares[0]!.shareEnvelope)).toHaveLength(4565);
+        // To version 3 keys the share is suite 5, for the very key version it was sealed to.
+        const larger = decode(rotatedB.shares[1]!.shareEnvelope);
+        expect(larger).toHaveLength(5045);
+        const held = await openIdentityV3(guestRoot, 'moved', moved);
+        const openedAt = (keyVersion: number) =>
+            openShareWithAny(
+                larger,
+                [
+                    {
+                        keyVersion: identity.keyVersion,
+                        signingPublicKey: owners,
+                        mlDsaPublicKey: decode(identity.mlDsa!.publicKey),
+                    },
+                ],
+                [
+                    {
+                        keyVersion,
+                        privateKey: held.encryptionPrivateKey,
+                        kemSecretKey: held.kemSecretKey,
+                    },
+                ],
+                {
+                    workspaceId: WS,
+                    nodeId: B,
+                    keyEpoch: 9,
+                    granteeUserId: 'moved',
+                    granterUserId: USER,
+                },
+            );
+        expect(await openedAt(3)).toHaveLength(32);
+        await expect(openedAt(1)).rejects.toThrow('not signed');
         // In My files the owner was the granter all along: their previous envelope stays good, and
         // none is sealed again (a family folder's walker seals one, as they become the granter).
         expect(rotatedB.shares[0]!.prevShareEnvelope).toBeUndefined();
@@ -431,6 +476,7 @@ describe('rotation', () => {
             nodeId: B,
             keyEpoch: 9,
             granterUserId: USER,
+            granterKeyVersion: identity.keyVersion,
             granterSigningPublicKey: identity.signingPublicKey,
             granterMlDsaPublicKey: identity.mlDsa!.publicKey,
             granteeUserId: GUEST,

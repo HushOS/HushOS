@@ -9,6 +9,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         Theme.configureAppearance()
+        overrideUserInterfaceStyle = Appearance.current.style
         let host = UIHostingController(rootView: SaveView(model: model) { [weak self] in self?.finish() })
         addChild(host)
         host.view.frame = view.bounds

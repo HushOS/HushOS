@@ -1263,6 +1263,8 @@ export type GroupHost = {
  * secrets) are opened only here; `outbox`, `removals`, `joins` and `states` are the data layer's.
  */
 const STORE_INFO = 'hushos/group/device-store/v1';
+/* A saved record that did not open: another account, family or store, a changed account key, or damaged. */
+const RECORD_UNREADABLE = 'This saved family record could not be opened on this account.';
 const STORE_DOMAIN = 'hushos/group/device-store';
 const STORE_VERSION = DEVICE_STORE_VERSION;
 type Store = DeviceStore | 'chains' | 'staged' | 'joins' | 'holds';
@@ -1302,8 +1304,7 @@ async function openDeviceBytes(
     store: Store,
     envelope: string,
 ) {
-    const refused = () =>
-        new CryptoError('This saved family record could not be opened on this account.');
+    const refused = () => new CryptoError(RECORD_UNREADABLE);
     const context = storeContext(userId, groupId, store);
     const key = await storeKey(root);
     try {
@@ -1317,7 +1318,12 @@ async function openDeviceBytes(
  * key's version bound in too, so one folder's key, or an older one, never opens as another's.
  *   [u32 header length][header JSON: the folder's id seed, the family's name][32 key bytes]
  */
-function keptAreaContext(userId: string, groupId: string, workspaceId: string, version: number) {
+export function keptAreaContext(
+    userId: string,
+    groupId: string,
+    workspaceId: string,
+    version: number,
+) {
     return encodeStatement([
         STORE_DOMAIN,
         STORE_VERSION,
@@ -1328,7 +1334,7 @@ function keptAreaContext(userId: string, groupId: string, workspaceId: string, v
         integer(version, 'key version'),
     ]);
 }
-async function sealKeptArea(
+export async function sealKeptArea(
     root: Uint8Array<ArrayBuffer>,
     context: Uint8Array,
     area: { idSeed: string; family: string; key: Uint8Array },
@@ -1354,8 +1360,7 @@ async function openKeptArea(
     context: Uint8Array,
     envelope: string,
 ): Promise<{ idSeed: string; family: string; key: Uint8Array<ArrayBuffer> }> {
-    const refused = () =>
-        new CryptoError('This saved family record could not be opened on this account.');
+    const refused = () => new CryptoError(RECORD_UNREADABLE);
     const storing = await storeKey(root);
     let plaintext: Uint8Array;
     try {
@@ -1410,7 +1415,7 @@ export async function openDeviceRecord(
     try {
         return JSON.parse(new TextDecoder().decode(plaintext));
     } catch {
-        throw new CryptoError('This saved family record could not be opened on this account.');
+        throw new CryptoError(RECORD_UNREADABLE);
     } finally {
         plaintext.fill(0);
     }
@@ -2003,6 +2008,11 @@ export function createGroupSession(host: GroupHost) {
     const forgets = new Map<string, number>();
     /* Groups whose last acceptance was a fork: roster verdicts are personal until it is sorted, and their folders' keys are held back (area-ledger.ts heldBack). */
     const forked = new Set<string>();
+    /*
+     * Groups whose list was refused, a fork or not, and none accepted since: nothing of them is opened
+     * from what this device kept, whose list is the one from before the refusal (groupOpenDevice).
+     */
+    const refused = new Set<string>();
     /* Group seeds by `${groupId}:${groupKeyVersion}`. */
     const seeds = new Map<string, Uint8Array>();
     /* Staged chains and their secrets, by outbox id. */
@@ -2090,6 +2100,7 @@ export function createGroupSession(host: GroupHost) {
         ledger.commit(chain);
         chains.set(chain.groupId, chain);
         forked.delete(chain.groupId);
+        refused.delete(chain.groupId);
         // Seeds of keys the group has replaced sign nothing any more.
         for (const [at, seed] of seeds) {
             const [groupId, version] = at.split(':');
@@ -2112,6 +2123,7 @@ export function createGroupSession(host: GroupHost) {
         ledger.uncommit(groupId);
         devices.close(groupId);
         chains.delete(groupId);
+        refused.add(groupId);
         if (fork) forked.add(groupId);
         else forked.delete(groupId);
     }
@@ -2157,6 +2169,7 @@ export function createGroupSession(host: GroupHost) {
         chains.clear();
         generation++;
         forked.clear();
+        refused.clear();
         opened.clear();
         verified.clear();
         settingsPins = null;
@@ -4609,7 +4622,7 @@ export function createGroupSession(host: GroupHost) {
         // Whatever this one comes to, what was open of the family from before goes.
         devices.close(groupId);
         const guard = checkGroupPin(groupId, input.guard);
-        if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+        if (refused.has(groupId)) throw new CryptoError(NO_CHAIN);
         const { userId, root } = host.unlocked();
         const device = createAreaLedger();
         let opened = false;
@@ -4622,7 +4635,8 @@ export function createGroupSession(host: GroupHost) {
                 'chains',
                 input.record,
             )) as { v?: number; cache?: GroupChainCache; pin?: GroupPin } | null;
-            if (record?.v !== 1 || !record.cache) throw new CryptoError(NO_CHAIN);
+            if (record?.v !== 1) throw new CryptoError(RECORD_UNREADABLE);
+            if (!record.cache) throw new CryptoError(NO_CHAIN);
             const chain = await acceptKept({
                 groupId,
                 cache: record.cache,
@@ -4669,7 +4683,7 @@ export function createGroupSession(host: GroupHost) {
             // Locked, let go of or refused meanwhile: nothing of it opens here now.
             stillTheSession(began.generation, userId);
             stillTheFamily(groupId, began.epoch);
-            if (forked.has(groupId)) throw new CryptoError(NO_CHAIN);
+            if (refused.has(groupId)) throw new CryptoError(NO_CHAIN);
             devices.hold(groupId, device);
             opened = true;
             return { areas };

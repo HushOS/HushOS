@@ -69,7 +69,12 @@ import {
     type SentHash,
 } from './drive/file-hash';
 import { openPhoto, sealPhoto, type OpenedPhoto, type PhotoDetails } from './drive/photo';
-import { openShareKey, sealShareKey, type GranteeSecrets, type ShareContext } from './drive/shares';
+import {
+    granterKeysFor,
+    openShareWithAny,
+    sealShareTo,
+    type ServedGranter,
+} from './drive/share-form';
 import {
     copyForm,
     integrityOf,
@@ -80,7 +85,6 @@ import {
     signStatement,
     versionStatementAs,
     versionStatements,
-    type HybridPublicKey,
     type Integrity,
     type MetadataStatement,
     type NodeKind,
@@ -91,7 +95,7 @@ import {
     type VersionStatement,
 } from './primitives/signatures';
 import {
-    openReportKey,
+    openReportWithAny,
     sealToOperators,
     type AnyReportContext,
     type ServedOperator,
@@ -131,7 +135,8 @@ import {
     type FamilySharesMark,
     type SignedShareRecord,
 } from './groups/family-shares';
-import { KEM_PUBLIC_KEY_BYTES, ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
+import { decodeKemPublicKey } from './primitives/identity-signatures';
+import { ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
 import {
     checkLinkPassword,
     generateLinkSalt,
@@ -363,7 +368,7 @@ type BaseRequests = {
     rollbackMarksKey: { userId: string; settingsKey: SettingsKeyEnvelope };
     /*
      * Shares. Seal wraps an open node key to a contact's identity keys in share
-     * suite 4 (a fresh X25519 key and ML-KEM), with the granter's hybrid signature;
+     * suite 4 or 5, as the two people's keys ask for (share-form.ts), with the granter's hybrid signature;
      * open unwraps a share received, with the granter's keys the caller has
      * checked against its pin, and keeps the node key so the subtree opens like
      * any other.
@@ -377,6 +382,8 @@ type BaseRequests = {
         /* The grantee's X25519 and KEM keys, both checked against their pin by the caller. */
         granteePublicKey: string;
         granteeKemPublicKey: string;
+        /* The version those keys are, which a share to or from version 3 keys names. */
+        granteeKeyVersion: number;
         /*
          * In a family folder (docs/family-sharing-design.md 2): the share's role, which its
          * record names; the record is signed here, as the family's member list allows.
@@ -391,11 +398,14 @@ type BaseRequests = {
         /*
          * The granter's current Ed25519 and ML-DSA keys, as the grantee's
          * version 3 pin vouches for them (followed through a signed succession
-         * when they moved on). A share opens only if both signed it: never one
-         * the granter has since replaced.
+         * when they moved on), and the link of their own upgrade where the server
+         * serves one. A share opens only if both signed it: never one the granter
+         * has since replaced, but for the ML-DSA key that link replaced.
          */
+        granterKeyVersion: number;
         granterSigningPublicKey: string;
         granterMlDsaPublicKey: string;
+        granterUpgrade?: ServedGranter['upgrade'];
         granteeUserId: string;
         /*
          * Which of this account's identities the share was sealed to, when the
@@ -438,7 +448,7 @@ type BaseRequests = {
      */
     familyShareRecordCheck: {
         record: SignedShareRecord;
-        sharer: { userId: string; signingPublicKey: string; mlDsaPublicKey: string };
+        sharer: { userId: string } & ServedGranter;
         workspaceId: string;
         nodeId: string;
         granteeUserId: string;
@@ -1504,22 +1514,19 @@ export function createCryptoSession() {
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
         return { signingKey: identityKey.signingKey, mlDsaSecretKey: identityKey.mlDsa.secretKey };
     }
+    /* The same, with the key version a share to or from version 3 keys names. */
+    const granterKeys = () => ({ ...hybridKeys(), keyVersion: identityKey!.keyVersion });
     /* The open identity's ML-DSA public key, which its hybrid signatures verify under. */
     function identityMlDsaPublicKey() {
         if (!identityKey?.mlDsa)
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
         return decode(identityKey.mlDsa.publicKey, ML_DSA_PUBLIC_KEY_BYTES);
     }
-    /* The key a reporter sealed to this operator, under their open identity. */
+    /* The key a reporter sealed to this operator, now or before their own upgrade. */
     async function openReport(keyEnvelope: string, ctx: AnyReportContext) {
         if (!identityKey || identityKey.userId !== ctx.operatorUserId)
             throw new CryptoError('Open your identity first.');
-        const secrets = {
-            publicKey: decode(identityKey.publicKey, 32),
-            privateKey: identityKey.key,
-            kemSecretKey: identityKey.kem?.secretKey ?? null,
-        };
-        return openReportKey(decode(keyEnvelope), secrets, ctx);
+        return openReportWithAny(decode(keyEnvelope), granteeIdentities(), ctx);
     }
     /* A statement signed by the open identity, base64url. */
     async function sign(statement: Uint8Array) {
@@ -1640,6 +1647,7 @@ export function createCryptoSession() {
         if (!identityKey) throw new CryptoError('Open your identity first.');
         const all = [identityKey, ...[...identityHistory].reverse()].map((identity) => ({
             keyVersion: identity.keyVersion,
+            publicKey: decode(identity.publicKey, 32),
             privateKey: identity.key,
             kemSecretKey: identity.kem?.secretKey ?? null,
         }));
@@ -1648,28 +1656,6 @@ export function createCryptoSession() {
         if (named.length === 0)
             throw new CryptoError('This share was sealed to keys this device does not hold.');
         return named;
-    }
-    /*
-     * A share opened with the first of `candidates` it was sealed to. The
-     * granter's signature, under their current key, is checked before any of
-     * them is tried.
-     */
-    async function openShareWithAny(
-        envelope: Uint8Array,
-        granter: HybridPublicKey,
-        candidates: GranteeSecrets[],
-        ctx: ShareContext,
-    ) {
-        let failure: unknown;
-        for (const grantee of candidates)
-            try {
-                return await openShareKey(envelope, granter, grantee, ctx);
-            } catch (error) {
-                // A bad signature fails for every candidate alike: say so at once.
-                if (error instanceof CryptoError && /not signed/.test(error.message)) throw error;
-                failure ??= error;
-            }
-        throw failure ?? new CryptoError('This share could not be opened.');
     }
     type Upload = {
         workspaceId: string;
@@ -2192,7 +2178,12 @@ export function createCryptoSession() {
     /* The open identity, as a rotation signs with it: read at each signature, as sign() does. */
     function rotationSigner() {
         if (!identityKey) throw new CryptoError('Open your identity first.');
-        return { userId: identityKey.userId, signingKey: identityKey.signingKey, hybridKeys };
+        return {
+            userId: identityKey.userId,
+            signingKey: identityKey.signingKey,
+            keyVersion: identityKey.keyVersion,
+            hybridKeys,
+        };
     }
     /* What of an item failed its authentication, if that is what went wrong (`Unopened`). */
     function unopenedOf(
@@ -3097,22 +3088,25 @@ export function createCryptoSession() {
                     throw new CryptoError(
                         'This item changed since it was opened. Refresh and retry.',
                     );
-                const envelope = await sealShareKey(
-                    node.key,
-                    {
-                        encryptionPublicKey: decode(message.input.granteePublicKey, 32),
-                        kemPublicKey: message.input.granteeKemPublicKey
-                            ? decode(message.input.granteeKemPublicKey, KEM_PUBLIC_KEY_BYTES)
-                            : null,
-                    },
-                    hybridKeys(),
-                    { workspaceId, nodeId, keyEpoch, granteeUserId, granterUserId },
-                );
+                const grantee = {
+                    encryptionPublicKey: decode(message.input.granteePublicKey, 32),
+                    kemPublicKey: message.input.granteeKemPublicKey
+                        ? decodeKemPublicKey(message.input.granteeKemPublicKey)
+                        : null,
+                    keyVersion: message.input.granteeKeyVersion,
+                };
+                const envelope = await sealShareTo(node.key, grantee, granterKeys(), {
+                    workspaceId,
+                    nodeId,
+                    keyEpoch,
+                    granteeUserId,
+                    granterUserId,
+                });
                 if (!isArea(workspaceId)) return { shareEnvelope: encode(envelope) };
                 // In a family folder the share carries a record its granter signs, as the family's
                 // member list allows them (docs/family-sharing-design.md 2): a key change carries
                 // nothing else.
-                if (!message.input.granteeKemPublicKey)
+                if (!grantee.kemPublicKey)
                     throw new CryptoError(
                         'Nothing was shared. They need to sign in to HushOS once more first.',
                     );
@@ -3123,11 +3117,8 @@ export function createCryptoSession() {
                         nodeId,
                         grantee: granteeUserId,
                         granteeKeyDigest: await granteeKeysDigest({
-                            encryptionPublicKey: decode(message.input.granteePublicKey, 32),
-                            kemPublicKey: decode(
-                                message.input.granteeKemPublicKey,
-                                KEM_PUBLIC_KEY_BYTES,
-                            ),
+                            encryptionPublicKey: grantee.encryptionPublicKey,
+                            kemPublicKey: grantee.kemPublicKey,
                         }),
                         role: message.input.role ?? 'viewer',
                         granterUserId,
@@ -3147,17 +3138,16 @@ export function createCryptoSession() {
                 if (cached && cached.epoch === keyEpoch) return { opened: true as const };
                 if (!message.input.granterSigningPublicKey || !message.input.granterMlDsaPublicKey)
                     throw new CryptoError('This share needs the key of the person who shared it.');
-                const granter = {
-                    signingPublicKey: decode(message.input.granterSigningPublicKey, 32),
-                    mlDsaPublicKey: decode(
-                        message.input.granterMlDsaPublicKey,
-                        ML_DSA_PUBLIC_KEY_BYTES,
-                    ),
-                };
+                const granters = await granterKeysFor(granterUserId, {
+                    keyVersion: message.input.granterKeyVersion,
+                    signingPublicKey: message.input.granterSigningPublicKey,
+                    mlDsaPublicKey: message.input.granterMlDsaPublicKey,
+                    upgrade: message.input.granterUpgrade,
+                });
                 const candidates = granteeIdentities(message.input.granteeKeyVersion);
                 const key = await openShareWithAny(
                     decode(message.input.shareEnvelope),
-                    granter,
+                    granters,
                     candidates,
                     { workspaceId, nodeId, keyEpoch, granteeUserId, granterUserId },
                 );
@@ -3165,7 +3155,7 @@ export function createCryptoSession() {
                 if (message.input.prevShareEnvelope && message.input.prevKeyEpoch) {
                     const previous = await openShareWithAny(
                         decode(message.input.prevShareEnvelope),
-                        granter,
+                        granters,
                         candidates,
                         {
                             workspaceId,
@@ -3490,33 +3480,26 @@ export function createCryptoSession() {
                         ? [
                               {
                                   encryptionPublicKey: decode(identity.publicKey, 32),
-                                  kemPublicKey: decode(
-                                      identity.kem.publicKey,
-                                      KEM_PUBLIC_KEY_BYTES,
-                                  ),
+                                  kemPublicKey: decodeKemPublicKey(identity.kem.publicKey),
                               },
                           ]
                         : [],
                 );
-                let keys: { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
-                try {
-                    keys = {
-                        signingPublicKey: decode(sharer.signingPublicKey, 32),
-                        mlDsaPublicKey: decode(sharer.mlDsaPublicKey, ML_DSA_PUBLIC_KEY_BYTES),
-                    };
-                } catch {
-                    return { verified: false };
-                }
-                return {
-                    verified: await checkRecordAsGrantee({
-                        signed: record,
-                        sharer: { userId: sharer.userId, ...keys },
-                        workspaceId,
-                        nodeId,
-                        granteeUserId,
-                        granteeKeys,
-                    }),
-                };
+                // Made before the sharer's own upgrade, it is signed with the keys that replaced.
+                const sharers = await granterKeysFor(sharer.userId, sharer).catch(() => []);
+                for (const keys of sharers)
+                    if (
+                        await checkRecordAsGrantee({
+                            signed: record,
+                            sharer: { userId: sharer.userId, ...keys },
+                            workspaceId,
+                            nodeId,
+                            granteeUserId,
+                            granteeKeys,
+                        })
+                    )
+                        return { verified: true };
+                return { verified: false };
             }
             case 'familySharesCheck': {
                 const { workspaceId } = message.input;

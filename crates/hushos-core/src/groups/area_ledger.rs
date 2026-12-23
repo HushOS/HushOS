@@ -98,6 +98,8 @@ const OPEN_PARENT: &str = "Open the containing folder first.";
 const OLDER_FOLDER_KEY: &str = "This item was wrapped under an older folder key.";
 const OWN_WORKSPACE: &str = "This was refused: it claims to be a folder of your own.";
 pub(crate) const NO_CHAIN: &str = "Check the family’s member list first.";
+/// Nothing of the family is open from what this device kept ([`AreaLedger::open_device`]).
+pub const DEVICE_CLOSED: &str = "This family isn’t open from this device.";
 pub(crate) const NOT_THE_FAMILYS: &str = "This folder does not belong to the family.";
 pub(crate) const NOT_LISTED: &str = "This folder is not on the family’s member list.";
 const ITEM_CHANGED: &str = "This item changed since it was opened. Refresh and retry.";
@@ -394,6 +396,11 @@ struct State {
     opened: HashMap<String, BTreeMap<String, OpenedArea>>,
     /* Families whose last acceptance was the fork (uncommit with fork): verdicts by personal keys alone; their folders' keys are held back (held_back). */
     forked: std::collections::HashSet<String>,
+    /*
+     * Families whose list was refused, a fork or not, and none accepted since: nothing of them is opened
+     * from what this device kept, whose list is the one from before the refusal (begin_device).
+     */
+    refused: std::collections::HashSet<String>,
     /* The unlocked account: its user id and current signing public key (open_account). */
     account: Option<(String, Vec<u8>)>,
     /* The device store key, derived from the account root at open_account; wiped when dropped. */
@@ -426,8 +433,38 @@ struct State {
      * family to a later key drops the earlier ones, as the worker's `seeds`.
      */
     seeds: HashMap<(String, u64), Zeroizing<Vec<u8>>>,
+    /* What this device kept of each family, open to be read before the server is asked (device_ledger.rs). */
+    devices: HashMap<String, Device>,
     /* What a look at a member's batch still asks of an item, or puts back in its key change (replaced_look.rs). */
     waiting: HashMap<Slot, Waiting>,
+}
+
+/*
+ * A family's device ledger: an area ledger apart from this one, so no key, lineage or root seen
+ * crosses either way. `closed` counts how often it was taken back, by a refused list, a wipe or the
+ * app: an opening begun before that holds nothing (hold_device).
+ */
+#[derive(Default)]
+struct Device {
+    ledger: Option<Arc<AreaLedger>>,
+    closed: u64,
+}
+
+/* A family folder's key as this session opened it, at the version the member list has now (area_to_keep). */
+pub(crate) struct AreaToKeep {
+    pub(crate) user_id: String,
+    pub(crate) store_key: Zeroizing<[u8; 32]>,
+    pub(crate) chain: Arc<AcceptedRosters>,
+    pub(crate) version: u64,
+    pub(crate) id_seed: String,
+    pub(crate) key: Zeroizing<Vec<u8>>,
+}
+
+/* What an opening from the device began with: the account, and how often the family was taken back. */
+pub(crate) struct DeviceBegun {
+    pub(crate) account: ServedAccount,
+    epoch: u64,
+    closed: u64,
 }
 
 /*
@@ -728,6 +765,7 @@ impl State {
             }
         }
         self.forked.remove(&group_id);
+        self.refused.remove(&group_id);
         // The floor moves to a later roster, or to a later group key at the same roster (a
         // succession the roster that dropped a holder ties to itself, served after it).
         let higher = self.floors.get(&group_id).is_none_or(|floor| {
@@ -745,9 +783,18 @@ impl State {
         Ok(())
     }
 
+    /* What the device kept of the family is read no more: none of its keys stays here. */
+    fn close_device(&mut self, group_id: &str) {
+        let device = self.devices.entry(group_id.to_string()).or_default();
+        device.ledger = None;
+        device.closed += 1;
+    }
+
     fn uncommit(&mut self, group_id: &str, fork: bool) {
+        self.close_device(group_id);
         self.area_write.retain(|(group, _), _| group != group_id);
         self.chains.remove(group_id);
+        self.refused.insert(group_id.to_string());
         if fork {
             self.forked.insert(group_id.to_string());
         } else {
@@ -756,6 +803,7 @@ impl State {
     }
 
     fn forget_group(&mut self, group_id: &str) {
+        self.close_device(group_id);
         let opened: Vec<String> =
             self.opened.get(group_id).map(|areas| areas.keys().cloned().collect()).unwrap_or_default();
         for workspace_id in opened {
@@ -3160,6 +3208,89 @@ impl AreaLedger {
         let then = self.verified.lock().unwrap().take();
         if let Some(then) = then {
             then();
+        }
+    }
+
+    /* The key a folder of the family is kept with: refused unless its list has a committed chain and
+     * this session opened the folder at the version it is written under. */
+    pub(crate) fn area_to_keep(&self, group_id: &str, workspace_id: &str) -> CoreResult<AreaToKeep> {
+        let state = self.lock();
+        let (user_id, _) = state.account.clone().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let store_key = state.store_key.clone().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let chain = state.chains.get(group_id).cloned().ok_or_else(|| refused(NO_CHAIN))?;
+        let version = area_write_version_of(&chain, workspace_id).ok_or_else(|| refused(NOT_LISTED))?;
+        let opened = state.opened.get(group_id).and_then(|areas| areas.get(workspace_id));
+        let key = state.workspace_keys.get(workspace_id).and_then(|held| held.keys.get(&version));
+        let (Some(opened), Some(key)) = (opened, key) else {
+            return Err(refused(NOT_CHECKED_KEYS));
+        };
+        Ok(AreaToKeep {
+            user_id,
+            store_key,
+            version,
+            id_seed: opened.id_seed.clone(),
+            key: key.clone(),
+            chain,
+        })
+    }
+
+    /*
+     * An opening from the device begins: what was open of the family from before goes, whatever this
+     * one comes to. Refused for a family whose last list was.
+     */
+    pub(crate) fn begin_device(&self, group_id: &str) -> CoreResult<DeviceBegun> {
+        let account = self.served_account().ok_or_else(|| refused(NO_ACCOUNT))?;
+        let mut state = self.lock();
+        let epoch = state.forgets.get(group_id).copied().unwrap_or(0);
+        state.still_began(group_id, account.generation, epoch)?;
+        if state.refused.contains(group_id) {
+            return Err(refused(NO_CHAIN));
+        }
+        state.close_device(group_id);
+        let closed = state.devices[group_id].closed;
+        Ok(DeviceBegun { account, epoch, closed })
+    }
+
+    /* Held only as it began: a lock, a wipe, a refused list or a close meanwhile, and nothing opens. */
+    pub(crate) fn hold_device(
+        &self,
+        group_id: &str,
+        begun: &DeviceBegun,
+        ledger: Arc<AreaLedger>,
+    ) -> CoreResult<()> {
+        let mut state = self.lock();
+        state.still_began(group_id, begun.account.generation, begun.epoch)?;
+        match state.devices.get_mut(group_id) {
+            Some(device) if device.closed == begun.closed => device.ledger = Some(ledger),
+            _ => return Err(refused(DEVICE_CLOSED)),
+        }
+        Ok(())
+    }
+
+    /*
+     * Something read of the family's device ledger, under this ledger's lock: closed meanwhile, it is
+     * read before that or not at all.
+     */
+    pub(crate) fn read_device<R>(
+        &self,
+        group_id: &str,
+        read: impl FnOnce(&AreaLedger) -> CoreResult<R>,
+    ) -> CoreResult<R> {
+        let state = self.lock();
+        let device = state.devices.get(group_id).and_then(|device| device.ledger.as_ref());
+        read(device.ok_or_else(|| refused(DEVICE_CLOSED))?)
+    }
+
+    /* The family's device ledger let go of, or one folder of it. */
+    pub(crate) fn drop_device(&self, group_id: &str, workspace_id: Option<&str>) {
+        let mut state = self.lock();
+        match workspace_id {
+            None => state.close_device(group_id),
+            Some(workspace_id) => match state.devices.get(group_id).and_then(|at| at.ledger.as_ref()) {
+                Some(device) => device.lock().drop_workspace(workspace_id),
+                // One may be opening with the folder in it: it holds nothing then.
+                None => state.close_device(group_id),
+            },
         }
     }
 
