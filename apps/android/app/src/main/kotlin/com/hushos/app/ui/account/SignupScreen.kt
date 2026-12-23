@@ -242,8 +242,8 @@ private fun SignupCode(model: DriveViewModel, flow: SignupFlow) {
 private fun EmailAgain(model: DriveViewModel, flow: SignupFlow, send: String) {
     // Side by side, one under the other when the text is too large for that.
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(enabled = flow.doing == null, onClick = { model.sendSignupEmailAgain() }) { Text(if (flow.doing == SignupFlow.Doing.SENDING) "Sending…" else send) }
-        TextButton(onClick = { flow.leave() }) { Text("Use another email") }
+        StepLink(if (flow.doing == SignupFlow.Doing.SENDING) "Sending…" else send, enabled = flow.doing == null) { model.sendSignupEmailAgain() }
+        StepLink("Use another email", enabled = true) { flow.leave() }
     }
     Text("Not there? Check your spam folder.", style = MaterialTheme.typography.bodySmall, color = Alpine.colors.inkMuted)
 }

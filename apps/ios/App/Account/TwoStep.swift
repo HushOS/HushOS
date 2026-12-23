@@ -437,6 +437,8 @@ struct SignInStepView: View {
                         label: method.label, code: step.draft.totp, type: { if !busy, step.typed(code: $0) { submit() }; return step.draft.totp }, submit: { submit() },
                         wrong: step.fieldError, refusals: step.refusals, checking: busy, secret: true
                     )
+                    // On the edge of the title and the links under it.
+                    .padding(.horizontal, Alpine.Space.s1)
                 case .backup, .phrase:
                     StepField(method: method, draft: $step.draft, cursor: $cursor, submit: { submit() }, focus: true)
                         .disabled(busy)

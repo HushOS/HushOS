@@ -270,9 +270,9 @@ private fun OtherWays(methods: List<StepMethod>, draft: StepDraft, onDraft: (Ste
     StepLink(if (choosing) "Back" else "Use another way", enabled) { choosing = !choosing }
 }
 
-/* A quiet action under the step, flush with the field's edge. */
+/* A quiet action under the step, or under sign-up's code: flush with the field's edge. */
 @Composable
-private fun StepLink(text: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun StepLink(text: String, enabled: Boolean, onClick: () -> Unit) {
     TextButton(enabled = enabled, onClick = onClick, contentPadding = PaddingValues(0.dp)) { Text(text, fontWeight = FontWeight.SemiBold) }
 }
 
