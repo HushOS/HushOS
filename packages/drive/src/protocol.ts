@@ -322,6 +322,8 @@ export function parseMinimums(value: string | null | undefined) {
     return minimums;
 }
 
+export const UPDATE_WORDS = 'Update HushOS to keep using it.';
+
 export type ClientCheck =
     | { ok: true; client: ClientIdentity }
     | { ok: false; status: 400 | 426; message: string };
@@ -351,7 +353,7 @@ export function checkClient(
                 client.name === 'web'
                     ? 'Reload the page to update HushOS.'
                     : // The phones say these words themselves; ones from before they did show the server's.
-                      'Update HushOS to keep using it.',
+                      UPDATE_WORDS,
         };
     return { ok: true, client };
 }

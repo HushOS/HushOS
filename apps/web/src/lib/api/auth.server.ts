@@ -9,6 +9,7 @@ import { authRepository, growthRepository } from '@hushos/db';
 import { intentSchema } from '@/lib/auth/signup-intent';
 import { useLogger } from '@/lib/platform/server/logging.server';
 import {
+    guards,
     bytes32Schema,
     bytesSchema,
     clientMethodsSchema,
@@ -24,7 +25,6 @@ import {
     opaqueMessage,
     recoverySchema,
     requestAddress,
-    requestContext,
     securityActionSchema,
     settingsKeySchema,
     signatureSchema,
@@ -92,13 +92,14 @@ import {
 
 /* Accounts: registration, sign-in, recovery, devices, identity, contacts and settings (/api/auth). */
 export const authApi = new Elysia()
-    .use(requestContext)
+    .use(guards)
     .get('/auth/setup', { response: { 200: accountSetupResponse } }, ({ sessionToken }) =>
         auth.getAccountSetup(sessionToken),
     )
     .post(
         '/auth/setup',
         {
+            currentClient: true,
             body: t.Object({
                 recovery: t.Optional(recoverySchema),
                 identity: t.Optional(identitySchema),
@@ -111,6 +112,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/email',
         {
+            currentClient: true,
             body: t.Object({
                 email: emailSchema,
                 intent: t.Optional(intentSchema),
@@ -134,6 +136,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/code',
         {
+            currentClient: true,
             body: t.Object({
                 email: emailSchema,
                 handle: t.String({ minLength: 75, maxLength: 75 }),
@@ -156,7 +159,11 @@ export const authApi = new Elysia()
     )
     .post(
         '/auth/register/verify',
-        { body: t.Object({ token: tokenSchema }), response: { 200: verifiedEnrollmentResponse } },
+        {
+            currentClient: true,
+            body: t.Object({ token: tokenSchema }),
+            response: { 200: verifiedEnrollmentResponse },
+        },
         async ({ body, set }) => {
             const { enrollment, enrollmentToken } = await auth.verifyEmail(body.token);
             set.headers['set-cookie'] = authCookie('enrollment', enrollmentToken);
@@ -173,6 +180,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/start',
         {
+            currentClient: true,
             body: t.Object({
                 registrationRequest: opaqueMessage,
                 // The enrollment the page was opened for. The phones name none, and never have to.
@@ -186,6 +194,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/register/finish',
         {
+            currentClient: true,
             body: t.Object({
                 name: t.String({ minLength: 1, maxLength: 200 }),
                 enrollmentId: t.Optional(uuidSchema),
@@ -216,6 +225,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/login/start',
         {
+            currentClient: true,
             body: t.Object({ email: emailSchema, startLoginRequest: opaqueMessage }),
             response: { 200: loginStartResponse },
         },
@@ -233,6 +243,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/login/finish',
         {
+            currentClient: true,
             body: t.Object({
                 attemptToken: tokenSchema,
                 finishLoginRequest: opaqueMessage,
@@ -265,7 +276,7 @@ export const authApi = new Elysia()
     // The second step of a sign-in: on a right answer, exactly what /auth/login/finish answers.
     .post(
         '/auth/login/two-step',
-        { body: stepAnswerSchema, response: { 200: loginResponse } },
+        { currentClient: true, body: stepAnswerSchema, response: { 200: loginResponse } },
         async ({ body, set, log }) => {
             const {
                 user,
@@ -282,7 +293,11 @@ export const authApi = new Elysia()
     )
     .post(
         '/auth/recover/email',
-        { body: t.Object({ email: emailSchema }), response: { 200: emailSentResponse } },
+        {
+            currentClient: true,
+            body: t.Object({ email: emailSchema }),
+            response: { 200: emailSentResponse },
+        },
         ({ body, request }) =>
             auth.requestRegistrationEmail(body.email, 'recover', requestAddress(request)),
     )
@@ -296,6 +311,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/recover/start',
         {
+            currentClient: true,
             // `enrollmentId`: as at sign-up. The phones name none, and never have to.
             body: t.Object({
                 registrationRequest: opaqueMessage,
@@ -309,6 +325,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/recover/finish',
         {
+            currentClient: true,
             body: t.Object({
                 userId: t.String({ format: 'uuid' }),
                 attemptToken: tokenSchema,
@@ -377,6 +394,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/security/start',
         {
+            currentClient: true,
             body: t.Object({
                 action: securityActionSchema,
                 startLoginRequest: opaqueMessage,
@@ -389,6 +407,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/security/finish',
         {
+            currentClient: true,
             body: t.Object({
                 action: securityActionSchema,
                 attemptToken: tokenSchema,
@@ -735,13 +754,19 @@ export const authApi = new Elysia()
         },
         ({ sessionToken, body }) => auth.confirmRecoveryBackup(sessionToken, body.recoveryVersion),
     )
-    .get('/auth/identity', { response: { 200: identityResponse } }, ({ sessionToken }) =>
-        auth.getIdentityEnvelope(sessionToken),
+    .get(
+        '/auth/identity',
+        { currentClient: true, response: { 200: identityResponse } },
+        ({ sessionToken }) => auth.getIdentityEnvelope(sessionToken),
     )
     // The upgrade to a version 2 identity: the same keys, plus ML-DSA and the keys statement.
     .post(
         '/auth/identity/upgrade',
-        { body: t.Object({ identity: identitySchema }), response: { 200: identityResponse } },
+        {
+            currentClient: true,
+            body: t.Object({ identity: identitySchema }),
+            response: { 200: identityResponse },
+        },
         ({ request, sessionToken, body }) => {
             guardAuthMutation(request);
             return auth.upgradeIdentity(sessionToken, body);
@@ -751,6 +776,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/identity/upgrade/v3',
         {
+            currentClient: true,
             body: t.Object({
                 identity: identityV3Schema,
                 signature: bytesSchema(SIZES.identity[3].upgrade),
@@ -766,6 +792,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/identity/succession',
         {
+            currentClient: true,
             body: t.Object({
                 identity: identitySchema,
                 // Version 3's is signed by the old identity and the new one.
@@ -787,6 +814,7 @@ export const authApi = new Elysia()
     .post(
         '/auth/identity/succession/consent',
         {
+            currentClient: true,
             body: t.Object({
                 oldKeyVersion: t.Integer({ minimum: 1, maximum: 2147483646 }),
                 consent: bytesSchema(SIZES.identity[2].successionConsent),
@@ -800,7 +828,7 @@ export const authApi = new Elysia()
     )
     .get(
         '/auth/identity/history',
-        { response: { 200: identityHistoryResponse } },
+        { currentClient: true, response: { 200: identityHistoryResponse } },
         ({ sessionToken, set }) => {
             set.headers['Cache-Control'] = 'no-store';
             return auth.getIdentityHistory(sessionToken);
@@ -809,6 +837,7 @@ export const authApi = new Elysia()
     .get(
         '/auth/contacts/:userId/succession',
         {
+            currentClient: true,
             params: t.Object({ userId: uuidSchema }),
             query: t.Object({ from: t.Numeric({ minimum: 1, maximum: 2147483646 }) }),
             response: { 200: contactSuccessionResponse },
@@ -824,7 +853,11 @@ export const authApi = new Elysia()
     // A POST so the address is in the body: a query string sits in proxy and access logs.
     .post(
         '/auth/contacts/lookup',
-        { body: t.Object({ email: emailSchema }), response: { 200: contactResponse } },
+        {
+            currentClient: true,
+            body: t.Object({ email: emailSchema }),
+            response: { 200: contactResponse },
+        },
         ({ request, sessionToken, body }) =>
             auth.lookupContact(sessionToken, body.email, requestAddress(request)),
     )

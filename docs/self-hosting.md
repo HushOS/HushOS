@@ -1734,10 +1734,12 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 #### Client minimums
 
 - Format: `web/1.0.0,ios/1.0.0,android/1.0.0`.
-- Every Drive request carries `HushOS-Client: name/version`.
+- Every request carries `HushOS-Client: name/version`.
+- Drive and families ask for it, and so do the account's routes that hand out or take keys: signing in and up, recovery, a new password, contacts. The session check, signing out, devices, approving a sign-in and deleting the account serve every version.
 - A client below its minimum is refused with 426 and told to update. The web app tells the person to reload. Nobody is signed out, and a phone's kept files still open.
-- **Before raising a phone's minimum,** let people finish their uploads. What waits to upload on a phone below it is not sent until the app is updated, and can be lost:
-    - An iPhone upload that was already on its way is lost after 24 hours, and at once in version 1.15 or earlier.
+- **Before raising a phone's minimum,** let people finish their uploads. What waits to upload on a phone below it is not sent until the app is updated:
+    - An iPhone upload that was already on its way goes on by itself after the update, from the start if it took longer than 24 hours. In version 1.15 or earlier it is lost at once.
+    - On Android it stops as failed. The file stays on the phone, and Retry sends it after the update.
     - A phone too old for the update can never send it.
 - Clients from before 1.0.0 sent a protocol number (`ios/3`). They count as older than any product-version minimum.
 - Clients with no entry are served whatever their version.
