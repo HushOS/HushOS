@@ -41,6 +41,7 @@ import {
 } from './catalogue';
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
+import { createMakersLinks } from './add-links-client';
 import type { TreeMirror } from './mirror';
 import type { OwedPhoto } from './transfers';
 import { foldersOver, openersOf, type Noted, type Opener } from './openers';
@@ -376,6 +377,7 @@ export {
     type RecentNode,
 } from './catalogue';
 export * from './tags';
+export { grantRefused } from './write-gate';
 export * from './colour';
 
 export function splitPath(input: string) {
@@ -493,6 +495,11 @@ export type DriveClientOptions = {
     linkApi?: LinkApi;
     /* The operator's surface for reports; without it, reports cannot be opened here. */
     reportApi?: ReportApi;
+    /*
+     * Opens this account's settings key in the worker, which links for adding files are kept under:
+     * with `create`, making a first one where the account has none. Without it there are no such links here.
+     */
+    openSettingsKey?: (userId: string, create: boolean) => Promise<unknown>;
     /*
      * Decides which keys the granters of a listing's shares are trusted with, each on
      * their own and answered in the order asked: the pinned ones
@@ -922,21 +929,6 @@ function keyMoved(error: unknown) {
 export function sameAsShown(seen: DriveNode, now: DriveNode) {
     return now.name === seen.name && now.currentVersion?.id === seen.currentVersion?.id;
 }
-/*
- * Whether a share or link whose request went out was definitely not made: the server answered that it
- * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
- * have made it.
- */
-export function grantRefused(error: unknown) {
-    // Kept back by the write gate: it never left the browser.
-    if (isUnsent(error)) return true;
-    return (
-        error instanceof DriveApiError &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408
-    );
-}
 async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
     try {
         await note();
@@ -1007,6 +999,7 @@ const SEALS: ReadonlySet<string> = new Set([
     'driveSealMetadata',
     'driveSealReport',
     'driveSealShare',
+    'driveSentTakeIn',
     'familySharesRepair',
     'familySharesSign',
 ]);
@@ -1015,6 +1008,7 @@ const SEALS: ReadonlySet<string> = new Set([
  * something, and waits for `ready` (a request this list doesn't know of waits too).
  */
 const READS: ReadonlySet<string> = new Set([
+    'addLinks',
     'capabilities',
     'changes',
     'children',
@@ -1030,6 +1024,7 @@ const READS: ReadonlySet<string> = new Set([
     'storageBreakdown',
     'trashListing',
     'versions',
+    'waitingFiles',
     'workspace',
     'workspaceGrants',
 ]);
@@ -7235,6 +7230,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         mounts = undefined;
         // A Shared by me request still out belongs to the account that locked: never joined by the next one's pass.
         sharedByMeRequest = undefined;
+        forgetAsked();
         // Names die with the keys; the mirror on disk is ciphertext and stays.
         generation++;
         building = undefined;
@@ -7264,7 +7260,35 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         setCatalogueState({ phase: 'idle', pulled: 0, opened: 0, error: null });
     }
 
+    const { forgetAsked, ...makersLinks } = createMakersLinks({
+        worker,
+        rpc,
+        api,
+        send: (ws, send) => sendAdmitted(ws, undefined, () => send(server), { waits: true }),
+        async keyholder(create) {
+            if (!currentUserId || !options.openSettingsKey) throw new Error('Open Drive first.');
+            const userId = currentUserId;
+            await options.openSettingsKey(userId, create);
+            return userId;
+        },
+        epochs: folderEpochs,
+        ready,
+        async filed(workspaceId) {
+            await buildCatalogue(workspaceId);
+            if (catalogueWorkspace !== workspaceId || catalogueState.phase !== 'ready')
+                throw new Error('Your files aren’t all here yet. Try again.');
+            return new Map(
+                catalogue
+                    .values()
+                    .flatMap(({ id, currentVersion }) =>
+                        currentVersion ? [[currentVersion.objectId, id] as const] : [],
+                    ),
+            );
+        },
+    });
+
     return {
+        ...makersLinks,
         open,
         close,
         ready,

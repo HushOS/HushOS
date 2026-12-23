@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { randomBytes, randomUUID } from 'node:crypto';
 import { beforeAll, expect, test, vi } from 'vitest';
-import { loadApi } from '@/test/api-app';
+import { loadApiModule } from '@/test/api-app';
 
 /*
  * Links that let people add files are not offered yet. A server that sets nothing must answer their
@@ -12,9 +12,10 @@ let handle: (request: Request) => Promise<Response>;
 let paths: string[];
 beforeAll(async () => {
     vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', '');
-    const app = await loadApi();
-    handle = (request) => app.handle(request);
-    paths = (app.routes as unknown as { path: string }[]).map(({ path }) => path);
+    const { apiApp, handleApiRequest } = await loadApiModule();
+    // From the edge on, where bodies are capped and some wait for a session.
+    handle = handleApiRequest;
+    paths = (apiApp.routes as unknown as { path: string }[]).map(({ path }) => path);
 });
 
 test('nothing sets them on by default, and they answer as routes that are not there', async () => {
@@ -48,6 +49,7 @@ test('nothing sets them on by default, and they answer as routes that are not th
         ['POST', `/add-links/files/${id}/parts`, {}],
         ['POST', `/add-links/files/${id}/complete`, {}],
         ['DELETE', `/add-links/files/${id}`, {}],
+        ['POST', '/add-links/reports', {}],
         ['POST', `/add-links/${id}/undo`, { workspaceId: id }],
         ['GET', '/add-links/waiting'],
         ['POST', '/add-links/waiting/take-in', {}],

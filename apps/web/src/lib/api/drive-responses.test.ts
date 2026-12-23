@@ -1264,7 +1264,7 @@ const cases: Record<string, Case> = {
                 trashRetentionDays: 30,
                 groups: true,
             } satisfies Reply<typeof drive.capabilities>,
-            'with both switches of the larger keys on': {
+            'with everything behind a switch on': {
                 protocolVersion: 3,
                 contentSuites: [3],
                 envelopeSuites: [1],
@@ -1277,6 +1277,7 @@ const cases: Record<string, Case> = {
                 groups: true,
                 identityV3: true,
                 filesV4: true,
+                addLinks: true,
             } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
             'before families': {

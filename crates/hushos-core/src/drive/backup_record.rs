@@ -105,6 +105,15 @@ pub enum BackupState {
     Later,
 }
 
+/// A device that backs up, and to which folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct BackupDevice {
+    pub id: String,
+    pub name: String,
+    pub to: Vec<BackupPlace>,
+}
+
 /// What a question was shown on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -480,6 +489,32 @@ impl BackupReading {
         self.started_by.clone()
     }
 
+    /// The devices that back up, as the record names them; none without one that
+    /// can be gone by. A device follows its own entry here: another one may have
+    /// moved the folder.
+    pub fn devices(&self) -> Vec<BackupDevice> {
+        let Some(record) = &self.record else { return vec![] };
+        let place =
+            |to: &Value| BackupPlace { space: text(to, "space").into(), folder: text(to, "folder").into() };
+        list(record, "devices")
+            .iter()
+            .map(|device| BackupDevice {
+                id: text(device, "id").into(),
+                name: text(device, "name").into(),
+                to: list(device, "to").iter().map(place).collect(),
+            })
+            .collect()
+    }
+
+    /// What a question shown now is an answer to.
+    pub fn asked(&self) -> BackupAsked {
+        let record = self.record.as_ref();
+        BackupAsked {
+            record: record.map(|record| text(record, "id").to_owned()),
+            undone: record.and_then(|record| count(&record["undone"])).unwrap_or(0),
+        }
+    }
+
     /// Whether a photo may go up to where `open` can see it, the backup folder
     /// being `place`. Asked before a batch begins and again before one is
     /// finished, with the record as it is then.
@@ -504,12 +539,7 @@ impl BackupReading {
             .collect();
         let first = self.state == BackupState::Ready && !self.mark.as_ref().is_some_and(|mark| mark.agreed);
         if !asked.is_empty() || first {
-            let record = self.record.as_ref();
-            let asked_on = BackupAsked {
-                record: record.map(|record| text(record, "id").to_owned()),
-                undone: record.and_then(|record| count(&record["undone"])).unwrap_or(0),
-            };
-            return BackupVerdict::Ask { who: asked, first, asked: asked_on };
+            return BackupVerdict::Ask { who: asked, first, asked: self.asked() };
         }
         let seen = open
             .iter()

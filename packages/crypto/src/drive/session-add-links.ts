@@ -1,0 +1,494 @@
+import { CryptoError, UnopenedError } from '../primitives/errors';
+import { decode, encode } from '../primitives/keys';
+import {
+    addFilesKeys,
+    addFilesPass,
+    addFilesSecret,
+    generateAddFilesSeed,
+    openAddFilesBox,
+    openDrop,
+    openLinkTitle,
+    openMakerRecord,
+    sealAddFilesBox,
+    sealDrop,
+    sealLinkTitle,
+    sealMakerRecord,
+    type DropDetails,
+    type OpenedDropDetails,
+} from './add-files';
+import {
+    ciphertextSize,
+    chunkCount,
+    contentLength,
+    CONTENT_SUITE,
+    type VersionRecord,
+} from './drive';
+import {
+    checkLinkPassword,
+    generateLinkSalt,
+    LINK_TOKEN_BYTES,
+    linkKeyFrom,
+    passwordKey,
+} from './links';
+import { sealPageReport, type ServedOperator } from './reports';
+
+/*
+ * Links that let people add files (docs/editable-links-design.md 3 and 17), in the worker: what their
+ * maker's device seals and opens under the settings key, what a visitor's page opens with the address
+ * and the password, and what was sent, held here until it is taken in or let go. The formats are
+ * add-files.ts's; content keys and link keys stay on this side.
+ */
+
+/* A link as its maker has it from the server (AddLinkView, `maker`). */
+export type MakersLink = {
+    workspaceId: string;
+    nodeId: string;
+    linkId: string;
+    generation: number;
+    record: string;
+};
+/* Everything a password goes into, as the server takes it. */
+export type AddLinkSeal = {
+    salt: string;
+    box: string;
+    title: string;
+    makerRecord: string;
+    passHash: string;
+    hasPassword: boolean;
+};
+/* A file that waits, as the server lists it (WaitingFileView). */
+export type SentFile = {
+    linkId: string;
+    id: string;
+    objectId: string;
+    keyEnvelope: string;
+    body: string;
+    contentSuite: number;
+    chunkCount: number;
+    contentNonce: string;
+    ciphertextSize: string;
+};
+
+export type AddLinkRequests = {
+    /* The maker's half. The settings key must be open for `userId`. */
+    driveAddLinkMake: {
+        userId: string;
+        workspaceId: string;
+        nodeId: string;
+        linkId: string;
+        password: string | null;
+        title: string;
+    };
+    driveAddLinkTitles: { userId: string; links: (MakersLink & { title: string })[] };
+    driveAddLinkSecret: { userId: string } & MakersLink;
+    /*
+     * `sealedTitle` is the one it has. A new password seals everything again, for the next generation,
+     * with `title` or the one it had; without one, `title` alone is sealed.
+     */
+    driveAddLinkChange: {
+        userId: string;
+        password?: string | null;
+        title?: string;
+        sealedTitle: string;
+    } & MakersLink;
+    /*
+     * A visitor's page, with no account: refuses a wrong password and keys the address doesn't name,
+     * then keeps the page's keys for what is sent and for a report. `pass` is what the server gives a
+     * ticket for.
+     */
+    driveAddPageOpen: {
+        workspaceId: string;
+        linkId: string;
+        secret: string;
+        password: string | null;
+        salt: string;
+        box: string;
+        title: string;
+    };
+    /* Prepares one file for sending: from here on it is an upload (driveUploadEncrypt, driveUploadSend). */
+    driveSentPrepare: {
+        workspaceId: string;
+        linkId: string;
+        dropId: string;
+        objectId: string;
+        plaintextSize: number;
+        thumbnail?: Uint8Array | null;
+        details: DropDetails;
+    };
+    driveSealPageReport: {
+        workspaceId: string;
+        linkId: string;
+        reportId: string;
+        operators: ServedOperator[];
+    };
+    /*
+     * What waits, opened and held here by its object: the page learns what the sender says of it. Then
+     * driveSentRead opens a reader on it, for its last chunk, which proves the sizes; only after that
+     * is it taken in (driveSentTakeIn).
+     */
+    driveSentOpen: { userId: string; links: MakersLink[]; files: SentFile[] };
+    driveSentRead: { reader: string; objectId: string };
+    driveSentForget: { objectIds: string[] };
+};
+export type AddLinkResults = {
+    driveAddLinkMake: { token: string; secret: string } & AddLinkSeal;
+    /* '' for none; null for a link whose record doesn't open here. */
+    driveAddLinkTitles: { titles: (string | null)[] };
+    driveAddLinkSecret: { token: string; secret: string };
+    driveAddLinkChange: { seal: AddLinkSeal } | { title: string };
+    driveAddPageOpen: { title: string; pass: string };
+    driveSentPrepare: {
+        keyEnvelope: string;
+        body: string;
+        contentNonce: string;
+        chunkCount: number;
+        ciphertextSize: number;
+    };
+    driveSealPageReport: { envelopes: { userId: string; keyEnvelope: string }[] };
+    /* In the order given. `link`: its link's record doesn't open here, which says nothing of the file. */
+    driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' })[] };
+    driveSentRead: { chunkCount: number };
+    driveSentForget: { forgotten: number };
+};
+export type OpenedSentFile = OpenedDropDetails & { size: number };
+
+/* A sent file as the session holds it. */
+export type HeldFile = {
+    workspaceId: string;
+    linkId: string;
+    objectId: string;
+    record: VersionRecord & { contentKey: Uint8Array<ArrayBuffer> };
+    contentNonce: Uint8Array<ArrayBuffer>;
+    details: OpenedDropDetails;
+    /* Its last chunk opened, so the sizes it gives are the object's. */
+    proven: boolean;
+    /* All it was opened from, to tell the same drop listed again from another under its object. */
+    opened: string;
+};
+
+const NOT_OPEN = 'Open the link again.';
+
+export function createAddLinksSession(session: {
+    /* The settings key of the account unlocked here; throws where it isn't open for `userId`. */
+    settingsKey(userId: string): Uint8Array;
+}) {
+    const pages = new Map<
+        string,
+        {
+            workspaceId: string;
+            linkKey: Uint8Array;
+            publicKeys: Uint8Array<ArrayBuffer>;
+        }
+    >();
+    const held = new Map<string, HeldFile>();
+    const forgetPage = (linkId: string) => {
+        pages.get(linkId)?.linkKey.fill(0);
+        pages.delete(linkId);
+    };
+    const forgetFile = (objectId: string) => {
+        held.get(objectId)?.record.contentKey.fill(0);
+        return held.delete(objectId);
+    };
+
+    /* What a link's maker has of it. The caller zeroes `record`. */
+    async function made(userId: string, link: MakersLink) {
+        const record = await openMakerRecord(decode(link.record), session.settingsKey(userId), {
+            ...link,
+            userId,
+        });
+        const { publicKeys, privateKey, kemSecretKey } = await addFilesKeys(
+            record.seed,
+            link.linkId,
+        );
+        return { record, publicKeys, privateKey, kemSecretKey };
+    }
+    type Made = Awaited<ReturnType<typeof made>>;
+    function wipe({ record, privateKey, kemSecretKey }: Made) {
+        for (const key of [...Object.values(record), privateKey, kemSecretKey]) key.fill(0);
+    }
+    async function withMade<T>(
+        userId: string,
+        link: MakersLink,
+        work: (link: Made, secret: Uint8Array) => Promise<T>,
+    ) {
+        const own = await made(userId, link);
+        try {
+            return await work(own, await addFilesSecret(own.record.blind, own.publicKeys, link));
+        } finally {
+            wipe(own);
+        }
+    }
+
+    /* Seals a link's box, title and record under a password, for `generation`. */
+    async function sealAll(
+        own: Pick<Made['record'], 'seed' | 'blind' | 'token'>,
+        publicKeys: Uint8Array,
+        at: { userId: string; generation: number } & Omit<MakersLink, 'record' | 'generation'>,
+        password: string | null,
+        title: string,
+    ) {
+        checkLinkPassword(password);
+        const salt = generateLinkSalt();
+        const secret = await addFilesSecret(own.blind, publicKeys, at);
+        const fromPassword = await passwordKey(password, salt);
+        const linkKey = await linkKeyFrom(secret, fromPassword);
+        const pass = await addFilesPass(linkKey, at.linkId);
+        try {
+            const seal: AddLinkSeal = {
+                salt: encode(salt),
+                box: encode(await sealAddFilesBox(own.blind, publicKeys, linkKey, at)),
+                title: encode(await sealLinkTitle(title, linkKey, at)),
+                makerRecord: encode(
+                    await sealMakerRecord(
+                        { ...own, fromPassword },
+                        session.settingsKey(at.userId),
+                        at,
+                    ),
+                ),
+                passHash: encode(new Uint8Array(await crypto.subtle.digest('SHA-256', pass))),
+                hasPassword: password !== null,
+            };
+            return { secret, seal };
+        } finally {
+            for (const key of [fromPassword, linkKey, pass]) key.fill(0);
+        }
+    }
+
+    async function make(input: AddLinkRequests['driveAddLinkMake']) {
+        // Refused before anything is made.
+        session.settingsKey(input.userId);
+        const own = {
+            ...generateAddFilesSeed(),
+            token: crypto.getRandomValues(new Uint8Array(LINK_TOKEN_BYTES)),
+        };
+        const keys = await addFilesKeys(own.seed, input.linkId);
+        try {
+            const { secret, seal } = await sealAll(
+                own,
+                keys.publicKeys,
+                { ...input, generation: 1 },
+                input.password,
+                input.title,
+            );
+            return { token: encode(own.token), secret: encode(secret), ...seal };
+        } finally {
+            for (const key of [own.seed, own.blind, keys.privateKey, keys.kemSecretKey])
+                key.fill(0);
+        }
+    }
+
+    /* The title a link has: '' for none, and for one that doesn't open, since the link is there all the same. */
+    async function titleOf({ record }: Made, secret: Uint8Array, sealed: string, at: MakersLink) {
+        const linkKey = await linkKeyFrom(secret, record.fromPassword);
+        try {
+            return await openLinkTitle(decode(sealed), linkKey, at);
+        } catch (error) {
+            if (error instanceof CryptoError) return '';
+            throw error;
+        } finally {
+            linkKey.fill(0);
+        }
+    }
+    async function titles({ userId, links }: AddLinkRequests['driveAddLinkTitles']) {
+        session.settingsKey(userId);
+        const opened: (string | null)[] = [];
+        for (const { title, ...link } of links)
+            try {
+                opened.push(
+                    await withMade(userId, link, (own, secret) =>
+                        titleOf(own, secret, title, link),
+                    ),
+                );
+            } catch (error) {
+                if (!(error instanceof CryptoError)) throw error;
+                opened.push(null);
+            }
+        return { titles: opened };
+    }
+
+    const secretOf = ({ userId, ...link }: AddLinkRequests['driveAddLinkSecret']) =>
+        withMade(userId, link, async ({ record }, secret) => ({
+            token: encode(record.token),
+            secret: encode(secret),
+        }));
+
+    async function change(input: AddLinkRequests['driveAddLinkChange']) {
+        const { userId, password, title, sealedTitle, ...link } = input;
+        return withMade(userId, link, async (own, secret) => {
+            if (password !== undefined) {
+                const { seal } = await sealAll(
+                    own.record,
+                    own.publicKeys,
+                    { ...link, userId, generation: link.generation + 1 },
+                    password,
+                    title ?? (await titleOf(own, secret, sealedTitle, link)),
+                );
+                return { seal };
+            }
+            if (title === undefined) throw new CryptoError('Nothing was changed.');
+            const linkKey = await linkKeyFrom(secret, own.record.fromPassword);
+            try {
+                return { title: encode(await sealLinkTitle(title, linkKey, link)) };
+            } finally {
+                linkKey.fill(0);
+            }
+        });
+    }
+
+    async function openPage(input: AddLinkRequests['driveAddPageOpen']) {
+        const { workspaceId, linkId } = input;
+        const secret = decode(input.secret);
+        const fromPassword = await passwordKey(input.password, decode(input.salt));
+        let linkKey: Uint8Array | undefined;
+        try {
+            linkKey = await linkKeyFrom(secret, fromPassword);
+            const publicKeys = await openAddFilesBox(decode(input.box), secret, linkKey, input);
+            // Its page opens without a title the server swapped or kept from before.
+            const title = await openLinkTitle(decode(input.title), linkKey, input).catch(
+                (error: unknown) => {
+                    if (error instanceof UnopenedError) return '';
+                    throw error;
+                },
+            );
+            const pass = encode(await addFilesPass(linkKey, linkId));
+            forgetPage(linkId);
+            pages.set(linkId, { workspaceId, linkKey, publicKeys });
+            linkKey = undefined;
+            return { title, pass };
+        } finally {
+            linkKey?.fill(0);
+            fromPassword.fill(0);
+        }
+    }
+    function pageOf(at: { workspaceId: string; linkId: string }) {
+        const page = pages.get(at.linkId);
+        if (!page || page.workspaceId !== at.workspaceId) throw new CryptoError(NOT_OPEN);
+        return page;
+    }
+    /* A file's key and details, for the link's maker alone. */
+    async function sealSent(
+        at: { workspaceId: string; linkId: string; dropId: string; objectId: string },
+        record: VersionRecord,
+        details: DropDetails,
+    ) {
+        const drop = await sealDrop(record, details, pageOf(at).publicKeys, at);
+        return { keyEnvelope: encode(drop.keyEnvelope), body: encode(drop.bodyEnvelope) };
+    }
+    async function report({ operators, ...at }: AddLinkRequests['driveSealPageReport']) {
+        return { envelopes: await sealPageReport(pageOf(at).linkKey, operators, at) };
+    }
+
+    /* The sizes a drop gives must be the stored object's: they decide how it is read. */
+    function sizesHold({ plaintextSize, thumbnailBytes }: VersionRecord, file: SentFile) {
+        return (
+            file.contentSuite === CONTENT_SUITE &&
+            chunkCount(contentLength(CONTENT_SUITE, plaintextSize, thumbnailBytes)) ===
+                file.chunkCount &&
+            String(ciphertextSize(CONTENT_SUITE, plaintextSize, thumbnailBytes)) ===
+                file.ciphertextSize
+        );
+    }
+    async function openOne(file: SentFile, link: MakersLink, own: Made): Promise<OpenedSentFile> {
+        const { workspaceId, linkId } = link;
+        const at = { workspaceId, linkId, dropId: file.id, objectId: file.objectId };
+        const opened = JSON.stringify([
+            workspaceId,
+            linkId,
+            file.id,
+            file.keyEnvelope,
+            file.body,
+            file.contentSuite,
+            file.chunkCount,
+            file.contentNonce,
+            file.ciphertextSize,
+        ]);
+        // Listed again as it was: what is held stays, proven or being read just now.
+        const same = held.get(file.objectId);
+        if (same?.opened === opened) return { ...same.details, size: same.record.plaintextSize };
+        const { record, details } = await openDrop(
+            { keyEnvelope: decode(file.keyEnvelope), bodyEnvelope: decode(file.body) },
+            own,
+            at,
+        );
+        const contentKey = record.contentKey.slice() as Uint8Array<ArrayBuffer>;
+        record.contentKey.fill(0);
+        if (!sizesHold(record, file)) {
+            contentKey.fill(0);
+            throw new UnopenedError('This file could not be opened. It may be damaged.');
+        }
+        forgetFile(file.objectId);
+        held.set(file.objectId, {
+            workspaceId,
+            linkId,
+            objectId: file.objectId,
+            record: { ...record, contentKey },
+            contentNonce: decode(file.contentNonce, 16) as Uint8Array<ArrayBuffer>,
+            details,
+            proven: false,
+            opened,
+        });
+        return { ...details, size: record.plaintextSize };
+    }
+    async function openSent({ userId, links, files }: AddLinkRequests['driveSentOpen']) {
+        session.settingsKey(userId);
+        const opened = new Map<string, { link: MakersLink; own: Made } | null>();
+        try {
+            for (const link of links)
+                try {
+                    opened.set(link.linkId, { link, own: await made(userId, link) });
+                } catch (error) {
+                    if (!(error instanceof CryptoError)) throw error;
+                    opened.set(link.linkId, null);
+                }
+            const out: AddLinkResults['driveSentOpen']['files'] = [];
+            for (const file of files) {
+                const from = opened.get(file.linkId);
+                if (!from) {
+                    out.push({ error: 'link' });
+                    continue;
+                }
+                try {
+                    out.push(await openOne(file, from.link, from.own));
+                } catch (error) {
+                    if (!(error instanceof CryptoError)) throw error;
+                    out.push({ error: 'file' });
+                }
+            }
+            return { files: out };
+        } finally {
+            for (const link of opened.values()) if (link) wipe(link.own);
+        }
+    }
+    function heldFile(objectId: string) {
+        const file = held.get(objectId);
+        if (!file) throw new CryptoError('This file isn’t open here. Try again.');
+        return file;
+    }
+    /* Whether its last chunk opened, for the very record that was read, if that is still held. */
+    function proved(file: HeldFile, opened: boolean) {
+        if (heldFile(file.objectId) !== file)
+            throw new CryptoError('This file isn’t open here. Try again.');
+        file.proven = opened;
+    }
+
+    return {
+        make,
+        titles,
+        secretOf,
+        change,
+        openPage,
+        pageOf,
+        sealSent,
+        report,
+        openSent,
+        heldFile,
+        proved,
+        forgetSent: ({ objectIds }: AddLinkRequests['driveSentForget']) => ({
+            forgotten: objectIds.filter(forgetFile).length,
+        }),
+        forget() {
+            for (const linkId of pages.keys()) forgetPage(linkId);
+            for (const objectId of held.keys()) forgetFile(objectId);
+        },
+    };
+}

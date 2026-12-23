@@ -1,6 +1,6 @@
 import { authRepository, openAddTicket, sentFilesRepository } from '@hushos/db';
 import { SIZES } from '@hushos/crypto/sizes';
-import type { PartUrls, SentFileBegun } from './api';
+import type { PartUrls, SendFileInput, SentFileBegun } from './api';
 import { CHUNK_SIZE, CONTENT_SUITE, MAX_PART_URLS_PER_REQUEST, UPLOAD_TTL_HOURS } from './protocol';
 import {
     addressLimit,
@@ -13,6 +13,7 @@ import {
     partUrls,
     requireMadeFor,
     TOKEN_PATTERN,
+    type Unproven,
 } from './server';
 import { objectKey, primaryStore } from './storage';
 
@@ -38,6 +39,7 @@ export const FAILED_PER_ADDRESS = 120;
 export const linkChanged = () =>
     new DriveError('forbidden', 'This link’s password has changed. Open the link again.', 403);
 const noRoom = () => new DriveError('over-quota', 'There’s no more room here.', 402);
+const idTaken = () => new DriveError('conflict', 'An upload with this id already exists.', 409);
 const noUpload = () => new DriveError('not-found', 'This upload no longer exists.', 404);
 
 /*
@@ -99,24 +101,41 @@ export function requireOpen(status: string) {
     if (status === 'changed') throw linkChanged();
 }
 
-export type SentFileInput = {
-    ticket: string;
-    /* The sender's own, bound into what it sealed. */
-    id: string;
-    objectId: string;
-    objectIdSeed?: string;
-    keyEnvelope: string;
-    body: string;
-    contentSuite: number;
-    chunkCount: number;
-    contentNonce: string;
-    ciphertextSize: string;
-};
+/*
+ * One the visit began already, asked for again because the answer was lost: it goes on with that, whatever
+ * room or tries are left, since it is counted. Another file under the same id is refused, and so is
+ * the same one sealed another way: its parts wouldn't open under what is kept here.
+ */
+async function goOn(
+    row: sentFilesRepository.SentFileRow,
+    asked: Pick<sentFilesRepository.BeginSentFile, 'id' | 'object' | 'keyEnvelope' | 'body'>,
+) {
+    const { multipartId, expiresAt, status } = row;
+    const { object } = asked;
+    if (
+        row.objectId !== object.id ||
+        row.chunkCount !== object.chunkCount ||
+        row.ciphertextSize !== object.ciphertextSize ||
+        !row.contentNonce.equals(object.contentNonce) ||
+        !row.keyEnvelope.equals(asked.keyEnvelope) ||
+        !row.body.equals(asked.body) ||
+        status !== 'open' ||
+        !multipartId ||
+        !expiresAt
+    )
+        throw idTaken();
+    if (expiresAt.getTime() <= Date.now()) throw noUpload();
+    return {
+        id: asked.id,
+        expiresAt: expiresAt.toISOString(),
+        ...(await partUrls({ ...row, multipartId }, 1, MAX_PART_URLS_PER_REQUEST)),
+    };
+}
 
 export async function beginSentFile(
     token: string,
     address: string,
-    input: SentFileInput,
+    input: Unproven<SendFileInput, 'objectIdSeed'>,
 ): Promise<SentFileBegun> {
     const visit = await visiting(token, address, input.ticket);
     const found = await sentFilesRepository.visitedLink(visit);
@@ -139,6 +158,10 @@ export async function beginSentFile(
         keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
         body: dropBody(input.body),
     };
+    const asked = { id: input.id, ...sealed, object };
+    const before = await sentFilesRepository.getSentFile(visit, input.id);
+    requireOpen(before.status);
+    if (before.status === 'ok') return goOn(before.row, asked);
     // Nothing is opened at the store for an address whose tries keep coming to nothing.
     const failed = hashToken(`add:failed:${address}`);
     if (!(await authRepository.rateLimitHasRoom(failed, FAILED_PER_ADDRESS)))
@@ -146,24 +169,24 @@ export async function beginSentFile(
     const giveBack = await countStart(visit);
     const expiresAt = new Date(Date.now() + UPLOAD_TTL_HOURS * HOUR);
     let multipartId = '';
-    let status: Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>>['status'] | null =
-        null;
+    let result: Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>> | null = null;
     try {
         multipartId = await primaryStore().createMultipart(object.objectKey);
-        ({ status } = await sentFilesRepository.beginSentFile({
+        result = await sentFilesRepository.beginSentFile({
             visit,
-            id: input.id,
-            ...sealed,
-            object,
+            ...asked,
             multipartId,
             expiresAt,
-        }));
+        });
     } finally {
-        if (status !== 'ok') {
+        if (result?.status !== 'ok') {
             await giveBack();
             if (multipartId) await closeUpload({ objectKey: object.objectKey, multipartId });
         }
     }
+    // Both tries were on their way at once, and the other was first.
+    if (result.status === 'begun') return goOn(result.row, asked);
+    const { status } = result;
     if (status === 'ok')
         return {
             id: input.id,
@@ -182,7 +205,7 @@ export async function beginSentFile(
                 429,
             );
         default:
-            throw new DriveError('conflict', 'An upload with this id already exists.', 409);
+            throw idTaken();
     }
 }
 

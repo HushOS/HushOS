@@ -1010,10 +1010,9 @@ export type TakeInInput = {
     linkId: string;
     id: string;
     audience: AudienceDigest;
-    /* The seeds are needed: the ids are derived from them. */
-    node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopes;
+    node: { id: string; idSeed: string; parentId: string } & NodeEnvelopes;
     versionId: string;
-    versionIdSeed?: string;
+    versionIdSeed: string;
     contentKeyEnvelope: string;
     versionSignature: string;
 };
@@ -1037,6 +1036,87 @@ export type OpenAddLinkView = {
         title: string;
     };
 };
+
+/*
+ * What everything a link's password goes into is, sealed on its maker's device (@hushos/crypto,
+ * session-add-links.ts). `passHash` is SHA-256 of what a visitor's page shows for a ticket.
+ */
+export type AddLinkSealInput = {
+    salt: string;
+    box: string;
+    title: string;
+    makerRecord: string;
+    passHash: string;
+    hasPassword: boolean;
+};
+export type AddLinkInput = AddLinkSealInput & {
+    linkId: string;
+    linkIdSeed: string;
+    token: string;
+    /* Bytes, as a decimal string; null for no limit of its own. */
+    spaceLimit: string | null;
+    expiresAt: string;
+};
+export type AddLinkChange = {
+    /* The link's as this device last had it: `stale` when its password was changed since. */
+    generation: number;
+    /* A new password, with the title sealed under it; `title` alone otherwise. */
+    seal?: AddLinkSealInput;
+    title?: string;
+    /*
+     * With `seal`, when its title is only the one the link had: that one, as it was sealed. `stale`
+     * when the title was changed since, which the seal would put back.
+     */
+    titleWas?: string;
+    spaceLimit?: string | null;
+    expiresAt?: string;
+};
+/* One file as a visitor's page begins it. */
+export type SendFileInput = {
+    ticket: string;
+    /* Made by the page, and bound into what it sealed. */
+    id: string;
+    objectId: string;
+    objectIdSeed: string;
+    keyEnvelope: string;
+    body: string;
+    contentSuite: number;
+    chunkCount: number;
+    contentNonce: string;
+    ciphertextSize: string;
+};
+/*
+ * What a visitor's page asks of a link that lets people add files. No session is sent but with a
+ * report, which is somebody's where they are signed in; the token goes in a header, the ticket in the
+ * body, and neither in a path.
+ */
+export interface AddPageApi {
+    open(token: string): Promise<OpenAddLinkView>;
+    /* `ticket`: the last one of a page open longer than one lasts, whose uploads go on. */
+    visit(
+        token: string,
+        input: { pass: string; ticket?: string },
+    ): Promise<{ ticket: string; endsAt: string }>;
+    begin(token: string, input: SendFileInput): Promise<SentFileBegun>;
+    partUrls(
+        token: string,
+        id: string,
+        input: { ticket: string; from: number; count: number },
+    ): Promise<PartUrls>;
+    complete(
+        token: string,
+        id: string,
+        input: { ticket: string; parts: { partNumber: number; etag: string }[] },
+    ): Promise<{ received: boolean }>;
+    cancel(token: string, id: string, input: { ticket: string }): Promise<{ cancelled: boolean }>;
+    report(
+        token: string,
+        input: Omit<ReportInput, 'workspaceId' | 'nodeId' | 'keyEpoch' | 'via'> & {
+            ticket: string;
+            title: string;
+        },
+    ): Promise<{ report: { id: string }; duplicate: boolean }>;
+}
 
 /* What a visitor holding the token receives; the fragment secret opens the envelope on their device. */
 export type OpenedLink = {
@@ -1471,6 +1551,25 @@ export interface DriveApi {
     lookAt(workspaceId: string, ask: { items: string[]; had: HadPath[] }): Promise<LookPage>;
     nodeLinks(workspaceId: string, nodeId: string): Promise<{ links: LinkView[] }>;
     revokeLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
+    /* Links that let people add files to a folder (AddLinkView), where `capabilities` says `addLinks`. */
+    createAddLink(
+        workspaceId: string,
+        nodeId: string,
+        input: AddLinkInput,
+    ): Promise<{ link: AddLinkView }>;
+    addLinks(workspaceId: string, nodeId: string): Promise<AddLinksView>;
+    updateAddLink(
+        workspaceId: string,
+        linkId: string,
+        input: AddLinkChange,
+    ): Promise<{ link: AddLinkView }>;
+    stopAddLink(workspaceId: string, linkId: string): Promise<{ revoked: boolean }>;
+    /* Turns it off too, if it is on. Cut off part way, asking again goes on. */
+    undoAddLink(workspaceId: string, linkId: string): Promise<{ trashed: number; deleted: number }>;
+    /* What waits for this account in every drive, and taking it in, up to MAX_UPLOAD_BATCH at once. */
+    waitingFiles(after?: string): Promise<WaitingFilesView>;
+    takeIn(workspaceId: string, files: TakeInInput[]): Promise<{ results: TakenInView[] }>;
+    deleteWaiting(workspaceId: string, linkId: string, id: string): Promise<{ deleted: boolean }>;
     /* Everything the caller shares out, by account and by link, with the nodes to name them. */
     sharedByMe(): Promise<{
         shares: (ShareView & { node: NodeView; granteeIdentity: ServedIdentity })[];

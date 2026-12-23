@@ -122,6 +122,7 @@ export function capabilities(): Capabilities {
         // The larger keys and the signed form of files (docs/identity-v3-design.md 8): said only when on.
         ...(identityV3.identity ? { identityV3: true as const } : {}),
         ...(identityV3.files ? { filesV4: true as const } : {}),
+        ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
     };
 }
 
@@ -430,6 +431,9 @@ const metadataEnvelope = (value: string) =>
 const documentEnvelope = (value: string) =>
     paddedEnvelope(value, DOCUMENT_ENVELOPE_MAX_BYTES, documentPadStep);
 const DOCUMENT_KIND = /^[a-z][a-z0-9-]{0,31}$/;
+
+/* An input as a request brings it: a seed it left out is refused as a wrong one is, below. */
+export type Unproven<T, Seed extends keyof T> = Omit<T, Seed> & { [K in Seed]?: T[K] };
 
 /*
  * Every id a client makes comes with the seed it was derived from, and the

@@ -139,6 +139,7 @@ internal fun Settings.setPin(target: ContactPin, ifOver: ContactPin?, verify: Bo
 
 /* A legacy (or malformed) pin as a first-seen pin of the served keys (2.5, `pin_first_seen_of_legacy`); null when the rule doesn't apply. */
 private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
+    if (!contact.upgraded) return null
     val served = contact.served
     val identity = PublicIdentity(served.keyVersion ?: return null, served.encryptionPublicKey, served.signingPublicKey,
         served.mlDsaPublicKey ?: return null, served.kemPublicKey ?: return null, served.keysSignature ?: return null)
@@ -336,9 +337,11 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
 
 /*
  * What `check` makes of the links that lead to a person's served keys: the one of their own upgrade first, which came with
- * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Null when none holds.
+ * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Null when none holds,
+ * and for an identity that isn't of version 2 or 3 with a keys statement that holds: no pin moves on to one.
  */
 private fun <T : Any> Vault.along(contact: Contact, follow: Boolean, check: (List<IdentityLink>) -> T?): T? {
+    if (!contact.upgraded) return null
     contact.served.upgrade?.let { link -> check(listOf(IdentityLink.Upgrade(link)))?.let { return it } }
     if (!follow) return null
     return check(runCatching { Auth.succession(context, contact.userId, api.session) }.getOrNull() ?: return null)
