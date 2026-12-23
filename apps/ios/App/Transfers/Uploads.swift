@@ -66,6 +66,10 @@ private struct UploadFlow: ViewModifier {
                 if on, !UIImagePickerController.isSourceTypeAvailable(.camera) {
                     showingCamera = false
                     noCamera = true
+                // Without room for the photo it would be taken and lost.
+                } else if on, !CameraPicker.hasRoom {
+                    showingCamera = false
+                    store.notify(CameraPicker.noRoom)
                 }
             }
             .onChange(of: showingScanner) { _, on in
@@ -75,7 +79,7 @@ private struct UploadFlow: ViewModifier {
                 }
             }
             .fullScreenCover(isPresented: $showingCamera) {
-                CameraPicker { file in queue([file]) }.ignoresSafeArea()
+                CameraPicker { file in queue([file]) } failed: { store.notify(CameraPicker.noRoom) }.ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $showingScanner) {
                 DocumentScanner { scan in queueScan(scan) } failed: { error in
@@ -554,7 +558,16 @@ struct KeepBothSheet: View {
 /* Take photo: the system camera, the picture saved as a JPEG named like the photo-library uploads. */
 private struct CameraPicker: UIViewControllerRepresentable {
     let taken: (StagedFile) -> Void
+    /* The photo couldn't be written here. */
+    let failed: () -> Void
     @Environment(\.dismiss) private var dismiss
+
+    static let noRoom = "Free up some space, then try again."
+    /* Room for a photo, counting what iOS would clear for it; Android asks for as much. */
+    static var hasRoom: Bool {
+        let room = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+        return room.map { $0 >= 32 * 1024 * 1024 } ?? true
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -576,7 +589,7 @@ private struct CameraPicker: UIViewControllerRepresentable {
                 let name = "\(Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)))-\(UUID().uuidString.prefix(6)).jpg"
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(name)
                 try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if (try? data.write(to: url)) != nil { parent.taken((url, name, .jpeg)) }
+                if (try? data.write(to: url)) != nil { parent.taken((url, name, .jpeg)) } else { parent.failed() }
             }
             parent.dismiss()
         }

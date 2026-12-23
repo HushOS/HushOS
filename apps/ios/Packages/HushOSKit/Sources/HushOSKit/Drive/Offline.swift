@@ -710,6 +710,25 @@ extension Vault {
     }
 
     /*
+     * What stopped a new file on its way into `folder`: `error`, or that the folder is gone or in the Trash, by the server's own
+     * answers now, never by a row held here. A family's is asked about beside `root`, its drive's top folder as its check found
+     * it: a drive refused as a whole answers 404 for everything in it. No certain answer: `error`, which may be tried again.
+     */
+    public func intoFolder(_ error: Error, _ folder: String, in workspaceId: String? = nil, root: String? = nil) async -> Error {
+        switch error {
+        case DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.server(409, _), DriveAPIError.server(500, _): break
+        default: return error
+        }
+        guard let drive = workspaceId ?? opened[folder]?.node.workspaceId ?? shownWorkspace?.workspaceId else { return error }
+        let ref = NodeRef(workspaceId: drive, nodeId: folder)
+        guard workspaceId != nil else { return await goneByItself(ref, isFolder: true) ? FolderGone() : error }
+        guard let root, root.lowercased() != folder.lowercased(), (try? await answersGone(ref, isFolder: true)) == true,
+              (try? await answersGone(NodeRef(workspaceId: drive, nodeId: root), isFolder: true)) == false,
+              (try? await answersGone(ref, isFolder: true)) == true else { return error }
+        return FolderGone()
+    }
+
+    /*
      * How this item stopped being shared, or nil while the server doesn't say it did: it is shared further up as well, or
      * was, and only the server knows. In its owner's Trash no share opens it either, but a file's versions are served from
      * there: asked what is in it, the server says so. Only its own 409: a file that is there is answered 404, as no folder.

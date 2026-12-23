@@ -80,6 +80,9 @@ object TransferQueue {
     private const val GONE = "The file isn’t there any more. Pick it again."
     /* A copy an earlier version left without saying where it goes: its row has no folder, and Retry takes your own files. */
     const val NO_FOLDER = "Its folder isn’t known any more. Retry saves it in Files."
+    const val FOLDER_GONE = "Its folder is gone. Retry saves it in Files."
+    /* Whether Retry takes a failed upload into your own files, under a name free there, for want of its folder. */
+    fun savesInFiles(reason: String?): Boolean = reason == NO_FOLDER || reason == FOLDER_GONE
     /* An upload the person cancelled whose copy the disk didn't let go of: only to be removed, never sent again. */
     const val CANCELLED = "Cancelled, but still on this phone. Remove it from the list."
 
@@ -91,6 +94,7 @@ object TransferQueue {
     fun reasonWords(message: String?): String {
         val said = message.orEmpty()
         return when {
+            savesInFiles(said) -> said
             said.contains("reach", ignoreCase = true) || said.contains("network", ignoreCase = true) -> "Couldn’t reach HushOS. Check your connection and try again."
             said.contains("gone", ignoreCase = true) || said.contains("Pick it again") -> "The file isn’t there any more. Pick it again."
             said.contains("Sign in", ignoreCase = true) -> "Sign in again to finish this."
@@ -220,6 +224,17 @@ object TransferQueue {
 
     /* A place for one of them, its own whatever `name` it goes up under: two may have the same. */
     fun capture(context: Context, name: String) = File(taken(context), "${UUID.randomUUID()}_$name")
+
+    /*
+     * Whether the phone has room for a photo the camera is about to write: a camera without it comes back as if cancelled. What
+     * Android would clear out of its caches for it counts. Not on the main thread.
+     */
+    fun roomToCapture(context: Context): Boolean = context.filesDir.usableSpace >= CAPTURE_ROOM || runCatching {
+        val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
+        storage.getAllocatableBytes(storage.getUuidForPath(context.filesDir)) >= CAPTURE_ROOM
+    }.getOrDefault(true)
+    private const val CAPTURE_ROOM = 32L * 1024 * 1024
+    const val NO_CAPTURE_ROOM = "Free up some space, then try again."
 
     /* The name one goes up under. */
     fun capturedName(file: File) = file.name.substringAfter('_')
@@ -714,21 +729,24 @@ object TransferQueue {
         return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting,
             gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
             val waited = record.keyChangeSince != null
-            if (replacingId == null && (waited || vault.item(folder) == null)) {
-                if (waited) vault.list(folder, fresh = true) else vault.resolve(folder)
+            if (replacingId == null) return@waitingOutKeyChanges try {
+                if (waited) vault.list(folder, fresh = true) else if (vault.item(folder) == null) vault.resolve(folder)
+                vault.upload(file, name, mime, folder, null, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+            } catch (error: Exception) {
+                throw (vault.item(folder)?.node?.workspaceId ?: vault.ownWorkspaceId)?.let { vault.intoFolder(error, it, folder) } ?: error
             }
             // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone). As the
             // server has it now after a wait, when it goes over no version yet (this look's is kept for good), and when the row
             // held here is at another version than that one: this phone may be the one behind. No row held: one look too, never
             // two, or a version saved between them would be taken for the one to replace.
-            val replacing = replacingId?.let { id ->
+            val replacing = replacingId.let { id ->
                 val held = vault.item(id)
                 val over = record.replaces
                 // Where it was last; the drive is that folder's (a share's is its owner's).
                 val within = if (held != null) held.node.parentId else vault.parents[id] ?: folder
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
                 else FamilyUploads.served(vault, held?.node?.workspaceId ?: vault.workspaceOf(within!!), id, within)
-            }?.also(chosen)
+            }.also(chosen)
             vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
         }
     }
@@ -886,10 +904,25 @@ object TransferQueue {
         val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag))
         queuedHere.add(id)
         val dir = file.parentFile!!
+        val generation = Reservations.generation
         WaitingCopies.claim(dir)
         val queued = WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request).result
-        // WorkManager couldn't write the job down (a full disk): the copy waits without one, for the next sweep.
-        queued.addListener({ runCatching { queued.get() }.onFailure { WaitingCopies.release(dir) } }, Runnable::run)
+        // WorkManager couldn't write the job down (a full disk): a row says so, whose Retry queues it again. Without the room for
+        // that either, the copy waits for the next sweep.
+        queued.addListener({
+            runCatching { queued.get() }.onFailure { error ->
+                android.util.Log.w("HushOS", "an upload's job wasn't written", error)
+                runCatching {
+                    Reservations.whileAccount(generation) {
+                        FailedTransfers.of(context).record(FailedTransfer(id.toString(), UPLOAD, JobNames.of(context).get(id.toString()) ?: "File",
+                            com.hushos.app.data.trust.GuardWords.UNSAVED, System.currentTimeMillis(), file = file.path, mime = mime, folder = folderId, replacing = replacingId,
+                            family = family?.groupId?.lowercase(), familyWorkspace = family?.workspaceId?.lowercase(), ledger = ledger))
+                    }
+                }
+                WaitingCopies.release(dir)
+                FailedTransfers.changed()
+            }
+        }, Runnable::run)
         com.hushos.app.data.platform.WriteMarks.began(com.hushos.app.data.platform.WriteMarks.UPLOAD, id.toString())
     }
 
@@ -1252,7 +1285,8 @@ internal fun CoroutineWorker.forItsAccount(generation: Long, body: () -> Unit): 
     Reservations.whileAccount(generation) { if (TransferQueue.sessionCurrent(applicationContext, tags)) { body(); true } else false } == true
 
 private fun CoroutineWorker.outcome(error: Exception, inputs: androidx.work.Data = androidx.work.Data.EMPTY, generation: Long): androidx.work.ListenableWorker.Result = when {
-    Resumable.retryable(error) && error !is NotAuthenticated -> androidx.work.ListenableWorker.Result.retry()
+    // A manager's pause (`held`) is said, as on the iPhone: it may last for days, and the person can press Retry.
+    Resumable.retryable(error) && error !is NotAuthenticated && !(error is ApiError && error.held) -> androidx.work.ListenableWorker.Result.retry()
     // Whom this person trusts didn't load, so a replaced file's name couldn't be checked: tried again a few times, then said.
     error is TrustUnavailable && runAttemptCount < TransferQueue.TRUST_RETRIES -> androidx.work.ListenableWorker.Result.retry()
     else -> failed(when {

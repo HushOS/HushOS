@@ -543,7 +543,7 @@ final class BackgroundTransfers {
 
     /* What a refusal means for a transfer (UploadSetback); one that isn't a sealed upload has nothing to begin again. */
     private func refused(_ id: UUID, _ error: Error, asked: Bool, _ vault: Vault) async {
-        guard let record = record(id), let sealed = record.sealed else { return fail(id, error) }
+        guard let record = record(id), let sealed = record.sealed else { return fail(id, await intoFolder(error, id, vault)) }
         let setback = await vault.setback(of: error, on: sealed, restarts: record.restarts ?? 0, asked: asked, in: folder(id))
         // Cancelled, or sealed again, meanwhile.
         guard let now = self.record(id), now.sealed?.uploadId == sealed.uploadId else { return }
@@ -561,9 +561,17 @@ final class BackgroundTransfers {
             land(id, opened: false)
         case .unsure:
             fail(id, UploadSetback.unsureWords)
-        case .wait, .fail:
+        case .wait:
             fail(id, error)
+        case .fail:
+            fail(id, await intoFolder(error, id, vault))
         }
+    }
+
+    /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder). A family's upload asks for itself. */
+    private func intoFolder(_ error: Error, _ id: UUID, _ vault: Vault) async -> Error {
+        guard let record = record(id), record.kind == .upload, record.replacingId == nil, record.family == nil, let folder = record.folderId else { return error }
+        return await vault.intoFolder(error, folder)
     }
 
     /* Refused for the session or for the app's version, which the server looks at before anything else, or here, by a check of the family still running. */
@@ -1060,7 +1068,7 @@ final class BackgroundTransfers {
     /* Tells the notices how a transfer ended, and once nothing is left running, lets them speak. */
     private func ended(_ record: Record, reason: String?) {
         // Retry only where it can help: not for a file that's gone, an account out of room, or a session that ended.
-        let helps = reason.map { ![TransferWords.noRoom, TransferWords.signedOut, TransferWords.gone].contains($0) } ?? false
+        let helps = reason.map { ![TransferWords.noRoom, TransferWords.signedOut, TransferWords.gone, FolderGone.words].contains($0) } ?? false
         TransferNotices.shared.ended(.init(key: record.group ?? record.id.uuidString, name: record.groupName ?? record.name,
                                            upload: record.kind == .upload, reason: reason, folder: record.folderId,
                                            retryable: helps && canRetry(record) ? [record.id] : []))
@@ -1076,6 +1084,29 @@ final class BackgroundTransfers {
     /* Sends a failed upload again from the file it kept: sealed anew, since the server dropped the first attempt. */
     func retry(_ id: UUID) {
         guard let record = records.first(where: { $0.id == id }), canRetry(record) else { return }
+        if record.message == FolderGone.words {
+            Task { await retryInFiles(id) }
+        } else {
+            sendAgain(id)
+        }
+    }
+
+    /* One whose folder is gone goes into your own files, under a name free there. Without an answer from there, under its own. */
+    private func retryInFiles(_ id: UUID) async {
+        guard let vault = currentVault(), let root = try? await vault.loadWorkspace().root?.id else { return }
+        let there = ((try? await vault.children(of: root)) ?? []).map(\.name)
+        // Nothing suspends from here on: two retried at once never settle on one name.
+        guard let record = record(id), canRetry(record), record.message == FolderGone.words else { return }
+        let coming = records.filter { $0.id != id && $0.kind == .upload && $0.folderId == root && $0.replacingId == nil && $0.state != .done }.map(\.name)
+        let taken = there + coming
+        update(id) {
+            $0.folderId = root; $0.family = nil
+            if taken.contains(where: { $0.lowercased() == record.name.lowercased() }) { $0.name = UploadNames.freeName(record.name, among: taken) }
+        }
+        sendAgain(id)
+    }
+
+    private func sendAgain(_ id: UUID) {
         update(id) {
             $0.state = .waiting; $0.sealed = nil; $0.etags = [:]; $0.expired = []; $0.failures = 0; $0.message = nil; $0.noRoom = nil; $0.keyChangeSince = nil; $0.published = nil; $0.restarts = nil; $0.asked = nil
         }

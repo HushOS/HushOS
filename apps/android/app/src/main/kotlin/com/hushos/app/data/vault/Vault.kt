@@ -23,6 +23,7 @@ import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.EmptyTrashResult
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.FilesRoots
+import com.hushos.app.data.drive.FolderGone
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.KeepRules
@@ -2108,6 +2109,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!gone()) return false
         askingDrive(workspaceId) { answer { api.changes(workspaceId, 0, 1) } }
         return gone()
+    }
+
+    /*
+     * What stopped a new file on its way into `folder`: `error`, or that the folder is gone or in the Trash, by the server's own
+     * answers now, never by a row held here. A family's is asked about beside `root`, its drive's top folder as its check just
+     * found it: a drive refused as a whole answers 404 for everything in it. No certain answer: `error`, which may be tried again.
+     */
+    fun intoFolder(error: Exception, workspaceId: String, folder: String, root: String? = null): Exception {
+        val asked = error is NotFound || error is ApiError && (error.status == 500 || error.code == "trashed" || error.code == "parent-trashed")
+        val gone = asked && said {
+            if (root == null) saidGone(workspaceId, folder, folder = true)
+            else answersGone(workspaceId, folder, folder = true) && !answersGone(workspaceId, root, folder = true) && answersGone(workspaceId, folder, folder = true)
+        }
+        return if (gone) FolderGone() else error
     }
 
     /* The server's own answer. A 404 that isn't, or one that doesn't read, is none, as when nothing came: asked again later. */

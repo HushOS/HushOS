@@ -424,7 +424,7 @@ private struct TransferRow: View {
                 Text(TransferSummary.status(row, offline: offline))
                     .font(Theme.Text.footnote)
                     .foregroundStyle(row.status == .failed ? Alpine.danger : row.status == .done ? Alpine.success : Alpine.inkMuted)
-                    .lineLimit(3)
+                    .lineLimit(row.status == .failed ? nil : 3)
             }
             Spacer(minLength: 0)
             if row.noRoom {

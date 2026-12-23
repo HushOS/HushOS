@@ -180,9 +180,10 @@ public struct FamilyUploads: Sendable {
         } catch {
             // A wait for a connection keeps the key change's half hour where it was: a blip doesn't restart it.
             upload.keyChangeSince = began.value
-            if Resumable.retryable(error) { return .retry(error) }
-            if Self.notInFamily(error) { remove(directory) }
-            return .failed(error)
+            let stopped = await intoFolder(error, upload)
+            if Resumable.retryable(stopped) { return .retry(stopped) }
+            if Self.notInFamily(stopped) { remove(directory) }
+            return .failed(stopped)
         }
     }
 
@@ -223,9 +224,15 @@ public struct FamilyUploads: Sendable {
             case .wait: return .retry(error)
             case .landed: return .retry(UploadLanded())
             case .unsure: return .failed(UploadSetback.unsureWords)
-            case .fail: return .failed(error)
+            case .fail: return .failed(await intoFolder(error, upload))
             }
         }
+    }
+
+    /* What stopped a new file: `error`, or that its folder is gone (Vault.intoFolder). */
+    private func intoFolder(_ error: Error, _ upload: FamilyUpload) async -> Error {
+        guard upload.replacingId == nil, let root = await families.topFolder(of: upload.family.workspaceId) else { return error }
+        return await vault.intoFolder(error, upload.folderId, in: upload.family.workspaceId, root: root)
     }
 
     /* Stops the upload: the server's half is aborted (only the session's own account may name it) and its folder goes. */
