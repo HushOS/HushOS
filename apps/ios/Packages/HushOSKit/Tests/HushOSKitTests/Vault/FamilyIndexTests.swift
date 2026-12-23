@@ -349,5 +349,30 @@ extension OnFakeDrive {
             _ = await phone.sync.sync(family.summary)
             #expect(!mirror.workspaces().contains(folder))
         }
+
+        /*
+         * The folder is let go of by another process (the Files extension finds this account no longer in the family) while its
+         * feed is being answered here. Fails if the page on its way brings the folder's rows back after they were deleted.
+         */
+        @Test func aFolderAnotherProcessLetGoOfIsNotWrittenBack() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            let file = Self.mirrorFile()
+            let (other, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            let asked = Asked()
+            server.lock.withLock {
+                server.holds = {
+                    let before = asked.all.count
+                    asked.note($0, of: folder)
+                    if asked.all.count > before { _ = other.letGo(of: [folder]) }
+                    return false
+                }
+            }
+            let phone = try await indexed(family, server, file: file)
+            defer { phone.done() }
+            #expect(!asked.all.isEmpty)
+            #expect(!other.workspaces().contains(folder))
+            #expect(await phone.vault.familyIndexed().isEmpty)
+        }
     }
 }

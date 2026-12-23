@@ -349,4 +349,19 @@ class AreaIndexTest {
         assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
         assertEquals(emptySet<String>(), phone.vault.indexedAreas())
     }
+
+    /*
+     * The same by another vault of this app (a job that finds this account no longer in the family), which this one learns only
+     * from the copy. Fails if the page on its way brings the folder's rows back after they were deleted.
+     */
+    @Test
+    fun aFolderAnotherVaultLetGoOfIsNotWrittenBack() {
+        freshMirror()
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        whenTheFolderIsAsked { phone.vault.familyMirror.letGo(listOf(family.workspaceId)) }
+        phone.vault.indexAreas(areas)
+        assertEquals(emptyList<String>(), phone.vault.familyMirror.workspaces())
+        assertEquals(emptySet<String>(), phone.vault.indexedAreas())
+    }
 }

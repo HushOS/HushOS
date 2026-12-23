@@ -593,12 +593,14 @@ class FamilyKeepsTest {
         phone.refreshOffline(listOf(note))
         assertNull(entry(note))
 
-        // In a folder the feed left out of this reading: its row waits for the folder's key, and the copy with it.
+        // In a folder the feed left out of this reading, one from the start: its row waits for the folder's key, and the copy with it.
         val trips = server.folder(family.rootId, "Trips")
         val rome = server.file(trips, "Rome.txt", "rome".toByteArray())
         keep(rome)
         phone.close()
         server.missedByFeed.add(trips)
+        server.touch(family.rootId)
+        server.tombstonesDroppedThrough = server.head
         val next = appVault()
         next.refreshOffline(listOf(rome))
         assertEquals("rome", text(rome))
@@ -761,6 +763,8 @@ class FamilyKeepsTest {
         server.missedByFeed.add(family.fileId)
         server.drop(note)
         server.touch(family.rootId)
+        // The phone read the folder to its end before that, so it is told to read it from the start.
+        server.tombstonesDroppedThrough = server.head
         val phone = appVault()
         val noteAsked = listOf("drive", "nodes", note, "versions")
         server.extraRoutes = { _, segments, _, _ -> if (segments == noteAsked) 404 to org.json.JSONObject().put("message", "Not found.") else null }
