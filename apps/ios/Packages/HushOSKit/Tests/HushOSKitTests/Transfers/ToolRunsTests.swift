@@ -209,6 +209,53 @@ import Testing
         #expect(try await runs.run("Next") { _ in 3 } == 3)
     }
 
+    @Test func aSignOutAsTheThreadStartsStartsNothing() async throws {
+        // cancelAll on the run's own thread: after the last look before it, before the work.
+        let signOut = SignOut()
+        let runs = ToolRuns(spawn: { body in Thread { signOut.runs?.cancelAll(); body() } })
+        signOut.runs = runs
+        let log = Log()
+        await #expect(throws: ToolCancelled.self) {
+            try await runs.run("Starting") { _ in log.add("ran"); return 0 }
+        }
+        try await eventually { await runs.running == nil }
+        #expect(log.items.isEmpty)
+    }
+
+    /* The harness its own threads sign out of; set once, before any run. */
+    private final class SignOut: @unchecked Sendable { var runs: ToolRuns? }
+
+    @Test func aRunLetInWhileASignOutEndsTheOthersStartsNothing() async throws {
+        // A runs and B waits. While the sign-out is at another run, A finishes by itself and B is let in.
+        let runs = ToolRuns()
+        let gate = DispatchSemaphore(value: 0)
+        let log = Log()
+        let states = Log()
+        // Another run's ending, on either side of B in the list: whichever way it is walked, one comes before B's.
+        let another: @Sendable () -> Void = {
+            gate.signal()
+            let until = ContinuousClock.now + .seconds(5)
+            while log.items.isEmpty, !states.items.contains("\(ToolRunState.cancelled)"), ContinuousClock.now < until {
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
+        let a = Task { try await runs.run("A") { _ in gate.wait(); return 0 } }
+        try await eventually { await runs.running == "A" }
+        let (before, after) = (UUID(), UUID())
+        runs.live.track(before, another)
+        let b = Task { try await runs.run("B", state: { states.add("\($0)") }) { _ in log.add("B ran"); return 0 } }
+        try await eventually { states.items.contains("\(ToolRunState.waiting(behind: "A"))") }
+        runs.live.track(after, another)
+        // On a thread that may wait: the runs need the ones tasks share.
+        await withCheckedContinuation { done in DispatchQueue.global().async { runs.cancelAll(); done.resume() } }
+        _ = await a.result
+        _ = await b.result
+        try await eventually { await runs.running == nil }
+        #expect(log.items.isEmpty)
+        runs.live.untrack(before)
+        runs.live.untrack(after)
+    }
+
     @Test func theWatchdogFailsARunThatReportsNoProgress() async throws {
         let runs = ToolRuns()
         let log = Log()
