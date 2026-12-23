@@ -84,8 +84,6 @@ struct ArrivalsLine: View {
         }
         .textCase(nil)
         .sheet(isPresented: $reviewing) { AsideSheet(folderId: folderId).environment(store) }
-        // Nothing left to review: what comes later is looked at when asked for.
-        .onChange(of: aside.isEmpty) { _, none in if none { reviewing = false } }
     }
 }
 
@@ -95,9 +93,10 @@ private struct AsideSheet: View {
     let folderId: String?
 
     var body: some View {
+        let aside = folderId.map(store.takingIn.aside(in:)) ?? store.takingIn.aside
         NavigationStack {
             List {
-                ForEach(AsideFile.groups(folderId.map(store.takingIn.aside(in:)) ?? store.takingIn.aside)) { AsideGroupSection(group: $0) }
+                ForEach(AsideFile.groups(aside)) { AsideGroupSection(group: $0) }
             }
             .listStyle(.insetGrouped)
             .alpineGrouped()
@@ -105,6 +104,8 @@ private struct AsideSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        // Nothing left to review. Asked here: the line this was opened from is gone by then.
+        .onChange(of: aside.isEmpty) { _, none in if none { dismiss() } }
     }
 }
 
@@ -144,8 +145,8 @@ private struct AsideGroupSection: View {
     }
 
     private var place: String {
-        if let known = store.known(first.at.folderId, in: first.at.workspaceId)?.name { return known }
         if first.at.folderId == store.rootId?.lowercased() { return "Files" }
+        if let known = store.known(first.at.folderId, in: first.at.workspaceId)?.name { return known }
         return store.familyRoot(first.at.folderId)?.name ?? "A folder"
     }
 
