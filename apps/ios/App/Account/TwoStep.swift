@@ -1,4 +1,5 @@
 import HushOSKit
+import LinkPresentation
 import SwiftUI
 import UIKit
 
@@ -730,28 +731,40 @@ private struct BackupCodesList: View {
     }
 }
 
-/* The backup codes as a note, through the share sheet (Save to Files, Print, a password manager), never its Copy. */
+/* The backup codes as a note, through the share sheet (Save to Files, Print, a password manager), never its Copy, and not into HushOS, where nobody signing in can read them. */
 @MainActor
 enum CodesShare {
     /* What the sheet may not do with them. */
     static let excluded: [UIActivity.ActivityType] = [.copyToPasteboard]
+    private static let title = "HushOS backup codes"
 
-    /* `saved`: something took them; closed without a choice, nothing did. */
+    private static func about(_ key: UIActivityItemsConfigurationMetadataKey) -> Any? {
+        if key == .title { return title }
+        guard key == .linkPresentationMetadata else { return nil }
+        let shown = LPLinkMetadata()
+        shown.title = title
+        // Without one the sheet draws an empty grid in its place.
+        shown.iconProvider = UIImage(named: "BrandMark").map(NSItemProvider.init(object:))
+        return shown
+    }
+
+    /* `saved`: something took them; closed without a choice, or put into HushOS itself, nothing did (`RecoveryKit.kept`). */
     static func present(_ note: String, saved: @escaping () -> Void) {
-        let sheet = UIActivityViewController(activityItems: [CodesNote(text: note)], applicationActivities: nil)
+        let item = NSItemProvider(object: note as NSString)
+        item.suggestedName = title + ".txt"
+        // Marked as a recovery kit is, so Save to HushOS isn't offered for them either.
+        item.registerDataRepresentation(forTypeIdentifier: RecoveryKit.mark, visibility: .all) { done in done(Data(), nil); return nil }
+        // Named by hand, for the sheet's own heading and as a mail's subject: an item provider brings neither.
+        let named = UIActivityItemsConfiguration(itemProviders: [item])
+        named.metadataProvider = { about($0) }
+        named.perItemMetadataProvider = { _, key in about(key) }
+        let sheet = UIActivityViewController(activityItemsConfiguration: named)
         sheet.excludedActivityTypes = excluded
-        sheet.completionWithItemsHandler = { _, completed, _, _ in if completed { saved() } }
+        sheet.completionWithItemsHandler = { activity, completed, _, _ in
+            if completed, RecoveryKit.kept(by: activity?.rawValue, app: Bundle.main.bundleIdentifier ?? "com.hushos.app") { saved() }
+        }
         TextPrompt.topController()?.present(sheet, animated: true)
     }
-}
-
-/* The note with its subject, as the share sheet takes them. */
-private final class CodesNote: NSObject, UIActivityItemSource {
-    let text: String
-    init(text: String) { self.text = text }
-    func activityViewControllerPlaceholderItem(_: UIActivityViewController) -> Any { "" }
-    func activityViewController(_: UIActivityViewController, itemForActivityType _: UIActivity.ActivityType?) -> Any? { text }
-    func activityViewController(_: UIActivityViewController, subjectForActivityType _: UIActivity.ActivityType?) -> String { "HushOS backup codes" }
 }
 
 /*

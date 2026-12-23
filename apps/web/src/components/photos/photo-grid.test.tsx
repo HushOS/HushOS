@@ -1,0 +1,83 @@
+import type { DriveClient } from '@hushos/drive/client';
+import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { Photos } from '@/lib/photos/timeline';
+
+/* What the grid says of each photo, and what it asks for: a family's is always marked, and nothing outlives it. */
+
+const pictures = vi.hoisted(() => ({
+    want: vi.fn(),
+    get: () => null,
+    subscribe: () => () => {},
+}));
+vi.mock('@/lib/photos/photos', () => ({ pictures }));
+
+const { PhotoGrid } = await import('./photo-grid');
+const LEE = { id: 'lee', name: 'The Lees' };
+/* One's own, then one this person's phone put in the family's folder. `named`: as that folder has it. */
+function photos(named: string | null): Photos {
+    const those = [
+        { id: 'mine', groupId: null, family: null },
+        { id: 'theirs', groupId: 'lee', family: named },
+    ].map((photo) => ({
+        ...photo,
+        versionId: `${photo.id}-1`,
+        kind: 'picture',
+        marks: 0,
+        clock: 0,
+    }));
+    return {
+        months: [{ year: 2024, month: 6, first: 0, count: 2 }],
+        count: 2,
+        at: (photo: number) => those[photo],
+        indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
+        row: (photo: number) => those[photo],
+        clients: [{ want: () => {}, subscribeCatalogue: () => () => {} } as unknown as DriveClient],
+    } as unknown as Photos;
+}
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(600);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    vi.stubGlobal(
+        'ResizeObserver',
+        class {
+            observe() {}
+            disconnect() {}
+        },
+    );
+});
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    pictures.want.mockClear();
+});
+const grid = (those: Photos, family: typeof LEE | null, marks = true) => (
+    <div style={{ overflowY: 'auto' }}>
+        <PhotoGrid photos={those} marks={marks} family={family} onOpen={() => {}} />
+    </div>
+);
+const names = () =>
+    screen.getAllByRole('button').map((tile) => tile.getAttribute('aria-label')!.split(', in ')[1]);
+
+test('a family’s photo is marked before the family is known, by its folder’s own name or without one', () => {
+    const { rerender } = render(grid(photos(null), null));
+    expect(names()).toEqual([undefined, 'Your family']);
+    rerender(grid(photos('Lees'), null));
+    expect(names()).toEqual([undefined, 'Lees']);
+    rerender(grid(photos('Lees'), LEE));
+    expect(names()).toEqual([undefined, 'The Lees']);
+    // The family's own page says it once, at the top.
+    rerender(grid(photos('Lees'), LEE, false));
+    expect(names()).toEqual([undefined, undefined]);
+});
+
+test('the page left, no picture is wanted any more', () => {
+    const { unmount } = render(grid(photos(null), null));
+    vi.advanceTimersByTime(1_000);
+    expect(pictures.want.mock.lastCall![0]).toHaveLength(2);
+    unmount();
+    vi.advanceTimersByTime(1_000);
+    expect(pictures.want.mock.lastCall![0]).toEqual([]);
+});

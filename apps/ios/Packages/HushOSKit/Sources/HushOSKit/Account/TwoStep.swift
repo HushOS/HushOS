@@ -153,6 +153,13 @@ public enum StepWords {
     public static let lostSignIn = "We couldn’t tell whether you were signed in. Try again."
     /* The step's reply was not the server's answer: the same answer can be sent again, or the sign-in started over. */
     public static let lostStep = "We couldn’t tell whether you were signed in. Try again, with a new code if you used one."
+    /* A new code is only for an answer that was one: another device, a key and the phrase have none to speak of. */
+    static func lostAnswer(_ proof: StepProof) -> String {
+        switch proof {
+        case .totp, .backup: lostStep
+        case .phrase, .webauthn, .device: lostSignIn
+        }
+    }
     /* A change's reply was not the server's answer: it may have gone through. The web's sentence, naming what is unknown. */
     public static func lost(whether what: String) -> String { "The answer didn’t arrive. Check whether \(what) before you try again." }
     public static let lostChange = lost(whether: "that went through")
@@ -1004,8 +1011,8 @@ public struct TwoStepStatus: Sendable, Equatable {
 
     /* Whether Approve on another device has a row here: where the server knows the method. */
     public var showsDevice: Bool { device != nil || otherDevice != nil }
-    /* Why Approve on another device can't be turned on: this account has no other device signed in that could approve it. */
-    public var deviceNote: String? { device == nil && otherDevice == false ? "Sign in again on another device first" : nil }
+    /* Why Approve on another device can't be turned on: no other device could, or this one has no key to ask with. The server doesn’t say which, so nobody is sent to sign in somewhere for nothing. */
+    public var deviceNote: String? { device == nil && otherDevice == false ? "No other device can approve yet" : nil }
     /* Turn on is offered only while there is a device to choose to approve it, on a phone with a device key of its own to ask with. */
     public func canTurnOnDevice(ownKey: Bool) -> Bool { device == nil && otherDevice == true && !approvers.isEmpty && ownKey }
     /* Whether `kind` is what the step asks for first: the one the server names, or the only one there is. */

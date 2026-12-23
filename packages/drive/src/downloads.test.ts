@@ -512,6 +512,29 @@ describe('download manager', () => {
         ]);
     });
 
+    test('one that is stopped while its files are looked for asks nothing', async () => {
+        for (const picked of [[folder('photos')], [before]]) {
+            let found = () => {};
+            const h = harness({
+                zip: true,
+                folders: { photos: [file('setup.exe', 9, 'photos')] },
+                current: (node) =>
+                    new Promise(
+                        (resolve) => (found = () => resolve(node.id === 'photo' ? after : node)),
+                    ),
+            });
+            const confirm = vi.fn(() => true);
+            const id = h.manager.download(picked, undefined, { confirm })!;
+            await settle(10);
+            await h.manager.cancel(id);
+            found();
+            await settle(1_000);
+            expect(confirm).not.toHaveBeenCalled();
+            expect(h.sinks).toEqual([]);
+            expect(h.manager.getState().downloads[0]!.status).toBe('cancelled');
+        }
+    });
+
     test('the very files it found are asked about, and a no downloads nothing of them', async () => {
         const folders = { photos: [folder('raw', 'photos')], raw: [file('setup.exe', 9, 'raw')] };
         for (const picked of [[folder('photos')], [before]]) {

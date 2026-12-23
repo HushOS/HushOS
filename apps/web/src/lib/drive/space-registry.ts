@@ -175,6 +175,15 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
                 return entry?.client === held.client && !unaccepted(entry);
             };
         },
+        /*
+         * Whether what is open over an item of a workspace may stay: not once its family folder was let
+         * go of here, nor while its family isn't accepted. A folder that only opens now takes nothing
+         * away, as it does from what was read before (`hold`).
+         */
+        stands: (workspaceId: string) => {
+            const entry = entries.get(workspaceId);
+            return !gone.has(workspaceId) && !(entry && unaccepted(entry));
+        },
         /* The client of the workspace a node lives in; throws for a family folder forgotten here. */
         clientFor: (workspaceId: string | null | undefined): C => {
             if (!workspaceId) return personal();

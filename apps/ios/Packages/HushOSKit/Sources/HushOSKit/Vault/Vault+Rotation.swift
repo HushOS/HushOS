@@ -404,12 +404,13 @@ extension DriveAPI {
     /*
      * `frozen`: for an item set aside, which opens after all. Without it the server ends the change at once, with nothing done, and
      * that would be taken for new keys. `repair`: to put back what a key change replaced (Vault+Replaced), a family manager's alone.
+     * Its 404 lets go of a change that is owed (`rotateInTurn`), so one that isn't the server's own is no answer.
      */
     func startRotation(workspaceId: String, nodeId: String, frozen: Bool = false, repair: Bool = false) async throws -> RotationView {
         var body: [String: Any] = ["workspaceId": workspaceId]
         if frozen { body["frozen"] = true }
         if repair { body["repair"] = true }
-        return try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation", body: body), as: RotationStarted.self).rotation
+        return try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation", body: body), as: RotationStarted.self, certain: true).rotation
     }
 
     func rotationWork(workspaceId: String, nodeId: String, after: String?) async throws -> RotationWork {
@@ -534,6 +535,27 @@ extension Vault {
     }
 
     /*
+     * What the server answers to `ask`, or nil when it says that what was asked about doesn't exist. While it refuses the whole
+     * drive it says that of everything in it, so after the first time the drive's feed is asked for, then the same once more.
+     * What it says of the thing itself then is thrown as it is. A no to the question about the drive is none about the thing:
+     * that one, like no answer to either, is thrown as an answer that didn't come, and nothing is let go of or counts as refused.
+     */
+    func unlessGone<T: Sendable>(in workspaceId: String, _ ask: @Sendable () async throws -> T) async throws -> T? {
+        do { return try await ask() } catch DriveAPIError.notFound {}
+        let unclear = DriveAPIError.transport(DriveAPIError.noReply)
+        do { _ = try await ownChanges(workspaceId, since: 0, limit: 1) } catch { throw unclear }
+        do { return try await ask() } catch DriveAPIError.notFound { return nil } catch { throw Self.saysOfIt(error) ? error : unclear }
+    }
+
+    /* Whether `error` is the server's word on what was asked of it, rather than one about the request or the way there. */
+    private static func saysOfIt(_ error: Error) -> Bool {
+        switch error {
+        case DriveAPIError.held, DriveAPIError.forbidden, DriveAPIError.rotating, DriveAPIError.trashed, DriveAPIError.stale, DriveAPIError.conflicted, DriveAPIError.server(409, _): true
+        default: false
+        }
+    }
+
+    /*
      * One turn's share of the walk: to its end, or up to a batch after which someone else waits for the turn (`done` false).
      *
      * The server runs one key change at a time in a drive. Another item's that a device began and left (the app ended, a tab
@@ -554,8 +576,10 @@ extension Vault {
         let started: RotationView?
         // Set aside, and it opens after all: its change is begun as one.
         let frozen = owed(root).contains { $0.thaws == true } || opened[NodeRef(workspaceId: root.workspaceId, nodeId: root.id)]?.node.frozen == true
-        do { started = try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id, frozen: frozen) } catch DriveAPIError.notFound {
-            throw RotationItemGone()
+        do {
+            let asked = try await unlessGone(in: root.workspaceId) { [api] in try await api.startRotation(workspaceId: root.workspaceId, nodeId: root.id, frozen: frozen) }
+            guard let asked else { throw RotationItemGone() }
+            started = asked
         } catch DriveAPIError.rotating { started = nil }
         if let started, let before, !Self.runs(root, started.targetEpoch, before) { startedAfresh[Self.change(root, started.targetEpoch)] = standing }
         guard let started else {

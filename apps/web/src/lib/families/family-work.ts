@@ -59,14 +59,14 @@ export function startFamilyWork(
             if (options.manager)
                 for (const area of result.areas)
                     if (area.write === 'writable') await keptFirst(area.workspaceId);
+            // A removal confirmed here that stopped part way goes on, before anything else that is due.
+            // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
+            const removed = await continueRemovals(ctx, groupId, options.family);
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
-            // A removal confirmed here that stopped part way goes on, now that what was due is done.
-            // Asked on every device: one kept by someone who doesn't manage the family now is let go of.
-            const removed = await continueRemovals(ctx, groupId, options.family);
             if (report.done.length > 0 || removed) options.onChanged();
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it

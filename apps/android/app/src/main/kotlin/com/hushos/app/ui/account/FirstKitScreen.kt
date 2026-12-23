@@ -173,11 +173,11 @@ private fun FirstKit(model: DriveViewModel, signingUp: Boolean, onDone: () -> Un
 }
 
 /*
- * Tells when another app was picked in the share sheet opened with what this returns. Android says only which one was
- * picked, never what it did.
+ * Tells when another app was picked in the share sheet opened with what this returns, for a kit and for the backup codes.
+ * Android says only which one was picked, never what it did.
  */
 @Composable
-private fun kitTaken(context: Context, took: () -> Unit): android.content.IntentSender {
+internal fun kitTaken(context: Context, took: () -> Unit): android.content.IntentSender {
     DisposableEffect(context) {
         val receiver = KitPicked.receiver(took)
         ContextCompat.registerReceiver(context, receiver, IntentFilter(KitPicked.action(context)), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -187,7 +187,7 @@ private fun kitTaken(context: Context, took: () -> Unit): android.content.Intent
 }
 
 /*
- * What the share sheet says about a kit. The chooser doesn't offer HushOS (shareChooser), and should it still be the
+ * What the share sheet says about a kit, or the backup codes. The chooser doesn't offer HushOS (shareChooser), and should it still be the
  * app picked, the kit is inside the account it is meant to open: not kept. Nor is it when no app is named, which is how
  * newer Androids report the sheet's own Copy.
  */

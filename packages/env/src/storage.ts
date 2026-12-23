@@ -78,6 +78,8 @@ export const storageEnv = createEnv({
          * again; if it is, the files that have past keys go on with them (docs/self-hosting.md).
          */
         DRIVE_PAST_KEYS_ENABLED: flag,
+        /* The Photos page (docs/photos-design.md). Being built: while it is off no browser shows it, or keeps an index for it. */
+        PHOTOS_ENABLED: flag,
         DRIVE_MAX_FILE_BYTES: z
             .string()
             .regex(/^[0-9]{1,16}$/)

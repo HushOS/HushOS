@@ -20,7 +20,7 @@ public struct Invite: Sendable, Equatable {
 
         /* Nil unless all four are there: space somebody is owed is never guessed. */
         init?(_ json: Any?) {
-            guard let json = json as? [String: Any], let count = json["count"] as? Int, count >= 0, let bytes = Self.bytes(json["bytes"]),
+            guard let json = json as? [String: Any], let count = Invite.count(json["count"]), let bytes = Self.bytes(json["bytes"]),
                   let bonus = Self.bytes(json["bonusBytes"]), let cap = Self.bytes(json["capBytes"]) else { return nil }
             self.init(count: count, bytes: bytes, bonusBytes: bonus, capBytes: cap)
         }
@@ -89,8 +89,14 @@ public struct Invite: Sendable, Equatable {
     /* Nil when the body isn't an invite. */
     init?(_ json: [String: Any]) {
         guard let code = json["code"] as? String, !code.isEmpty, let link = json["url"] as? String, let url = URL(string: link), ["https", "http"].contains(url.scheme),
-              let joined = json["joined"] as? Int, joined >= 0, let signup = Reward(json["signup"]), let paid = Reward(json["paid"]) else { return nil }
+              let joined = Self.count(json["joined"]), let signup = Reward(json["signup"]), let paid = Reward(json["paid"]) else { return nil }
         (self.code, self.url, self.joined, self.signup, self.paid) = (code, url, joined, signup, paid)
+    }
+
+    /* A number of friends: a whole one, and never the boolean Foundation would hand on as 1. */
+    fileprivate static func count(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), let count = value as? Int, count >= 0 else { return nil }
+        return count
     }
 
     /* The link as it reads: without the https:// every one has. */

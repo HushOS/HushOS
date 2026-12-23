@@ -783,6 +783,22 @@ extension OnFakeDrive {
         }
 
         /*
+         * A manager paused this person's changes for now, and new keys are asked for: said as that pause, and not as an answer
+         * that didn't come, which would be asked again and again meanwhile. Fails if the server's own word is taken for none.
+         */
+        @Test func newKeysDuringAPauseAreSaidAsThePause() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            m.server.lock.withLock { m.server.manage.startAnswers[m.family.fileId] = (403, ["code": "held", "message": "A group manager has paused changes to this folder."]) }
+            do {
+                _ = try await m.phone.vault.rekeyFamilyItem(m.family.fileId, in: m.family.workspaceId)
+                Issue.record("changed keys under a pause")
+            } catch DriveAPIError.held {} catch { Issue.record("said as \(error)") }
+            #expect(m.server.rotationBatches.isEmpty)
+        }
+
+        /*
          * A manager's device after a check re-keys every item due in a writable folder, each walked to its end. Fails
          * if any is skipped (it would keep the keys an ended share or link opened).
          */
