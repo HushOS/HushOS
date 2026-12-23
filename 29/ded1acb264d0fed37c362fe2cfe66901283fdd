@@ -1,0 +1,21 @@
+apps/web/src/components/drive/viewers/image-editor.tsx
+  s_4677cab5ae2f49::t_997d307a9ae764 370-373,448-454,464,598-601,605,610,1880,1882
+apps/web/src/test/kept-edits.test.tsx
+  s_4677cab5ae2f49::t_89921c0e42a3bb 35-39,42-51,56,59,63,108,127-129,134-135,248-249,253-282
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "29ded1acb264d0fed37c362fe2cfe66901283fdd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
