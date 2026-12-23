@@ -225,13 +225,35 @@ import Testing
     /* The harness its own threads sign out of; set once, before any run. */
     private final class SignOut: @unchecked Sendable { var runs: ToolRuns? }
 
-    @Test func aSignOutEndsTheRunningOneLast() {
-        // Ending it frees the slot: one still to be ended would be let in and start.
-        let live = LiveRuns()
+    @Test func aRunLetInWhileASignOutEndsTheOthersStartsNothing() async throws {
+        // A runs and B waits. While the sign-out is at another run, A finishes by itself and B is let in.
+        let runs = ToolRuns()
+        let gate = DispatchSemaphore(value: 0)
         let log = Log()
-        for run in 0 ..< 8 { live.track(UUID()) { log.add("\(run)") } }
-        live.endAll()
-        #expect(log.items == ["7", "6", "5", "4", "3", "2", "1", "0"])
+        let states = Log()
+        // Another run's ending, on either side of B in the list: whichever way it is walked, one comes before B's.
+        let another: @Sendable () -> Void = {
+            gate.signal()
+            let until = ContinuousClock.now + .seconds(5)
+            while log.items.isEmpty, !states.items.contains("\(ToolRunState.cancelled)"), ContinuousClock.now < until {
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
+        let a = Task { try await runs.run("A") { _ in gate.wait(); return 0 } }
+        try await eventually { await runs.running == "A" }
+        let (before, after) = (UUID(), UUID())
+        runs.live.track(before, another)
+        let b = Task { try await runs.run("B", state: { states.add("\($0)") }) { _ in log.add("B ran"); return 0 } }
+        try await eventually { states.items.contains("\(ToolRunState.waiting(behind: "A"))") }
+        runs.live.track(after, another)
+        // On a thread that may wait: the runs need the ones tasks share.
+        await withCheckedContinuation { done in DispatchQueue.global().async { runs.cancelAll(); done.resume() } }
+        _ = await a.result
+        _ = await b.result
+        try await eventually { await runs.running == nil }
+        #expect(log.items.isEmpty)
+        runs.live.untrack(before)
+        runs.live.untrack(after)
     }
 
     @Test func theWatchdogFailsARunThatReportsNoProgress() async throws {

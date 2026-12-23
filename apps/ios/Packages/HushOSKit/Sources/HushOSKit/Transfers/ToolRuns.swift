@@ -65,26 +65,34 @@ private final class Outcome<T: Sendable>: @unchecked Sendable {
 }
 
 /*
- * What ends each live run, in the order they came, which is the order they are let in; reachable
- * without the actor, so a sign-out calls it from anywhere. The newest ends first and the one
- * running last: ending that frees the slot, and nobody a sign-out is about to end may be let in
- * meanwhile.
+ * Every live run, by what ends it; reachable without the actor, so a sign-out calls it from
+ * anywhere. It marks them all ended in one step and only then ends each: ending one frees the slot,
+ * and whoever is let in meanwhile finds the mark. A run looks at it when it is let in and again on
+ * its thread, before the work; one the list doesn't hold is ended too.
  */
 final class LiveRuns: @unchecked Sendable {
     private let lock = NSLock()
-    private var ends: [(id: UUID, end: @Sendable () -> Void)] = []
+    private var runs: [(id: UUID, end: @Sendable () -> Void, ended: Bool)] = []
 
     func track(_ id: UUID, _ end: @escaping @Sendable () -> Void) {
-        lock.lock(); ends.append((id, end)); lock.unlock()
+        lock.lock(); runs.append((id, end, false)); lock.unlock()
     }
 
     func untrack(_ id: UUID) {
-        lock.lock(); ends.removeAll { $0.id == id }; lock.unlock()
+        lock.lock(); runs.removeAll { $0.id == id }; lock.unlock()
+    }
+
+    func isEnded(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return runs.first { $0.id == id }?.ended ?? true
     }
 
     func endAll() {
-        lock.lock(); let all = ends; lock.unlock()
-        for run in all.reversed() { run.end() }
+        lock.lock()
+        for at in runs.indices { runs[at].ended = true }
+        let all = runs
+        lock.unlock()
+        for run in all { run.end() }
     }
 }
 
@@ -110,7 +118,7 @@ public actor ToolRuns {
 
     private var current: String?
     private var waiters: [Waiter] = []
-    private nonisolated let live = LiveRuns()
+    nonisolated let live = LiveRuns()
 
     /* Makes the thread a run's work goes on. */
     private let spawn: @Sendable (@escaping @Sendable () -> Void) -> Thread
@@ -150,6 +158,11 @@ public actor ToolRuns {
             outcome.finish(.failure(ToolCancelled()))
             Task { await self.drop(id) }
         }
+        // A sign-out's mark comes before it reaches the control, which then ends here.
+        let isEnded = { @Sendable [live] () -> Bool in
+            if live.isEnded(id) { control.cancel() }
+            return control.isEnded()
+        }
         do {
             try await enter(id, label, state: state)
         } catch {
@@ -166,9 +179,9 @@ public actor ToolRuns {
                 self.leave()
                 return .failure(ToolCancelled())
             }
-            if Task.isCancelled || control.isEnded() { return stop() }
+            if Task.isCancelled || isEnded() { return stop() }
             state(.running)
-            if Task.isCancelled || control.isEnded() { return stop() }
+            if Task.isCancelled || isEnded() { return stop() }
             // On a dispatch timer of its own: a watchdog on the cooperative pool waits behind whatever else runs there.
             let watcher = DispatchSource.makeTimerSource(queue: Self.watchdogQueue)
             let interval = DispatchTimeInterval.milliseconds(Int(poll.components.seconds) * 1000 + Int(poll.components.attoseconds / 1_000_000_000_000_000))
@@ -181,7 +194,7 @@ public actor ToolRuns {
             let thread = spawn {
                 let result = Result {
                     // A sign-out while the thread was starting: the work never begins.
-                    try control.check()
+                    if isEnded() { try control.check() }
                     return try work(control)
                 }.mapError { error -> Error in
                     if control.isCancelled() { return ToolCancelled() }

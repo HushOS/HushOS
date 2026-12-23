@@ -3,7 +3,6 @@ package com.hushos.app.foreign
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.vault.OpenedVersion
-import com.hushos.app.data.transfers.LiveRuns
 import com.hushos.app.data.transfers.PaddingDrains
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.transfers.StoreSource
@@ -31,7 +30,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -267,15 +269,86 @@ class ToolRunsTest {
         assertEquals(0, ran.get())
     }
 
-    @Test fun aSignOutEndsTheRunningOneLast() {
-        // Ending it frees the slot: one still to be ended would be let in and start.
-        val live = LiveRuns()
-        val ended = ArrayList<Int>()
-        val entries = (0 until 8).map { run -> live.track { ended.add(run) } }
-        // The third got the slot before the two that came first.
-        entries[2].letIn = true
-        live.endAll()
-        assertEquals(listOf(7, 6, 5, 4, 3, 1, 0, 2), ended)
+    @Test fun aRunLetInWhileASignOutEndsTheOthersStartsNothing() = runBlocking {
+        // A runs and B waits. While the sign-out is at another run, A finishes by itself and B is let in.
+        val runs = ToolRuns()
+        val gate = CountDownLatch(1)
+        val ran = AtomicInteger()
+        val states = Collections.synchronizedList(ArrayList<ToolRunState>())
+        // Another run's ending, on either side of B in the list: whichever way it is walked, one comes before B's.
+        val another = {
+            gate.countDown()
+            settled { ran.get() > 0 || states.contains(ToolRunState.Cancelled) }
+        }
+        val a = async(Dispatchers.Default) { runs.run("A") { gate.await(5, TimeUnit.SECONDS) } }
+        eventually { runs.running.value == "A" }
+        val before = runs.live.track(another)
+        val b = async(Dispatchers.Default) { runs.run("B", state = { states.add(it) }) { ran.incrementAndGet() } }
+        eventually { states.contains(ToolRunState.Waiting("A")) }
+        val after = runs.live.track(another)
+        runs.cancelAll()
+        for (job in listOf(a, b)) runCatching { job.await() }
+        eventually { runs.running.value == null }
+        assertEquals("B's work began", 0, ran.get())
+        listOf(before, after).forEach(runs.live::untrack)
+    }
+
+    @Test fun aRunLetInByTheEndOfOneNotYetAnnouncedStartsNothing() = runBlocking {
+        // B came after A and got the slot first, and is held there before it can say so. The sign-out
+        // ends B, which gives the slot to A before A's own ending.
+        val runs = ToolRuns()
+        val ran = AtomicInteger()
+        val states = Collections.synchronizedList(ArrayList<ToolRunState>())
+        // A's second step, watching who runs, is dispatched after A is in the list and before it asks for the slot.
+        val listed = CountDownLatch(1)
+        val ask = CountDownLatch(1)
+        val a = async(AfterTheFirst { step -> listed.countDown(); ask.await(5, TimeUnit.SECONDS); step() }) {
+            runs.run("A", state = { states.add(it) }) { ran.incrementAndGet() }
+        }
+        assertTrue(listed.await(5, TimeUnit.SECONDS))
+        // B's later steps wait: it takes the free slot in its first, and stops there.
+        val heldB = Held()
+        // Between the two in the list: B goes on, and A is waited for.
+        val between = runs.live.track {
+            heldB.letGo()
+            settled { ran.get() > 0 || states.contains(ToolRunState.Cancelled) }
+        }
+        val b = async(heldB, start = CoroutineStart.UNDISPATCHED) { runs.run("B") { 0 } }
+        assertNull(runs.running.value)
+        ask.countDown()
+        runs.cancelAll()
+        for (job in listOf(a, b)) runCatching { job.await() }
+        eventually { runs.running.value == null }
+        assertEquals("A's work began", 0, ran.get())
+        runs.live.untrack(between)
+    }
+
+    /* Waits on the calling thread, as a run's ending does. */
+    private fun settled(condition: () -> Boolean) {
+        val until = System.nanoTime() + 5_000_000_000
+        while (!condition() && System.nanoTime() < until) Thread.sleep(2)
+    }
+
+    /* A coroutine's first step at once; what it dispatches after that goes through `later`. */
+    private class AfterTheFirst(private val later: (() -> Unit) -> Unit) : CoroutineDispatcher() {
+        private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val step = { Dispatchers.Default.dispatch(context, block) }
+            if (first.getAndSet(false)) step() else later(step)
+        }
+    }
+
+    /* Keeps what is dispatched until it is let go. */
+    private class Held : CoroutineDispatcher() {
+        private var kept: ArrayList<() -> Unit>? = ArrayList()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val step = { Dispatchers.Default.dispatch(context, block) }
+            synchronized(this) { kept?.add(step) ?: step() }
+        }
+        fun letGo() {
+            val steps = synchronized(this) { kept.also { kept = null } }
+            steps?.forEach { it() }
+        }
     }
 
     @Test fun aSignOutAsARunStartsWaitingEndsIt() = runBlocking {

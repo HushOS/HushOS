@@ -58,28 +58,32 @@ sealed interface ToolRunState {
 class ToolFailed(message: String = toolFailedMessage(), cause: Throwable? = null) : Exception(message, cause)
 
 /*
- * What ends each run of a harness, in the order they came. A sign-out ends the waiting ones first,
- * the newest before the oldest, and the one let in last: ending that frees the slot, and nobody a
- * sign-out is about to end may be let in meanwhile.
+ * Every run of a harness, by what ends it. A sign-out marks them all ended in one step and only then
+ * ends each: ending one frees the slot, and whoever is let in meanwhile finds the mark. A run looks
+ * at it when it is let in and again on its thread, before the work; one the list doesn't hold is
+ * ended too.
  */
 internal class LiveRuns {
-    class Entry(val end: () -> Unit) {
-        @Volatile var letIn = false
-    }
+    class Entry(val end: () -> Unit)
 
-    private val entries = ArrayList<Entry>()
+    private val entries = LinkedHashMap<Entry, Boolean>()
 
     val size: Int get() = synchronized(entries) { entries.size }
 
-    fun track(end: () -> Unit): Entry = Entry(end).also { synchronized(entries) { entries.add(it) } }
+    fun track(end: () -> Unit): Entry = Entry(end).also { synchronized(entries) { entries[it] = false } }
 
     fun untrack(entry: Entry) {
         synchronized(entries) { entries.remove(entry) }
     }
 
+    fun isEnded(entry: Entry): Boolean = synchronized(entries) { entries[entry] ?: true }
+
     fun endAll() {
-        val (running, waiting) = synchronized(entries) { entries.asReversed().partition { it.letIn } }
-        for (entry in waiting + running) entry.end()
+        val all = synchronized(entries) {
+            entries.replaceAll { _, _ -> true }
+            entries.keys.toList()
+        }
+        for (entry in all) entry.end()
     }
 }
 
@@ -87,8 +91,8 @@ internal class LiveRuns {
 class ToolRuns(private val spawn: (Runnable) -> Thread = { Thread(null, it, "tool-run", 8L shl 20) }) {
     private val slot = Mutex()
     private val current = MutableStateFlow<String?>(null)
-    /* Every run of this harness, running or waiting, by what ends it: what a sign-out calls. */
-    private val live = LiveRuns()
+    /* Every run of this harness, running or waiting: what a sign-out ends. */
+    internal val live = LiveRuns()
 
     /* The run going now, by its label; null when none is. */
     val running: StateFlow<String?> get() = current
@@ -129,12 +133,17 @@ class ToolRuns(private val spawn: (Runnable) -> Thread = { Thread(null, it, "too
             outcome.complete(Result.failure(CancellationException("Cancelled.")))
             waiting.get()?.cancel(CancellationException("Cancelled."))
         }
+        // A sign-out's mark comes before it reaches the control, which then ends here.
+        fun isEnded(): Boolean {
+            if (live.isEnded(entry)) control.cancel()
+            return control.isEnded()
+        }
         try {
             try {
                 coroutineScope {
                     waiting.set(coroutineContext[kotlinx.coroutines.Job]!!)
                     // Ended before it could wait (a sign-out from the state callback of another run).
-                    if (control.isEnded()) throw CancellationException("Cancelled.")
+                    if (isEnded()) throw CancellationException("Cancelled.")
                     // Fair: first come, first run. While waiting, told whenever the run ahead changes.
                     val watch = launch { current.collect { ahead -> if (ahead != null) state(ToolRunState.Waiting(ahead)) } }
                     try {
@@ -144,14 +153,13 @@ class ToolRuns(private val spawn: (Runnable) -> Thread = { Thread(null, it, "too
                         waiting.set(null)
                     }
                 }
-                entry.letIn = true
                 // Mutex's fast path takes a free slot without looking: a caller already cancelled stops here.
                 currentCoroutineContext().ensureActive()
-                if (control.isEnded()) throw CancellationException("Cancelled.")
+                if (isEnded()) throw CancellationException("Cancelled.")
                 current.value = label
                 state(ToolRunState.Running)
                 // A sign-out from the Running callback, or any time until the thread starts: nothing starts.
-                if (control.isEnded()) throw CancellationException("Cancelled.")
+                if (isEnded()) throw CancellationException("Cancelled.")
             } catch (error: CancellationException) {
                 state(ToolRunState.Cancelled)
                 throw error
@@ -160,7 +168,7 @@ class ToolRuns(private val spawn: (Runnable) -> Thread = { Thread(null, it, "too
                 try {
                     val result = runCatching {
                         // A sign-out while the thread was starting: the work never begins.
-                        control.check()
+                        if (isEnded()) control.check()
                         work(control)
                     }.recoverCatching { error ->
                         when {
