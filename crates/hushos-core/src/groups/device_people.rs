@@ -214,12 +214,21 @@ impl AreaLedger {
             .map(|record| {
                 let node_key = device.record_key(&workspace_id, record)?;
                 let signer = judge.names(record.signer.as_deref());
-                Ok(match judge.record(record, node_key) {
+                Ok(match judge.record(record, node_key.clone()) {
                     RecordVerdict::Signed { verdict } => {
                         RecordVerdict::Signed { verdict: from_device(verdict, signer) }
                     }
                     RecordVerdict::Rekeyed { mut verdict } => {
-                        // Words that aren't the ones its writer signed: no key of theirs decided that.
+                        // An origin that doesn't open is held against it on its re-keyer's signature, and theirs is
+                        // judged by a kept key: only words that differ from the signed ones, whoever re-keyed it, stand.
+                        if verdict.bound == Some(false) {
+                            let unnamed = ServedRecord { signer: None, ..record.clone() };
+                            if let RecordVerdict::Rekeyed { verdict: alone } =
+                                judge.record(&unnamed, node_key)
+                            {
+                                (verdict.bound, verdict.origin) = (alone.bound, alone.origin);
+                            }
+                        }
                         if verdict.bound != Some(false) {
                             let writer = record.rekey.as_ref().and_then(|at| at.origin.signer_id.as_deref());
                             verdict.origin = from_device(verdict.origin, judge.names(writer));

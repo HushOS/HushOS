@@ -191,8 +191,9 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
     let (maya, sam) = (person(1), person(2));
     let envelope = launch.keep(people(Some(&sam)), "list 3").unwrap();
     launch.open(&envelope, "contacts 7").unwrap();
-    // Sam's words under another key, or others in their place, signed with `by`'s keys as `named`'s.
-    let rekeyed = |named: &Person, by: &Person, swapped: bool| {
+    // Sam's words under another key, others in their place, or his signed ones no longer opening, with `by`'s
+    // signature as `named`'s.
+    let rekeyed = |named: &Person, by: &Person, but: &str| {
         let (old, key) = (vec![7u8; 32], vec![8u8; 32]);
         let ctx = MetadataContext { workspace_id: FILES.into(), node_id: ITEM.into(), metadata_version: 1 };
         let words = NodeMetadata {
@@ -204,11 +205,11 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
         };
         let origin = metadata_seal(ctx.clone(), old.clone(), words.clone()).unwrap();
         let signature = metadata_sign(sam.keys.signing_seed.to_vec(), statement(), origin.clone()).unwrap();
-        let envelope = match swapped {
-            false => metadata_rekey(ctx, old.clone(), key.clone(), origin.clone()).unwrap(),
-            true => {
+        let envelope = match but {
+            "other words" => {
                 metadata_seal(ctx, key.clone(), NodeMetadata { name: "bill.txt".into(), ..words }).unwrap()
             }
+            _ => metadata_rekey(ctx, old.clone(), key.clone(), origin.clone()).unwrap(),
         };
         let origin_key = OriginKeyContext {
             workspace_id: FILES.into(),
@@ -218,12 +219,15 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
             origin_envelope: origin.clone(),
         };
         let opening = origin_opening_key(origin.clone(), old).unwrap();
-        let said = RecordOrigin {
+        let mut said = RecordOrigin {
             envelope: origin,
             signer_id: sam.user_id.clone(),
             signature,
             key_envelope: origin_key_wrap(origin_key, key.clone(), opening).unwrap(),
         };
+        if but == "a closed origin" {
+            *said.key_envelope.last_mut().unwrap() ^= 1;
+        }
         let seed = by.keys.signing_seed.to_vec();
         let rekey = ServedRekey {
             signature: metadata_rekey_sign(seed, statement(), 3, envelope.clone(), said.clone()).unwrap(),
@@ -242,7 +246,7 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
         }
         other => panic!("a re-keyed record: {other:?}"),
     };
-    let (key, record) = rekeyed(&maya, &maya, false);
+    let (key, record) = rekeyed(&maya, &maya, "");
     // Before its name is read, nothing says the words are the ones Sam signed.
     assert_eq!(sides(&record).2, None);
     let root = read_root(&launch);
@@ -268,11 +272,14 @@ fn a_rekeyed_item_names_its_writer_and_who_changed_the_key_by_the_items_own_key(
     assert_eq!(name.unwrap().name, "letter.txt");
     assert_eq!(sides(&record), (GroupVerdict::Verified, GroupVerdict::Verified, Some(true)));
     // Somebody whose keys fit nothing kept changed it: Sam still wrote it.
-    let (_, record) = rekeyed(&sam, &person_at(2, 2), false);
+    let (_, record) = rekeyed(&sam, &person_at(2, 2), "");
     assert_eq!(sides(&record), (GroupVerdict::Verified, GroupVerdict::Unchecked, Some(true)));
     // Other words than Sam's: said as it is, for no key of his decides it.
-    let (_, record) = rekeyed(&maya, &maya, true);
+    let (_, record) = rekeyed(&maya, &maya, "other words");
     assert_eq!(sides(&record), (GroupVerdict::BadSignature, GroupVerdict::Verified, Some(false)));
+    // What Sam signed doesn't open: only Maya's kept key, which she may have replaced, would hold that against it.
+    let (_, record) = rekeyed(&maya, &maya, "a closed origin");
+    assert_eq!(sides(&record), (GroupVerdict::Unchecked, GroupVerdict::Verified, None));
 }
 
 /* The family's top folder, read from the device: its id, and the key the lists commit to. */
