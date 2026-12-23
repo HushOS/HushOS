@@ -1,0 +1,77 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_ba78777436e268 33,973,1149,1151-1153,1305
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveTargets.kt
+  s_4677cab5ae2f49::t_a99e6a17131eed 19,129,132
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/UploadNames.kt
+  s_4677cab5ae2f49::t_6e9f6c6262cae7 3-4,20-22,27,31,34-35,37-41,46-49
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_b109343c11c87a 1864
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/AddMenu.kt
+  s_4677cab5ae2f49::t_a2dd673de7853e 60,65,86,112,202-203,208-209,213,246,251,317-318
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_4cb4f638fc5656 5025,5342,5344,5360,5798-5800,5809,5820,5900
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_aa994056e50bf3 15,420
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/PendingUploads.kt
+  s_4677cab5ae2f49::t_9afdc9880de9b0 37,40
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadNamesTest.kt
+  s_4677cab5ae2f49::t_1a7f9c05759193 41-56
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_fda050df462e38 292
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_a629db5f8c3dd2 1130
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_14c7e98866e5b5 175,288,292-294,521-523
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_c2238efe4019ad 1473,1566-1567,1569,1571,1684
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/UploadNames.swift
+  s_4677cab5ae2f49::t_4ae743a8c17fb9 17-19,28,31-32,34-44,50-53
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/UploadNamesTests.swift
+  s_4677cab5ae2f49::t_8b4b5ae8634a4d 38-54
+apps/ios/Share/SaveModel.swift
+  s_4677cab5ae2f49::t_22a133d0f0bf93 249,255
+apps/web/src/components/drive/dialogs/collision-dialog.tsx
+  s_4677cab5ae2f49::t_dc896950a3f7f6 2,58,66
+apps/web/src/components/drive/dialogs/rename-dialog.tsx
+  s_4677cab5ae2f49::t_190f50eaea56c1 2,56
+apps/web/src/lib/drive/free-name.test.ts
+  s_4677cab5ae2f49::t_792aec7687cf00 4,15-20,29-32
+apps/web/src/lib/drive/free-name.ts
+  s_4677cab5ae2f49::t_b08ee4b1aeb4a4 1,14-15,17,21-32,34-35,37-38,40-41,52,56-63,65-72,74,79-101
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_e5b975a320152a 14,113,196
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_dc50e2694b9cb1 7-8,85,143
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_d342d356446241 189
+apps/web/src/lib/drive/transfers/uploads.test.ts
+  s_4677cab5ae2f49::t_6eb7d69a9c90cd 198-209
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_4677cab5ae2f49::t_14ad6a4324099d 14-15,110,119,124-130,132,139,146-147,167,196-197
+crates/hushos-core/fixtures/free-name-cases.json
+  s_4677cab5ae2f49::t_3d72f09ba65f96 16-48,138-155,186-200
+crates/hushos-core/src/drive/free_name.rs
+  s_4677cab5ae2f49::t_958d07e50bfbef 5-7,26-37,40-51,53-54,56-57,60-62,79,82,84-86,88-89,91-99,105,108-160,183-193,202-207
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_087416dd17902d 201-207
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_e235093373888c 17
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_06b1d9117d6d76 18,1764
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6db44298fbf0425fffe1d5dd239798ab3fe829b1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
