@@ -817,7 +817,7 @@ private struct KeptCopyViewer: View {
         }
     }
 
-    /* Only once it may go: until then nothing readable of it is made. */
+    /* After the person's yes, where they are asked. */
     private func copyOut() {
         guard mayLeave(), !copying else { return }
         copying = true
