@@ -921,8 +921,8 @@ public actor Vault {
     /* Tests: the account key, without this device's keychain. */
     func adopt(accountKey key: Data) { accountKey = key }
 
-    /* Tests: an identity already opened, without the account key from this device's keychain. */
-    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys] = [], envelope: IdentityEnvelope? = nil) {
+    /* Tests: an identity already opened, without the account key from this device's keychain. `earlier` nil: asked of the server. */
+    func adopt(identity keys: IdentityKeys, earlier: [IdentityKeys]? = [], envelope: IdentityEnvelope? = nil) {
         identity = keys
         identityEnvelope = envelope
         identityCheckedAt = Date()

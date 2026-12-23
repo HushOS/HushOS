@@ -1206,7 +1206,7 @@ struct FamilyFixture {
         let api = DriveAPI(session: session, configuration: configuration)
         let vault = Vault(api: api, session: session, account: account)
         await vault.adopt(accountKey: member.root)
-        await vault.adopt(identity: (renewed ?? member).keys, envelope: (renewed ?? member).envelope)
+        await vault.adopt(identity: (renewed ?? member).keys, earlier: renewed == nil ? [] : nil, envelope: (renewed ?? member).envelope)
         // The personal workspace's grant names the account key's version, which a self-grant names too.
         let grant = GrantView(version: 1, workspaceId: personal, keyVersion: 1, workspaceKeyVersion: 1, wrappingSalt: "", wrappingNonce: "", encryptedKey: "")
         await vault.adopt(workspace: WorkspaceView(workspaceId: personal, changeSeq: nil, grant: grant, root: personalRoot), key: personalKey)
