@@ -45,6 +45,13 @@ struct UploadNamesTests {
         #expect(Array(given.utf8) == Array(apart.utf8))
     }
 
+    /* The core's key, not Swift's lower case, which ends the first word in another letter than the second. */
+    @Test func aNameIsComparedAsTheCoreComparesIt() {
+        var taken: [String] = []
+        #expect(UploadNames.place(["ΟΔΟΣ"], existingFiles: ["οδος"], taken: &taken) == [.clash])
+        #expect(UploadNames.place(["οδος", "ΟΔΟΣ"], existingFiles: [], taken: &taken) == [.free("οδος"), .free("ΟΔΟΣ (2)")])
+    }
+
     /* Thousands of picks, half of one name, and ones that take a number themselves. */
     @Test func manyPicksOfOneNameEachGetTheirOwn() {
         var taken: [String] = []
