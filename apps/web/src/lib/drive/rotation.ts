@@ -163,7 +163,8 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         // What doesn't open won't by itself: it is said once, with the way out, and nothing is tried
         // again from here until Drive next opens.
         if (error instanceof RotationUnopenedError) {
-            const within = { within: change.nodeId, family: false };
+            // It may have been another item's, finished first.
+            const within = { within: error.nodeId, family: false };
             const words = await unopenedWords(driveClient, error.items, within);
             // Noted as said only as it is. It asks for something to be done, so it stays until it
             // is closed (or a lock).

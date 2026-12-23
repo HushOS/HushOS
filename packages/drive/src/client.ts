@@ -952,7 +952,11 @@ export class RotationWaitsError extends Error {
  */
 export class RotationUnopenedError extends Error {
     override name = 'RotationUnopenedError';
-    constructor(readonly items: readonly UnopenedItem[]) {
+    constructor(
+        readonly items: readonly UnopenedItem[],
+        /* The item whose keys the change is of: not always the one somebody was stopped on (`rotateSince`). */
+        readonly nodeId: string,
+    ) {
         super('Some items don’t open, so this can’t finish yet.');
     }
 }
@@ -6698,7 +6702,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             );
         // Envelopes changed under every folder: what this client listed is stale.
         openedNodes.clear();
-        if (pages.end()) throw new RotationUnopenedError(pages.unopened());
+        if (pages.end()) throw new RotationUnopenedError(pages.unopened(), rootId);
         if (owed.size)
             throw new RotationUnopenedError(
                 [...owed].map(([id, { within }]) => ({
@@ -6706,6 +6710,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     parentId: within[0] ?? null,
                     what: 'key',
                 })),
+                rootId,
             );
         return { rotated: done };
     }

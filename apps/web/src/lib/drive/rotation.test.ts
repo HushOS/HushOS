@@ -444,7 +444,7 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
         let items = ['a', 'b'].map((id) => ({ id, parentId: id, what: 'key' as const }));
         const stops = async () => {
             tries++;
-            throw new RotationUnopenedError(items);
+            throw new RotationUnopenedError(items, stale.id);
         };
         clients.personal.rotate = async (_node, _onProgress, onStarted) => {
             server.pending = true;
@@ -478,6 +478,32 @@ describe('a key change that stopped, with a lock and an unlock before it is trie
             clients.personal.catalogued = () => null;
             vi.unstubAllGlobals();
             vi.useRealTimers();
+        }
+    });
+
+    /* Else somebody looks for what to delete forever in a folder where everything is fine. */
+    test('stopped by items of another change, finished first, says which folder those are in', async () => {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        stopping();
+        const names: Record<string, string> = { notes: 'Notes', [stale.id]: 'Money' };
+        clients.personal.catalogued = (id) =>
+            names[id] ? { name: names[id], openError: null } : null;
+        clients.personal.pendingRotation = () => ({ nodeId: 'notes' });
+        clients.personal.resumeRotation = async () => {
+            const items = ['x', 'y'].map((id) => ({ id, parentId: id, what: 'key' as const }));
+            throw new RotationUnopenedError(items, 'notes');
+        };
+        said.length = described.length = 0;
+        try {
+            await rotateAfterRevoke(queryClient, stale);
+            expect(said).toEqual(['2 items in “Notes” don’t open']);
+            expect(described).toEqual([
+                'Delete them forever so HushOS can finish securing “Notes”.',
+            ]);
+        } finally {
+            clients.personal.catalogued = () => null;
+            clients.personal.pendingRotation = () => null;
+            account.session += 2;
         }
     });
 
@@ -856,7 +882,10 @@ describe('a key change that goes on failing on a page left open', () => {
             const { server, client } = await stoppedTwice();
             const resume = clients.personal.resumeRotation;
             clients.personal.resumeRotation = async () => {
-                throw new RotationUnopenedError([{ id: 'a', parentId: 'a', what: 'key' }]);
+                throw new RotationUnopenedError(
+                    [{ id: 'a', parentId: 'a', what: 'key' }],
+                    stale.id,
+                );
             };
             await vi.advanceTimersByTimeAsync(MINUTE);
             // What it says is worked out in real time, whatever the clock here shows.

@@ -1935,4 +1935,19 @@ describe('a change begun before a stop', () => {
         expect((await rowNow(plans.id)).key_epoch).toBe(before);
         expect((await rowNow(trips.id)).key_epoch).toBe(await lastTarget());
     });
+
+    /* Else the person is sent to look for what doesn't open in the folder they stopped sharing. */
+    test('of another item, stopped by what doesn’t open in that one, is named with it', async () => {
+        const [plans, trips] = [await folder(shared, 'Plans'), await folder(shared, 'Trips')];
+        await plant(plans, 1);
+        const { client } = await browser(await unlocked());
+        await expect(client.rotate(plans)).rejects.toMatchObject({ nodeId: plans.id });
+        const stop = stopped();
+        await expect(client.rotateSince(trips, stop)).rejects.toMatchObject({
+            name: 'RotationUnopenedError',
+            nodeId: plans.id,
+        });
+        expect(stop.started).toBe(false);
+        expect(client.pendingRotation()?.nodeId).toBe(plans.id);
+    });
 });
