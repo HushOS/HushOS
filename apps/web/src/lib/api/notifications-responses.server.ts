@@ -67,6 +67,17 @@ export const notificationSchema = t.Union([
         kind: t.Literal('family-invitation'),
         data: t.Object({ groupId: uuid, invitationId: uuid }),
     }),
+    // A link that lets people add files: which one, and on which folder.
+    t.Object({
+        ...at,
+        kind: t.Union([
+            t.Literal('link-files'),
+            t.Literal('link-quarter'),
+            t.Literal('link-half'),
+            t.Literal('link-full'),
+        ]),
+        data: t.Object({ workspaceId: uuid, nodeId: uuid, linkId: uuid }),
+    }),
     t.Object({
         ...at,
         kind: t.Literal('family-waiting'),

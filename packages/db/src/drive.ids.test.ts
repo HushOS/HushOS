@@ -278,7 +278,7 @@ describe('reports', () => {
                 reporterUserId: null,
                 reporterEmail: null,
                 reporterAddressHash: null,
-                keys: [{ operatorUserId: operator.userId, keyEnvelope: randomBytes(112) }],
+                keys: [{ operatorUserId: operator.userId, keyEnvelope: randomBytes(1224) }],
             });
         const own = randomUUID();
         const other = randomUUID();

@@ -1049,6 +1049,8 @@ export type GroupResults = {
     groupGrants: { grants: GrantWire[] };
     groupReseal: { seals: SealWire[] };
     groupVerify: {
+        /* False: the member list isn't loaded or didn't verify, so an `unchecked` below says nothing of the record. */
+        loaded: boolean;
         nodes: {
             id: string;
             metadata: GroupIntegrity;
@@ -4384,10 +4386,11 @@ export function createGroupSession(host: GroupHost) {
         // The family is the one the folder was opened under here, never the caller's word for it.
         if (ledger.familyOf(workspaceId) !== groupId)
             throw new CryptoError('This folder is not one of this family’s.');
+        const reading = readingOf(groupId);
         const verdict = verdicts(
             groupId,
             workspaceId,
-            readingOf(groupId),
+            reading,
             input.writers,
             personalOf(input.writers),
         );
@@ -4469,7 +4472,7 @@ export function createGroupSession(host: GroupHost) {
                 versions,
             });
         }
-        return { nodes };
+        return { loaded: reading.status !== 'unavailable', nodes };
     }
 
     async function joinCodeOf(

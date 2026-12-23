@@ -1,0 +1,55 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "4a909cc6-19f4-4637-9b65-b57e9f0db045",
+    "prevIds": ["a3eebb50-79be-4ef7-838a-6af2bba64f5c"],
+    "footprints": [
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": ["s|ck|public.drive_shares.drive_shares_envelopes_valid"],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.key_epoch",
+                "n|col|public.drive_shares.share_envelope",
+                "n|col|public.drive_shares.prev_share_envelope",
+                "n|col|public.drive_shares.prev_key_epoch",
+                "e|col|public.drive_shares.key_epoch",
+                "e|col|public.drive_shares.share_envelope",
+                "e|col|public.drive_shares.prev_share_envelope",
+                "e|col|public.drive_shares.prev_key_epoch"
+            ],
+            "sqlHash": "e6d4bacb4c3aa99d"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_report_keys"],
+            "writes": ["s|ck|public.drive_report_keys.drive_report_keys_envelope_valid"],
+            "reads": [
+                "n|tbl|public.drive_report_keys",
+                "n|sch|public",
+                "n|col|public.drive_report_keys.key_envelope",
+                "e|col|public.drive_report_keys.key_envelope"
+            ],
+            "sqlHash": "af7e6457bcb87eb1"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_shares\",\"drive_shares_envelopes_valid\"]",
+            "set": {
+                "value": "\"key_epoch\" >= 1 and octet_length(\"share_envelope\") in (72, 1160, 1256, 4565, 6363, 5883, 5045) and (\"prev_share_envelope\" is null) = (\"prev_key_epoch\" is null) and (\"prev_share_envelope\" is null or octet_length(\"prev_share_envelope\") in (72, 1160, 1256, 4565, 6363, 5883, 5045))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_report_keys\",\"drive_report_keys_envelope_valid\"]",
+            "set": {
+                "value": "octet_length(\"key_envelope\") in (112, 1224, 1704)"
+            }
+        }
+    ]
+}

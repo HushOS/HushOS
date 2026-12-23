@@ -24,13 +24,16 @@ export const TRASH_BATCH_BODY_BYTES = 56 * KiB;
 /*
  * A rotation request: clients send a work page in parts of at most 4 MiB (ROTATION_REQUEST_BYTES
  * in @hushos/drive/protocol), each node whole, so the cap must take the heaviest single node the
- * route's schema allows, about 12.6 MiB: a thousand hybrid shares, each in a family folder with
- * the walker's previous envelope beside it. rotation-body.test.ts holds the two together. Read
+ * route's schema allows, about 17.4 MiB: a thousand hybrid shares in the longest form, each in a
+ * family folder with the walker's previous envelope beside it. heaviest-body.test.ts holds the two together. Read
  * only for a signed-in account, rate limited (`signedIn` below).
  */
-export const ROTATION_BODY_BYTES = 16 * MiB;
+export const ROTATION_BODY_BYTES = 20 * MiB;
 
 type Cap = { method: string; path: RegExp; bytes: number; signedInFirst?: boolean };
+
+/* One key envelope per operator, up to 500, to version 3 keys all of them: about 1.2 MiB. */
+const REPORT_KEYS_BODY_BYTES = 1.5 * MiB;
 
 /* The routes whose bodies run past the default, each with why. Paths without /api; first match wins. */
 export const BODY_CAPS: readonly Cap[] = [
@@ -41,13 +44,12 @@ export const BODY_CAPS: readonly Cap[] = [
     },
     // 64 folders of a folder upload, about 1.2 KB each; the schema allows about 404 KB.
     { method: 'POST', path: /^\/drive\/folders$/, bytes: 512 * KiB, signedInFirst: true },
-    // One key envelope per operator, up to 500: about 870 KB at most, a few KB in practice. Filing
-    // a report needs no session (a link holder may), so its cap stays open to anyone.
-    { method: 'POST', path: /^\/drive\/reports$/, bytes: 1 * MiB },
+    // A few KB in practice. Filing a report needs no session (a link holder may), so its cap stays open to anyone.
+    { method: 'POST', path: /^\/drive\/reports$/, bytes: REPORT_KEYS_BODY_BYTES },
     {
         method: 'POST',
         path: /^\/admin\/reports\/[^/]+\/keys$/,
-        bytes: 1 * MiB,
+        bytes: REPORT_KEYS_BODY_BYTES,
         signedInFirst: true,
     },
     // Every part of an upload in one call: 10,000 parts' ETags, about 670 KB for an 80 GiB file.

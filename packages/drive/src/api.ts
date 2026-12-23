@@ -842,7 +842,7 @@ export type ShareView = {
      * ephemeral X25519 key and ML-KEM-768, signed by the granter with Ed25519; 4:
      * the same with the granter's hybrid signature. Only 4 is written or opened.
      */
-    suite: 1 | 2 | 3 | 4;
+    suite: 1 | 2 | 3 | 4 | 5;
     grantee: { id: string; name: string; email: string };
     /* In a family folder: who made the share (it outlives them), or null. */
     sharedById?: string | null;
@@ -880,7 +880,7 @@ export type SharedWithMeView = {
     createdAt: string;
     /* Where the share's feed starts: opaque and sealed, as the feed's own cursor. */
     cursor: string;
-    /* The granter's current identity: the Ed25519 and ML-DSA keys a suite 4 share is checked against. */
+    /* The granter's current identity: the Ed25519 and ML-DSA keys the share is checked against. */
     granter: { id: string; name: string; email: string } & ServedIdentity;
     node: NodeView;
     /*
@@ -941,6 +941,26 @@ export type AddLinkView = {
         files: number;
         bytes: string;
     } | null;
+};
+
+/*
+ * A folder's live links, and what can be undone of any it has or had, for whoever may turn that
+ * link off. Counted at that moment, and looked at again as it is done.
+ */
+export type AddLinksView = {
+    links: AddLinkView[];
+    undo: {
+        linkId: string;
+        madeById: string;
+        /* Null while it is live. */
+        endedAt: string | null;
+        /* Files that would go to the Trash, */
+        files: number;
+        /* that somebody has changed since, which stay (a tag is no change here: the server can't read it), */
+        changed: number;
+        /* and that wait to be taken in, which are deleted. */
+        waiting: number;
+    }[];
 };
 
 /*
@@ -1307,7 +1327,7 @@ export interface DriveApi {
         },
     ): Promise<{ share: ShareView; changeSeq?: number }>;
     nodeShares(workspaceId: string, nodeId: string): Promise<{ shares: ShareView[] }>;
-    /* Replaces a live share's envelope at the current epoch with a suite 4 one; 409 for any other suite. */
+    /* Replaces a live share's envelope at the current epoch; 409 `stale` for one the two people's keys no longer ask for, or an older suite's. */
     resealShare(
         workspaceId: string,
         shareId: string,

@@ -553,7 +553,8 @@ class FamilyManageModelTest {
         family.accepted(server.grace, JSONObject(invitation.toString()).put("signature", com.hushos.core.base64urlEncode(forged)))
         val sends = family.callBodies.size
         model.dropAndLetIn(family.groupId, model.waiting[family.groupId]!!.single())
-        until("it ended") { row().busy == null && !row().keptOther }
+        // For its words, not for the end of the wait: the row is set down empty a moment before them.
+        until("the row says why") { row().error != null }
         assertEquals(com.hushos.app.data.families.invitationChanged("Grace"), row().error)
         assertEquals("an admission nobody was shown was sent", sends, family.callBodies.size)
 
@@ -573,8 +574,8 @@ class FamilyManageModelTest {
         for (next in listOf(family.groupId to UUID.randomUUID().toString(), UUID.randomUUID().toString() to server.grace.id)) {
             model.openLetIn(family.groupId, server.grace.id)
             until("Let them in opened") { model.lettingIn?.roles != null }
-            model.openLetIn(next.first, next.second)
-            until("the ask was answered") { model.letInOpening == null }
+            settled { model.openLetIn(next.first, next.second) }
+            assertEquals(null, model.letInOpening)
             assertEquals(null, model.lettingIn)
         }
         // No answer for the waiting list: the ask waits on the page, and goes when the page is left.
@@ -608,8 +609,8 @@ class FamilyManageModelTest {
         assertEquals(false, model.lettingIn?.manages)
         assertEquals(null, model.letInOpening)
         model.dismissLetIn()
-        model.openLetIn(family.groupId, UUID.randomUUID().toString())
-        until("the list was read") { model.letInOpening == null }
+        settled { model.openLetIn(family.groupId, UUID.randomUUID().toString()) }
+        assertEquals(null, model.letInOpening)
         assertEquals(null, model.lettingIn)
     }
 

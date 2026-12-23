@@ -38,6 +38,7 @@
         "./sizes": "./src/primitives/sizes.ts",
         "./signatures": "./src/primitives/signatures.ts",
         "./signatures-v3": "./src/primitives/signatures-v3.ts",
+        "./identity-signatures": "./src/primitives/identity-signatures.ts",
         "./ids": "./src/primitives/ids.ts",
         "./shares": "./src/drive/shares.ts",
         "./stash": "./src/account/stash.ts",

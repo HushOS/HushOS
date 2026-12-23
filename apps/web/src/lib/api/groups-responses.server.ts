@@ -1,5 +1,6 @@
 import '@/lib/server-only';
 import { t } from 'elysia';
+import { linkResponse } from '@/lib/api/auth-responses.server';
 import { rotationWorkNode } from '@/lib/api/drive-responses.server';
 
 /*
@@ -145,21 +146,7 @@ export const identitiesResponse = t.Object({
         t.Object({
             userId: t.String(),
             identity: t.Nullable(servedIdentity),
-            links: t.Array(
-                t.Object({
-                    oldKeyVersion: t.Integer(),
-                    newKeyVersion: t.Integer(),
-                    oldEncryptionPublicKey: t.String(),
-                    oldSigningPublicKey: t.String(),
-                    oldMlDsaPublicKey: t.String(),
-                    newEncryptionPublicKey: t.String(),
-                    newSigningPublicKey: t.String(),
-                    newMlDsaPublicKey: t.String(),
-                    newKemPublicKey: t.String(),
-                    signature: t.String(),
-                    consent: t.Nullable(t.String()),
-                }),
-            ),
+            links: t.Array(linkResponse),
         }),
     ),
     next: t.Nullable(t.String()),

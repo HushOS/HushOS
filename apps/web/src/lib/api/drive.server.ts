@@ -102,6 +102,8 @@ import {
     shareResponse,
     sharedByMeResponse,
     sharedWithMeResponse,
+    sharesGivenResponse,
+    sharesReceivedResponse,
     spacesResponse,
     startRotationResponse,
     storageResponse,
@@ -884,6 +886,17 @@ export const driveApi = new Elysia()
                 '/drive/shares/mine',
                 { response: { 200: sharedByMeResponse } },
                 async ({ user }) => drive.listSharedByMe(user.id),
+            )
+            // The same two, with everybody's keys once beside the rows.
+            .get(
+                '/drive/shares/received',
+                { response: { 200: sharesReceivedResponse } },
+                async ({ user }) => drive.listSharedWithMeByPerson(user.id),
+            )
+            .get(
+                '/drive/shares/given',
+                { response: { 200: sharesGivenResponse } },
+                async ({ user }) => drive.listSharedByMeByPerson(user.id),
             )
             .post(
                 '/drive/nodes/:id/links',

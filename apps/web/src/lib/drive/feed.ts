@@ -4,6 +4,8 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { useEffect, useRef } from 'react';
 import { isLeaving } from '@/lib/auth/auth-view';
 import { driveClient, driveKeys, sharedQueryOptions } from '@/lib/drive/drive';
+import { forgetUnshared } from '@/lib/drive/share-ended';
+import { payOwedPhotos } from '@/lib/drive/owed-photos';
 import { restoredSeen } from '@/lib/drive/restored';
 
 /*
@@ -54,6 +56,10 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
     const queryClient = useQueryClient();
     // Only once Drive is open: mounting shares needs the account's identity in the worker.
     const shares = useQuery({ ...sharedQueryOptions, enabled: workspaceId !== null });
+    // As each list of shares arrives, whichever page is open: what none of them covers any more goes.
+    useEffect(() => {
+        if (workspaceId && shares.data) forgetUnshared(queryClient, workspaceId, shares.data);
+    }, [workspaceId, shares.data, queryClient]);
     const own = useRef<Cursor>({ since: initialSeq, failures: 0 });
     const perShare = useRef(new Map<string, ShareCursor>());
     const mounted = shares.data;
@@ -69,6 +75,7 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
             if (document.visibilityState === 'visible' && !isLeaving()) {
                 await pollOwn();
                 await pollShares();
+                void payOwedPhotos();
             }
             if (!stopped) timer = window.setTimeout(() => void tick(), FEED_INTERVAL_MS);
         }
@@ -90,6 +97,10 @@ export function useChangeFeed(workspaceId: string | null, initialSeq: number) {
                     cursor.since = page.nextCursor;
                     changed ||= page.changes.length > 0;
                 }
+                // The server is back: no share waits out what it backed off to while nothing answered,
+                // which left the names of one that ended meanwhile on screen for minutes.
+                if (cursor.failures)
+                    for (const share of perShare.current.values()) share.failures = 0;
                 cursor.failures = 0;
             } catch {
                 cursor.failures++;

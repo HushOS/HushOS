@@ -10,6 +10,8 @@ import {
     createTestIdentity,
     insertLegacyLink,
     insertLegacyShare,
+    onVersion3,
+    replacedVersion3,
     resetDatabase,
 } from '../../db/test/helpers';
 import * as signed from '../../db/test/signed';
@@ -28,8 +30,8 @@ import { MAX_TOP_LINKS, MAX_TOP_SHARES } from './protocol';
 import * as server from './server';
 
 /*
- * Share envelopes at the domain: suite 4 (4565 bytes) is the only one taken
- * or served. An envelope of a retired suite (1, 2, or 3 with Ed25519 alone) is
+ * Share envelopes at the domain: suite 4 (4565 bytes), and suite 5 where one of
+ * the two is on version 3 keys, are the only ones taken or served. An envelope of a retired suite (1, 2, or 3 with Ed25519 alone) is
  * an outdated client, told to update; any other length is no envelope at all.
  * An older envelope a rotation left behind as the previous one is never handed
  * to the grantee.
@@ -39,6 +41,7 @@ const b64 = (bytes: Buffer) => bytes.toString('base64url');
 
 let owner: Account;
 let guest: Account;
+let top: Awaited<ReturnType<typeof root>>;
 let project: Awaited<ReturnType<typeof folder>>;
 
 beforeEach(async () => {
@@ -46,7 +49,8 @@ beforeEach(async () => {
     owner = await member();
     guest = await createTestAccount();
     await createTestIdentity(guest.userId);
-    project = await folder(owner, await root(owner));
+    top = await root(owner);
+    project = await folder(owner, top);
 });
 afterAll(closeDatabase);
 
@@ -111,6 +115,19 @@ describe('creating and re-sealing', () => {
         expect(await refusal(linking)).toEqual({ status: 409, code: 'stale' });
     });
 
+    test('with version 3 keys on either side it takes theirs, and answers one of the earlier form as stale', async () => {
+        await onVersion3(guest.userId);
+        expect(await refusal(shareWith(4565))).toEqual({ status: 409, code: 'stale' });
+        // Of no pair of people at all: malformed, not out of date.
+        for (const length of [5044, 6362, 6364])
+            expect(await refusal(shareWith(length))).toEqual({ status: 400, code: 'invalid' });
+        expect((await shareWith(5045)).share.suite).toBe(5);
+        await onVersion3(owner.userId);
+        expect((await shareWith(6363)).share.suite).toBe(5);
+        const [row] = (await server.listSharedWithMe(guest.userId)).shares;
+        expect(Buffer.from(row!.shareEnvelope, 'base64url')).toHaveLength(6363);
+    });
+
     test('a re-seal takes suite 4 only and leaves the stored envelope alone otherwise', async () => {
         const shareId = await share(owner, project, guest, 'viewer');
         const before = (await server.listSharedWithMe(guest.userId)).shares[0]!.shareEnvelope;
@@ -134,34 +151,34 @@ describe('creating and re-sealing', () => {
     });
 });
 
-describe('in a family folder', () => {
-    /* The owner's family, its folder (which they hold a key to) and the folder's root. */
-    async function familyRoot() {
-        const { areaIds } = await createTestFamily({ organizerId: owner.userId });
-        const areaId = areaIds[0]!;
-        await db.insert(workspaceKeys).values({
-            workspaceId: areaId,
-            userId: owner.userId,
-            keyVersion: 1,
-            wrappingSalt: randomBytes(32),
-            wrappingNonce: randomBytes(24),
-            encryptedKey: randomBytes(48),
-        });
-        const created = await signed.createRoot({
-            workspaceId: areaId,
-            userId: owner.userId,
-            id: randomUUID(),
-            envelopes: {
-                keyEpoch: await epoch(areaId),
-                parentKeyEpoch: 1,
-                keyEnvelope: keyEnvelope(),
-                metadataEnvelope: metadataEnvelope(),
-            },
-        });
-        if (created.status !== 'created') throw new Error(created.status);
-        return { areaId, node: created.root };
-    }
+/* The owner's family, its folder (which they hold a key to) and the folder's root. */
+async function familyRoot() {
+    const { areaIds } = await createTestFamily({ organizerId: owner.userId });
+    const areaId = areaIds[0]!;
+    await db.insert(workspaceKeys).values({
+        workspaceId: areaId,
+        userId: owner.userId,
+        keyVersion: 1,
+        wrappingSalt: randomBytes(32),
+        wrappingNonce: randomBytes(24),
+        encryptedKey: randomBytes(48),
+    });
+    const created = await signed.createRoot({
+        workspaceId: areaId,
+        userId: owner.userId,
+        id: randomUUID(),
+        envelopes: {
+            keyEpoch: await epoch(areaId),
+            parentKeyEpoch: 1,
+            keyEnvelope: keyEnvelope(),
+            metadataEnvelope: metadataEnvelope(),
+        },
+    });
+    if (created.status !== 'created') throw new Error(created.status);
+    return { areaId, node: created.root };
+}
 
+describe('in a family folder', () => {
     test('no share or link is made, sealed again or given a new expiry, and stopping one left from before still works', async () => {
         const { areaId, node } = await familyRoot();
         const refused = { status: 409, code: 'family-sharing' };
@@ -295,6 +312,93 @@ describe('what a family’s top folders may hold', () => {
         // The request's size is worked out from one pair of numbers, and sharing refused at the
         // other (@hushos/db cannot import this package): apart, a removal could be too large.
         expect([MAX_TOP_SHARES, MAX_TOP_LINKS]).toEqual([MAX_SHARES_PER_NODE, MAX_LINKS_PER_NODE]);
+    });
+});
+
+describe('the lists that name everybody once', () => {
+    test('hold what the older two do, each person beside the rows, with the link to the keys they have now', async () => {
+        const second = await folder(owner, top);
+        const other = await createTestAccount();
+        await createTestIdentity(other.userId);
+        await share(owner, project, guest, 'viewer');
+        await share(owner, project, other, 'editor');
+        await share(owner, second, guest, 'viewer');
+        await onVersion3(owner.userId);
+        await onVersion3(other.userId);
+
+        const old = await server.listSharedWithMe(guest.userId);
+        const received = await server.listSharedWithMeByPerson(guest.userId);
+        const { granter } = old.shares[0]!;
+        expect(received.shares).toHaveLength(2);
+        expect(received.people).toHaveLength(1);
+        const [sharer] = received.people;
+        expect(sharer).toMatchObject({ ...granter, identityVersion: 3 });
+        const upgrade = sharer && 'upgrade' in sharer ? sharer.upgrade : null;
+        expect(upgrade).toMatchObject({
+            kind: 'upgrade',
+            oldKeyVersion: 1,
+            newKeyVersion: 2,
+            newKemPublicKey: granter.kemPublicKey,
+        });
+        expect(
+            received.shares.map(({ granterId, ...row }) => ({ ...row, granterId, cursor: '' })),
+        ).toEqual(
+            old.shares.map(({ granter: { id }, ...row }) => ({
+                ...row,
+                granterId: id,
+                cursor: '',
+            })),
+        );
+
+        const mine = await server.listSharedByMe(owner.userId);
+        const given = await server.listSharedByMeByPerson(owner.userId);
+        expect(given.shares.map((row) => [row.id, row.granteeId])).toEqual(
+            mine.shares.map((row) => [row.id, row.grantee.id]),
+        );
+        const listed = new Map(given.people.map((person) => [person.id, person]));
+        expect([...listed.keys()].sort()).toEqual([guest.userId, other.userId].sort());
+        for (const row of mine.shares)
+            expect(listed.get(row.grantee.id)).toMatchObject({
+                ...row.grantee,
+                ...row.granteeIdentity,
+            });
+        // Somebody on version 2 has none, and says so by leaving it out.
+        expect(listed.get(guest.userId)).not.toHaveProperty('upgrade');
+        expect(listed.get(other.userId)).toMatchObject({ upgrade: { newKeyVersion: 2 } });
+
+        // Replaced since: the upgrade's link leads to keys they no longer have, and the one to
+        // these is no upgrade.
+        await replacedVersion3(other.userId);
+        const after = await server.listSharedByMeByPerson(owner.userId);
+        expect(after.people.find((person) => person.id === other.userId)).not.toHaveProperty(
+            'upgrade',
+        );
+    });
+
+    test('name whoever made a family’s share beside whoever sealed it last', async () => {
+        const maker = await createTestAccount();
+        await createTestIdentity(maker.userId);
+        const { areaId, node } = await familyRoot();
+        const made = await insertLegacyShare({
+            workspaceId: areaId,
+            nodeId: node.id,
+            granterUserId: owner.userId,
+            granteeUserId: guest.userId,
+            role: 'viewer',
+            keyEpoch: node.keyEpoch,
+            shareEnvelope: randomBytes(4565),
+        });
+        await db.$client.query(
+            'update drive_shares set shared_by = $1, record = $2, record_signature = $3, record_ml_dsa_key = $4 where id = $5',
+            [maker.userId, randomBytes(300), randomBytes(3373), randomBytes(1952), made.id],
+        );
+        const { shares, people } = await server.listSharedWithMeByPerson(guest.userId);
+        expect(shares).toMatchObject([
+            { granterId: owner.userId, family: { sharedById: maker.userId } },
+        ]);
+        expect(people.map((person) => person.id).sort()).toEqual(
+            [owner.userId, maker.userId].sort(),
+        );
     });
 });
 

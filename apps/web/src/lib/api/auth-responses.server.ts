@@ -124,7 +124,7 @@ const linkCommon = {
     signature: t.String(),
 };
 /* From version 2 to 3: one Ed25519 key, before and after. */
-const upgradeLink = t.Object({
+export const upgradeLink = t.Object({
     kind: t.Literal('upgrade'),
     ...linkCommon,
     signingPublicKey: t.String(),
@@ -135,18 +135,16 @@ const succession = {
     newSigningPublicKey: t.String(),
 };
 /*
- * GET /auth/contacts/:userId/succession: hybrid links only. One between version 2 keys has no kind,
+ * A link between two of a person's identities (encodeLink): hybrid ones only. One between version 2 keys has no kind,
  * and a null consent without one.
  */
-export const contactSuccessionResponse = t.Object({
-    links: t.Array(
-        t.Union([
-            t.Object({ ...succession, consent: t.Nullable(t.String()) }),
-            upgradeLink,
-            t.Object({ kind: t.Literal('replacement'), ...succession }),
-        ]),
-    ),
-});
+export const linkResponse = t.Union([
+    t.Object({ ...succession, consent: t.Nullable(t.String()) }),
+    upgradeLink,
+    t.Object({ kind: t.Literal('replacement'), ...succession }),
+]);
+/* GET /auth/contacts/:userId/succession. */
+export const contactSuccessionResponse = t.Object({ links: t.Array(linkResponse) });
 
 /* The settings key wrapped under the account root (SettingsKeyEnvelope). */
 const settingsKeyEnvelope = t.Object({ nonce: t.String(), ciphertext: t.String() });

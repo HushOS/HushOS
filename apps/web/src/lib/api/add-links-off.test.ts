@@ -48,6 +48,7 @@ test('nothing sets them on by default, and they answer as routes that are not th
         ['POST', `/add-links/files/${id}/parts`, {}],
         ['POST', `/add-links/files/${id}/complete`, {}],
         ['DELETE', `/add-links/files/${id}`, {}],
+        ['POST', `/add-links/${id}/undo`, { workspaceId: id }],
         ['GET', '/add-links/waiting'],
         ['POST', '/add-links/waiting/take-in', {}],
         ['DELETE', `/add-links/${id}/waiting/${id}`, { workspaceId: id }],

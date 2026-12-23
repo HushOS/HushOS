@@ -21,8 +21,13 @@ const mlDsa = SIZES.mlDsa[65];
 const kems = [kem.publicKey, SIZES.mlKem[1024].publicKey];
 const mlDsas = [mlDsa.publicKey, SIZES.mlDsa[87].publicKey];
 const hybrids = [...hybrid, SIZES.identity[3].hybridSignature];
+const mlDsaSignatures = [mlDsa.signature, SIZES.mlDsa[87].signature];
+const ascending = (sizes: number[]) => sizes.sort((a, b) => a - b);
+/* A family's seals: between two people on version 2, and with one or both on 3. */
+const pairs = (smaller: number, larger: Record<string, number>) =>
+    ascending([smaller, ...Object.values(larger)]);
 const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3]];
-const shares = Object.values(SIZES.share);
+const shares = ascending([...Object.values(SIZES.share), ...Object.values(SIZES.shareV5)]);
 const writer = [SIZES.writerSignature[1]];
 const key = [SIZES.keyEnvelope];
 
@@ -50,19 +55,19 @@ const EXPECTED: Record<string, readonly number[]> = {
         SIZES.identity[3].replacement,
     ],
     'account_identity_history.succession_consent': [SIZES.identity[2].successionConsent],
-    'area_grants.envelope': [SIZES.group[1].areaGrant],
-    'group_key_seals.envelope': [SIZES.group[1].keySeal],
-    'group_invitations.signature': hybrid,
+    'area_grants.envelope': pairs(SIZES.group[1].areaGrant, SIZES.groupV2.areaGrant),
+    'group_key_seals.envelope': pairs(SIZES.group[1].keySeal, SIZES.groupV2.keySeal),
+    'group_invitations.signature': hybrids,
     'group_key_successions.ed25519_signature': ed25519,
-    'group_key_successions.ml_dsa_signature': [mlDsa.signature],
-    'group_key_successions.new_ml_dsa_public_key': [mlDsa.publicKey],
-    'group_key_successions.signer_ml_dsa_public_key': [mlDsa.publicKey],
-    'group_key_successions.signer_signature': hybrid,
+    'group_key_successions.ml_dsa_signature': mlDsaSignatures,
+    'group_key_successions.new_ml_dsa_public_key': mlDsas,
+    'group_key_successions.signer_ml_dsa_public_key': mlDsas,
+    'group_key_successions.signer_signature': hybrids,
     'group_rosters.ed25519_signature': ed25519,
-    'group_rosters.ml_dsa_signature': [mlDsa.signature],
-    'group_rosters.signer_ml_dsa_public_key': [mlDsa.publicKey],
-    'group_rosters.signer_signature': hybrid,
-    'groups.first_ml_dsa_public_key': [mlDsa.publicKey],
+    'group_rosters.ml_dsa_signature': mlDsaSignatures,
+    'group_rosters.signer_ml_dsa_public_key': mlDsas,
+    'group_rosters.signer_signature': hybrids,
+    'groups.first_ml_dsa_public_key': mlDsas,
     'drive_add_links.box': [SIZES.addFiles.box],
     'drive_add_links.maker_record': [SIZES.addFiles.makerRecord],
     'drive_add_links.title': [SIZES.addFiles.title],
@@ -70,8 +75,8 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_kept_keys.key_envelope': key,
     'drive_kept_steps.key_envelope': key,
     'drive_links.link_envelope': key,
-    'drive_links.record_ml_dsa_key': [mlDsa.publicKey],
-    'drive_links.record_signature': hybrid,
+    'drive_links.record_ml_dsa_key': mlDsas,
+    'drive_links.record_signature': hybrids,
     'drive_nodes.key_envelope': key,
     'drive_nodes.prev_key_envelope': key,
     'drive_nodes.metadata_signature': writer,
@@ -88,11 +93,11 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_report_items.content_key_envelope': versions,
     'drive_report_items.metadata_signature': writer,
     'drive_report_items.version_signature': writer,
-    'drive_report_keys.key_envelope': Object.values(SIZES.report),
+    'drive_report_keys.key_envelope': [...Object.values(SIZES.report), SIZES.reportV3],
     'drive_shares.share_envelope': shares,
     'drive_shares.prev_share_envelope': shares,
-    'drive_shares.record_ml_dsa_key': [mlDsa.publicKey],
-    'drive_shares.record_signature': hybrid,
+    'drive_shares.record_ml_dsa_key': mlDsas,
+    'drive_shares.record_signature': hybrids,
     'drive_uploads.name_signature': writer,
     'file_versions.content_key_envelope': versions,
     'file_versions.signature': writer,

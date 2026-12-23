@@ -958,6 +958,17 @@ jobs:
                   WORKER: ${{ needs.images.outputs.worker }}
               run: |
                   prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+                  # The digest a tag names. The registry may not know a tag for a moment after it was pushed: asked again for
+                  # up to a minute while there is none. A digest that is there is answered at once, whatever it is.
+                  digest_of() {
+                      local digest='' end=$((SECONDS + 60))
+                      while true; do
+                          digest=$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty') || digest=''
+                          if [[ -n "$digest" || $SECONDS -ge $end ]]; then break; fi
+                          sleep 5
+                      done
+                      echo "$digest"
+                  }
                   declare -A digests=([migrate]="$MIGRATE" [worker]="$WORKER" [web]="$WEB")
                   for image in migrate worker web; do
                       digest=${digests[$image]}
@@ -968,9 +979,9 @@ jobs:
                   done
                   for image in migrate worker web; do
                       docker buildx imagetools create --tag "$prefix-$image:sha-$GITHUB_SHA" "$prefix-$image@${digests[$image]}"
-                      tagged=$(docker buildx imagetools inspect "$prefix-$image:sha-$GITHUB_SHA" --format '{{json .Manifest}}' | jq -r .digest)
+                      tagged=$(digest_of "$prefix-$image:sha-$GITHUB_SHA")
                       if [[ "$tagged" != "${digests[$image]}" ]]; then
-                          echo "::error title=Image not published::$prefix-$image:sha-$GITHUB_SHA names $tagged, not the build's ${digests[$image]}."
+                          echo "::error title=Image not published::$prefix-$image:sha-$GITHUB_SHA names ${tagged:-nothing}, not the build's ${digests[$image]}."
                           exit 1
                       fi
                   done
@@ -1051,6 +1062,17 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+                  # The digest a tag names. The registry may not know a tag for a moment after it was pushed: asked again for
+                  # up to a minute while there is none. A digest that is there is answered at once, whatever it is.
+                  digest_of() {
+                      local digest='' end=$((SECONDS + 60))
+                      while true; do
+                          digest=$(docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest // empty') || digest=''
+                          if [[ -n "$digest" || $SECONDS -ge $end ]]; then break; fi
+                          sleep 5
+                      done
+                      echo "$digest"
+                  }
                   # A registry error must not read as "no latest yet", or an old run would move it.
                   # A latest without a revision label is not one to reason about: stop.
                   if config=$(docker buildx imagetools inspect "$prefix-web:latest" --format '{{json .Image}}' 2> "$RUNNER_TEMP/inspect"); then
@@ -1084,15 +1106,15 @@ jobs:
                   # All three or none: every digest first, then the moves back to back, then a check.
                   declare -A digests
                   for image in migrate worker web; do
-                      digests[$image]=$(docker buildx imagetools inspect "$prefix-$image:sha-$GITHUB_SHA" --format '{{json .Manifest}}' | jq -r '.digest // empty')
+                      digests[$image]=$(digest_of "$prefix-$image:sha-$GITHUB_SHA")
                       [[ -n "${digests[$image]}" ]] || { echo "::error::$prefix-$image:sha-$GITHUB_SHA has no digest"; exit 1; }
                   done
                   for image in migrate worker web; do
                       docker buildx imagetools create --tag "$prefix-$image:latest" "$prefix-$image@${digests[$image]}"
                   done
                   for image in migrate worker web; do
-                      moved=$(docker buildx imagetools inspect "$prefix-$image:latest" --format '{{json .Manifest}}' | jq -r .digest)
-                      [[ "$moved" == "${digests[$image]}" ]] || { echo "::error::$prefix-$image:latest is $moved, not ${digests[$image]}"; exit 1; }
+                      moved=$(digest_of "$prefix-$image:latest")
+                      [[ "$moved" == "${digests[$image]}" ]] || { echo "::error::$prefix-$image:latest is ${moved:-nothing}, not ${digests[$image]}"; exit 1; }
                       echo "$prefix-$image:latest -> $moved"
                   done
                   echo "current=true" >> "$GITHUB_OUTPUT"
@@ -1113,7 +1135,7 @@ jobs:
             !cancelled() && needs.latest.result == 'success' &&
             needs.latest.outputs.current == 'true' && vars.DEPLOY_ENABLED == 'true'
         runs-on: ubuntu-latest
-        timeout-minutes: 15
+        timeout-minutes: 20
         concurrency:
             group: ${{ github.workflow }}-deploy
             queue: max
@@ -1194,6 +1216,7 @@ jobs:
             # A later commit's `latest` can land between the gate and the pull, and production
             # then comes up on it: that release counts too.
             - name: Wait for the published release
+              id: published
               if: steps.gate.outputs.skip == 'false'
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -1207,18 +1230,53 @@ jobs:
                     fi
                     if [[ "$live" == "$GITHUB_SHA" ]]; then
                       echo "Published release is ready."
+                      echo "release=$live" >> "$GITHUB_OUTPUT"
                       exit 0
                     fi
                     if [[ -n "$live" && "$live" != "$compared" ]]; then
                       compared=$live
                       if [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$live" --jq .status || true)" == ahead ]]; then
                         echo "Production came up on $live, a later commit."
+                        echo "release=$live" >> "$GITHUB_OUTPUT"
                         exit 0
                       fi
                     fi
                     sleep 5
                   done
                   echo "Timed out waiting for the published release." >&2
+                  exit 1
+            # The copy before goes on answering beside it until Coolify has stopped it, usually some
+            # seconds; three minutes are far more than that takes. Asked once a second, each time on a
+            # connection of its own, until thirty answers in a row came from this release: with any
+            # other copy left, one of them would be its.
+            - name: Every copy that answers is the new one
+              if: steps.gate.outputs.skip == 'false'
+              env:
+                  DEPLOY_ORIGIN: ${{ vars.DEPLOY_ORIGIN }}
+                  RELEASE: ${{ steps.published.outputs.release }}
+              run: |
+                  same=0 other='' end=$((SECONDS + 180))
+                  while [[ $SECONDS -lt $end ]]; do
+                    # No answer says nothing of which copies there are.
+                    if curl --fail --silent --max-time 10 --dump-header "$RUNNER_TEMP/health" --output /dev/null "$DEPLOY_ORIGIN/api/health"; then
+                      live=$(tr -d '\r' < "$RUNNER_TEMP/health" | awk 'tolower($1) == "x-hushos-release:" { print $2 }')
+                      if [[ "$live" == "$RELEASE" ]]; then
+                        same=$((same + 1))
+                        if [[ $same -ge 30 ]]; then
+                          echo "Every copy that answers is $RELEASE${other:+; the last answer from another came ${since}s into this step}."
+                          exit 0
+                        fi
+                      else
+                        same=0 other=${live:-one without a release} since=$SECONDS
+                      fi
+                    fi
+                    sleep 1
+                  done
+                  if [[ -n "$other" ]]; then
+                    echo "::error title=An older copy still answers::$DEPLOY_ORIGIN still answers from $other beside $RELEASE. Stop the older copies on the server."
+                  else
+                    echo "::error title=No steady answer::$DEPLOY_ORIGIN/api/health answered $same times in three minutes."
+                  fi
                   exit 1
 
     # The one check branch protection needs: it fails when any job above failed or was

@@ -46,9 +46,9 @@ Sizes come from the tables in `primitives/sizes.ts` and `sizes.rs`: a new suite 
 | Report key (suite 3)                    | 1,224 B | 1,704 B |
 | The upgrade link (section 2)            | -       | 8,000 B |
 
-**"Shared with me"** has no cap (1,000 is the cap for one item), and each row repeats the whole public identity of whoever shared it. A thousand rows would grow by 2.4 MB for the seals and 3.1 MB for the keys, and the upgrade links would add 11 MB. So people are listed once beside the rows, each with their keys and link, and rows name them by id. Then a thousand shares from ten people are smaller than today, seals and all.
+**"Shared with me"** has no cap (1,000 is the cap for one item), and each row repeats the whole public identity of whoever shared it. A thousand rows would grow by 2.4 MB for the seals and 3.1 MB for the keys, and the upgrade links would add 11 MB. So people are listed once beside the rows, each with their keys and link, and rows name them by id. Then a thousand shares from ten people are smaller than today, seals and all. The server answers so on two routes of their own, `GET /drive/shares/received` and `/drive/shares/given`; the older two go on for older apps.
 
-**Request limits come from the same tables.** A full batch of 256 folder grants would be 2.2 MB, over today's 2 MiB (`GRANTS_BODY_BYTES`), so the batch becomes 128. Every other fixed limit in `packages/groups/src/protocol.ts` and `body-caps.ts` is worked out again from the table, with a test that a full batch fits.
+**Request limits come from the same tables.** A full batch of 256 folder grants would be 2.2 MB, over today's 2 MiB (`GRANTS_BODY_BYTES`). The batch stays at 256 all the same, and the limit grows to about 2.3 MiB: released apps send that many, and the server counts a full call by the same number, so a smaller one would turn them away before anything is switched on. Every other fixed limit in `packages/groups/src/protocol.ts` and `body-caps.ts` is worked out again from the table, with a test that a full batch fits.
 
 ## 2. Why "Verified" carries over
 
@@ -134,6 +134,7 @@ The tests to keep are the prototype's, in Rust and TypeScript over one fixture f
 
 - **Shares, suite 5:** suite 4's construction, signed with the key the sender has and sealed to the key the recipient has. Suite 5 is every pair with at least one of the two on version 3. Between two people on version 2 it stays suite 4. The length says which pair it is, and the statement names both parameter sets.
 - **The sender may be the one on version 2.** They may have unlocked before the switch and not since, or `identity` may be off again while the recipient has upgraded. With suite 5 for senders on version 3 only, they could share nothing with anybody who has upgraded.
+- **The server takes a share only in the form the two people's keys ask for,** by the versions it has for them. One made just before either of them upgraded is refused as out of date (`stale`). The answer doesn't say whose keys are behind, and it is the same as for an item that changed. So the app reads both people's keys and the item again before it tries once more: its own too, since another of its devices may have upgraded the account. In a key change that holds the item up until then. It must not count as a share the sharer left out, for those end.
 - **What a suite 5 share names:** the statement and the seal's own authentication hold both people's key versions, which suite 4 doesn't, and the derivation has a name of its own.
 - **So someone who hasn't opened HushOS for a year can still be shared with,** for as long as we like, and the person sharing sees nothing. When they come back, their app is a new one (section 8) and reads suite 5, their old key opens the seal, and the sender's next pass makes a new one to their new keys. **Nobody has to keep or make old keys for this:** the only thing that lags is the recipient's key, never their app. The other ways are worse. Sealing in suite 4 means every upgraded person goes on signing with their old key, and every new account is made with two sets. Refusing means "Maya hasn't opened HushOS in a while. Ask her to open it, then share again."
 - **Suite 4 is only read** after the switch. A share made before Maya upgraded is signed by her old key, and today only her present one counts (`trustGranter`), so it would stop opening until her device sealed it again. So a suite 4 seal also holds under the ML-DSA key her upgrade link replaced. That key is no longer in the pin. It counts because the link names it, and the link is signed by both keys that are pinned, which is as true for somebody first pinned after the upgrade. It stops counting when the pin moves on through a real key replacement. Her pass makes them all again long before.
@@ -142,7 +143,7 @@ The tests to keep are the prototype's, in Rust and TypeScript over one fixture f
 - **Families:** the family key goes to the larger sizes once every manager is on version 3, by itself ("How a family gets the larger key"), or as soon as an upgraded manager has to change it anyway. Members still on version 2 get it sealed to the key they have, as with shares. A person's upgrade changes their entry in the member list and needs their seals made again, by a manager's device. Until one comes online, that member goes on opening everything with their old, kept keys. The family's words come from its first key and don't change.
 - **Member lists** hold digests, so each grows by its signatures only (about 2.6 KB a version). The cap of 10,000 entries stands. What an upgrade does to a list is in "Member lists" below.
 - **Children:** child accounts aren't built. Their guardian seals are written in the new sizes from the start.
-- **Reports:** suite 3, with a new operator key. An operator can then check that the bytes are the ones the writer signed, but only if the report keeps the proof: the snapshot in `drive_report_items` takes the statement's fields, `contentRoot`, the lattice half with its path, the writer's public keys, and for a `rekeyed` record the origin and its proof. Today it keeps an origin's signer only, and shows `rekey: null`. These go when the report lets go of the rest.
+- **Reports:** suite 3, with a new operator key, to operators on version 3 only: one still on version 2 gets suite 2, and the server takes no other. An operator can then check that the bytes are the ones the writer signed, but only if the report keeps the proof: the snapshot in `drive_report_items` takes the statement's fields, `contentRoot`, the lattice half with its path, the writer's public keys, and for a `rekeyed` record the origin and its proof. Today it keeps an origin's signer only, and shows `rekey: null`. These go when the report lets go of the rest.
 - **Links:** view links don't change. Edit links are in section 7.
 
 ### Member lists
@@ -183,7 +184,7 @@ Every app in it is new by then, so each can check both kinds of signature. What 
 - **No screen may say otherwise.** Today none names a key or a strength. The phones tell the person who waits that a manager's device updates their account the next time it opens the family, and the web says the family still has their old account until then. Both stay true. Where the security page speaks of the larger keys once they are on, it has to name this exception in the same place.
 - **A member can be put back on their older keys,** by a server that lies and a manager who does it or presses Continue. An honest server refuses it. The other members' devices don't, for the reason in `docs/groups-design.md` 2.4: the same rule would stop false keys from being put right. Only the member's own device reports it, and no text may say that others would.
 - **Two managers upgrade at once:** the server takes one list and the other device makes its change again on top.
-- **Many people's keys may change at once.** A call carries at most 128 grants, half of today's, and a family may have 50 folders. So a call takes the new keys of two members, not five.
+- **Many people's keys may change at once.** A call carries at most 256 grants, as today, and a family may have 50 folders. So a call takes the new keys of five members, and eight need two.
 - **The family key** goes to ML-DSA-87 by itself, once every manager is on version 3 (below). A family made by a manager on version 3 starts with the larger key.
 
 #### How a family gets the larger key
@@ -200,6 +201,12 @@ A family key only changes today when a manager leaves, is removed or stops being
 - Nothing else is under way: nobody who left waits to be marked, no folder is getting new keys, and this device has no change to the family waiting to go out.
 
 **Managers who stay on an old app.** One manager who hasn't opened a new app holds the change back, and the family keeps its old key until they do, stop being a manager, or leave. Everything works meanwhile. There is no date after which it goes ahead without them. One case doesn't wait: if a manager leaves, the key has to change at once, and an upgraded manager then makes the larger one. The one who hasn't opened HushOS gets it sealed to the key they have, and needs a new app to open it, which they need for everything else by then.
+
+**A family key never goes back to the smaller size.** Once it is an ML-DSA-87 one, only another ML-DSA-87 one can replace it. That holds for a manager whose keys in the list are still version 2 as well: when another manager leaves or is removed, their app makes a larger key and signs the change with the family's old one and their own version 2 keys. Three rules say so:
+
+- **The statement can't be written.** There is no form of it that leads from 87 to 65, so no app makes one, and no app and no server reads one.
+- **The server takes an ML-DSA-87 key from a manager on version 2 only where it replaces another.** They have signed with the old one, so their app knows the size. The first larger key, for a new family or in place of an ML-DSA-65 one, has to come from somebody whose own listed key is ML-DSA-87.
+- **So nothing has to be brought forward again.** The automatic change runs at most once in a family's life.
 
 **Two devices at once.** Two things keep it to one change:
 
@@ -245,7 +252,7 @@ An answer that got lost is no third case. The change is kept sealed on the devic
 - Each pair of seals, and a folder key from before the upgrade opened after it, by its giver's signature and by the list alone. The folder key through a whole session, with the reader's identity upgraded in between: no test does that today.
 - A list, a mark and a guard kept by 1.16.0 that stopped at an upgraded manager's list: the new app goes on from them to the newest list.
 - The two pending changes and the invitation above. An invitation by a key the inviter replaced on purpose gives nothing.
-- A key change with 50 folders and eight members who all upgraded fits its calls.
+- A key change with 50 folders and eight members who all upgraded fits its calls, each full of the largest grants there are.
 - The family key's own change: it runs once every manager is on 3 and not before, not with somebody's leaving unmarked or a folder's key change running, and not with a manager's keys withheld. Two managers' devices at once, and one manager's two: one lands, the other takes it and makes none of its own. The answer lost, and the app closed halfway. A manager who was on 2 all along opens the family afterwards.
 
 ## 4. File and folder signatures
@@ -617,6 +624,13 @@ So **the server must refuse old apps before the first version 3 identity exists*
 5. **Then the slow passes**, each resumable, 200 at a time: shares, a manager's seals, own signatures.
 6. **New files** go out as suite 4 with version 2 statements some days later, by a second switch and with no new version needed. If something is wrong with either, we know which.
 
+**Before any app writes suite 4, the comparison of replaced records has to know it**, on the web, in the core and on both phones (#809). It is what finds a file a key change got wrong and puts it back.
+
+- **To an app that doesn't know the suite, such a file waits,** and is never put back.
+- **An app that knows only part of it is worse off:** once the core takes the length of suite 4's envelope but can't open the record, it refuses the whole page, and every item on that page waits.
+
+So all of it goes in with reading suite 4, in one PR (section 13, 7), and a test has a suite 4 file on a page beside others.
+
 If we find a mistake in the writing after the release, the version number and the date move to the release that fixes it.
 
 **Self-hosted servers** get both switches with a later server release, which has the lowest app version in it, and its notes say so at the top.
@@ -701,7 +715,7 @@ Web, Rust, iOS and Android go together in each, unless it says otherwise. #679 g
 4. **Suite 5 and reports' keys:** reading, sealing, the passes, people listed once, the request limits.
 5. **Member lists with version 3 members** (section 3), with the family key and folder grant seals. In both crypto libraries before anything calls it, and in every app before `identity` can be switched on. Only the web makes a family today, and gives it the size of the maker's own keys. The core's exported functions for it know ML-DSA-65 only. The apps' part gives them the size as well, so that no phone or Mac can ever start a family small. It also has the family key's own change to the larger size in it.
 6. **Statements version 2:** the one form for names, versions and history, writer kinds, `rekeyed` in personal drives, the tree, the second table and its route, the digests in #688's ring, the columns on #679's rows, report snapshots, own records signed again and the owner's pass for those who are away.
-7. **Suite 4, reading:** the list and its route, checked reads for previews, video, downloads, the Mac's file system, and whether a device remembers who writes in the new form (section 4).
+7. **Suite 4, reading:** the list and its route, the comparison of replaced records on every client (section 8), checked reads for previews, video, downloads, the Mac's file system, and whether a device remembers who writes in the new form (section 4).
 8. **Suite 4, writing:** addresses made for a hash, opening again before sending, signing with the last chunk, the journal of sealed hashes, the server's check of the root.
 9. **Files in pieces:** the server's side, addresses for reading, the upload window, the replica job.
 10. **The lowest version:** in the code, on every route, sign-in and contacts included. Off with the switch.

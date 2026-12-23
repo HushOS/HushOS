@@ -1771,7 +1771,7 @@ extension Vault {
     public func changes(since cursor: Int) async throws -> Changes? {
         let workspace = try await loadWorkspace()
         let workspaceId = workspace.workspaceId
-        let feed = try await api.changes(workspaceId: workspace.workspaceId, since: cursor)
+        let feed = try await ownChanges(workspace.workspaceId, since: cursor)
         if feed.resync { return nil }
         var updated: [Opened] = []
         var deleted: [String] = []

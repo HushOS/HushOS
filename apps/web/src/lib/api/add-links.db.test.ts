@@ -43,7 +43,7 @@ let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
 
 beforeAll(async () => {
-    edge = await loadEdge();
+    edge = await loadEdge({ NOTIFICATIONS_ENABLED: 'true', PUSH_RELAY_URL: RELAY });
     // After loadEdge: these open the database it chose.
     ({ driveRepository: drive, openAddTicket: openTicket } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
@@ -59,6 +59,7 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
 const bytes = (text: string) => new Uint8Array(Buffer.from(text, 'base64url'));
 const headers = { 'hushos-client': 'web/99.0.0' };
 const PASSWORD = 'a password for senders';
+const RELAY = 'https://relay.hush.example';
 
 type Person = Awaited<ReturnType<typeof someone>>;
 /* Someone signed in, with a folder in their drive. */
@@ -94,6 +95,7 @@ async function someone() {
         // Only this test's: the server is given nothing that says what it is.
         folderKey: generateKey(),
         call,
+        cookie,
     };
 }
 
@@ -417,6 +419,56 @@ test('what a stranger sends waits sealed, opens for the maker alone, and becomes
     expect((await deleted(who, who)).body).toEqual({ deleted: false });
 });
 
+test('its maker’s device is told that files came, by ids alone, and nobody else’s is', async () => {
+    const [who, other] = [await someone(), await someone()];
+    const pings: { handle: string; id: string; class: string }[] = [];
+    vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+        if (String(url) !== `${RELAY}/v1/ping`) throw new Error(`Unexpected request to ${url}.`);
+        pings.push(JSON.parse(init?.body as string));
+        return new Response(null, { status: 202 });
+    });
+    try {
+        const notified = (by: Person, method: 'GET' | 'PUT', path: string, body?: unknown) =>
+            edge.call(method, path, body, { cookie: by.cookie, api: '/api/notifications' });
+        const registered = async (by: Person) => {
+            const handle = randomBytes(32).toString('base64url');
+            const target = { kind: 'relay', handle };
+            expect((await notified(by, 'PUT', '/registration', target)).status).toBe(200);
+            return handle;
+        };
+        const [handle] = [await registered(who), await registered(other)];
+        const made = await madeBy(who);
+        const { link } = made;
+        /* What their device is told after the only ping since the last. */
+        const told = async () => {
+            await edge.quiet();
+            expect(pings).toEqual([{ handle, id: expect.any(String), class: 'other' }]);
+            const { id } = pings.pop()!;
+            const { status, body } = await notified(who, 'GET', '');
+            expect(status).toBe(200);
+            const [event, ...others] = body.notifications;
+            expect(others).toEqual([]);
+            const { workspaceId, folder: nodeId } = who;
+            expect(event).toMatchObject({ id, data: { workspaceId, nodeId, linkId: link.id } });
+            expect(Object.keys(event.data)).toHaveLength(3);
+            return event.kind;
+        };
+        await sentThrough(who, made);
+        expect(await told()).toBe('link-files');
+        await sentThrough(who, made);
+        await edge.quiet();
+        expect(pings).toEqual([]);
+
+        // No room for another: its begin is refused.
+        const { driveAddLinks } = edge.schema;
+        await edge.db.update(driveAddLinks).set({ spaceLimit: 2n << 20n });
+        await expect(sentThrough(who, made)).rejects.toThrow();
+        expect(await told()).toBe('link-full');
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
 test('one that is refused, or gone, says so and holds up none beside it', async () => {
     const who = await someone();
     const made = await madeBy(who);
@@ -444,10 +496,20 @@ test('one that is refused, or gone, says so and holds up none beside it', async 
     ]);
     const left = await openedBy(who, made.settingsKey);
     expect(left.map(({ file }) => file.id)).toEqual([first!.id]);
-    const { maker } = (
-        await who.call('GET', `/nodes/${who.folder}/add-links?workspaceId=${who.workspaceId}`)
-    ).body.links[0];
-    expect(maker).toMatchObject({ waiting: 1, files: 2, bytes: String(2 * 1_048_576) });
+    const list = `/nodes/${who.folder}/add-links?workspaceId=${who.workspaceId}`;
+    const { links, undo } = (await who.call('GET', list)).body;
+    expect(links[0].maker).toMatchObject({ waiting: 1, files: 2, bytes: String(2 * 1_048_576) });
+    // The one that waits deleted, the one taken in to the Trash, and the link over.
+    const { id: linkId } = made.link;
+    expect(undo).toEqual([
+        { linkId, madeById: who.userId, endedAt: null, files: 1, changed: 0, waiting: 1 },
+    ]);
+    const undone = await who.call('POST', `/add-links/${linkId}/undo`, {
+        workspaceId: who.workspaceId,
+    });
+    expect(undone).toMatchObject({ status: 200, body: { trashed: 1, deleted: 1 } });
+    expect((await who.call('GET', list)).body).toEqual({ links: [], undo: [] });
+    expect((await visitor(made.token).open()).status).toBe(404);
 });
 
 test('two links’ senders who chose the same id for a file don’t hold each other up', async () => {
@@ -554,12 +616,16 @@ test('someone else signed in can do nothing with it by its id', async () => {
         for (const [method, path, body] of [
             ['PATCH', `/add-links/${link.id}`, { workspaceId, generation: 1, spaceLimit: null }],
             ['DELETE', `/add-links/${link.id}`, { workspaceId }],
+            ['POST', `/add-links/${link.id}/undo`, { workspaceId }],
         ] as const)
             expect((await other.call(method, path, body)).status, `${method} ${path}`).toBe(404);
     }
     const list = `/nodes/${who.folder}/add-links?workspaceId=`;
     expect((await other.call('GET', list + who.workspaceId)).status).toBe(404);
-    expect((await other.call('GET', list + other.workspaceId)).body).toEqual({ links: [] });
+    expect((await other.call('GET', list + other.workspaceId)).body).toEqual({
+        links: [],
+        undo: [],
+    });
     // Nor put one of their own on a folder that isn't theirs.
     const theirs = await madeBy({ ...who, call: other.call });
     expect(theirs.reply.status).toBe(404);

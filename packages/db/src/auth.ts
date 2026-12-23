@@ -1882,6 +1882,10 @@ export async function getIdentity(userId: string) {
     return row ?? null;
 }
 
+const isUpgradeLink = and(
+    eq(accountIdentityHistory.version, 2),
+    sql`octet_length(${accountIdentityHistory.successionSignature}) = ${SIZES.identity[3].upgrade}`,
+);
 /*
  * The link that brought an account to the version 3 keys it has now, or null: on version 2, on
  * version 3 from the start, and once those keys were replaced, when the links are walked instead
@@ -1896,11 +1900,20 @@ export async function upgradeLinkOf(userId: string, keyVersion: number) {
             and(
                 eq(accountIdentityHistory.userId, userId),
                 eq(accountIdentityHistory.replacedByKeyVersion, keyVersion),
-                eq(accountIdentityHistory.version, 2),
-                sql`octet_length(${accountIdentityHistory.successionSignature}) = ${SIZES.identity[3].upgrade}`,
+                isUpgradeLink,
             ),
         );
     return link ?? null;
+}
+
+/* The upgrade's link of everybody among these who has one, by their id, also where those keys were replaced since. */
+export async function upgradeLinksOf(userIds: string[]) {
+    if (!userIds.length) return new Map<string, never>();
+    const rows = await db
+        .select({ userId: accountIdentityHistory.userId, ...linkFields })
+        .from(accountIdentityHistory)
+        .where(and(inArray(accountIdentityHistory.userId, userIds), isUpgradeLink));
+    return new Map(rows.map(({ userId, ...link }) => [userId, link]));
 }
 
 /* Another person's public identity, by email: what a share is sealed to. */
