@@ -58,10 +58,20 @@ internal fun Vault.mayJudge(index: AreaIndex, seq: Int): Boolean =
  * family's removal, its refusal and every record take: a newer keep meanwhile stays. False when it is still kept.
  */
 internal fun Vault.forgetByFeed(index: AreaIndex, key: Offline.Key, folder: Boolean): Boolean = synchronized(familyCopiesLock) {
-    val seq = (if (folder) Offline.folder(context, key)?.seq else Offline.entry(context, key)?.seq) ?: return true
-    if (!mayJudge(index, seq)) return false
-    if (folder) Offline.forgetFolder(context, key) else Offline.forget(context, key)
+    if (!mayForget(index, key, folder)) return false
+    if (seqOf(key, folder) == null) return true
+    // Off the list, it is kept no more: bytes that couldn't be deleted yet are Offline.dropMissed's.
+    (if (folder) Offline.forgetFolder(context, key) else Offline.forget(context, key)) || seqOf(key, folder) == null
 }
+
+private fun Vault.seqOf(key: Offline.Key, folder: Boolean): Int? = if (folder) Offline.folder(context, key)?.seq else Offline.entry(context, key)?.seq
+
+/* Whether this reading may say so: never while it can't be told what is kept. */
+private fun Vault.mayForget(index: AreaIndex, key: Offline.Key, folder: Boolean): Boolean =
+    Offline.isKnown(context) && seqOf(key, folder)?.let { mayJudge(index, it) } != false
+
+/* What left a family is still on this phone: it couldn't be deleted. */
+internal class StillKept : Exception("This phone couldn’t delete the file. Try again.")
 
 /*
  * Whether the server says a node its folder's whole feed leaves out is gone: its 404, for that workspace, given again once the
@@ -199,6 +209,9 @@ fun Vault.keptReadable(item: Opened): java.io.File? = Offline.copy(context, keep
 
 /* A queued keep of a family file or folder, as its job runs it (KeepWorker): its own vault holds no family. */
 object FamilyKeeps {
+    /* How often one run tries to delete what left its family. */
+    private const val TRIES = 3
+
     /* Tests: runs once the family was accepted and its feed read, before anything is kept (a removal another vault finds). */
     @Volatile internal var afterRead: (() -> Unit)? = null
 
@@ -224,10 +237,15 @@ object FamilyKeeps {
         val kept = if (folder) Offline.folder(context, key) != null else Offline.isKept(context, key)
         when (val standing = vault.settledStanding(index, id, folder)) {
             FamilyStanding.Gone -> {
+                // A newer keep, another check meanwhile, or a list that can't be told: judged again by the next run.
+                if (!vault.mayForget(index, key, folder)) throw Unreachable()
                 if (!folder && !kept) throw NotFound("This item no longer exists.")
-                // A newer keep, or another check meanwhile: judged again by the next run.
-                if (!vault.forgetByFeed(index, key, folder)) throw Unreachable()
-                return false
+                repeat(TRIES) {
+                    if (vault.forgetByFeed(index, key, folder)) return false
+                    if (!vault.mayForget(index, key, folder)) throw Unreachable()
+                    com.hushos.app.data.transfers.Resumable.pause(1_000)
+                }
+                throw StillKept()
             }
             is FamilyStanding.Here -> if (standing.item.isFolder != folder) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
                 else if (folder) vault.keepFolder(standing.item, epochAt = epoch, progress = progress)

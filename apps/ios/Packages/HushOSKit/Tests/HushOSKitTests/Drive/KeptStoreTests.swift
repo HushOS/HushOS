@@ -841,12 +841,118 @@ import Testing
             try FileManager.default.createDirectory(atPath: version, withIntermediateDirectories: true)
             try Data("before".utf8).write(to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
-            Offline.forget(entry)
+            #expect(!Offline.forget(entry.keptID))
             #expect(try phone.list().entries.isEmpty)
             #expect(phone.has(file))
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
             Offline.dropUnnamed()
             #expect(!phone.has(file))
+        }
+    }
+
+    /*
+     * A readable file couldn't be deleted when its share ended: it is off the list, isn't said to be gone, and goes at the next
+     * look once it can, not only at the next start. Not while the list can't be told.
+     */
+    @Test func aFileThatCouldntBeDeletedIsntSaidToBeGoneAndIsTriedAgain() throws {
+        try onPhone { phone in
+            let key = try phone.key(), entry = phone.entry(try phone.place(), "plan.txt")
+            try phone.store().change(key) { $0.entries = [entry] }
+            KeptLists.opened(key, userId: phone.userId)
+            let file = Offline.file(for: entry), version = file.deletingLastPathComponent().path
+            try FileManager.default.createDirectory(atPath: version, withIntermediateDirectories: true)
+            try Data("plan".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
+            #expect(Offline.forgetUnshared(own: UUID().uuidString.lowercased(), shared: []).isEmpty)
+            #expect(try phone.list().entries.isEmpty)
+            Offline.dropMissed()
+            #expect(phone.has(file))
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
+            let list = phone.path("list"), good = try Data(contentsOf: list)
+            try Data(count: good.count).write(to: list)
+            Offline.dropMissed()
+            #expect(phone.has(file))
+            try good.write(to: list)
+            Offline.dropMissed()
+            #expect(!phone.has(file))
+        }
+    }
+
+    /* A folder goes with a file that couldn't be deleted: the folder isn't said to be gone either, to the person who removes it or when its share ended. */
+    @Test(arguments: [false, true]) func aFolderIsntSaidToBeGoneWhileAFileOfItIsHere(removed: Bool) throws {
+        try onPhone { phone in
+            let key = try phone.key(), place = try phone.place(), folder = UUID().uuidString.lowercased()
+            let entry = phone.entry(place, "plan.txt", folder: folder)
+            KeptLists.opened(key, userId: phone.userId)
+            try phone.store().change(key) {
+                $0.entries = [entry]
+                $0.folders = [Offline.KeptFolder(id: folder, name: "Trip", workspaceId: place.workspaceId, keptAt: "2026-12-22T10:00:00Z")]
+            }
+            let version = Offline.file(for: entry).deletingLastPathComponent().path
+            try FileManager.default.createDirectory(atPath: version, withIntermediateDirectories: true)
+            try Data("plan".utf8).write(to: Offline.file(for: entry))
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: version)
+            if removed {
+                #expect(!Offline.forgetFolder(Offline.KeptID(id: folder, workspaceId: place.workspaceId)))
+            } else {
+                #expect(Offline.forgetUnshared(own: UUID().uuidString.lowercased(), shared: []).isEmpty)
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: version)
+        }
+    }
+
+    // MARK: Opened by its record
+
+    private func row(_ place: KeptPlace, version: String = UUID().uuidString.lowercased()) -> Opened {
+        let view = VersionView(id: version, objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 1, chunkCount: 1, contentNonce: "", plaintextSize: "3", ciphertextSize: "3", readyAt: nil)
+        let node = NodeView(id: place.nodeId, workspaceId: place.workspaceId, parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1,
+                            metadataEnvelope: "", currentVersion: view, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        return Opened(node: node, metadata: NodeMetadata(name: "Letter.txt", mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
+    }
+
+    /* As anOlderCopyOpensOnlyWhileTheServerCannotBeReached, of a file kept sealed: found, opened, and gone with the file. */
+    @Test func anOlderSealedCopyOpensOnlyWhileTheServerCannotBeReached() async throws {
+        try await onPhone { phone in
+            let place = try phone.place(), away = DriveAPIError.transport("No connection."), temporary = phone.home.appendingPathComponent("tmp", isDirectory: true)
+            try phone.keep(place, "version one", name: "Letter.txt")
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            let newer = row(place)
+            let older = try #require(Offline.olderCopy(of: newer, after: away))
+            let file = try #require(try await Offline.openedCopy(older, own: phone.drive, gate: gate, in: temporary))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "version one")
+            for answer: Error in [DriveAPIError.forbidden("No."), .notFound("Gone."), .server(500, "Down.")] as [DriveAPIError] {
+                #expect(Offline.olderCopy(of: newer, after: answer) == nil)
+            }
+            #expect(Offline.olderCopy(of: row(place, version: place.versionId), after: away) == nil)
+            Offline.forget(older)
+            #expect(Offline.olderCopy(of: newer, after: away) == nil)
+            #expect(try await Offline.openedCopy(older, own: phone.drive, gate: gate, in: temporary) == nil)
+        }
+    }
+
+    /*
+     * What takes only a file gets a copy of a sealed keep where the copies opened of its drive lie, so a share's go with the share
+     * and a family's with the family. A damaged one has none.
+     */
+    @Test func aSealedFileIsHandedOnFromItsOwnPlace() async throws {
+        try await onPhone { phone in
+            let temporary = phone.home.appendingPathComponent("tmp", isDirectory: true), own = try phone.place(), family = try phone.place(family: UUID().uuidString)
+            for (place, name) in [(own, "own"), (family, "family")] { try phone.keep(place, name) }
+            KeptLists.opened(try phone.key(), userId: phone.userId)
+            func copy(_ place: KeptPlace, own drive: String) async throws -> String? {
+                let entry = try #require(Offline.allEntries().first { $0.id == place.nodeId })
+                let file = try await Offline.openedCopy(entry, own: drive, gate: gate, in: temporary)
+                return file.map { String($0.standardizedFileURL.path.dropFirst(temporary.standardizedFileURL.path.count + 1)) }
+            }
+            let drive = phone.drive.lowercased()
+            #expect(try await copy(own, own: phone.drive)?.hasPrefix("opened/own/\(own.nodeId)/") == true)
+            #expect(try await copy(own, own: UUID().uuidString)?.hasPrefix("opened/share/\(drive)/\(own.nodeId)/") == true)
+            #expect(try await copy(family, own: phone.drive)?.hasPrefix("opened/family/\(drive)/\(family.nodeId)/") == true)
+
+            try FileManager.default.removeItem(at: temporary)
+            try phone.change(phone.file(own, "object"), 0) { $0 ^= 1 }
+            #expect(try await copy(own, own: phone.drive) == nil)
         }
     }
 

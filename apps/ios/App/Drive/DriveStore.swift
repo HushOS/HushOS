@@ -2377,6 +2377,7 @@ final class DriveStore {
      */
     func syncKeptNow() async {
         sayFamilyRemovals()
+        await Offline.apart { [vault] in vault.dropMissed() }
         guard Offline.keptFolders().contains(where: { $0.groupId == nil })
                 || Offline.entries().contains(where: { $0.groupId == nil && $0.workspaceId != nil && $0.workspaceId != myWorkspace })
                 || !TemporaryCopies.shareCopies().isEmpty || shareOnScreen else { return }

@@ -191,18 +191,20 @@ object Offline {
         if (earlier != now) writeFolders(context, list.filterNot(key::names) + now)
     }
 
-    /* A kept folder off the phone: every file that came with it, then its record and their failures. False when a file couldn't go: it is still kept with it. */
+    /* A kept folder off the phone: every file that came with it, then its record and their failures. False when anything of it is still here. */
     fun forgetFolder(context: Context, key: Key): Boolean = removing {
         val brought = recorded(context).filter(key::brought)
         // All at once: the list is written once for them, not once for each.
         removeSealed(context, brought)
-        dropReadable(context, brought)
-        for (entry in brought) if (!entry.sealed && !forget(context, entry.key)) return@removing false
+        var gone = dropReadable(context, brought)
+        for (entry in brought) if (!entry.sealed && !forget(context, entry.key)) gone = false
+        // One that couldn't go is still kept with it, and is asked for with it again.
+        if (!isKnown(context) || recorded(context).any(key::brought)) return@removing false
         val list = recordedFolders(context)
         if (list.any(key::names)) writeFolders(context, list.filterNot(key::names))
         val failures = failures(context)
         if (failures.any(key::brought)) writeFailures(context, failures.filterNot(key::brought))
-        true
+        gone
     }
 
     /* Files of kept folders that couldn't be kept, beside the folders' record. */
@@ -258,7 +260,22 @@ object Offline {
         val kept = KeptLists.sealed(context) ?: return@synchronized
         fun name(id: String, family: Family?) = id.lowercase() to family?.groupId?.lowercase()
         val named = kept.entries.mapTo(HashSet()) { name(it.id, it.family) }
-        for ((folder, _, family) in drives(context)) for (id in names(folder)) if (name(id, family) !in named) File(folder, id).deleteRecursively()
+        for ((folder, _, family) in drives(context)) for (id in names(folder)) if (name(id, family) !in named) delete(File(folder, id))
+    }
+
+    /* Whether a removal left a file that the list names no more (`delete`). */
+    @Volatile private var missed = false
+
+    /* A readable file, or all of an item, off the phone. False when it is still here: tried again by `dropMissed`. */
+    private fun delete(place: File): Boolean = place.deleteRecursively().also { if (!it) missed = true }
+
+    /* What a removal couldn't delete, tried again without waiting for the next start: asked at every look at what is kept. */
+    fun dropMissed(context: Context) {
+        if (missed) synchronized(LOCK) {
+            if (KeptLists.sealed(context) == null) return
+            missed = false
+            dropUnnamed(context)
+        }
     }
 
     /* Null for a list that isn't read whole: part of a list is not the list. */
@@ -411,8 +428,8 @@ object Offline {
 
     /*
      * A kept file off the phone: its record, and every version of it here, recorded or not. The record first, on the disk before
-     * the rest: cut short, it never comes back by itself, and what is left of it goes at the next start (`dropUnnamed`).
-     * False when it couldn't go: it is still kept.
+     * the rest: cut short, it never comes back by itself, and what is left of it goes at the next start (`dropUnnamed`),
+     * or sooner when it couldn't be deleted (`dropMissed`). False when anything of it is still here, on the list or not.
      */
     fun forget(context: Context, key: Key): Boolean = removing {
         // Its entry couldn't go with it, and would bring it back.
@@ -420,8 +437,7 @@ object Offline {
         removeSealed(context, recorded(context).filter(key::names))
         val list = recorded(context)
         if (list.any(key::names)) write(context, list.filterNot(key::names), atOnce = true)
-        folderOf(context, key)?.deleteRecursively()
-        true
+        folderOf(context, key)?.let(::delete) != false
     }
 
     /* A disk that didn't answer, or an account that left meanwhile, is no more than a removal that didn't happen: whoever asked may ask again. */
@@ -465,15 +481,17 @@ object Offline {
      * stop leaves it with nothing on the list to name it. `superseded`: only of other versions than the one the list names.
      * Never a folder that a readable entry is still in.
      */
-    internal fun dropReadable(context: Context, entries: List<Entry>, superseded: Boolean = false) = synchronized(LOCK) {
-        val kept = KeptLists.sealed(context)
-        if (kept == null || root(context).list().isNullOrEmpty()) return@synchronized
+    internal fun dropReadable(context: Context, entries: List<Entry>, superseded: Boolean = false): Boolean = synchronized(LOCK) {
+        if (root(context).list().isNullOrEmpty()) return true
+        val kept = KeptLists.sealed(context) ?: return false
+        var gone = true
         val taken = kept.entries.filter { !it.sealed }.mapNotNull { folderOf(context, it.key) }.toSet()
         for (entry in entries) {
             val place = folderOf(context, entry.key)?.takeIf { entry.sealed && it !in taken } ?: continue
-            for (version in place.listFiles() ?: continue) if (!superseded || !version.name.equals(entry.versionId, ignoreCase = true)) version.deleteRecursively()
+            for (version in place.listFiles() ?: continue) if (!superseded || !version.name.equals(entry.versionId, ignoreCase = true)) if (!delete(version)) gone = false
             place.delete()
         }
+        gone
     }
 
     /* What came down of `key` that nothing records: gone, whole when nothing of it is kept, else only this version. */

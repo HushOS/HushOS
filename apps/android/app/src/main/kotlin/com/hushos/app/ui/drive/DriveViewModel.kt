@@ -1985,6 +1985,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * stopped takes its kept copies with it.
      */
     private fun refreshKeptFolders(withShares: Boolean = false) {
+        if (withShares) viewModelScope.launch(Dispatchers.IO) { Offline.dropMissed(context) }
         val folders = Offline.folders(context)
         val own = vault?.ownWorkspaceId
         val entries = Offline.entries(context)
@@ -5468,7 +5469,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             else {
                 com.hushos.app.data.TransferQueue.stopKeep(context, item.id, family)
-                withContext(Dispatchers.IO) { Offline.forgetFolder(context, keepKey(item)) }
+                sayStillHere(withContext(Dispatchers.IO) { Offline.forgetFolder(context, keepKey(item)) })
             }
             refreshOffline()
             return@launch
@@ -5482,7 +5483,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             var reason: String? = null
             val ok = io({ reason = it }) { vault -> vault.keepDownloaded(item) { fraction -> progress(ticket, fraction) }; true } ?: false
             finish(ticket, failed = !ok, message = reason)
-        } else withContext(Dispatchers.IO) { Offline.forget(context, keepKey(item)) }
+        } else sayStillHere(withContext(Dispatchers.IO) { Offline.forget(context, keepKey(item)) })
         refreshOffline()
     }
 
@@ -5551,15 +5552,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             familyState = group?.let { families.states[it] })
     }
 
+    /* What a removal couldn't delete goes later (Offline.dropMissed): said, as it isn't off this phone yet. */
+    private fun sayStillHere(gone: Boolean) { if (!gone) notify("Something went wrong. Try again.") }
+
     /* A kept folder off the phone (from one of its files, or On this phone): everything that came with it goes. */
     fun forgetKeptFolder(folder: Offline.Folder) = viewModelScope.launch {
         com.hushos.app.data.TransferQueue.stopKeep(context, folder.id, folder.queued())
-        withContext(Dispatchers.IO) { Offline.forgetFolder(context, folder.key) }
+        sayStillHere(withContext(Dispatchers.IO) { Offline.forgetFolder(context, folder.key) })
         refreshOffline()
     }
 
     fun forgetOffline(entry: Offline.Entry) = viewModelScope.launch {
-        withContext(Dispatchers.IO) { Offline.forget(context, entry.key) }
+        sayStillHere(withContext(Dispatchers.IO) { Offline.forget(context, entry.key) })
         refreshOffline()
     }
 

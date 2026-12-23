@@ -24,6 +24,7 @@ import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.StillKept
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilySessions
@@ -1426,6 +1427,9 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     // A family that can't be checked now (its keys changed, refused, let go of meanwhile): the keep waits and
                     // asks again; it never takes another way to the bytes, and what is kept stays.
                     family != null && end.error is FamilyFailure -> Result.retry()
+                    // What left the family couldn't be deleted here, which no connection changes: it is still kept, and goes when the
+                    // app next looks at its families' files (DriveViewModel.refreshKeptFamilies).
+                    end.error is StillKept -> Result.success()
                     else -> outcome(end.error, generation = generation)
                 }
             }

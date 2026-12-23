@@ -357,6 +357,24 @@ extension OnFakeDrive {
                 Offline.dropUnnamed()
                 await #expect(throws: DriveAPIError.self) { try await phone.vault.recordKept(mine, folder: nil, gate: gate) }
                 #expect(!Offline.isKept(Offline.KeptID(mine, family: nil)))
+
+                // The Files extension's start, which holds the list as the keep comes to record it.
+                try FileManager.default.createDirectory(at: found.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("found".utf8).write(to: found)
+                let home = kit.home
+                await withCheckedContinuation { held in
+                    Thread {
+                        Offline.$home.withValue(home) {
+                            _ = Offline.changing { () -> Void in
+                                held.resume()
+                                Thread.sleep(forTimeInterval: 0.5)
+                                Offline.dropUnnamed()
+                            }
+                        }
+                    }.start()
+                }
+                await #expect(throws: DriveAPIError.self) { try await phone.vault.recordKept(mine, folder: nil, gate: gate) }
+                #expect(!Offline.isKept(Offline.KeptID(mine, family: nil)))
             }
         }
 
