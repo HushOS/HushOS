@@ -7390,7 +7390,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         worker,
         rpc,
         api,
-        send: (ws, send) => sendAdmitted(ws, undefined, () => send(server), { waits: true }),
+        send: (ws, send, check) =>
+            sendAdmitted(ws, undefined, () => send(server), { waits: true, check }),
         async keyholder(create) {
             if (!currentUserId || !options.openSettingsKey) throw new Error('Open Drive first.');
             const userId = currentUserId;

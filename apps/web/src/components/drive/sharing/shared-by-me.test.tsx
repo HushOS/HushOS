@@ -47,7 +47,7 @@ vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({ stopAddLink: (...args: unknown[]) => stopAddLink(...args) }),
     groupOfSpace: () => null,
     onSpacesChanged: () => () => {},
-    refuseChange: () => null,
+    refusedIn: () => null,
     driveKeys: { all: ['drive'], mine: ['drive', 'mine'], shared: ['drive', 'shared'] },
     driveError: (error: Error) => error.message,
     displayName: (at: DriveNode) => at.name,

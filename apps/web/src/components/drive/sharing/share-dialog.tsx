@@ -37,6 +37,7 @@ import {
     refreshLinks,
     useAddLinksOffered,
     useFolderAddLinks,
+    requireChangeable,
     useLinkFamily,
     type ViewLinkChoices,
 } from '@/components/drive/sharing/add-link';
@@ -262,7 +263,7 @@ function ShareForm({
     over: Over | null;
     setOver: (over: Over | null) => void;
 }) {
-    const { userId } = useDrive();
+    const { userId, workspaceId } = useDrive();
     const area = useFamilyArea();
     const queryClient = useQueryClient();
     const me = useQuery(sessionQueryOptions).data;
@@ -495,6 +496,7 @@ function ShareForm({
         ) => Promise<void>,
     ) {
         operation.check();
+        requireChangeable(node.workspaceId, workspaceId);
         if (choice === 'off') {
             await grant(node, {});
             return node;
@@ -725,6 +727,7 @@ function ShareForm({
         if (!pin || next === target.role) return;
         setPending(target.id);
         try {
+            requireChangeable(node.workspaceId, workspaceId);
             const current = await currentNode(queryClient, node);
             const keys = await granteeKeys(userId, pin);
             const made = await clientFor(current.workspaceId).share(current, keys, next, {

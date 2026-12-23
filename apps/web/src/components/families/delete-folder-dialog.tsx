@@ -9,9 +9,11 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { Spinner } from '@/components/shared/motion';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
+import { useWaitingLoss } from '@/lib/drive/waiting-loss';
 import { afterFamilyChange } from '@/lib/families/families';
 import { errorCopy, outcomeCopy } from '@/lib/groups/copy';
 import { deleteFamilyFolder } from '@/lib/families/spaces';
@@ -43,6 +45,10 @@ export function DeleteFamilyFolderDialog({
     const queryClient = useQueryClient();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const lost = useWaitingLoss(
+        folder !== null,
+        ({ workspaceId }) => workspaceId === folder?.workspaceId,
+    );
 
     async function remove() {
         if (!folder) return;
@@ -94,6 +100,7 @@ export function DeleteFamilyFolderDialog({
                         kept stay with them.
                     </AlertDialogDescription>
                 </AlertDialogHeader>
+                <WaitingLossLine loss={lost} through="your links" />
                 {error && (
                     <p role="alert" className="text-sm text-destructive">
                         {error}
@@ -101,7 +108,11 @@ export function DeleteFamilyFolderDialog({
                 )}
                 <AlertDialogFooter>
                     <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-                    <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+                    <Button
+                        variant="destructive"
+                        disabled={busy || lost.state !== 'known'}
+                        onClick={() => void remove()}
+                    >
                         {busy && <Spinner className="size-4" />}
                         Delete
                     </Button>

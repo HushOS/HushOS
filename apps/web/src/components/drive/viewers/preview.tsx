@@ -29,6 +29,7 @@ import {
     type ReactNode,
 } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
+import { SentLine } from '@/components/drive/sent-line';
 import { SavedFromLinkLine, UnverifiedMark } from '@/components/drive/sharing/unverified-mark';
 import {
     archiveView,
@@ -65,6 +66,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { formatBytes, formatWhen, nodeSize } from '@/lib/drive/drive';
+import { sentOf } from '@/lib/drive/sent-by';
 import { archiveFormatOf } from '@/lib/archives/format';
 import { languageFor } from '@/lib/viewers/highlight';
 import {
@@ -222,6 +224,7 @@ export function Preview({
         : current;
     // The marks while editing: of the version the editor holds, never a newer one the listing shows.
     const marked = headerRow(shown, current, editing);
+    const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
     const previous = !version && !editing && index > 0 ? files[index - 1] : undefined;
     const next =
@@ -464,9 +467,13 @@ export function Preview({
                                 {!version && marked && (
                                     <SavedFromLinkLine node={marked} className="leading-snug" />
                                 )}
+                                {!version && sent && (
+                                    <SentLine sent={sent} className="text-[13px] leading-snug" />
+                                )}
                             </div>
+                            {/* Empty while who can open it isn’t known: then it isn’t there. */}
                             {access && !version && (
-                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:flex">
+                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:not-empty:flex">
                                     {access(shown)}
                                 </span>
                             )}

@@ -32,6 +32,7 @@ import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import { forgetSpaceReads } from '@/lib/drive/forget-space';
 import { useChangeFeed } from '@/lib/drive/feed';
+import { watchArrivals } from '@/lib/drive/arrivals';
 import { watchKept } from '@/lib/drive/kept-items';
 import { preloadViewers } from '@/lib/viewers/preload';
 import { resumePendingRotation } from '@/lib/drive/rotation';
@@ -136,6 +137,10 @@ export function DriveRuntime({ user }: { user: SessionUser }) {
     // What others' moves and renames replaced, looked at in the background as a feed says there is some.
     useEffect(() => {
         if (workspaceId) return watchKept(queryClient);
+    }, [workspaceId, queryClient]);
+    // What came through this person's links that let people add files.
+    useEffect(() => {
+        if (workspaceId) return watchArrivals(queryClient);
     }, [workspaceId, queryClient]);
     // The drive may be drawn from the workspace this device kept; when the server's turns out
     // another (a new grant or top folder), or refuses it, what was drawn is drawn again.

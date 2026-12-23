@@ -13,6 +13,7 @@ import {
     selectNodes,
     signedAsSaved,
     transactionKeeping,
+    walkAll,
     type NewFile,
     type Tx,
 } from './drive';
@@ -69,7 +70,23 @@ export async function listWaitingFiles(userId: string, after: string | null = nu
         )
         .orderBy(asc(driveSentFiles.objectId))
         .limit(WAITING_PAGE + 1);
-    return { rows: rows.slice(0, WAITING_PAGE), more: rows.length > WAITING_PAGE };
+    const page = rows.slice(0, WAITING_PAGE);
+    // The way up to each folder, itself included, and what of that is in the Trash.
+    const paths = await db.transaction((tx) =>
+        walkAll(tx, [...new Set(page.map(({ nodeId }) => nodeId))]),
+    );
+    return {
+        rows: page.map((row) => {
+            const path = paths.get(row.nodeId);
+            const own = path?.node.trashed_at ? [row.nodeId] : [];
+            return {
+                ...row,
+                path: path ? pathOf(path) : [row.nodeId],
+                trashed: [...(path?.trashedAncestors ?? []), ...own],
+            };
+        }),
+        more: rows.length > WAITING_PAGE,
+    };
 }
 
 export type SentFileAt = { workspaceId: string; linkId: string; id: string };

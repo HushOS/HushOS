@@ -47,6 +47,8 @@ import {
     nodeSize,
     refreshSharing,
 } from '@/lib/drive/drive';
+import { useWaitingLoss, waitingInMyTrash, type WaitingLoss } from '@/lib/drive/waiting-loss';
+import { WaitingLossLine } from '@/components/drive/waiting-loss';
 import { useOpenNode } from '@/lib/drive/open-node';
 import { cue } from '@/lib/platform/sounds';
 import { trashError } from '@/lib/drive/trash';
@@ -460,6 +462,17 @@ export function TrashView({
 
     const asked = confirm?.kind === 'one' ? [confirm.item] : deletable;
     const kept = confirm?.kind === 'many' ? picked.length - deletable.length : 0;
+    // What came through a link into a folder that goes, and hasn't been added.
+    const going = (confirm?.kind === 'empty' ? plan.going : asked).map(({ node }) => node);
+    // One's own is emptied whole by the server, with what this list doesn't show.
+    const whole = confirm?.kind === 'empty' && place.kind === 'mine';
+    const holds = whole || going.some(({ kind }) => kind === 'folder');
+    const loss = useWaitingLoss(
+        confirm !== null && holds,
+        ({ trashed }) => whole || going.some(({ id }) => trashed.includes(id)),
+        whole ? waitingInMyTrash : undefined,
+    );
+    const lost: WaitingLoss = holds ? loss : { state: 'known', files: 0 };
     const asking =
         confirm?.kind === 'empty'
             ? {
@@ -881,10 +894,15 @@ export function TrashView({
                         <AlertDialogTitle>{words.title}</AlertDialogTitle>
                         <AlertDialogDescription>{words.text}</AlertDialogDescription>
                     </AlertDialogHeader>
+                    <WaitingLossLine
+                        loss={lost}
+                        through={going.length === 1 ? 'its link' : 'their links'}
+                    />
                     <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>
                         <AlertDialogAction
                             variant="destructive"
+                            disabled={lost.state !== 'known'}
                             onClick={() => {
                                 const target = confirm;
                                 setConfirm(null);
