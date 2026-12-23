@@ -367,6 +367,10 @@ export function ImageEditor({
     const selectedNow = useRef<number | null>(null);
     const ops = useMemo(() => withTyped(history.ops, typing), [history, typing]);
     const [removeDetails, setRemoveDetails] = useState(resume?.removeDetails ?? false);
+    const detailsNow = useRef(removeDetails);
+    useLayoutEffect(() => {
+        detailsNow.current = removeDetails;
+    }, [removeDetails]);
     const [saved, setSaved] = useState(resume?.saved ?? UNEDITED);
     /* How many saves this session has made: the first of a HEIC or a motion photo makes a new file. */
     const [saveCount, setSaveCount] = useState(resume?.saveCount ?? 0);
@@ -441,6 +445,13 @@ export function ImageEditor({
             if (news.saved) {
                 setSaved(news.saved);
                 setSaveCount((count) => count + 1);
+                // Told at once, not with the next drawing: a close that waited for this save asks right after.
+                const ops = withTyped(historyNow.current.ops, typingNow.current);
+                dirtyNow.current = !sameEdit(
+                    { ops, removeDetails: detailsNow.current },
+                    news.saved,
+                );
+                onDirty(dirtyNow.current);
             }
             if (news.status !== undefined) setStatus(news.status);
             if (news.failure !== undefined) setFailure(news.failure);
@@ -450,7 +461,7 @@ export function ImageEditor({
                 setStale(news.stale);
             }
         },
-        [onTarget, onRead],
+        [onTarget, onRead, onDirty],
     );
     /* All that the save under way found out so far. */
     const heard = useRef<SaveNews>({});
@@ -584,16 +595,19 @@ export function ImageEditor({
         (): SessionToken => ({ opening: opening.current, account: deviceSession.generation() }),
         [],
     );
-    /* Handed over with a save on its way: the save goes on, for the editor that took it up. */
+    /*
+     * Handed over with a save on its way: the save goes on for the editor that took it up, as long as the
+     * session it began in stands. A lock ends that for good, though the same person unlocks again.
+     */
     const carriedOn = useRef(false);
     const live = useCallback(
         (taken: SessionToken) =>
-            (mounted.current || carriedOn.current) &&
+            (mounted.current || (carriedOn.current && stands())) &&
             !guard.current.discarded &&
             !sessionEnding() &&
             deviceSession.generation() === taken.account &&
             opening.current === taken.opening,
-        [guard],
+        [guard, stands],
     );
 
     // Leaving with unsaved changes asks; a save on its way is waited for.
@@ -1863,8 +1877,9 @@ export function ImageEditor({
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
+            {/* Its answers save the picture: not before there is one (a save taken up may be told first). */}
             <AlertDialog
-                open={stale !== null && !confirmTheirs}
+                open={stale !== null && !confirmTheirs && opened !== null}
                 onOpenChange={(open) => !open && setStale(null)}
             >
                 <AlertDialogContent>

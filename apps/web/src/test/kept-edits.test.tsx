@@ -32,21 +32,35 @@ vi.mock('@/lib/viewers/previews', async (original) => ({
 /* A save over the copy, on its way until the test says how it went. */
 const saves = vi.hoisted(() => ({
     from: [] as (string | null)[],
-    land: (() => {}) as (saved: { status: 'saved'; versionId: string }) => void,
+    land: (() => {}) as (
+        saved:
+            | { status: 'saved'; versionId: string }
+            | { status: 'stale'; currentVersionId: string },
+    ) => void,
     refuse: (() => {}) as (error: Error) => void,
 }));
-const opened = vi.hoisted(() => ({ bytes: [] as Uint8Array[] }));
+const opened = vi.hoisted(() => ({ bytes: [] as Uint8Array[], wait: Promise.resolve() }));
+/* What answers for a folder waits for. */
+const listing = { wait: Promise.resolve() };
+const gate = () => {
+    let open = () => {};
+    return {
+        wait: new Promise<void>((done) => (open = done)),
+        open: () => act(async () => open()),
+    };
+};
 vi.mock('@/lib/images/edit-run', async (original) => ({
     ...(await original<typeof EditRun>()),
     openImage: (bytes: Uint8Array) => {
         opened.bytes.push(bytes);
+        const shown = opened.wait;
         const summary = { width: 40, height: 30, kind: 'jpeg', alpha: false, location: false };
         return {
-            result: Promise.resolve({
+            result: shown.then(() => ({
                 summary: { ...summary, motion: false, grid: null },
                 preview: new Uint8Array(1),
                 mime: 'image/png',
-            }),
+            })),
             cancel: () => {},
         };
     },
@@ -91,6 +105,7 @@ const folder = (id: string, workspaceId: string) => ({ id, workspaceId, kind: 'f
 
 beforeEach(() => {
     opened.bytes.length = 0;
+    opened.wait = listing.wait = Promise.resolve();
     saves.from.length = 0;
     mine.length = 0;
     mine.push(row('copy', 'mine', 'top'));
@@ -109,13 +124,15 @@ async function turn() {
 /* A family's photo Maya may only look at now, turned, and saved to her own files if she did that. */
 async function editing(copied: boolean) {
     const client = new QueryClient();
-    client.fetchQuery = (async ({ queryKey }: { queryKey: readonly unknown[] }) =>
-        queryKey.includes('summer')
+    client.fetchQuery = (async ({ queryKey }: { queryKey: readonly unknown[] }) => {
+        await listing.wait;
+        return queryKey.includes('summer')
             ? { folder: folder('summer', 'family'), children: [theirs] }
             : {
                   folder: folder('top', 'mine'),
                   children: [...mine],
-              }) as typeof client.fetchQuery;
+              };
+    }) as typeof client.fetchQuery;
     const app = (page: boolean) => (
         <QueryClientProvider client={client}>
             {page && (
@@ -228,7 +245,39 @@ test('closing waits for a save on its way instead of asking to discard', async (
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByText('The photo')).toBeTruthy();
     await act(async () => saves.land({ status: 'saved', versionId: 'v-2' }));
+    // Neither open nor behind a question about changes that are saved.
+    expect(screen.queryByText('Discard your changes?')).toBeNull();
     expect(viewer()).toBeNull();
+});
+
+/*
+ * Locked while the carried save still asks where its file is, and unlocked by the same person. Fails if it
+ * goes on into the new session, with nobody there to hear of it.
+ */
+test('a save on its way ends with a lock, and an unlock doesn’t bring it back', async () => {
+    const { familyLetsGo } = await editing(true);
+    const answer = gate();
+    listing.wait = answer.wait;
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await familyLetsGo();
+    await act(async () => authClient.store.setState({ unlockedUserId: null }));
+    await act(async () => authClient.store.setState({ unlockedUserId: 'maya' }));
+    await answer.open();
+    expect(saves.from).toEqual([]);
+});
+
+/* Fails if the question about somebody else's version comes before the picture, when its answers save nothing. */
+test('somebody else’s version is asked about once the picture is there to save', async () => {
+    const { familyLetsGo } = await editing(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const picture = gate();
+    opened.wait = picture.wait;
+    await familyLetsGo();
+    await act(async () => saves.land({ status: 'stale', currentVersionId: 'v-other' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await picture.open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Save on top' }));
+    expect(saves.from).toEqual(['v-copy', 'v-other']);
 });
 
 /*
