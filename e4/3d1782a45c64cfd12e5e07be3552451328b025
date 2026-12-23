@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_3a7a6d35f66913 769-772,781,792,808
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  s_4677cab5ae2f49::t_1f09de412653bc 105,109,119
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_5056ce0550b98f 6133-6137,6142-6145
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_d3079bd3527904 717-722,728
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_a4fd5da3f61db5 522-523,545-550,664-667
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_b17762e1cbdaea 381-383,402,462-464,482
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e43d1782a45c64cfd12e5e07be3552451328b025",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
