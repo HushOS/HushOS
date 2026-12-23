@@ -1,0 +1,21 @@
+.github/undo.py
+  s_19ff629f69ca88::t_495a13f81a4062 1-46
+.github/workflows/cases.yml
+  s_19ff629f69ca88::t_0d568065de4407 1-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cf1c24d1ac70accdf4b4e70106b0ef56473d98f0",
+  "prompts": {},
+  "sessions": {
+    "s_19ff629f69ca88": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af1fd32fa66920c76",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
