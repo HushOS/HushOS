@@ -236,9 +236,9 @@ private fun FamilySync.rotatingCall(summary: GroupSummary, names: (String) -> St
         Staged.Waiting -> Rotated.Waiting
     }
 
-/* The web's documents-cleared words: a folder's document that didn't open while its keys were replaced started again empty. */
+/* The web's documents-cleared words: a folder's document that didn't open during a key change is empty now. */
 fun clearedWords(kind: String): String =
-    "A family folder’s ${if (kind == "tags") "tags" else "settings"} couldn’t be opened while its keys were replaced, and started again empty."
+    "A family folder’s ${if (kind == "tags") "tags" else "settings"} couldn’t be opened during a key change, and are now empty."
 
 /* The steps a removal shows as it goes (the web's RemovalStep). */
 enum class RemovalStep { DEMOTE, HOLD, FINISH, REMOVE }

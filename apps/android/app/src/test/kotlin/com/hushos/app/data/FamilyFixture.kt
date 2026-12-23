@@ -145,13 +145,13 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 16: who waits to be let in, as JSON rows. */
     val pendingRows = ServedRows()
     /* Every body routes 17 and 18 were sent, in order, byte for byte. */
-    val callBodies = java.util.Collections.synchronizedList(ArrayList<String>())
+    val callBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
     /* How route 17 answers each call, in turn (empty: apply it as the server would). Each sees the body. */
     val admitAnswers = java.util.concurrent.ConcurrentLinkedQueue<(JSONObject) -> Pair<Int, JSONObject>?>()
     /* Routes 11, 13 and 26 (invite, cancel an invitation, turn down): answered with this while set, else taken. */
     @Volatile var manageAnswer: Pair<Int, JSONObject>? = null
     /* Every route 11 body, in order (an invitation the server took keeps the id its statement was signed for). */
-    val invites = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+    val invites = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     /* Route 12: the invitations still open, as JSON rows; route 13 takes one away. */
     val invitationRows = ServedRows()
     /* Route 12's answer instead of the rows (a failure, a lost session), while set. */
@@ -164,26 +164,26 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 16's answer instead of the rows (a failure, a lost session), while set. */
     @Volatile var pendingAnswer: Pair<Int, JSONObject>? = null
     /* Route 22: each grants post (workspace, body), and how it is answered (null: taken). */
-    val grantPosts = java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>())
+    val grantPosts = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
     @Volatile var grantsAnswer: Pair<Int, JSONObject>? = null
 
     /* Route 18 (a role change): how each call is answered, in turn (empty: applied as the server would). */
     val memberAnswers = java.util.concurrent.ConcurrentLinkedQueue<(JSONObject) -> Pair<Int, JSONObject>?>()
     /* Every route 18 call, by whom it changes and its body, in order. */
-    val memberCalls = java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>())
+    val memberCalls = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
     /* A person's name and address as route 3 names them: Grace's, or what FakeDrive.another was given. */
     private fun nameOf(person: FakeDrive.Person) = if (person.id == server.grace.id) "Grace Hopper" else server.others.values.firstOrNull { it.first.id == person.id }?.second ?: "Someone"
     private fun emailOf(person: FakeDrive.Person) = if (person.id == server.grace.id) "grace@example.org" else server.others.entries.firstOrNull { it.value.first.id == person.id }?.key ?: ""
 
     /* People let in since (route 17): routes 3 and 6 name them and serve their identities beside Sam's and Maya's. */
-    val joined = java.util.Collections.synchronizedList(ArrayList<FakeDrive.Person>())
+    val joined = java.util.concurrent.CopyOnWriteArrayList<FakeDrive.Person>()
     /* The successions the chain carries (a manager role taken away replaces the family's key), served on route 5. */
-    val successions = java.util.Collections.synchronizedList(ArrayList<SignedGroupStatement>())
+    val successions = java.util.concurrent.CopyOnWriteArrayList<SignedGroupStatement>()
 
     /* Route 20's answer: null leaves (and the server then answers not-member), else this refusal. */
     @Volatile var leaveRefusal: Pair<Int, JSONObject>? = null
     /* What each leave asked to end (`endsLapsed`). */
-    val leaves = java.util.Collections.synchronizedList(ArrayList<List<String>>())
+    val leaves = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
     @Volatile var notMember = false
     /* Route 25 lists the family folder (false: deleted elsewhere, the family still listed). */
     @Volatile var areaListed = true
@@ -206,7 +206,7 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var servedRootId: String? = null
     /* Runs as route 5 is answered: another process at work meanwhile. */
     @Volatile var onRosters: (() -> Unit)? = null
-    val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+    val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     // Core 5b: removals, marking the departed left, key replacements and folder deletions.
     /* Who has left and isn't marked left yet: route 3 no longer lists them active, the member list still does. */
@@ -221,11 +221,11 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 9: the seals of the family's key each call carried, in order. */
     val keySealPuts = java.util.Collections.synchronizedList(ArrayList<JSONArray>())
     /* Route 28's calls (the run each names), and its answer: null puts the key again. */
-    val previousRoots = java.util.Collections.synchronizedList(ArrayList<String>())
+    val previousRoots = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
     val holdRows = ServedRows()
     /* Route 27: each hold asked, by whom it holds, and how it is answered while set (else placed). */
-    val holdsAsked = java.util.Collections.synchronizedList(ArrayList<String>())
+    val holdsAsked = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile var holdAnswer: Pair<Int, JSONObject>? = null
     /* The removal preview's plans (route 19, asked first). */
     @Volatile var previewPlans: JSONArray = JSONArray()
@@ -235,7 +235,7 @@ class FamilyFixture(val server: FakeDrive) {
     val documentReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var documentsFailFrom = Int.MAX_VALUE
     /* Routes 19, 7, 24 and the deletion: each call (its route's last segment, its body) in order, and scripted answers in turn. */
-    val rotatingCalls = java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>())
+    val rotatingCalls = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
     val rotatingAnswers = java.util.concurrent.ConcurrentLinkedQueue<(String, JSONObject) -> Pair<Int, JSONObject>?>()
 
     val summary get() = GroupSummary(groupId, "family", "Lindqvist family", emptyList(), groupState, chain.size.toLong(), 1L)
@@ -256,7 +256,7 @@ class FamilyFixture(val server: FakeDrive) {
         com.hushos.core.DocumentContext(workspaceId, "tags", version.toULong()), areaKey, base64urlDecode(envelope))
 
     /* Every document write (PUT) the family folder was sent, as (kind, version it was based on). */
-    val documentWrites = java.util.Collections.synchronizedList(ArrayList<Pair<String, Int>>())
+    val documentWrites = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Int>>()
 
     /* A workspace document of `kind` sealed under the family folder's first key at `version`, as a member's web wrote it. */
     fun sealedDocument(kind: String, version: Int, json: String): String = base64urlEncode(com.hushos.core.documentSeal(

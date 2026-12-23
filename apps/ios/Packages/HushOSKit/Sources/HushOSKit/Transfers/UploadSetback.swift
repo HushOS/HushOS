@@ -62,6 +62,13 @@ public enum UploadSetback: Equatable, Sendable {
     }
 }
 
+/* The folder an upload was to go into is gone, by the server's own word (Vault.intoFolder): its Retry saves it in Files. Android says the same. */
+public struct FolderGone: WordedError, Equatable {
+    public static let words = "Its folder is gone. Retry saves it in Files."
+    public init() {}
+    public var errorDescription: String? { Self.words }
+}
+
 extension Vault {
     /*
      * What becomes of `sealed`, refused with `error`. The server lets go of one that is to begin again (closed, or `rekeyed`: a

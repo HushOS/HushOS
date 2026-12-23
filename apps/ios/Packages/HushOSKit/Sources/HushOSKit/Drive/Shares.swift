@@ -1,4 +1,5 @@
 import Foundation
+import os
 import HushOSCore
 
 /* A share as received, with its root opened under the key the granter sealed to this identity. */
@@ -13,6 +14,14 @@ public struct ShareMount: Sendable, Identifiable {
     public var id: String { share.id }
     /* What was shared, whether or not it opens here. */
     public var place: NodeRef { NodeRef(workspaceId: share.workspaceId, nodeId: share.node.id) }
+}
+
+/* What is shared with this account, by when it was asked for: `number` counts every ask of this process, whichever session's. */
+public struct ShareList: Sendable {
+    public let number: Int
+    public let mounts: [ShareMount]
+
+    static let asked = OSAllocatedUnfairLock(initialState: 0)
 }
 
 extension Sequence<ShareMount> {
@@ -175,8 +184,31 @@ extension Vault {
      * keys and adopted as a root of its own: everything below opens like any
      * other folder, in the granter's workspace.
      */
-    public func mountShares() async throws -> [ShareMount] {
+    public func mountShares() async throws -> [ShareMount] { try await listShares().mounts }
+
+    /*
+     * The shares, asked for now and taken in, in the order they were asked for. One that a later one overtook, on its way or
+     * while its people are looked up, puts none of its rows or keys here from then on: whoever asked for it gets the later list,
+     * which says more than it asked. The later one waits for nothing of it but its turn at the contact guard (withGuardTurn).
+     */
+    public func listShares() async throws -> ShareList {
+        let number = ShareList.asked.withLock { $0 += 1; return $0 }
         let shares = try await api.sharedWithMe()
+        if (sharesTaken?.number ?? 0) < number { sharesTaken = (number, Task { try await takeIn(shares, as: number) }) }
+        while let taken = sharesTaken {
+            let list = await taken.list.result
+            if sharesTaken?.number == taken.number { return ShareList(number: taken.number, mounts: try list.get()) }
+        }
+        throw CancellationError()
+    }
+
+    /* A list being taken in stops where a later one is here: what it would put in this vault is older. */
+    private func stillNewest(_ number: Int) throws {
+        if let taken = sharesTaken?.number, taken > number { throw CancellationError() }
+    }
+
+    private func takeIn(_ shares: [SharedWithMeView], as number: Int) async throws -> [ShareMount] {
+        try stillNewest(number)
         // Two on one item: the viewer's, as the server has it.
         shareRoles = shares.reduce(into: [:]) { roles, share in
             if roles[share.workspaceId.lowercased()]?[share.node.id] != "viewer" { roles[share.workspaceId.lowercased(), default: [:]][share.node.id] = share.role }
@@ -188,6 +220,7 @@ extension Vault {
         let pass = MountPass()
         var mounts: [ShareMount] = []
         for share in shares {
+            try stillNewest(number)
             do {
                 try Self.checkReceived(share, ownWorkspace: own)
                 // Never into a family folder: its items open only through its area ledger (admitShare), checked again below.
@@ -198,6 +231,7 @@ extension Vault {
                 } catch GuardError.unreadable {
                     throw GranterTrust.unchecked
                 }
+                try stillNewest(number)
                 let root = try openReceived(share, granter: granter, identities: identities)
                 var mount = ShareMount(share: share, root: root, error: nil)
                 if let from = share.family {
@@ -210,6 +244,7 @@ extension Vault {
                 }
                 mounts.append(mount)
             } catch {
+                try stillNewest(number)
                 mounts.append(ShareMount(share: share, root: nil, error: ErrorWords.say(error, otherwise: "This couldn’t be opened. Try again.") ?? "This couldn’t be opened. Try again.", trust: error as? GranterTrust))
             }
         }

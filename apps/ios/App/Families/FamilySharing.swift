@@ -2,14 +2,14 @@ import HushOSKit
 import SwiftUI
 
 /*
- * Sharing from family folders on the family's page (docs/family-sharing-design.md 1, 5): the
- * Sharing setting (Off, Managers, Everyone), a manager's to change and everyone's to read, and,
- * for managers, Shared outside the family: every share and link made from the family's folders,
- * with who made it, to whom, and End.
+ * Sharing from family folders on the family's page (docs/family-sharing-design.md 1, 5): who can
+ * share outside the family (No one, Managers, Everyone), a manager's to change and everyone's to
+ * read, and, for managers, Shared outside the family where there is any: every share and link made
+ * from the family's folders, with who made it, to whom, and End.
  */
 extension DriveStore {
     /*
-     * The family's Sharing setting changed, as the session's own work: kept on this phone when no answer came, said
+     * Who can share changed, as the session's own work: kept on this phone when no answer came, said
      * when refused, and the member list read again after (`readAgain`), so what the setting shows next is the list's.
      */
     func changeSharing(_ summary: GroupSummary, to policy: SharingPolicy) async {
@@ -47,16 +47,17 @@ extension DriveStore {
         try await GroupsAPI(drive: vault.api).familyShares(groupId)
     }
 
-    /* A shared item's name, opened through the family folder's keys as listings open it; nil when this phone can't name it. */
-    func familyItemName(_ row: FamilyShareRow) async -> String? {
-        if let known = known(row.nodeId, in: row.workspaceId) { return known.name }
-        return await vault.item(NodeRef(workspaceId: row.workspaceId, nodeId: row.nodeId))?.name
+    /* A shared item, opened through the family folder's keys as listings open it; nil when this phone can't name it. */
+    func familyItem(_ row: FamilyShareRow) async -> Opened? {
+        if let known = known(row.nodeId, in: row.workspaceId) { return known }
+        return await vault.item(NodeRef(workspaceId: row.workspaceId, nodeId: row.nodeId))
     }
 }
 
-/* The Sharing setting and, for managers, Shared outside the family. */
+/* Who can share and, for managers, Shared outside the family. */
 struct FamilySharingSections: View {
     @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
     let summary: GroupSummary
     let view: FamilyView
 
@@ -65,7 +66,7 @@ struct FamilySharingSections: View {
     /* The choice being sent: what the setting shows, locked, until the member list is read again. */
     @State private var sending: SharingPolicy?
     @State private var listing: FamilySharesListing?
-    @State private var names: [String: String] = [:]
+    @State private var items: [String: Opened] = [:]
     @State private var listError: String?
     /* Counts the reads of the list: the one asked for last is the one shown. */
     @State private var reads = 0
@@ -83,17 +84,19 @@ struct FamilySharingSections: View {
     var body: some View {
         Section {
             if manages {
-                HStack(spacing: Alpine.Space.s2) {
-                    Text("Sharing").foregroundStyle(Alpine.ink).accessibilityHidden(true)
-                    Spacer(minLength: Alpine.Space.s2)
+                // The choice under its words at the largest text sizes: beside them "Everyone" was cut into pieces.
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Alpine.Space.s1)) : AnyLayout(HStackLayout(spacing: Alpine.Space.s2))
+                layout {
+                    Text(FamilySharingWords.whoCan).foregroundStyle(Alpine.ink).accessibilityHidden(true)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: Alpine.Space.s2) }
                     if sending != nil { ProgressView().controlSize(.small).accessibilityLabel("Saving") }
-                    Picker("Sharing", selection: Binding(get: { sending ?? view.sharing }, set: { choose($0) })) {
+                    Picker(FamilySharingWords.whoCan, selection: Binding(get: { sending ?? view.sharing }, set: { choose($0) })) {
                         ForEach(Self.choices, id: \.self) { policy in Text(FamilySharingWords.label(policy)).tag(policy) }
                     }
                     .pickerStyle(.menu).tint(Alpine.primary).labelsHidden()
                     .disabled(view.unknownPolicies || sending != nil || !checked)
                 }
-                // 56pt, as the rows under "Shared outside the family": the menu's own height plus the list's insets came to 65.
+                .padding(.vertical, Alpine.Space.s1)
                 .frame(minHeight: Theme.row)
                 .itemRow()
                 .alert(FamilySharingWords.narrowTitle, isPresented: Binding(get: { narrowing != nil }, set: { if !$0 { narrowing = nil } })) {
@@ -105,41 +108,49 @@ struct FamilySharingSections: View {
                     Text(FamilySharingWords.unknownPolicies).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).alpineRow()
                 }
             } else {
-                LabeledContent("Sharing", value: FamilySharingWords.label(view.sharing)).alpineRow()
+                SettingsRow(title: FamilySharingWords.whoCan, value: FamilySharingWords.label(view.sharing)).alpineRow()
             }
         }
-        if manages {
+        .task(id: "\(view.sharesAsOf)-\(manages)") { if manages { await load() } }
+        // Only with something in it, or a reason it couldn't be read.
+        if manages, listError != nil || listing?.rows.isEmpty == false {
             Section {
                 if let listError {
                     Text(listError).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow()
                     Button("Try again") { Task { await load() } }.foregroundStyle(Alpine.primary).alpineRow()
                 } else if let listing {
-                    if listing.rows.isEmpty {
-                        Text(FamilySharingWords.nothingShared).font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
-                    }
                     ForEach(listing.rows) { row in shareRow(row) }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s2).bareRow()
                 }
             } header: {
                 SectionTitle("Shared outside the family")
             }
-            .task(id: view.sharesAsOf) { await load() }
         }
     }
 
     @ViewBuilder private func shareRow(_ row: FamilyShareRow) -> some View {
-        let with = row.isLink ? "Link" : "With \(row.grantee?.shown ?? "someone")"
-        let detail = row.sharedBy.map { "Shared by \($0.shown) · \(with)" } ?? with
-        HStack(spacing: Alpine.Space.s3) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(names[row.id] ?? "An item").foregroundStyle(Alpine.ink).lineLimit(1)
-                Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+        let name = items[row.id]?.name ?? "An item"
+        let by = (row.sharedBy?.shown).map { " · shared by \($0)" } ?? ""
+        HStack(spacing: Alpine.Space.s1) {
+            HStack(spacing: Alpine.Space.s3) {
+                if let item = items[row.id] { FileMark(item: item) } else { Image(systemName: "questionmark.folder").foregroundStyle(Alpine.inkMuted).frame(width: Theme.mark) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).foregroundStyle(Alpine.ink).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    // Whole: this is who can see it.
+                    Text((row.isLink ? FamilySharingWords.link(password: row.hasPassword == true) : "With \(row.grantee?.shown ?? "someone")") + by).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: Alpine.Space.s2)
-            Button("End", role: .destructive) { ending = row }
-                .buttonStyle(.borderless).disabled(endingIds.contains(row.id))
+            .accessibilityElement(children: .combine)
+            Menu {
+                Button("End this share", systemImage: "minus.circle", role: .destructive) { ending = row }.menuItems()
+            } label: {
+                Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless).disabled(endingIds.contains(row.id))
+            .accessibilityLabel("More for \(name)")
+            .padding(.trailing, -Alpine.Space.s3)
         }
+        .padding(.vertical, 6)
         .frame(minHeight: Theme.row)
         .itemRow()
         .alert(FamilySharingWords.endTitle, isPresented: Binding(get: { ending == row }, set: { if !$0 { ending = nil } })) {
@@ -180,18 +191,19 @@ struct FamilySharingSections: View {
         let mine = reads
         do {
             let read = try await store.familySharesListing(summary.id)
-            var found: [String: String] = [:]
-            for row in read.rows { if let name = await store.familyItemName(row) { found[row.id] = name } }
+            var found: [String: Opened] = [:]
+            for row in read.rows { if let item = await store.familyItem(row) { found[row.id] = item } }
             // An earlier read still naming its items would put back what a key change ended meanwhile.
             guard mine == reads else { return }
             listing = read
-            names = found
+            items = found
             // A question about a share that ended meanwhile goes with its row.
             if let asked = ending, !read.rows.contains(where: { $0.id == asked.id }) { ending = nil }
             listError = nil
         } catch {
             guard mine == reads else { return }
-            if let words = ErrorWords.say(error, otherwise: "Try again.") { listError = "Couldn’t load what’s shared. " + words }
+            // A read given up (the page left) says nothing.
+            if ErrorWords.say(error) != nil { listError = "Couldn’t load what’s shared." }
         }
     }
 

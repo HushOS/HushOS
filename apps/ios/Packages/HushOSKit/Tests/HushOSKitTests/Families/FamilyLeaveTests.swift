@@ -138,7 +138,7 @@ extension OnFakeDrive {
             func member(_ id: String, state: String = "active") -> GroupDetail.Member {
                 GroupDetail.Member(userId: id, name: id, email: nil, state: state, roles: [])
             }
-            let ends = "Nobody else is in Lindqvist family, so leaving ends it. \(FamilyLeave.whatGoes)"
+            let ends = "Nobody else is in Lindqvist family, so leaving ends it. You lose the family folders, not your own files."
             #expect(FamilyLeave.body(family: "Lindqvist family", members: nil) == FamilyLeave.whatGoes, "an unknown member list read as the only one")
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me")]) == ends)
             #expect(FamilyLeave.body(family: "Lindqvist family", members: [member("me"), member("sam")]) == FamilyLeave.whatGoes)

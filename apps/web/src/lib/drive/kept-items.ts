@@ -1,5 +1,5 @@
 import type { NodeView } from '@hushos/drive/api';
-import type { DriveClient, KeptPass, ReplacedPass } from '@hushos/drive/client';
+import type { DriveClient, DriveNode, KeptPass, ReplacedPass } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
 import { authClient } from '@/lib/auth/auth-client';
@@ -183,12 +183,17 @@ async function look(workspaceId: string, drive: Drive) {
     const options = {
         stands,
         onRestored: noteRestored,
-        changeKeys: (node: NodeView) => changeKeys(client, node),
     };
+    const keysBy = (kept: boolean) => (node: NodeView) => changeKeys(client, node, stands, kept);
     try {
         const known = new Map(Object.entries(checked.left));
         const left = await through(known, (from) =>
-            client.settleKept(workspaceId, { ...options, known, ...(from ? { from } : {}) }),
+            client.settleKept(workspaceId, {
+                ...options,
+                changeKeys: keysBy(true),
+                known,
+                ...(from ? { from } : {}),
+            }),
         );
         // After what moves left, which gives an item its own key back first.
         let compared = checked.compared && {
@@ -201,6 +206,8 @@ async function look(workspaceId: string, drive: Drive) {
             const items = await through(before, async (from) => {
                 const pass = await client.settleReplaced(workspaceId, {
                     ...options,
+                    // What a key change replaced is no kept item: that none is kept says nothing of it.
+                    changeKeys: keysBy(false),
                     known: { items: before, reach },
                     rest: () => settledPage(client, stands),
                     ...(from ? { from } : {}),
@@ -225,13 +232,33 @@ async function look(workspaceId: string, drive: Drive) {
         if (shown) void queries?.invalidateQueries({ queryKey: driveKeys.all });
     }
 }
-/* New keys for one item, behind whatever this browser is walking in that drive already. */
-async function changeKeys(client: DriveClient, node: NodeView) {
-    const work = () => client.changeKeptKeys(node);
-    if (groupOfSpace(node.workspaceId) === null) return changeKeysInTurn(work);
-    const outcome = await folderWalkLock(node.workspaceId, work);
+/*
+ * New keys for one item, behind whatever this browser is walking in that drive already. One `kept` may
+ * have been given them by that walk: it is asked for again first.
+ */
+async function changeKeys(
+    client: DriveClient,
+    node: NodeView,
+    stands: () => boolean,
+    kept: boolean,
+) {
+    const outcome = await inTurn(node.workspaceId, stands, () => client.changeKeptKeys(node, kept));
     if (outcome === 'rekeyed') countFinishedRotation();
     return outcome;
+}
+function inTurn<T>(workspaceId: string, stands: () => boolean, work: () => Promise<T>) {
+    const walk = () =>
+        folderWalkLock(workspaceId, async () => {
+            // The wait may have been long: locked by then, nothing of it goes to the server.
+            if (!stands()) throw new Error('Unlock your account first.');
+            return work();
+        });
+    return groupOfSpace(workspaceId) === null ? changeKeysInTurn(walk) : walk();
+}
+/* Try again, by hand, on an item no key change could open: a look, and new keys if it opens now. */
+export function tryAgain(node: DriveNode) {
+    const { workspaceId } = node;
+    return inTurn(workspaceId, sessionNow(), () => clientFor(workspaceId).tryAgain(node));
 }
 function start(workspaceId: string, drive: Drive) {
     const running = inOneTab(workspaceId, () => look(workspaceId, drive)).finally(() => {

@@ -174,6 +174,7 @@ export function Preview({
     place,
     onChange,
     onEnded,
+    onOpen,
     onDownload,
     onShare,
     onInfo,
@@ -192,6 +193,8 @@ export function Preview({
      * is open. One that does stays until the person closes it.
      */
     onEnded?: () => void;
+    /* Whether the viewer is open, each time that changes. */
+    onOpen?: (open: boolean) => void;
     onDownload: (node: DriveNode) => void;
     /* Where the person may share the file, Share in the header. */
     onShare?: (node: DriveNode) => void;
@@ -235,6 +238,7 @@ export function Preview({
             ? files[index + 1]
             : undefined;
     const open = shown !== null;
+    useEffect(() => onOpen?.(open), [onOpen, open]);
     useStepKey('ArrowLeft', previous, open, onChange);
     useStepKey('ArrowRight', next, open, onChange);
     // On a touch screen, a swipe across the body does what the arrows do.

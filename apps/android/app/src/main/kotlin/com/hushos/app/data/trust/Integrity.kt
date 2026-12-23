@@ -218,6 +218,9 @@ fun writerName(name: String, email: String? = null): String {
     return if (address == null || address.equals(shown, ignoreCase = true)) shown else "$shown ($address)"
 }
 
+/* A person in a line about them: their name as above, or their address where nothing of it can be shown; null where neither can. */
+fun lineName(name: String, email: String?): String? = shownName(name) ?: email?.let(::shownAddress)
+
 fun seenByOf(node: NodeView, trust: Trust?): SeenBy? {
     trust ?: return null
     if (!unmarked(worstOf(node, trust).integrity)) return null

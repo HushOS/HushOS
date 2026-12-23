@@ -74,7 +74,7 @@ public enum ManageWords {
     }
     public static let noSeal = "Another manager needs to open the family first. Try again later."
     public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."
-    public static let poolFull = "Their files don’t fit in the family’s free space. Free up space, then let them in."
+    public static let poolFull = "Their files don’t fit in the family’s space. Make room, then let them in."
 
     /* A folder's document that didn't open while its keys were replaced (the web's and Android's words). */
     static func cleared(_ kind: String) -> String {

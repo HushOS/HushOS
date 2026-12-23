@@ -41,14 +41,14 @@ export async function readyFile(
 async function asItIs(file: File, bytes: Blob, signal: AbortSignal): Promise<ReadyFile> {
     signal.throwIfAborted();
     const mime = file.type || null;
-    const thumbnail = await renderThumbnail(file, mime).catch(() => null);
+    const made = await renderThumbnail(file, mime).catch(() => null);
     return {
         ...aboutOf(file),
         name: file.name,
         mime,
         size: bytes.size,
         bytes,
-        thumbnail: thumbnail && new Uint8Array(await thumbnail.arrayBuffer()),
+        thumbnail: made?.picture ? new Uint8Array(await made.picture.arrayBuffer()) : null,
     };
 }
 

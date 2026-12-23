@@ -46,6 +46,7 @@ import com.hushos.app.data.transfers.attempt
 import com.hushos.app.data.transfers.stoppable
 import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import java.io.File
 import java.util.UUID
@@ -80,6 +81,9 @@ object TransferQueue {
     private const val GONE = "The file isn’t there any more. Pick it again."
     /* A copy an earlier version left without saying where it goes: its row has no folder, and Retry takes your own files. */
     const val NO_FOLDER = "Its folder isn’t known any more. Retry saves it in Files."
+    const val FOLDER_GONE = "Its folder is gone. Retry saves it in Files."
+    /* Whether Retry takes a failed upload into your own files, under a name free there, for want of its folder. */
+    fun savesInFiles(reason: String?): Boolean = reason == NO_FOLDER || reason == FOLDER_GONE
     /* An upload the person cancelled whose copy the disk didn't let go of: only to be removed, never sent again. */
     const val CANCELLED = "Cancelled, but still on this phone. Remove it from the list."
 
@@ -91,6 +95,7 @@ object TransferQueue {
     fun reasonWords(message: String?): String {
         val said = message.orEmpty()
         return when {
+            savesInFiles(said) -> said
             said.contains("reach", ignoreCase = true) || said.contains("network", ignoreCase = true) -> "Couldn’t reach HushOS. Check your connection and try again."
             said.contains("gone", ignoreCase = true) || said.contains("Pick it again") -> "The file isn’t there any more. Pick it again."
             said.contains("Sign in", ignoreCase = true) -> "Sign in again to finish this."
@@ -220,6 +225,17 @@ object TransferQueue {
 
     /* A place for one of them, its own whatever `name` it goes up under: two may have the same. */
     fun capture(context: Context, name: String) = File(taken(context), "${UUID.randomUUID()}_$name")
+
+    /*
+     * Whether the phone has room for a photo the camera is about to write, made by clearing caches where it takes that: a camera
+     * without it comes back as if cancelled. Not on the main thread.
+     */
+    fun roomToCapture(context: Context): Boolean = context.filesDir.usableSpace >= CAPTURE_ROOM || runCatching {
+        val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
+        storage.allocateBytes(storage.getUuidForPath(context.filesDir), CAPTURE_ROOM)
+    }.isSuccess
+    private const val CAPTURE_ROOM = 32L * 1024 * 1024
+    const val NO_CAPTURE_ROOM = "Free up some space, then try again."
 
     /* The name one goes up under. */
     fun capturedName(file: File) = file.name.substringAfter('_')
@@ -497,6 +513,8 @@ object TransferQueue {
             for (failed in records.all().filter { it.kind == UPLOAD && it.family.equals(groupId, ignoreCase = true) }) {
                 val landed = if (failed.slot != null) dropSlotHere(failed.slot, failed.id) else drop(failed.ledgerKey, failed.file, failed.id)
                 write {
+                    // Retried into Files meanwhile (ofItsOwn): nothing of the family's any more.
+                    if (!records.has(failed.id)) return@write
                     if (landed) { records.forget(failed.id); uploaded(failed.id) }
                     else records.record(failed.copy(file = null, reason = FamilyWords.NOT_IN_FAMILY))
                 }
@@ -519,6 +537,7 @@ object TransferQueue {
      * record goes once the new job is queued. An upload's new job keeps the failed one's ledger key (`ledger`, the first
      * job's id): it settles what that key reserved first, or ends as uploaded by its landed row, never sending the file
      * again. Nothing is moved, so a process dying anywhere in a Retry leaves nothing behind but the row to retry again.
+     * One that goes into Files instead (savesInFiles) is an upload of its own (`ofItsOwn`).
      */
     /* A Retry's outcome: sent (queued again), its file gone, or a save that still couldn't be kept (its edit and row intact). */
     enum class Retry { SENT, GONE, NOT_KEPT }
@@ -620,6 +639,10 @@ object TransferQueue {
             } else if (failed.slot != null) {
                 if (WriteBacks.pending(context, failed.slot) == null) return Retry.GONE
                 enqueueSlot(context, failed.slot, failed.name, failed.family, generation)
+            } else if (savesInFiles(failed.reason)) {
+                val copy = ofItsOwn(context, failed, job, generation) ?: return Retry.GONE
+                enqueueJob(context, job, copy, failed.mime, failed.folder!!, null, null, job.toString(), Shared.session(context))
+                return Retry.SENT
             } else if (!retryUpload(failed, job) { id, ledger ->
                     enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
                         failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
@@ -631,6 +654,44 @@ object TransferQueue {
         // Under the wipe's lock: a sign-out meanwhile finds the list written already, never written back after it.
         Reservations.whileAccount(generation) { records.forget(failed.id) }
         return Retry.SENT
+    }
+
+    /*
+     * A failed upload's copy made an upload of its own, `job`'s, into `failed.folder` of your own files, and the failed one over
+     * for good: where the copy is now, or null when it is gone. In a folder and under a ledger key of its own, so nothing that
+     * ends the failed one takes the copy with it: its family left, or a completion of it that landed after all (the file may be
+     * in two places then, never in none). The folder's rename is the step: the note is in it already, so a process that dies
+     * after it has the copy sent to Files (`adopt`); before it, the row stands. Throws while the disk refuses: the row stays.
+     */
+    private fun ofItsOwn(context: Context, failed: FailedTransfer, job: UUID, generation: Long): File? {
+        if (failed.sourceGone() || failed.folder == null) return null
+        val copy = File(failed.file!!)
+        val from = copy.parentFile!!
+        val to = File(from.parentFile, job.toString())
+        val jobs = runCatching { WorkManager.getInstance(context).getWorkInfosByTag("ledger:${failed.ledgerKey}").get() }.getOrDefault(emptyList()).map { it.id.toString() }
+        val instead = jobs.toSet() + failed.id
+        Reservations.whileAccount(generation) {
+            WaitingCopies.write(from, WaitingCopies.Note(Shared.session(context)?.let(::accountTag), failed.name, copy.length(), failed.mime, failed.folder, null, null, instead))
+            JobNames.of(context).put(job.toString(), failed.name)
+            WaitingCopies.claim(to)
+            try {
+                if (!from.renameTo(to)) throw java.io.IOException("The upload’s copy couldn’t be moved.")
+                over(context, instead)
+            } catch (error: Exception) {
+                to.renameTo(from)
+                WaitingCopies.release(to)
+                throw error
+            }
+            WaitingCopies.release(from)
+        } ?: throw SessionEnded()
+        return File(to, copy.name)
+    }
+
+    /* Failed uploads another one was made from: their rows go, and their jobs WorkManager still lists make no new ones. */
+    private fun over(context: Context, jobs: Set<String>) {
+        if (jobs.isEmpty()) return
+        FailedTransfers.of(context).forgetWhere { it.id in jobs }
+        jobs.forEach(LandedJobs.of(context)::markOrLog)
     }
 
     /* An upload's retry: a new job id, queued (`enqueue`) under the failed one's ledger key; false when its copy is gone. */
@@ -714,21 +775,24 @@ object TransferQueue {
         return FamilyUploads.waitingOutKeyChanges(since = { record.keyChangeSince }, mark = mark, now = now, pause = pause, waiting = waiting,
             gaveUp = { Refused(KEY_CHANGE_TITLE, FamilyUploads.GAVE_UP_OWN) }) {
             val waited = record.keyChangeSince != null
-            if (replacingId == null && (waited || vault.item(folder) == null)) {
-                if (waited) vault.list(folder, fresh = true) else vault.resolve(folder)
+            if (replacingId == null) return@waitingOutKeyChanges try {
+                if (waited) vault.list(folder, fresh = true) else if (vault.item(folder) == null) vault.resolve(folder)
+                vault.upload(file, name, mime, folder, null, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
+            } catch (error: Exception) {
+                throw (vault.item(folder)?.node?.workspaceId ?: vault.ownWorkspaceId)?.let { vault.intoFolder(error, it, folder) } ?: error
             }
             // A new version is found by its node, wherever it is now (another device may have moved it, its old folder gone). As the
             // server has it now after a wait, when it goes over no version yet (this look's is kept for good), and when the row
             // held here is at another version than that one: this phone may be the one behind. No row held: one look too, never
             // two, or a version saved between them would be taken for the one to replace.
-            val replacing = replacingId?.let { id ->
+            val replacing = replacingId.let { id ->
                 val held = vault.item(id)
                 val over = record.replaces
                 // Where it was last; the drive is that folder's (a share's is its owner's).
                 val within = if (held != null) held.node.parentId else vault.parents[id] ?: folder
                 if (held != null && !waited && over != null && held.node.currentVersion?.id == over) held
                 else FamilyUploads.served(vault, held?.node?.workspaceId ?: vault.workspaceOf(within!!), id, within)
-            }?.also(chosen)
+            }.also(chosen)
             vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime), job = job, progress = progress, onBegun = onBegun)
         }
     }
@@ -848,8 +912,11 @@ object TransferQueue {
                 note == null && copied == null -> WaitingCopies.drop(dir)
                 // Another account's, which left this phone.
                 note?.account != null && note.account != accountTag(session) -> WaitingCopies.drop(dir)
-                whole && note?.folder != null ->
+                whole && note?.folder != null -> {
+                    // Its own id among them: noted, and the phone died before it was moved. That one isn't over.
+                    over(context, note.instead - dir.name)
                     enqueueUpload(context, UUID.randomUUID(), copy, note.name, note.mime, note.folder, note.replacing, note.family, ledger = dir.name, session = session)
+                }
                 else -> {
                     val name = note?.name ?: JobNames.of(context).get(dir.name)
                     if (whole) FailedTransfers.of(context).record(FailedTransfer(dir.name, UPLOAD, name ?: "File", NO_FOLDER, System.currentTimeMillis(), file = copy.path,
@@ -1252,7 +1319,8 @@ internal fun CoroutineWorker.forItsAccount(generation: Long, body: () -> Unit): 
     Reservations.whileAccount(generation) { if (TransferQueue.sessionCurrent(applicationContext, tags)) { body(); true } else false } == true
 
 private fun CoroutineWorker.outcome(error: Exception, inputs: androidx.work.Data = androidx.work.Data.EMPTY, generation: Long): androidx.work.ListenableWorker.Result = when {
-    Resumable.retryable(error) && error !is NotAuthenticated -> androidx.work.ListenableWorker.Result.retry()
+    // A manager's pause (`held`) is said, as on the iPhone: it may last for days, and the person can press Retry.
+    Resumable.retryable(error) && error !is NotAuthenticated && !(error is ApiError && error.held) -> androidx.work.ListenableWorker.Result.retry()
     // Whom this person trusts didn't load, so a replaced file's name couldn't be checked: tried again a few times, then said.
     error is TrustUnavailable && runAttemptCount < TransferQueue.TRUST_RETRIES -> androidx.work.ListenableWorker.Result.retry()
     else -> failed(when {

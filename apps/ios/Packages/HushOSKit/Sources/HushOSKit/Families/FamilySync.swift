@@ -247,6 +247,9 @@ public actor FamilySync: FamilyJudge {
     /* Syncs not finished yet, per family: uploads waiting together share the one running rather than queue one each. */
     private var running: [String: Int] = [:]
     private var areasOf: [String: [String]] = [:]
+    /* Each family folder's own top folder, by its workspace, as the last check found it. */
+    private var topOf: [String: String] = [:]
+    func topFolder(of workspaceId: String) -> String? { topOf[workspaceId.lowercased()] }
     /* Every family folder this process learned of, to its family: never forgotten in a session (a wipe or fork keeps it a family folder). */
     private var groupsOf: [String: String] = [:]
     /* Families route 2 stopped listing that this session wiped on the server's not-member: not asked about again unless listed again. */
@@ -1278,6 +1281,7 @@ public actor FamilySync: FamilyJudge {
                 folder.area.name = nil
                 folder.area.write = .readOnly
             }
+            topOf[folder.area.workspaceId.lowercased()] = folder.area.root?.id
             out.append(folder)
         }
         return out

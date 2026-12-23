@@ -799,8 +799,8 @@ class FamilyRemovalTest {
         assertTrue(intents(next).isEmpty())
     }
 
-    /* An open whose calls land, and that can't read the family from then on. */
-    private fun landsUnread(folder: java.io.File) {
+    /* An open that can't read the family once a call was sent, or (`known`) from its first look on: that look tells it what landed. */
+    private fun landsUnread(folder: java.io.File, known: Boolean = false) {
         val served = server.extraRoutes
         var fails = false
         server.extraRoutes = { method, segments, query, body ->
@@ -811,6 +811,8 @@ class FamilyRemovalTest {
             }
         }
         val phone = phone(folder)
+        view(phone)
+        fails = known
         runCatching { phone.sync.resumeOutbox(summary) }
         server.extraRoutes = served
         assertTrue(kept(phone).isEmpty())
@@ -853,7 +855,7 @@ class FamilyRemovalTest {
         family.repliesLost = 4
         assertTrue(remove(first) is RemovalEnd.Pending)
         family.samLetsInAgain(server.grace)
-        landsUnread(first.folder)
+        landsUnread(first.folder, known = true)
         age(first, 4.0)
         val removes = bodies("remove").size
         val (next, ended) = reopened(first)

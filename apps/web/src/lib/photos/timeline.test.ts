@@ -20,9 +20,10 @@ import { createPhotoSpaces, photosOf } from './timeline';
 const id = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const JUNE = Date.UTC(2024, 5, 14);
 const DAY = 86_400_000;
-const table = (...photos: [n: number, marks: number][]): PhotoTable => {
+/* `half`: which half of a pair it is, by the pair's number. */
+const table = (...photos: [n: number, marks: number, half?: [string, number]][]): PhotoTable => {
     const made = emptyPhotoTable();
-    for (const [slot, [n, marks]] of photos.entries())
+    for (const [slot, [n, marks, half]] of photos.entries())
         putPhoto(made, slot, {
             id: id(n),
             versionId: id(n + 500),
@@ -32,7 +33,9 @@ const table = (...photos: [n: number, marks: number][]): PhotoTable => {
             taken: { state: 'local', at: JUNE - n * DAY, offsetMinutes: 0 },
             place: { state: 'unknown' },
             lengthMs: null,
-            pair: { state: 'unknown' },
+            pair: half
+                ? { state: half[0], id: String(half[1]).padStart(32, '0') }
+                : { state: 'unknown' },
         } as Parameters<typeof putPhoto>[2]);
     return made;
 };
@@ -74,6 +77,12 @@ function indexOver(photos: PhotoTable) {
     const index = {
         table: photos,
         state: { revision: 0, settled: false, reading: 0 },
+        /* What is drawn ahead of a tree this device doesn't hold yet. */
+        ahead: new Map<string, DriveNode>(),
+        early: (at: string) => index.ahead.get(at) ?? null,
+        get isEarly() {
+            return index.ahead.size > 0;
+        },
         /* What the index hears of the tree, told as it tells it. */
         say(state: { settled: boolean; reading: number }) {
             index.state = { ...state, revision: index.state.revision + 1 };
@@ -289,11 +298,151 @@ describe('a photo the index still has', () => {
         expect([photos(at).row(0), photos(at).settled(0)]).toEqual([null, null]);
     });
 
+    test('drawn ahead of the tree has a row for its picture, and opens nothing until the tree is in', () => {
+        const at = only();
+        at.mine.file(1);
+        const row = at.mine.rows.get(id(1))!;
+        at.mine.rows.clear();
+        // The client says so of any row it doesn't have, once the feed is in: one deleted meanwhile, too.
+        expect(at.mine.client.rowSettled(id(1))).toBe(true);
+        const { ahead } = at.indexes.own.spies;
+        ahead.set(id(1), row);
+        expect(photos(at)).toMatchObject({ early: true });
+        expect([photos(at).row(0)?.id, photos(at).settled(0)]).toEqual([id(1), null]);
+        // Loading failed: they stay, and no more are on their way.
+        at.mine.says('failed');
+        expect(photos(at)).toMatchObject({ early: false, count: 1 });
+        expect(photos(at).row(0)?.id).toBe(id(1));
+        at.mine.says('pulling');
+        expect(photos(at).early).toBe(true);
+        // The tree's own row has the last word.
+        at.mine.rows.set(id(1), { ...row, trashedAt: '2026-12-01T00:00:00.000Z' });
+        expect(photos(at).row(0)).toBeNull();
+        ahead.clear();
+        expect(photos(at)).toMatchObject({ early: false });
+    });
+
     test('is found by its id, and one that isn’t there is not', () => {
         const at = page(table([1, PHOTO_SHOWN], [2, PHOTO_SHOWN], [3, 0]), table([5, PHOTO_SHOWN]));
         expect(photos(at).indexOf(id(2))).toBe(1);
         // Kept but not shown; and in the family's alone.
         expect(photos(at).indexOf(id(3))).toBe(-1);
         expect(photos(at).indexOf(id(5))).toBe(-1);
+    });
+});
+
+describe('what goes along with a photo', () => {
+    const [LIVE, RAW] = [1, 2];
+    type File = [n: number, name: string, half: [string, number], over?: Partial<DriveNode>];
+    const STILL: File = [1, 'IMG_1.HEIC', ['live-still', LIVE]];
+    const VIDEO: File = [2, 'IMG_1.MOV', ['live-video', LIVE]];
+    const STILL_COPY: File = [3, 'IMG_1 (copy).HEIC', ['live-still', LIVE]];
+    const VIDEO_COPY: File = [4, 'IMG_1 (copy).MOV', ['live-video', LIVE]];
+    /* The own drive with these files, in one folder but for what `over` says, and all of it read. */
+    const holding = (...files: File[]) => {
+        const shown = (state: string) => (/still|jpeg/.test(state) ? PHOTO_SHOWN : 0);
+        const made = page(
+            table(
+                ...files.map(([n, , half]): [number, number, [string, number]] => [
+                    n,
+                    shown(half[0]),
+                    half,
+                ]),
+            ),
+            table(),
+        );
+        for (const [n, name, , over] of files) {
+            made.mine.file(n);
+            Object.assign(made.mine.rows.get(id(n))!, {
+                name,
+                metadataVersion: 1,
+                workspaceId: 'own',
+                parentId: 'camera',
+                ...over,
+            });
+        }
+        made.indexes.own.spies.say({ settled: true, reading: 0 });
+        return made;
+    };
+    const whole = (made: ReturnType<typeof page>, ...picked: number[]) =>
+        photosOf(made.spaces.spaces(), null)
+            .whole(picked.map((n) => made.mine.rows.get(id(n))!))
+            .map((node) => Number(node.id.slice(-2)));
+
+    test('is the file hidden behind it, whatever it is called, and nothing of any other', () => {
+        const made = holding(
+            [1, 'Beach.HEIC', ['live-still', LIVE]],
+            VIDEO,
+            [3, 'DSC_9.JPG', ['raw-jpeg', RAW]],
+            [4, 'DSC_9.ARW', ['raw', RAW]],
+            [6, 'IMG_1.MOV', ['live-video', 9]],
+        );
+        expect(whole(made, 3, 1)).toEqual([3, 4, 1, 2]);
+    });
+
+    test('is its own of two pairs that were one before they were copied, never the other’s', () => {
+        const made = holding(STILL, VIDEO, STILL_COPY, VIDEO_COPY);
+        expect(whole(made, 3)).toEqual([3, 4]);
+        expect(whole(made, 1)).toEqual([1, 2]);
+    });
+
+    test('is nothing for a copy of the picture alone: the video is the first one’s', () => {
+        const made = holding(STILL, VIDEO, STILL_COPY);
+        expect(whole(made, 3)).toEqual([3]);
+        expect(whole(made, 1)).toEqual([1, 2]);
+        // And with the copy of the video alone.
+        expect(whole(holding(STILL, VIDEO, VIDEO_COPY), 1)).toEqual([1, 2]);
+    });
+
+    test('is nothing where the names don’t say whose it is', () => {
+        const again: File = [5, 'img_1.heic', ['live-still', LIVE]];
+        expect(whole(holding(STILL, VIDEO, again), 1, 5)).toEqual([1, 5]);
+        const twice: File = [6, 'IMG_1.MOV', ['live-video', LIVE]];
+        expect(whole(holding(STILL, VIDEO, twice), 1)).toEqual([1]);
+    });
+
+    test('goes by the names while the first one may not have been read yet', () => {
+        const made = holding(STILL_COPY, VIDEO);
+        made.indexes.own.spies.say({ settled: true, reading: 1 });
+        expect(whole(made, 3)).toEqual([3]);
+        made.indexes.own.spies.say({ settled: false, reading: 0 });
+        expect(whole(made, 3)).toEqual([3]);
+        const pair = holding(STILL, VIDEO);
+        pair.indexes.own.spies.say({ settled: false, reading: 0 });
+        expect(whole(pair, 1)).toEqual([1, 2]);
+    });
+
+    test('is nothing while a file of the pair isn’t known here: it may be beside them', () => {
+        const made = holding(STILL, VIDEO, STILL_COPY);
+        made.mine.rows.delete(id(3));
+        expect(whole(made, 1)).toEqual([1]);
+    });
+
+    test('a copy in another folder is no reason to leave it behind', () => {
+        const made = holding(STILL, VIDEO, [3, 'IMG_1.HEIC', STILL[2], { parentId: 'elsewhere' }]);
+        expect(whole(made, 1, 3)).toEqual([1, 2, 3]);
+    });
+
+    test.each<[string, number, Partial<DriveNode>]>([
+        ['in another folder', 2, { parentId: 'elsewhere' }],
+        ['in the Trash', 2, { trashedAt: '2026-01-01T00:00:00Z' }],
+        ['of another version by now', 2, { currentVersion: { id: id(900) } as never }],
+        ['with other details by now', 2, { metadataVersion: 2 }],
+        ['of a picture replaced meanwhile', 1, { currentVersion: { id: id(900) } as never }],
+        ['of a picture with other details by now', 1, { metadataVersion: 2 }],
+    ])('is never one %s', (_what, n, over) => {
+        const made = holding(STILL, VIDEO);
+        expect(whole(made, 1)).toEqual([1, 2]);
+        Object.assign(made.mine.rows.get(id(n))!, over);
+        expect(whole(made, 1)).toEqual([1]);
+    });
+
+    test('is never one the server hasn’t confirmed, nor of another drive', () => {
+        const unsure = holding(STILL, VIDEO);
+        unsure.mine.settled.delete(id(2));
+        expect(whole(unsure, 1)).toEqual([1]);
+        const made = holding(STILL, VIDEO);
+        const theirs = { ...made.mine.rows.get(id(1))!, workspaceId: 'house' };
+        expect(photosOf(made.spaces.spaces(), null).whole([theirs])).toEqual([theirs]);
     });
 });
