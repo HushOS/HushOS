@@ -1,0 +1,26 @@
+packages/db/drizzle/20261223032616_past_keys/snapshot.json
+  s_4677cab5ae2f49::t_cd5c80d3cdaabe 5-6
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_6d9e44a870e5ca 14
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_315bd901cfe832 2637-2639
+  s_4677cab5ae2f49::t_9ce22acad66a8b 2635-2636,2640
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_f829147e5292cb 331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cf63eb95358b8146da70e1e5c932ab1813ffebac",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
