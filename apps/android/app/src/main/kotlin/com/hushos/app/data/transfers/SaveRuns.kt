@@ -344,13 +344,13 @@ class SaveUnrecorded(cause: Throwable) : Exception(SaveRuns.UNRECORDED, cause)
  * `sent`: what a file's record says of the link somebody sent it through (SentBy.carried).
  */
 sealed class SaveSource {
-    data class OfFile(val metadata: Integrity, val version: Integrity, val fromLink: Boolean = false,
-                      val sent: Map<String, String> = emptyMap()) : SaveSource()
+    data class OfFile(val metadata: Integrity, val version: Integrity, val fromLink: Boolean,
+                      val sent: Map<String, String>) : SaveSource()
     data class OfFolder(val metadata: Integrity, val within: List<SaveSource>, val fromLink: Boolean = false) : SaveSource()
 
     companion object {
         /* A file's verdicts as Prior holds them (a save from a link as saved). */
-        fun of(prior: Prior, attributes: Map<String, String> = emptyMap()) =
+        fun of(prior: Prior, attributes: Map<String, String>) =
             OfFile(prior.metadata, prior.version, prior.fromLink, SentBy.carried(attributes))
     }
 }
@@ -609,9 +609,9 @@ object SaveRuns {
     }
 
     /*
-     * What a new file made from these carries of a link its sources came through (docs/editable-links-design.md 4): the mark
-     * where every file it was made from has it, with the sender's name where that is one and the same. Of a mix only a zip has
-     * it, which can hold a program, and without a name.
+     * What a new file made from these carries of a link its sources came through (docs/editable-links-design.md 4): the link
+     * where every file it was made from came through that one, with the sender's name where that is the same too, and that it
+     * was made, not sent. A zip can hold a program, so one file that came through any link is enough.
      */
     internal fun sentThrough(sources: SaveSources, mime: String?): Map<String, String> {
         if (sources !is SaveSources.From) return emptyMap()
@@ -623,8 +623,8 @@ object SaveRuns {
         }
         val files = files(sources.sources)
         val first = files.firstOrNull { it.isNotEmpty() } ?: return emptyMap()
-        if (mime != "application/zip" && files.any { it.isEmpty() }) return emptyMap()
-        return if (files.all { it == first }) first else first - SentBy.NAME
+        if (mime != "application/zip" && files.any { it[SentBy.LINK] != first[SentBy.LINK] }) return emptyMap()
+        return (if (files.all { it == first }) first else first - SentBy.NAME) + (SentBy.MADE to "1")
     }
 
     /*
@@ -1429,7 +1429,8 @@ class SaveRun private constructor(
         try {
             val minted = java.util.concurrent.atomic.AtomicReference<String?>(null)
             val landed = upload(Body.Bytes(bytes), file.name, mime ?: file.metadata.mime, folder, file, startedFrom, copy, thumb, tracked = false, minted = minted,
-                editSession = editSession)
+                // Its file's stay.
+                editSession = editSession, attributes = emptyMap())
             VersionSaved.Saved(landed, minted.get())
         } catch (stale: SaveStale) {
             // Nothing was published: its thumbnail's room is the next try's (Save on top, Save as a copy).
@@ -1446,7 +1447,7 @@ class SaveRun private constructor(
 
     private fun upload(body: Body, name: String, mime: String?, folder: Opened, given: Opened?, startedFrom: String?, copy: Prior?,
                        thumbnail: ByteArray?, tracked: Boolean, minted: java.util.concurrent.atomic.AtomicReference<String?>? = null,
-                       editSession: EditSessionSave? = null, attributes: Map<String, String> = emptyMap()): Opened {
+                       editSession: EditSessionSave? = null, attributes: Map<String, String>): Opened {
         // On its way as its file() or version() call (onItsWay).
         var replacing = given
         var session = editSession

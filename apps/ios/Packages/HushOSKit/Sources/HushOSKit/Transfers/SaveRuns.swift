@@ -109,7 +109,7 @@ final class BegunBox: @unchecked Sendable {
  * a file's record says of the link somebody sent it through (SentBy.carried).
  */
 public indirect enum SaveSource: Sendable, Equatable {
-    case file(metadata: Integrity, version: Integrity, fromLink: Bool, sent: [String: String] = [:])
+    case file(metadata: Integrity, version: Integrity, fromLink: Bool, sent: [String: String])
     case folder(metadata: Integrity, fromLink: Bool, within: [SaveSource])
 }
 
@@ -774,8 +774,8 @@ public enum SaveRuns {
 
     /*
      * What a new file made from these carries of a link its sources came through (docs/editable-links-design.md 4):
-     * the mark where every file it was made from has it, with the sender's name where that is one and the same. Of a
-     * mix only a zip has it, which can hold a program, and without a name.
+     * the link where every file it was made from came through that one, with the sender's name where that is the same
+     * too, and that it was made, not sent. A zip can hold a program, so one file that came through any link is enough.
      */
     static func sentThrough(_ sources: SaveSources, mime: String?) -> [String: String] {
         guard case .from(let list) = sources else { return [:] }
@@ -789,8 +789,9 @@ public enum SaveRuns {
         }
         let all = files(list)
         guard var mark = all.first(where: { !$0.isEmpty }) else { return [:] }
-        if mime != "application/zip", all.contains(where: \.isEmpty) { return [:] }
+        if mime != "application/zip", all.contains(where: { $0[SentBy.link] != mark[SentBy.link] }) { return [:] }
         if all.contains(where: { $0 != mark }) { mark[SentBy.name] = nil }
+        mark[SentBy.made] = "1"
         return mark
     }
 
@@ -1811,8 +1812,9 @@ public actor SaveRun {
         let thumb = try takeThumbnail(thumbnail)
         do {
             let minted = MintedVersion()
+            // Its file's attributes stay.
             let landed = try await upload(.data(bytes), name: file.name, mime: mime ?? file.metadata.mime, in: folder, replacing: file,
-                                          startedFrom: startedFrom, thumbnail: thumb, signing: signing, tracked: false, minted: minted,
+                                          startedFrom: startedFrom, thumbnail: thumb, signing: signing, attributes: [:], tracked: false, minted: minted,
                                           editSession: editSession)
             return .saved(landed, versionId: minted.id)
         } catch let stale as SaveStale {
@@ -1829,7 +1831,7 @@ public actor SaveRun {
     }
 
     private func upload(_ body: Body, name: String, mime: String?, in folder: Opened, replacing given: Opened?, startedFrom: String?,
-                        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], tracked: Bool,
+                        thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], tracked: Bool,
                         minted: MintedVersion? = nil, editSession: EditSessionSave? = nil) async throws -> Opened {
         // On its way as its file() or version() call.
         var replacing = given

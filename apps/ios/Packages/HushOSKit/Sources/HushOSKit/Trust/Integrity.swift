@@ -291,6 +291,22 @@ public struct TrustedSigners: Sendable, Equatable {
         return saved(version(current, of: node), signer: current.signer)
     }
 
+    /*
+     * Who made a file that a tool made from one sent through a link: this person or a contact they checked, by the
+     * content's writer. Its records say saved, as those of what it was made from do. Nil where a mark speaks, and for
+     * one nobody checked (seenBy).
+     */
+    public func maker(of node: NodeView) -> String? {
+        guard provenance(of: node) == nil, let current = node.currentVersion else { return nil }
+        let integrity = version(current, of: node)
+        guard integrity == .verified || integrity == .savedFromLink else { return nil }
+        return switch writer(current.signer) {
+        case .you: "You"
+        case .contact(let name): name
+        case .unchecked: nil
+        }
+    }
+
     /* The same for one version in the versions list or the viewer. */
     public func savedCopy(of version: VersionListView, in node: NodeView) -> SavedCopy? {
         guard provenance(of: version, in: node) == nil else { return nil }
@@ -401,6 +417,8 @@ extension TrustState {
 
     /* Saved from a link, for Info and the viewer; nil until whom to trust loaded, and when it failed (that shows "Couldn't check"). */
     public func savedCopy(of node: NodeView) -> SavedCopy? { signers?.savedCopy(of: node) }
+
+    public func maker(of node: NodeView) -> String? { signers?.maker(of: node) }
 
     public func savedCopy(of version: VersionListView, in node: NodeView) -> SavedCopy? { signers?.savedCopy(of: version, in: node) }
 }

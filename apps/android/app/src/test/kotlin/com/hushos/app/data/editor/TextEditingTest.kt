@@ -454,7 +454,7 @@ class TextEditingTest {
         val file = bench.add("notes.txt", "start\n")
         bench.add("notes (2).txt", "already here")
         bench.theirs(file.id, "theirs\n")
-        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER)))
+        val sources = SaveSources.From(listOf(SaveSource.OfFile(Integrity.UNKNOWN_SIGNER, Integrity.UNKNOWN_SIGNER, fromLink = false, sent = emptyMap())))
         val made = TextSave.copy("mine\n".encodeToByteArray(), file, folder, sources, start(bench))
         assertEquals("notes (3).txt", bench.names[made.file.id])
         assertEquals("mine\n", bench.text(made.file.id))

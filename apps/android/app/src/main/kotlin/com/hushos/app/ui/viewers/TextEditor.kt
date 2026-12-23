@@ -1214,7 +1214,7 @@ fun EditorMarks(model: DriveViewModel, state: DriveState, row: Opened, contentUn
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
     val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
     // Who sent it through a link, as they typed it, says that already.
-    val line = row.sentBy?.words ?: saved
+    val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null && !contentUnknown) return
     Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
         UnverifiedMark(model, state, row, contentUnknown)

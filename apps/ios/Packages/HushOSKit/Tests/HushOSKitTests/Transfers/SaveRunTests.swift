@@ -448,12 +448,12 @@ let own = SaveSources.ownWriting
     @Test func eachResultIsSignedByItsOwnSourcesTheWeakestOfThem() async throws {
         let writer = FakeWriter()
         let run = try await SaveRun.start(writer: writer, targets: [opened("f")], results: [], journal: journal())
-        _ = try await run.file(Data([1]), name: "a", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: false)]))
+        _ = try await run.file(Data([1]), name: "a", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: false, sent: [:])]))
         _ = try await run.file(Data([1]), name: "b", mime: nil, sources: .from([
-            .file(metadata: .verified, version: .verified, fromLink: false),
-            .folder(metadata: .verified, fromLink: false, within: [.file(metadata: .verified, version: .unknownSigner, fromLink: false)]),
+            .file(metadata: .verified, version: .verified, fromLink: false, sent: [:]),
+            .folder(metadata: .verified, fromLink: false, within: [.file(metadata: .verified, version: .unknownSigner, fromLink: false, sent: [:])]),
         ]))
-        _ = try await run.file(Data([1]), name: "c", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: true)]))
+        _ = try await run.file(Data([1]), name: "c", mime: nil, sources: .from([.file(metadata: .verified, version: .verified, fromLink: true, sent: [:])]))
         _ = try await run.file(Data([1]), name: "d", mime: nil, sources: own)
         let signed = await writer.uploads.map(\.signing)
         #expect(signed[0].metadata == .copy(.verified) && signed[0].version == .copy(.verified))
@@ -475,20 +475,23 @@ let own = SaveSources.ownWriting
         let mine = of([:]), again = of(["sent-link": "l2", "sent-name": "Erik"])
         let erik = of(["sent-link": "l1", "sent-name": "Erik"]), mia = of(["sent-link": "l1", "sent-name": "Mia"])
         let (zip, pdf) = ("application/zip", "application/pdf")
-        let whole = ["sent-link": "l1", "sent-name": "Erik"], nameless = ["sent-link": "l1"]
+        let nameless = ["sent-link": "l1", "sent-made": "1"], whole = nameless.merging(["sent-name": "Erik"]) { one, _ in one }
         let cases: [(sources: [SaveSource], mime: String?, said: [String: String])] = [
-            // Out of a marked archive, whatever it is.
+            // Out of a marked archive, whatever it is; and out of one that was made itself.
             ([erik], nil, whole),
+            ([of(whole)], nil, whole),
             ([mine], nil, [:]),
             // A zip can hold a program: one marked file in it is enough, however deep.
             ([mine, erik], zip, nameless),
             ([inside(mine, erik)], zip, nameless),
             ([inside(erik), erik], zip, whole),
+            ([erik, again], zip, nameless),
             ([inside()], zip, [:]),
             // A PDF of somebody's own photos and one that was sent is theirs.
             ([erik, mine], pdf, [:]),
             ([erik, mia], pdf, nameless),
-            ([erik, again], pdf, nameless),
+            // Of two links neither is the one it came through.
+            ([erik, again], pdf, [:]),
         ]
         for each in cases { _ = try await run.file(Data([1]), name: "a", mime: each.mime, sources: .from(each.sources)) }
         // A new version keeps its file's own.
@@ -2087,8 +2090,8 @@ let own = SaveSources.ownWriting
     }
 
     @Test func aResultOfSeveralSourcesIsSignedAsTheirWeakestUncheckedResealed() throws {
-        let signing = try SaveRuns.signing(.from([.file(metadata: .verified, version: .verified, fromLink: false),
-                                                   .file(metadata: .verified, version: .unchecked, fromLink: false)]))
+        let signing = try SaveRuns.signing(.from([.file(metadata: .verified, version: .verified, fromLink: false, sent: [:]),
+                                                   .file(metadata: .verified, version: .unchecked, fromLink: false, sent: [:])]))
         #expect(signing.version == .copy(.resealed))
         // Re-sealed, never refused: as the web signs a source nobody could check.
         let seed = try randomBytes(length: 32)
@@ -2188,7 +2191,7 @@ extension OnFakeDrive {
             let f = try await vault.children(of: server.a).first { $0.id == server.f }!
             let g = try await vault.children(of: server.b).first { $0.id == server.g }!
             let trusted = try server.ownerTrusts()
-            let source = { (item: Opened) in SaveSource.file(metadata: trusted.metadata(of: item.node), version: trusted.version(item.node.currentVersion!, of: item.node), fromLink: false) }
+            let source = { (item: Opened) in SaveSource.file(metadata: trusted.metadata(of: item.node), version: trusted.version(item.node.currentVersion!, of: item.node), fromLink: false, sent: [:]) }
 
             let bytes = Data("tool output \(UUID().uuidString), never on disk".utf8)
             let onDisk = Locked<[String]?>(nil)
@@ -2362,7 +2365,9 @@ extension OnFakeDrive {
             let listed = try await vault.children(of: server.b)
             // Beside the photo value every new file has.
             let marks = ["Setup.exe", "Large.exe", "Inbox.zip"].map { name in listed.first { $0.name == name }?.metadata.attributes.filter { $0.key != photoAttribute() } }
-            #expect(marks == [sent, sent, ["sent-link": "l1"]])
+            let made = sent.merging(["sent-made": "1"]) { one, _ in one }
+            #expect(marks == [made, made, ["sent-link": "l1", "sent-made": "1"]])
+            #expect(listed.first { $0.name == "Setup.exe" }?.sentBy?.line == "From Erik, by link")
         }
 
         func moveG(_ server: FakeDrive, to parent: String) {

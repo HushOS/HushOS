@@ -108,6 +108,8 @@ data class FamilySeen(val name: String, val userId: String, val email: String?)
 data class FamilyVerdict(
     val mark: FamilyMark?, val changedBy: Pair<String, String>?, val writtenBy: String?, val replacedBy: List<String>, val verifiedBy: String?,
     val seen: FamilySeen? = null,
+    /* Who wrote what it holds now, where that checked: Info's "Added by" of a file a tool made from one sent through a link. */
+    val maker: String? = null,
 ) {
     companion object {
         /* Everything unchecked: whom to judge by didn't load. */
@@ -303,6 +305,18 @@ object FamilyLines {
         }
     }
 
+    /* integrity-lines.ts changedSince for a made file: who wrote its content, with no mark or new keys speaking instead. */
+    private fun maker(records: List<FamilyJudged>, issues: List<FamilyIssue>, names: FamilyNames): String? {
+        val content = records.firstOrNull { it.record == FamilyRecordKind.VERSION } ?: return null
+        if (issues.isNotEmpty() || content.note != null) return null
+        if (content.verdict != GroupVerdict.VERIFIED && content.verdict != GroupVerdict.SAVED_FROM_LINK) return null
+        return when (val named = name(content.signer, names)) {
+            Named.You -> "You"
+            Named.Unknown -> null
+            else -> memberWords(named, "")
+        }
+    }
+
     /* integrity-lines.ts rekeyedLines: who wrote a re-keyed item and who locked it again. */
     fun rekeyed(records: List<FamilyJudged>, names: FamilyNames): Pair<String?, List<String>> {
         if (records.none { it.note != null }) return null to emptyList()
@@ -361,6 +375,7 @@ object FamilyLines {
             replacedBy,
             if (vouched(judged, issues, groupId)) "Verified by ${names.family}" else null,
             seenWriter(judged, issues, names),
+            maker(judged, issues, names),
         )
     }
 

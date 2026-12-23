@@ -34,27 +34,35 @@ public struct WaitingFile: Sendable {
 public struct SentBy: Equatable, Hashable, Sendable {
     static let link = "sent-link"
     static let name = "sent-name"
+    static let made = "sent-made"
 
     public let name: String?
+    /* Nobody sent this one: a tool made it from one somebody sent. */
+    public let made: Bool
 
     /* Whoever may change the file could have written anything there. */
     public init?(_ attributes: [String: String]) {
         guard attributes[Self.link]?.isEmpty == false else { return nil }
-        self.init(typed: attributes[Self.name])
+        self.init(typed: attributes[Self.name], made: attributes[Self.made] != nil)
     }
     /* What a file made from this one says of the link too, as it is written; empty where it came through none. */
     static func carried(_ attributes: [String: String]) -> [String: String] {
         attributes[link]?.isEmpty == false ? attributes.filter { $0.key == link || $0.key == name } : [:]
     }
-    public init(typed: String?) { name = typed.flatMap { shownName(name: $0) } }
+    public init(typed: String?, made: Bool = false) { (name, self.made) = (typed.flatMap { shownName(name: $0) }, made) }
 
     /* What says that nobody checked the name: never cut off (the app's SentLine). */
     public static let byLink = ", by link"
-    public var words: String { name.map { $0 + Self.byLink } ?? "Someone with the link" }
+    /* Whom Info names: who added it, or where what it was made from is from. */
+    public var words: String { name.map { $0 + Self.byLink } ?? (made ? "A link" : "Someone with the link") }
+    /* The same on a line of its own, where nothing else says which of the two it is. */
+    public var line: String { made ? "From \(name == nil ? "a link" : words)" : words }
 }
 
 extension Opened {
     public var sentBy: SentBy? { SentBy(metadata.attributes) }
+    /* Whoever wrote what it holds now: of one that was sent that is a change. */
+    public var writerAdded: Bool { sentBy.map(\.made) ?? true }
     /* Whose drive it is in may report one while what it holds is what was sent, as the server has it. */
     public var mayReportSent: Bool { !isFolder && node.currentVersion?.byLink == true }
 }

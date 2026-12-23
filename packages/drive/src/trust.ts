@@ -103,7 +103,7 @@ export type ResultSource = {
     node: {
         kind: 'folder' | 'file';
         integrity: NodeIntegrity | Pending | null;
-        metadata?: { attributes?: NodeAttributes } | null;
+        metadata: { attributes?: NodeAttributes } | null;
     };
     source: 'link' | 'drive';
     /* For a folder: the files and folders inside it the result was made from (empty: none). */
@@ -144,8 +144,8 @@ export function sourcesSignatureForms(sources: readonly ResultSource[]): {
 
 /*
  * What a new file made from these carries of a link its sources came through (docs/editable-links-design.md 4):
- * the mark where every file it was made from has it, with the sender's name where that is one and the same. Of a
- * mix only a zip has it, which can hold a program, and without a name.
+ * the link where every file it was made from came through that one, with the sender's name where that is the same
+ * too, and that it was made, not sent. A zip can hold a program, so one file that came through any link is enough.
  */
 export function sentThrough(
     sources: readonly ResultSource[],
@@ -160,12 +160,11 @@ export function sentThrough(
     visit(sources);
     const first = files.find((file) => file['sent-link']);
     if (!first) return undefined;
-    if (mime !== 'application/zip' && files.some((file) => !file['sent-link'])) return undefined;
     const { 'sent-link': link, 'sent-name': name } = first;
-    const oneSender = files.every(
-        (file) => file['sent-link'] === link && file['sent-name'] === name,
-    );
-    return { 'sent-link': link!, ...(oneSender && name && { 'sent-name': name }) };
+    const oneLink = files.every((file) => file['sent-link'] === link);
+    if (!oneLink && mime !== 'application/zip') return undefined;
+    const oneName = oneLink && files.every((file) => file['sent-name'] === name);
+    return { 'sent-link': link!, ...(oneName && name && { 'sent-name': name }), 'sent-made': '1' };
 }
 
 /*

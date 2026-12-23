@@ -154,7 +154,7 @@ class DraftsTest {
 
     @Test
     fun aCopyOfARestoredDraftFromAnotherVersionIsReSealedNeverVouchedFor() {
-        val verified = SaveSource.OfFile(com.hushos.core.Integrity.VERIFIED, com.hushos.core.Integrity.VERIFIED)
+        val verified = SaveSource.OfFile(com.hushos.core.Integrity.VERIFIED, com.hushos.core.Integrity.VERIFIED, fromLink = false, sent = emptyMap())
         val vouched = SaveRuns.signing(SaveSources.From(listOf(verified)))
         val restored = SaveRuns.signing(SaveSources.From(listOf(verified.contentUnknown())))
         assertEquals(com.hushos.core.Integrity.RESEALED, restored?.version)

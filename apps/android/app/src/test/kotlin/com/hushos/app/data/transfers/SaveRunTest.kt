@@ -402,11 +402,11 @@ class SaveRunTest {
     fun eachResultIsSignedByItsOwnSourcesTheWeakestOfThem() {
         val writer = FakeWriter()
         val run = SaveRun.start(writer, listOf(opened("f")), emptyList(), journal())
-        val verified = SaveSource.OfFile(Integrity.VERIFIED, Integrity.VERIFIED)
+        val verified = SaveSource.OfFile(Integrity.VERIFIED, Integrity.VERIFIED, fromLink = false, sent = emptyMap())
         run.file(byteArrayOf(1), "a", null, SaveSources.From(listOf(verified)))
         run.file(byteArrayOf(1), "b", null, SaveSources.From(listOf(verified,
-            SaveSource.OfFolder(Integrity.VERIFIED, listOf(SaveSource.OfFile(Integrity.VERIFIED, Integrity.UNKNOWN_SIGNER))))))
-        run.file(byteArrayOf(1), "c", null, SaveSources.From(listOf(SaveSource.of(Prior.FROM_LINK))))
+            SaveSource.OfFolder(Integrity.VERIFIED, listOf(SaveSource.OfFile(Integrity.VERIFIED, Integrity.UNKNOWN_SIGNER, fromLink = false, sent = emptyMap()))))))
+        run.file(byteArrayOf(1), "c", null, SaveSources.From(listOf(SaveSource.of(Prior.FROM_LINK, emptyMap()))))
         run.file(byteArrayOf(1), "d", null, own)
         val copies = writer.uploads.map { it.third }
         assertEquals(Prior(Integrity.VERIFIED, Integrity.VERIFIED), copies[0])
@@ -430,21 +430,24 @@ class SaveRunTest {
         val again = of("sent-link" to "l2", "sent-name" to "Erik")
         val zip = "application/zip"
         val pdf = "application/pdf"
-        val whole = mapOf("sent-link" to "l1", "sent-name" to "Erik")
-        val nameless = mapOf("sent-link" to "l1")
+        val nameless = mapOf("sent-link" to "l1", "sent-made" to "1")
+        val whole = nameless + ("sent-name" to "Erik")
         val cases = listOf(
-            // Out of a marked archive, whatever it is.
+            // Out of a marked archive, whatever it is; and out of one that was made itself.
             Triple(listOf(erik), null, whole),
+            Triple(listOf(of(*whole.toList().toTypedArray())), null, whole),
             Triple(listOf(mine), null, emptyMap()),
             // A zip can hold a program: one marked file in it is enough, however deep.
             Triple(listOf(mine, erik), zip, nameless),
             Triple(listOf(inside(mine, erik)), zip, nameless),
             Triple(listOf(inside(erik), erik), zip, whole),
+            Triple(listOf(erik, again), zip, nameless),
             Triple(listOf(inside()), zip, emptyMap()),
             // A PDF of somebody's own photos and one that was sent is theirs.
             Triple(listOf(erik, mine), pdf, emptyMap()),
             Triple(listOf(erik, mia), pdf, nameless),
-            Triple(listOf(erik, again), pdf, nameless),
+            // Of two links neither is the one it came through.
+            Triple(listOf(erik, again), pdf, emptyMap()),
         )
         for ((sources, mime) in cases) run.file(byteArrayOf(1), "a", mime, SaveSources.From(sources))
         // A new version keeps its file's own.
@@ -2132,7 +2135,7 @@ class SaveRunTest {
     /* Real statements: a result of a verified source and one nobody could check is re-sealed (never refused, never vouched for). */
     @Test
     fun aResultWithAnUncheckedSourceIsResealedNotRefused() {
-        val prior = SaveRuns.signing(SaveSources.From(listOf(SaveSource.OfFile(Integrity.VERIFIED, Integrity.VERIFIED), SaveSource.OfFile(Integrity.VERIFIED, Integrity.UNCHECKED))))!!
+        val prior = SaveRuns.signing(SaveSources.From(listOf(SaveSource.OfFile(Integrity.VERIFIED, Integrity.VERIFIED, fromLink = false, sent = emptyMap()), SaveSource.OfFile(Integrity.VERIFIED, Integrity.UNCHECKED, fromLink = false, sent = emptyMap()))))!!
         assertEquals(Integrity.RESEALED, prior.version)
         val seed = randomBytes(32u)
         val statement = VersionStatement("600e9d40-c3b4-49bd-8e63-9bd7b3f63dbc", "dc94437c-d237-4f94-bef8-9caeb51bea5e", "9fdf27a0-d662-4744-b7a4-9a5ae9d7ee1d", "471517d1-c35e-4f99-83b9-067be718ecb1", 3u)
@@ -2666,7 +2669,9 @@ class SaveResultTest {
         run.file(stream(), "Inbox.zip", "application/zip", SaveSources.From(Compress.walk(vault, listOf(folder)).sources))
         // Beside the photo value every new file has.
         val marks = vault.listChildren(inbox).associate { it.name to it.metadata.attributes - com.hushos.core.photoAttribute() }
-        assertEquals(listOf(sent, sent, mapOf("sent-link" to "l1"), emptyMap()), listOf("Setup.exe", "Large.exe", "Inbox.zip", "Notes.txt").map { marks[it] })
+        val made = sent + ("sent-made" to "1")
+        assertEquals("From Erik, by link", com.hushos.app.data.vault.SentBy.of(made)?.line)
+        assertEquals(listOf(made, made, mapOf("sent-link" to "l1", "sent-made" to "1"), emptyMap()), listOf("Setup.exe", "Large.exe", "Inbox.zip", "Notes.txt").map { marks[it] })
     }
 
     /*

@@ -578,7 +578,7 @@ actor TextBench: SaveRunWriter {
         let file = await bench.add("notes.txt", "start\n")
         _ = await bench.add("notes (2).txt", "already here")
         _ = await bench.theirs(file.id, "theirs\n")
-        let sources = SaveSources.from([.file(metadata: .unknownSigner, version: .unknownSigner, fromLink: false)])
+        let sources = SaveSources.from([.file(metadata: .unknownSigner, version: .unknownSigner, fromLink: false, sent: [:])])
         let made = try await TextSave.copy(Data("mine\n".utf8), of: file, in: opened("f"), sources: sources, start: start(bench))
         #expect(await bench.names[made.file.id] == "notes (3).txt")
         #expect(await bench.text(made.file.id) == "mine\n")
