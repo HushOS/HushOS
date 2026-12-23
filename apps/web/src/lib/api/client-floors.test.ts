@@ -12,16 +12,15 @@ const none = parseMinimums(undefined);
 describe('the floor that past keys bring along', () => {
     const on = { pastKeys: true };
 
-    test('asks both phones and an open tab from before for the release that knows them', () => {
+    test('asks the phones, the Mac app and an open tab from before for the release that knows them', () => {
         const floor = servedMinimums(none, on, '2.1.0');
-        for (const name of ['web', 'ios', 'android']) {
+        for (const name of ['web', 'ios', 'android', 'macos']) {
             expect([served(`${name}/1.16.0`, floor), served(`${name}/3`, floor)]).toEqual([
                 false,
                 false,
             ]);
             expect(served(`${name}/2.0.0`, floor)).toBe(true);
         }
-        expect(served('macos/0.1.0', floor)).toBe(true);
     });
 
     test('is not there while they are off', () => {

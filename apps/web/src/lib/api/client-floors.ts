@@ -7,10 +7,10 @@ import { groupWriteMinimums } from '@/lib/groups/group-write-floor';
  * person to update when it isn't served at all. The variable can only set it higher.
  */
 
-/* By client name, any there is. One without a floor is served: the Mac app (`macos`) gets one with its first release. */
+/* By client name, any there is; one without a floor is served. The Mac app (`macos`) walks key changes as the phones do. */
 const FLOORS = {
     /* DRIVE_PAST_KEYS_ENABLED: key changes that take a file's past keys along. */
-    pastKeys: { web: '2.0.0', ios: '2.0.0', android: '2.0.0' },
+    pastKeys: { web: '2.0.0', ios: '2.0.0', android: '2.0.0', macos: '2.0.0' },
 } as const;
 
 export type Floors = Record<keyof typeof FLOORS, boolean>;
