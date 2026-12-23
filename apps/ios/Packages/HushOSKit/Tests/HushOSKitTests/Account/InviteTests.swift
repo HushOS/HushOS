@@ -67,6 +67,13 @@ import Testing
             #expect(Invite(reply(signup: bad)) == nil, "\(key) \(value)")
             #expect(Invite(reply(paid: bad)) == nil, "\(key) \(value)")
         }
+        // As the server's bytes are read, where Foundation hands a boolean on as a number.
+        for text in [#""count":true"#, #""joined":true"#] {
+            let whole = #"{"code":"k7wq2mzp","url":"https://hushos.com/r/k7wq2mzp","joined":1,"signup":{"count":1,"bytes":"1","bonusBytes":"1","capBytes":"5"},"paid":{"count":1,"bytes":"1","bonusBytes":"1","capBytes":"5"}}"#
+            func read(_ json: String) -> Invite? { (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]).flatMap { Invite($0) } }
+            #expect(read(whole) != nil)
+            #expect(read(whole.replacingOccurrences(of: text.replacingOccurrences(of: "true", with: "1"), with: text)) == nil, "\(text)")
+        }
         #expect(InviteAnswer.read(status: 200, body: [:]) == nil)
         #expect(InviteAnswer.read(status: 500, body: reply()) == nil)
         // Only a server that doesn't know the page takes the row away.

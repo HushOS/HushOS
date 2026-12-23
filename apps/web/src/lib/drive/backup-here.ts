@@ -32,11 +32,18 @@ export function backupRecord(userId: string) {
             return device.id;
         },
         marks: marksOf(userId),
-        pathOf,
+        pathOf: pathHere,
     });
 }
 
-async function pathOf({ space, folder }: BackupPlace): Promise<FolderPath | null> {
+/* The ids of all of them, for telling what is a photo (lib/photos/photos.ts). */
+export async function backupFolderIds(userId: string): Promise<ReadonlySet<string>> {
+    const folders = await backupRecord(userId).everywhere();
+    if (!folders) throw new Error('The backup record can’t be read.');
+    return folders;
+}
+
+async function pathHere({ space, folder }: BackupPlace): Promise<FolderPath | null> {
     try {
         const client = clientFor(space);
         const listing = client.settledListing(folder) ?? (await client.listFolder(folder));

@@ -244,6 +244,7 @@ export function harness(
             status: 'accepted',
             view: {
                 rosterVersion: server.head,
+                ownEntryWrongAt: [],
                 areas: { [AREA]: 1 },
                 retiredAreas: [],
                 members: [],
@@ -392,6 +393,7 @@ export function harness(
         sleep: async (ms) => void sleeps.push(ms),
         now: () => new Date('2026-10-16T12:00:00.000Z'),
         identities: async () => ({ identity: {} as never, history: [] }),
+        openIdentity: async () => ({ kemPublicKey: '' }),
         forgetFolders: async (ids) => void mirrorsDeleted.push([...ids]),
         forgetCopies: async (ids) => void copiesDeleted.push([...ids]),
         rotations: options.rotations === false ? null : rotations,

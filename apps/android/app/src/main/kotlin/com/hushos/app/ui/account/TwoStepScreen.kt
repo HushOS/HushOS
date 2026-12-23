@@ -602,6 +602,7 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
     val context = LocalContext.current
     // Out of screenshots, recordings and the recents preview, as the recovery phrase is.
     SecureWindow()
+    val taken = kitTaken(context, onKept)
     Column(verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         codes.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
@@ -623,8 +624,8 @@ private fun BackupCodes(model: DriveViewModel, codes: List<String>, email: Strin
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, note).putExtra(Intent.EXTRA_SUBJECT, "HushOS backup codes")
                 .apply { clipData = sensitiveClip("HushOS backup codes", note) }
             SensitiveClipboard.watch(context, note)
-            context.startActivity(shareChooser(context, send, "Save your backup codes"))
-            onKept()
+            // Kept once an app is picked for them: a share sheet that only opened has saved nothing.
+            context.startActivity(shareChooser(context, send, "Save your backup codes", picked = taken))
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Save the codes") }
         OutlinedButton(onClick = {
             // Marked sensitive and cleared two minutes later, as the recovery phrase's copy is (SensitiveClipboard).

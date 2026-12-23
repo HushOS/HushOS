@@ -26,7 +26,8 @@ const firstName = (name: string) => name.trim().split(/\s+/)[0] || name;
 /*
  * A row's "Shared with": the people on it (one by first name, more by a count) and a link icon when
  * a link opens it too, or that it opens as its folder does. A private item says nothing, as most
- * are: only a screen reader hears "Only you". In a detail panel (`detail`) it is the whole
+ * are: only a screen reader hears "Only you". While who opens it isn't known (null), nothing says that
+ * nobody does. In a detail panel (`detail`) it is the whole
  * sentence, wrapping, with no link icon: there is room to say it, and the icon is for rows short
  * of it.
  */
@@ -36,15 +37,17 @@ export function AccessCell({
     detail = false,
     alone,
 }: {
-    access: Access | undefined;
+    access: Access | undefined | null;
     inherited: boolean;
     detail?: boolean;
     /*
      * What to show for an item nothing is shared from: the family's name, in its folder; "Only you"
-     * where the cell stands alone (the viewer). Null while who opens it isn't known.
+     * where the cell stands alone (the viewer).
      */
-    alone?: string | null;
+    alone?: string;
 }) {
+    // In a detail panel its line keeps its room.
+    if (access === null) return detail && <span className="h-[1lh] text-[13px] leading-snug" />;
     if (detail)
         return (
             <span
@@ -60,7 +63,6 @@ export function AccessCell({
                       : 'Only you'}
             </span>
         );
-    if (!access && alone === null) return null;
     if (!access && !inherited && alone === undefined)
         return <span className="sr-only">Only you</span>;
     if (!access)

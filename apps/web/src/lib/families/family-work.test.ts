@@ -56,9 +56,9 @@ test('every check sees every folder’s list, a manager’s and a member’s', a
     }
 });
 
-test('a removal that stopped part way goes on after what was due, and the page reads the family again; a former manager’s device is asked too, to let go of its own', async () => {
+test('a removal that stopped part way goes on before what is due, and the page reads the family again; a former manager’s device is asked too, to let go of its own', async () => {
     continueRemovals.mockImplementationOnce(async () => {
-        expect(runDue).toHaveBeenCalledTimes(1);
+        expect(runDue).not.toHaveBeenCalled();
         return true;
     });
     const onChanged = vi.fn();

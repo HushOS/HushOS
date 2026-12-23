@@ -396,6 +396,19 @@ Measured on the web's index, 23 December 2026: 50,000 photos and 5,000 other fil
 | Longest the index held the page       | 25 ms      | 110 ms |
 | Opening the tree itself held the page | 120 ms     | 430 ms |
 
+The web's page the same day, on the built app: 50,000 photos in the real database and mirror, a small picture 40 ms away.
+
+|                                                               |                                   |
+| ------------------------------------------------------------- | --------------------------------- |
+| First rows, from the kept index                               | 0.4 s after the page is asked for |
+| Every picture on the screen                                   | 1.4 s                             |
+| Ten years on, by the handle: rows, then every picture         | 0.02 s, 0.9 s                     |
+| Frames while scrolling: half of them within, 95%, the longest | 17, 21 and 47 ms                  |
+| Photos in the page at once                                    | 115                               |
+| **First rows on a device that holds nothing yet**             | **14 to 33 s**                    |
+
+The last one misses the budget of 2 seconds. A new device reads the whole list of files, 118 MB in 100 requests one after the other, before it opens the first. My files' search and Home's Recent wait for the same.
+
 ### 4.3 Albums are folders
 
 | Choice        | For                                                                                                                 | Against                                                                                                                        |

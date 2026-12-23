@@ -16,6 +16,7 @@ import {
     markLabel,
     rekeyedLines,
     savedLine,
+    changedSince,
     seenLine,
     verifiedByLine,
     vouchedByLine,
@@ -95,6 +96,40 @@ describe('integrity lines', () => {
         expect(markLabel([issue('bad-signature', MAYA), issue('unchecked', MAYA, 'version')])).toBe(
             'Unverified',
         );
+    });
+});
+
+describe('a file that came through a link, changed since', () => {
+    const OTHER = STRANGER;
+    const everyone: SignerNames = { userId: ME, checked: { [MAYA]: 'Maya', [OTHER]: 'Ana' } };
+    const node = (
+        namer: string,
+        writer: string,
+        byLink: boolean,
+        verdict: NodeIntegrity['metadata'] = 'verified',
+    ) => ({
+        integrity: { metadata: verdict, version: verdict } as NodeIntegrity,
+        metadataSigner: { id: namer },
+        currentVersion: { signer: { id: writer }, ...(byLink ? { byLink: true as const } : {}) },
+    });
+    const by = (...of: Parameters<typeof node>) => {
+        const line = changedSince(node(...of), everyone);
+        return line && [line.name, line.checked];
+    };
+
+    test('taking it in is no change; a new name or version is, whoever made it and checked or not', () => {
+        expect(by(MAYA, MAYA, true)).toBeNull();
+        expect(by(MAYA, MAYA, true, 'seen')).toBeNull();
+        expect(by(OTHER, MAYA, true)).toEqual(['Ana', true]);
+        expect(by(MAYA, OTHER, false)).toEqual(['Ana', true]);
+        expect(by(MAYA, OTHER, false, 'seen')).toEqual(['Ana', false]);
+        expect(by(MAYA, ME, false)).toEqual(['You', true]);
+    });
+
+    test('nobody is named where a mark speaks, for a saved copy, or by nothing but an id', () => {
+        expect(by(MAYA, OTHER, false, 'bad-signature')).toBeNull();
+        expect(by(MAYA, ME, false, 'saved-from-link')).toBeNull();
+        expect(by(MAYA, NAMELESS, false)).toBeNull();
     });
 });
 
