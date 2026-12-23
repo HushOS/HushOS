@@ -719,8 +719,7 @@ class UploadWorkerTest {
 
     /*
      * The sweep comes while the list of failed uploads can't be read: the copy an old one keeps for its Retry stays, its job
-     * long forgotten by WorkManager, and the panel's look for failures not listed yet goes on. Once the list says the row is
-     * gone, the next sweep deletes the copy. Fails if a list that can't be read is taken for an empty one, or ends the
+     * long forgotten by WorkManager, and the panel's look for failures not listed yet goes on. Dismissed, the copy goes. Fails if a list that can't be read is taken for an empty one, or ends the
      * panel's watch.
      */
     @Test
@@ -739,8 +738,7 @@ class UploadWorkerTest {
             list.setReadable(true, false)
         }
         assertTrue("the copy went with a list nobody could read", copy.isFile)
-        FailedTransfers.of(app).forget(id)
-        TransferQueue.sweep(app, inUse = emptySet())
+        TransferQueue.dismiss(app, FailedTransfers.of(app).all().single())
         assertFalse(copy.isFile)
     }
 

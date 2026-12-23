@@ -194,6 +194,28 @@ class WritesShownTest {
         assertNotNull(model.state.value.folders[elsewhere])
     }
 
+    /*
+     * A copy an earlier version left without its folder, and Retry on its row, while Files holds a file of that name. Fails if
+     * nothing is sent, or anywhere but Files under a free name.
+     */
+    @Test
+    fun aCopyWithoutAFolderIsRetriedIntoFiles() {
+        val there = server.file(server.root, "Beach.jpg", "sand".toByteArray())
+        model.refresh(server.root)
+        eventually("Files is drawn") { "Beach.jpg" in names(server.root) }
+        val dir = File(app.filesDir, "queue/${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        File(dir, "content").writeText("sea")
+        com.hushos.app.data.transfers.JobNames.of(app).put(dir.name, "Beach.jpg")
+        TransferQueue.sweep(app, emptyList())
+        eventually("its row") { model.state.value.queued.any { it.failed && it.name == "Beach.jpg" } }
+        model.state.value.queued.single { it.failed }.retry!!()
+        var job: java.util.UUID? = null
+        eventually("queued") { job = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().singleOrNull { !it.state.isFinished }?.id; job != null }
+        land(job!!)
+        assertEquals(listOf("Beach (2).jpg", "Beach.jpg"), server.children(server.root).filter { it.kind == "file" }.map { server.record(it.id).name }.sorted())
+        assertEquals("the file there is as it was", "Beach.jpg", server.record(there).name)
+    }
+
     /* Runs `job` on the test WorkManager and waits, without letting the main thread run, until it succeeded. */
     private fun land(job: java.util.UUID) {
         WorkManagerTestInitHelper.getTestDriver(app)!!.setAllConstraintsMet(job)

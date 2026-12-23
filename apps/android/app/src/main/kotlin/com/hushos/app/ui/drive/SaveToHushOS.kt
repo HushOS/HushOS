@@ -162,7 +162,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         uris.forEachIndexed { index, uri ->
             val target = File(dir, index.toString())
             val ok = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it, 1 shl 16) } } != null
+                context.contentResolver.openInputStream(uri)?.use { input -> com.hushos.app.data.transfers.WaitingCopies.copyOut(input, target) } != null
             }.getOrDefault(false)
             withContext(Dispatchers.Main) {
                 items[index] = if (ok) items[index].copy(copy = target, size = target.length()) else items[index].copy(unreadable = true)

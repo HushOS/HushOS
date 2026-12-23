@@ -909,7 +909,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val failedChanged = MutableStateFlow(0)
 
     /* Sends a recorded failure again; its row makes way for the new job. */
-    private fun retryRecorded(failed: com.hushos.app.data.transfers.FailedTransfer) = viewModelScope.launch {
+    private fun retryRecorded(row: com.hushos.app.data.transfers.FailedTransfer) = viewModelScope.launch {
+        // A copy whose folder isn't known (TransferQueue.NO_FOLDER) goes into your own files, under a name free there.
+        val root = state.value.rootId
+        val failed = if (row.reason != com.hushos.app.data.TransferQueue.NO_FOLDER) row
+            else if (root == null) { notify("This didn’t finish. Try again."); return@launch }
+            else row.copy(folder = root, name = freeName(row.name, state.value.folders[root].orEmpty().map { it.name.lowercase() }.toSet()))
         // A ledger that couldn't hand the failed job's reservations over: nothing queued, the row stays.
         val ok = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed) } }
         failedChanged.value++
@@ -5185,13 +5190,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             try {
                 val named = groups.filter { (folder, items) -> ownDrive(folder) && items.any { it.replacing == null } }
                 // Known to be offline, there is nothing to wait for.
-                val listed = if (pick == null || !current(pick) || named.isEmpty() || state.value.unreachable) emptyMap() else {
+                val waits = pick != null && current(pick) && named.isNotEmpty() && !state.value.unreachable
+                if (waits) {
                     // Nothing is queued yet, so the panel says the files are on their way until they are.
                     val files = named.flatMap { it.second }
                     ticket = begin("upload", if (files.size == 1) files[0].name else "${files.size} files", waiting = true)
-                    catchUp(named.map { it.first })
                 }
-                kotlinx.coroutines.coroutineScope { for ((folder, items) in groups) launch { send(items, folder, pick, listed[folder].orEmpty()) } }
+                // Before anything is copied, and beside the wait: what the app is stopped in the middle of is said at its next start.
+                val session = pick?.from?.api?.session ?: Shared.session(context)
+                val generation = pick?.from?.ledgerGeneration ?: com.hushos.app.data.transfers.Reservations.generation
+                val keeping = if (!current(pick)) emptyList() else groups.map { (folder, items) ->
+                    val family = familyFolderOf(folder)
+                    if (!ownDrive(folder) && family == null) null
+                    else async(Dispatchers.IO) { items.map { com.hushos.app.data.TransferQueue.expect(context, it.name, folder, it.replacing?.id, family, session, generation) } }
+                }
+                val listed = if (waits) catchUp(named.map { it.first }) else emptyMap()
+                val places = keeping.map { it?.await().orEmpty() }
+                kotlinx.coroutines.coroutineScope { groups.forEachIndexed { at, (folder, items) -> launch { send(items, folder, pick, listed[folder].orEmpty(), places.getOrNull(at).orEmpty()) } } }
             } finally {
                 ticket?.let(::drop)
                 pick?.let(::letGo)
@@ -5199,8 +5214,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* `listed`: what `folder` held at the catch-up, for one that isn't drawn. */
-    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick?, listed: List<Opened>) {
+    /* `listed`: what `folder` held at the catch-up, for one that isn't drawn. `places`: the one kept for each of `items` (TransferQueue.expect). */
+    private suspend fun send(items: List<Outgoing>, folder: String, pick: Pick?, listed: List<Opened>, places: List<java.util.UUID?>) {
         if (!current(pick)) return
         // The folder last added to: Save to HushOS and the shortcuts start there next time (a family folder's with its
         // family, which Save to HushOS checks again; the shortcuts keep to your own drive).
@@ -5216,10 +5231,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val changed = if (chosen.isEmpty() || !ownDrive(folder)) emptySet()
             else io { v -> v.notReplaceableIn(folder, chosen) } ?: chosen.mapTo(HashSet()) { it.id }
         pick?.unreplaced?.addAll(items.filter { it.replacing?.id in changed }.map { it.name })
-        for (item in items) {
-            if (item.replacing?.id in changed) continue
+        for ((at, item) in items.withIndex()) {
+            val place = places.getOrNull(at)
+            if (item.replacing?.id in changed) { place?.let { com.hushos.app.data.TransferQueue.forget(context, it) }; continue }
             if (!current(pick)) return
-            val staged = withContext(Dispatchers.IO) { stage(item.uri) } ?: continue
+            val staged = withContext(Dispatchers.IO) {
+                // The other app no longer gives it, or the disk is full: said on its row, and the rest goes on.
+                try { stage(item.uri) } catch (error: java.io.IOException) { null } catch (error: SecurityException) { null }
+            }
+            if (staged == null) {
+                if (!current(pick)) return
+                com.hushos.app.data.TransferQueue.notAdded(context, place ?: java.util.UUID.randomUUID(), item.name)
+                continue
+            }
             // The session may have ended while the file was copied. Nothing suspends from here until it is queued and its name
             // claimed, so two picks at once never settle on one name.
             if (!current(pick)) return dropStaged(staged.first)
@@ -5229,7 +5253,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (ownDrive(folder) || family != null) {
                 // Queued: it waits for a network and finishes even if the app is closed; the panel shows it.
                 val job = com.hushos.app.data.TransferQueue.upload(context, staged.first, name, staged.third, folder, item.replacing?.id, family,
-                    pick?.from?.api?.session ?: Shared.session(context), item.replacing?.node?.currentVersion?.id)
+                    pick?.from?.api?.session ?: Shared.session(context), item.replacing?.node?.currentVersion?.id, place ?: java.util.UUID.randomUUID())
                 if (item.replacing == null) pendingUploads.claim(job, folder, name)
                 if (name != item.name) pick?.renamed?.add(item.name to name)
                 // The queue moved the copy into its own folder; the one it was staged in is empty now.
@@ -5466,7 +5490,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         name = com.hushos.app.data.drive.wellFormed(name)
         // Never the other app's name as a path: it could be one out of this folder.
         val target = File(context.cacheDir, "staged/${System.nanoTime()}/content").also { it.parentFile?.mkdirs() }
-        resolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } ?: return null
+        resolver.openInputStream(uri)?.use { input -> com.hushos.app.data.transfers.WaitingCopies.copyOut(input, target) } ?: return null
         return Triple(target, name, resolver.getType(uri))
     }
 

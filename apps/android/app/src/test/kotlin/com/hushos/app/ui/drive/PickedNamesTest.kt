@@ -30,7 +30,9 @@ import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
+import com.hushos.app.data.transfers.FailedTransfers
 import com.hushos.app.data.transfers.JobNames
+import com.hushos.app.data.transfers.WaitingCopies
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.ui.freshCompose
@@ -245,6 +247,27 @@ class PickedNamesTest {
         val upload = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), undrawn)
         eventually("queued") { upload.isCompleted }
         assertEquals(listOf("Notes (2).txt") to false, queued() to (undrawn in model.state.value.folders))
+    }
+
+    /*
+     * The app is stopped while the first of two picked files is copied. Fails if the next start says nothing of either, or
+     * adds an empty file. In a pick after that, one the other app no longer gives has a row and the other goes up.
+     */
+    @Test
+    fun aPickTheAppWasStoppedInIsSaid() {
+        val copying = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val upload = model.upload(listOf(Outgoing(picked("One.txt") { copying.countDown(); stopped.await(20, TimeUnit.SECONDS) }, "One.txt"), Outgoing(picked("Two.txt"), "Two.txt")), trips)
+        eventually("copying") { copying.count == 0L }
+        upload.cancel()
+        WaitingCopies.forgetClaims()
+        TransferQueue.sweep(app, emptyList())
+        stopped.countDown()
+        fun rows() = FailedTransfers.of(app).all().map { it.name to it.sourceGone() }.sortedBy { it.first }
+        assertEquals(listOf("One.txt" to true, "Two.txt" to true), rows())
+        val next = model.upload(listOf(Outgoing(picked("Gone.txt") { throw java.io.FileNotFoundException() }, "Gone.txt"), Outgoing(picked("Here.txt"), "Here.txt")), trips)
+        eventually("done") { next.isCompleted }
+        assertEquals(listOf("Gone.txt" to true, "One.txt" to true, "Two.txt" to true) to listOf("Here.txt"), rows() to queued())
     }
 
     /* A Replace goes up under the name it replaces, saying nothing. Fails if that name counts as taken, by its own file. */

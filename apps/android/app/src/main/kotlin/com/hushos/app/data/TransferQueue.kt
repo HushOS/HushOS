@@ -40,6 +40,7 @@ import com.hushos.app.data.transfers.LandedJobs
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.transfers.SaveRecord
+import com.hushos.app.data.transfers.WaitingCopies
 import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.transfers.attempt
 import com.hushos.app.data.transfers.stoppable
@@ -76,6 +77,9 @@ object TransferQueue {
     /* How often an upload that couldn't check the name it keeps is tried again before it is said to have failed. */
     const val TRUST_RETRIES = 5
     const val NO_ROOM = "Not enough room for this file."
+    private const val GONE = "The file isn’t there any more. Pick it again."
+    /* A copy an earlier version left without saying where it goes: its row has no folder, and Retry takes your own files. */
+    const val NO_FOLDER = "Its folder isn’t known any more. Retry saves it in Files."
 
     /* Whether a failure's words are the out-of-room refusal (the server's own sentence too). */
     fun isNoRoom(message: String?): Boolean =
@@ -107,28 +111,59 @@ object TransferQueue {
     /*
      * Queues `staged` (moved into the queue's own folder) for upload into `folderId`, as `session`'s account's; returns the job's id.
      * `replacingVersion`: the version of `replacingId` the person chose to replace, the only one it goes over (SaveRecord). When
-     * that can't be written down (a full disk), nothing is queued: the copy goes, and a failed row says to pick the file again.
+     * that or the copy's note (WaitingCopies) can't be written down (a full disk), nothing is queued: the copy goes, and a
+     * failed row says to pick the file again. `id`: the place kept for it (`expect`), if any.
      */
     fun upload(context: Context, staged: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
-               session: Shared.Session? = Shared.session(context), replacingVersion: String? = null): UUID {
-        val id = UUID.randomUUID()
-        val dir = File(context.filesDir, "queue/$id").also { it.mkdirs() }
-        val file = File(dir, "content")
-        if (!staged.renameTo(file)) { staged.copyTo(file, overwrite = true); staged.delete() }
-        if (replacingVersion != null) try {
-            SaveRecord.beside(file).goesOver(replacingVersion)
+               session: Shared.Session? = Shared.session(context), replacingVersion: String? = null, id: UUID = UUID.randomUUID()): UUID {
+        val dir = File(context.filesDir, "queue/$id")
+        WaitingCopies.claim(dir)
+        dir.mkdirs()
+        val file = try {
+            if (replacingVersion != null) SaveRecord.beside(File(dir, WaitingCopies.COPY)).goesOver(replacingVersion)
+            WaitingCopies.write(dir, WaitingCopies.Note(session?.let(::accountTag), name, staged.length(), mime, folderId, replacingId, family))
+            WaitingCopies.moveIn(staged, dir)
         } catch (error: Exception) {
             android.util.Log.w("HushOS", "an upload's record wasn't kept", error)
-            dir.deleteRecursively()
-            runCatching {
-                FailedTransfers.of(context).record(FailedTransfer(id.toString(), UPLOAD, name, "The file isn’t there any more. Pick it again.", System.currentTimeMillis(),
-                    mime = mime, folder = folderId, replacing = replacingId, family = family?.groupId, familyWorkspace = family?.workspaceId))
-            }
-            FailedTransfers.changed()
+            staged.delete()
+            notAdded(context, id, name)
             return id
         }
         return enqueueUpload(context, id, file, name, mime, folderId, replacingId, family, session = session)
     }
+
+    /*
+     * Keeps a place for a picked file that is still to be copied, which only this process can do: left without its copy, the
+     * next start says so on a row (`adopt`). Null when it can't be kept (a full disk): the pick goes on without. `upload`
+     * fills it, `notAdded` says on a row that it can't be, `forget` lets go of it. Under the wipe's lock, for the account of
+     * `generation`: a sign-out meanwhile leaves none behind.
+     */
+    fun expect(context: Context, name: String, folderId: String, replacingId: String?, family: Family?, session: Shared.Session?, generation: Long): UUID? {
+        val id = UUID.randomUUID()
+        val dir = File(context.filesDir, "queue/$id")
+        WaitingCopies.claim(dir)
+        return try {
+            Reservations.whileAccount(generation) {
+                dir.mkdirs()
+                WaitingCopies.write(dir, WaitingCopies.Note(session?.let(::accountTag), name, WaitingCopies.UNCOPIED, null, folderId, replacingId, family))
+                id
+            }
+        } catch (error: Exception) {
+            android.util.Log.w("HushOS", "no place was kept for a picked file", error)
+            dir.deleteRecursively()
+            null
+        }
+    }
+
+    /* A picked file that couldn't be copied: a row says to pick it again. */
+    fun notAdded(context: Context, id: UUID, name: String) {
+        runCatching { FailedTransfers.of(context).record(FailedTransfer(id.toString(), UPLOAD, name, GONE, System.currentTimeMillis())) }
+        forget(context, id)
+        FailedTransfers.changed()
+    }
+
+    /* The place kept for a file that isn't to be added after all. */
+    fun forget(context: Context, id: UUID) = WaitingCopies.drop(File(context.filesDir, "queue/$id"))
 
     /* Tests: runs as a Retry of a save kept aside has checked for anything newer, before it takes its number. */
     @Volatile internal var beforeAsideReserve: (() -> Unit)? = null
@@ -534,7 +569,7 @@ object TransferQueue {
     /* Removes the copy a failed upload kept for a retry; a reservation it left stays on record (Reservations) until settled. */
     fun discard(context: Context, file: String?) {
         // Never a file's slot: those go only through WriteBacks, under their lock.
-        file?.let { File(it).parentFile }?.takeIf { !WriteBacks.isSlot(it.name) }?.deleteRecursively()
+        file?.let { File(it).parentFile }?.takeIf { !WriteBacks.isSlot(it.name) }?.let(WaitingCopies::drop)
     }
 
     /*
@@ -609,15 +644,10 @@ object TransferQueue {
         // The job is over: the landed row has told its caller, and nobody else is left to tell.
         Reservations.forgetLanded(context, job)
         // Never a file's slot: those go only through WriteBacks, under their lock (dropSlot).
-        dir?.takeIf { !WriteBacks.isSlot(it.name) }?.deleteRecursively()
+        dir?.takeIf { !WriteBacks.isSlot(it.name) }?.let(WaitingCopies::drop)
         return landed
     }
 
-    /*
-     * Copies no job refers to any more: WorkManager forgets finished jobs on its own
-     * after a day, and a failed upload's copy would outlive it. Young folders are left
-     * alone, since a copy lands before its job is queued.
-     */
     /*
      * As the process starts (the app, a queued job, the Files app's provider): edits set right (reconcileEdits), then the
      * queue swept as the transfers panel sweeps it, so a save kept in its slot whose job was never queued (a death between
@@ -638,6 +668,7 @@ object TransferQueue {
     /*
      * `inUse`: folders WorkManager still lists a job of (finished ones too), kept; `running`: those of unfinished jobs only,
      * the only ones that own a slot (a finished job sends nothing more, so a slot whose job finished before its save gets one).
+     * A copy nobody has a job or a row for gets one of the two (`adopt`), unless its upload is over.
      */
     fun sweep(context: Context, inUse: Set<String>, known: Set<String> = emptySet(), running: Set<String> = inUse) {
         // The account it looks for: a job it queues is that account's, or none (a sign-out since took the slots it read).
@@ -645,7 +676,8 @@ object TransferQueue {
         // A landed job's mark stays while WorkManager still lists the job: its FAILED entry is never read as a failure again.
         // Its deletes only while that account is still here (under the wipe's lock): a sign-out partway stops it.
         fun stillItsAccount(body: () -> Unit): Boolean = Reservations.whileAccount(generation) { body(); true } == true
-        if (!stillItsAccount { LandedJobs.of(context).sweep(keep = known) }) return
+        val waiting = File(context.filesDir, "queue").list().orEmpty()
+        if (!stillItsAccount { LandedJobs.of(context).sweep(keep = known + waiting) }) return
         val cutoff = System.currentTimeMillis() - 10 * 60 * 1000
         // A failed upload on the app's own record keeps its copy for Retry, however old its job. Unread, nothing is swept.
         val rows = runCatching { FailedTransfers.of(context).stored() }.getOrElse { return }
@@ -668,7 +700,48 @@ object TransferQueue {
                 }
                 return@forEach
             }
-            if (dir.path !in inUse && dir.path !in recorded && dir.lastModified() < cutoff && !stillItsAccount { dir.deleteRecursively() }) return
+            if (WaitingCopies.isDone(dir)) { if (!stillItsAccount { dir.deleteRecursively() }) return }
+            else if (dir.path !in inUse && dir.path !in recorded && !stillItsAccount { adopt(context, dir) }) return
+        }
+    }
+
+    /*
+     * A copy without a job or a row: the phone died before WorkManager had its job, or before a finished one was cleared up.
+     * Landed: it goes. Whole, and its note says where to: a new job under the folder's own ledger key, which asks what an
+     * earlier try became before it sends anything (Reservations). Otherwise a row says so. Under the wipe's lock.
+     */
+    private fun adopt(context: Context, dir: File) {
+        val session = Shared.session(context) ?: return
+        if (!dir.isDirectory) return
+        // An unreadable ledger decides nothing: looked at again at the next sweep.
+        val landed = runCatching { Reservations.landed(context, dir.name) }.getOrElse { return } || LandedJobs.of(context).has(dir.name)
+        if (!WaitingCopies.claim(dir)) return
+        try {
+            val copy = File(dir, WaitingCopies.COPY)
+            val note = WaitingCopies.note(dir)
+            val whole = copy.isFile && (note == null || copy.length() == note.size)
+            when {
+                landed -> { WaitingCopies.drop(dir); Reservations.forgetLanded(context, dir.name) }
+                // Another account's, which left this phone.
+                note?.account != null && note.account != accountTag(session) -> WaitingCopies.drop(dir)
+                whole && note != null ->
+                    enqueueUpload(context, UUID.randomUUID(), copy, note.name, note.mime, note.folder, note.replacing, note.family, ledger = dir.name, session = session)
+                else -> {
+                    val name = note?.name ?: JobNames.of(context).get(dir.name)
+                    if (whole) FailedTransfers.of(context).record(FailedTransfer(dir.name, UPLOAD, name ?: "File", NO_FOLDER, System.currentTimeMillis(), file = copy.path,
+                        mime = name?.substringAfterLast('.', "")?.lowercase()?.let(android.webkit.MimeTypeMap.getSingleton()::getMimeTypeFromExtension)))
+                    else {
+                        if (name != null) FailedTransfers.of(context).record(FailedTransfer(dir.name, UPLOAD, name, GONE, System.currentTimeMillis()))
+                        WaitingCopies.drop(dir)
+                    }
+                    FailedTransfers.changed()
+                    WaitingCopies.release(dir)
+                }
+            }
+        } catch (error: Exception) {
+            // Nothing of it was decided (a full disk): the next sweep looks again.
+            WaitingCopies.release(dir)
+            android.util.Log.w("HushOS", "a copy without a job was left as it is", error)
         }
     }
 
@@ -682,6 +755,7 @@ object TransferQueue {
         val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag))
         JobNames.of(context).put(id.toString(), name)
         queuedHere.add(id)
+        file.parentFile?.let(WaitingCopies::claim)
         WorkManager.getInstance(context).enqueueUniqueWork("upload-$id", ExistingWorkPolicy.KEEP, request)
         com.hushos.app.data.platform.WriteMarks.began(com.hushos.app.data.platform.WriteMarks.UPLOAD, id.toString())
         return id
@@ -784,7 +858,8 @@ object TransferQueue {
         if (dir == null || dir.parentFile != queue || !WriteBacks.isSlot(dir.name)) {
             WorkManager.getInstance(context).cancelWorkById(id)
             com.hushos.app.data.platform.WriteMarks.ended(com.hushos.app.data.platform.WriteMarks.UPLOAD, "cancelled", id.toString())
-            return cleanups.submit { dir?.deleteRecursively() }
+            val done = dir?.let(WaitingCopies::retire)
+            return cleanups.submit { done?.deleteRecursively() }
         }
         // A file's slot: the save it holds as Cancel is pressed is what is cancelled (read now, without its lock); a save
         // made after that stays. Off the caller's thread (the panel's button), since the slot's lock may be held for a
@@ -1242,7 +1317,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             forItsAccount(generation) {
                 // The success kept first (LandedJobs), before anything is deleted: a stop anywhere after this ends a rerun as uploaded.
                 LandedJobs.of(applicationContext).markOrLog(this@UploadWorker.id.toString())
-                file.parentFile?.deleteRecursively()
+                file.parentFile?.let(WaitingCopies::drop)
                 TransferNotices.ended(applicationContext, TransferNotices.Outcome(this@UploadWorker.id.toString(), name, upload = true, folder = folder))
                 Reservations.forgetLanded(applicationContext, ledger)
             }
@@ -1287,7 +1362,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     // no duplicate, no same-name failure, never "pick it again" for a copy deleted here. Only for its account.
                     forItsAccount(generation) {
                         LandedJobs.of(applicationContext).markOrLog(this@UploadWorker.id.toString())
-                        file.parentFile?.deleteRecursively()
+                        file.parentFile?.let(WaitingCopies::drop)
                         TransferNotices.ended(applicationContext, TransferNotices.Outcome(this@UploadWorker.id.toString(), name, upload = true, folder = folder))
                         // Its landed row (written at the completion) goes last: a death before here ends a rerun as uploaded.
                         Reservations.forgetLanded(applicationContext, ledger)
