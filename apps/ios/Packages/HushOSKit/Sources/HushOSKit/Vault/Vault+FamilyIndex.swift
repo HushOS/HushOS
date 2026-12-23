@@ -21,6 +21,8 @@ struct AreaIndex: Sendable {
     var waiting: [String: NodeView] = [:]
     /* What pulls changed and no `indexFamilyAreas` returned yet: a kept copy's look pulls this feed too. */
     var untold: Set<String> = []
+    /* When the last `indexFamilyAreas` that read it to its head began asking: what the folder held before then is in here. */
+    var asked: ContinuousClock.Instant?
     /* Pulls filed so far: one that began before another was filed is out of date, and reads again from where that one left it. */
     var filed = 0
 }
@@ -38,7 +40,9 @@ extension Vault {
         for gone in areaIndexes.keys where !wanted.contains(gone) { areaIndexes[gone] = nil }
         var touched: Set<String> = []
         for workspaceId in wanted.sorted() {
-            _ = try? await pullArea(workspaceId)
+            let asked = ContinuousClock.now
+            // One dropped meanwhile left an index that wasn't read, or none.
+            if (try? await pullArea(workspaceId)) != nil, areaIndexes[workspaceId]?.pulled == true { areaIndexes[workspaceId]?.asked = asked }
             touched.formUnion(areaIndexes[workspaceId]?.untold ?? [])
             areaIndexes[workspaceId]?.untold = []
         }
@@ -46,15 +50,14 @@ extension Vault {
     }
 
     /*
-     * Whether each of these family folders was read to its feed's head now, and none of them holds `id` as a row that didn't
-     * open: an item not found then isn't in them. What the read changed is told by the next `indexFamilyAreas`.
+     * Whether each of these family folders was read to its feed's head by a pass that asked after `since`, and none of them
+     * holds `id` as a row that didn't open: an item not found then isn't in them.
      */
-    public func readToEnd(_ workspaceIds: [String], for id: String) async -> Bool {
-        for workspaceId in workspaceIds.map({ $0.lowercased() }) {
-            guard isFamilyWorkspace(workspaceId), (try? await pullArea(workspaceId)) != nil, let index = areaIndexes[workspaceId], index.pulled,
-                  index.waiting[id.lowercased()] == nil else { return false }
+    public func areasRead(_ workspaceIds: [String], since: ContinuousClock.Instant, for id: String) -> Bool {
+        workspaceIds.map { $0.lowercased() }.allSatisfy { workspaceId in
+            guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], let asked = index.asked else { return false }
+            return asked >= since && index.waiting[id.lowercased()] == nil
         }
-        return true
     }
 
     /* One family folder's feed from its cursor to the head, filed into its index. */

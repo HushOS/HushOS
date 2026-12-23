@@ -248,7 +248,7 @@ fun BrowseScreen(model: DriveViewModel, state: DriveState, start: Opened? = null
         BackHandler { model.unfollow() }
         if (!following.failed) OpeningScreen() else Column(Modifier.fillMaxSize()) {
             DestinationBar("Files", onBack = { model.unfollow() })
-            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }) { Text("Try again") } }
+            EmptyState("This couldn’t be opened", following.words, Modifier.padding(top = 96.dp)) { Button(onClick = { model.followAgain() }, enabled = !following.looking) { Text("Try again") } }
         }
         return
     }

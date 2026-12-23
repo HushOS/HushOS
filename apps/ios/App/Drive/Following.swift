@@ -1,35 +1,53 @@
 import HushOSKit
 import SwiftUI
 
-/* What looking for an item by its id alone came to. */
+/* Where an item is, by its id alone. */
 enum Sought {
-    case here(Opened)
-    case gone
-    /* Not found, and somewhere it may be couldn't be read: why, where there are words for it. */
-    case unanswered(String?)
+    /* Live, and so is each folder down to it (`in`, the top one first): a family's or a share's own top folder is among them. */
+    case here(Opened, in: [Opened])
+    /* In the Trash, or in a folder that is. */
+    case trashed
+    /* In nothing this account can open, which the server's answers since the tap say for certain. */
+    case nowhere
+    /* Not found, or not whole, and that is all that can be said: why, where there are words for it. */
+    case unknown(String?)
 }
 
 /*
  * What a link or a notice names, looked for (Android's Following): its place in Files waits for it, and says why it can't
- * open yet. It is this session's and this screen's alone.
+ * open yet. It is this session's and this screen's alone, and holds nothing of what was found.
  */
 @MainActor @Observable
 final class Following {
     let link: AppLink
-    fileprivate(set) var failed = false
-    fileprivate(set) var words: String?
-    fileprivate(set) var looking = false
-
+    /* When it was tapped: only what the server was asked after that says it is gone. */
+    let since: ContinuousClock.Instant
     /* Whose session it came in: it opens nothing for anybody else. */
     let account: AccountOwner
+    private(set) var failed = false
+    private(set) var words: String?
+    private(set) var looking = false
+    /* Whether it has a page in Files, and whether an answer came while that page was off screen: asked again as it appears. */
+    @ObservationIgnored private(set) var paged = false
+    @ObservationIgnored private(set) var answered = false
+    @ObservationIgnored private(set) var attempt = 0
 
-    init(_ link: AppLink, for account: AccountOwner) {
+    init(_ link: AppLink, since: ContinuousClock.Instant, for account: AccountOwner) {
         self.link = link
+        self.since = since
         self.account = account
     }
 
-    func began() { looking = true }
+    /* Looked for, this time: a time begun before says nothing any more. */
+    func begin() -> Int {
+        attempt += 1
+        looking = true
+        answered = false
+        return attempt
+    }
+    func page() { paged = true }
     func ended(_ why: String?) { looking = false; failed = true; words = why }
+    func waits() { looking = false; answered = true }
     func again() { failed = false; words = nil }
 }
 
@@ -44,7 +62,7 @@ struct FollowingView: View {
         Group {
             if following.failed {
                 EmptyStateView(title: "This couldn’t be opened", message: following.words) {
-                    Button("Try again", action: again).buttonStyle(PrimaryCapsuleStyle())
+                    Button("Try again", action: again).buttonStyle(PrimaryCapsuleStyle()).disabled(following.looking)
                 }
             } else {
                 ProgressView()
@@ -56,58 +74,110 @@ struct FollowingView: View {
     }
 }
 
+/* Work one at a time, for whoever needs it done: `wait` until the one under way is `over`, which it always is, however it ends. */
+@MainActor
+final class Turn {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async { await withCheckedContinuation { waiting.append($0) } }
+
+    func over() {
+        let woken = waiting
+        waiting = []
+        for one in woken { one.resume() }
+    }
+}
+
 extension DriveStore {
     /*
-     * An item by its id alone, wherever it is. Not found is no answer by itself: a family's folders are read only after the
-     * drive's, and with no connection nothing new is. It is gone once the drive's changes were read just now, and every
-     * family was checked and read to the end, and it still isn't there.
+     * The one answer to where an item is. What this phone holds says that it is here or in the Trash, never that it is
+     * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
+     * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
+     * and it still isn't there. `looking`: told once that takes asking.
      */
-    func seek(_ id: String, looking: () -> Void = {}) async -> Sought {
-        guard let session = beginSession() else { return .unanswered(nil) }
-        if let item = known(id) { return .here(item) }
+    func seek(_ id: String, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
+        guard let session = beginSession() else { return .unknown(nil) }
+        if let found = await held(id) { return found }
+        guard current(session) else { return .unknown(nil) }
         looking()
-        if let item = await vault.openedItem(id) { return item.node.trashedAt == nil ? .here(item) : .gone }
-        if let item = try? await vault.resolve(id), item.node.trashedAt == nil { return .here(item) }
         let answered = await sync(session: session)
-        guard current(session) else { return .unanswered(nil) }
-        if let item = known(id) { return .here(item) }
-        if !answered { return .unanswered(offline ? FamilyWords.noAnswer : nil) }
-        let unread = await familiesUnread(for: id, session: session)
-        guard current(session) else { return .unanswered(nil) }
-        if let item = known(id) { return .here(item) }
-        if let item = await vault.openedItem(id), item.node.trashedAt == nil { return .here(item) }
-        return unread.map { .unanswered($0) } ?? .gone
+        if current(session), let found = await held(id) { return found }
+        guard current(session) else { return .unknown(nil) }
+        if !answered { return .unknown(offline ? FamilyWords.noAnswer : nil) }
+        let unread = await familiesUnread(for: id, since: since, session: session)
+        if current(session), let found = await held(id) { return found }
+        guard current(session) else { return .unknown(nil) }
+        if let unread { return .unknown(unread) }
+        // It is here, under a folder that isn't, or doesn't open.
+        if await row(id) != nil { return .unknown(nil) }
+        return await vault.holdsClosed(id) ? .unknown(nil) : .nowhere
+    }
+
+    /* An item from what this phone holds, with the folders above it: nil when it, or a folder it must be in, isn't here. */
+    private func held(_ id: String) async -> Sought? {
+        guard let item = await row(id) else { return nil }
+        var (above, lowest): ([Opened], Opened) = ([], item)
+        while lowest.node.trashedAt == nil {
+            guard let folder = lowest.node.parentId, folder != rootId, above.count < 256 else { return .here(item, in: above) }
+            guard let held = await row(folder, in: item.node.workspaceId) else {
+                // Above what somebody shared there is nothing for this account to find.
+                return owner(of: item) == .shared ? .here(item, in: above) : nil
+            }
+            above.insert(held, at: 0)
+            lowest = held
+        }
+        return .trashed
+    }
+
+    private func row(_ id: String, in workspace: String? = nil) async -> Opened? {
+        func fits(_ row: Opened) -> Bool { workspace == nil || row.node.workspaceId.lowercased() == workspace?.lowercased() }
+        if let row = known(id), fits(row) { return row }
+        if let workspace, let row = await vault.item(NodeRef(workspaceId: workspace, nodeId: id)) { return row }
+        if let row = await vault.openedItem(id), fits(row) { return row }
+        if let row = try? await vault.resolve(id), fits(row) { return row }
+        return nil
     }
 
     /*
-     * Why this account's families can't say yet that they don't hold `id`, in words: nil once each was checked in this
-     * session and its folders read to the end, or there is none.
+     * Why this account's families can't say that they don't hold `id`, in words: nil once the server listed them, each was
+     * checked and its folders were read to the end, all since `since`, or there is none.
      */
-    private func familiesUnread(for id: String, session: Session) async -> String? {
-        await refreshFamilies(session: session)
-        guard familiesServed != false else { return nil }
+    private func familiesUnread(for id: String, since: ContinuousClock.Instant, session: Session) async -> String? {
+        if familyListing.map({ $0.asked < since || $0.unsettled }) ?? true { _ = await listFamilies(session) }
+        // One this phone knows that the server neither lists nor says is over may hold it.
+        guard current(session), let listing = familyListing, listing.asked >= since, !listing.unsettled else { return FamilyWords.noAnswer }
+        if familiesServed == false { return nil }
         for summary in familyList ?? [] where summary.state == "active" {
-            // A check already under way answers for this one.
-            while familySyncing.contains(summary.id), current(session), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-            // One whose last check got no answer is asked once more now, however short ago that was.
+            while familySyncing.contains(summary.id), current(session) { await familySyncTurn.wait() }
+            var checked: Bool { familyAsked[summary.id].map { $0 >= since } ?? false }
             switch familyStates[summary.id] {
+            // One whose last check got no answer is asked once more now, however short ago that was.
             case nil, .failed, .waiting, .unchecked: await refreshFamily(summary, session: session)
-            case .accepted, .fork, .wiped: break
+            case .accepted, .fork, .wiped: if !checked { await refreshFamily(summary, session: session) }
             }
-            guard current(session), let state = familyStates[summary.id] else { return FamilyWords.noAnswer }
+            guard current(session), checked, let state = familyStates[summary.id] else { return FamilyWords.noAnswer }
             switch state {
             case .wiped: continue
             // A folder whose keys didn't open here may hold it.
             case .accepted(let view): if !view.areas.allSatisfy(\.openable) { return FamilyWords.keyChangeWait }
-            case .fork, .failed, .waiting, .unchecked: return FamilySync.checkProblem(state)
+            case .fork, .failed, .waiting, .unchecked: return FamilySync.checkProblem(state) ?? FamilyWords.noAnswer
             }
         }
-        guard familyList != nil else { return FamilyWords.noAnswer }
-        let areas = familyShown.values.flatMap(\.areas).filter(\.openable).map(\.workspaceId)
-        guard (try? await inSession(session, { await $0.readToEnd(areas, for: id) })) == true else { return FamilyWords.noAnswer }
-        // What was read reaches the screens' own lists, whichever pass takes it there.
-        await indexFamilies(session)
-        while familyIndexing, current(session), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-        return nil
+        return await familiesRead(for: id, since: since, session: session) ? nil : FamilyWords.noAnswer
+    }
+
+    /* Whether the pass that fills search and Recent read every family folder since `since`: the one under way, or one more. */
+    private func familiesRead(for id: String, since: ContinuousClock.Instant, session: Session) async -> Bool {
+        for turn in 0 ... 2 {
+            let areas = familyShown.values.flatMap(\.areas).filter(\.openable).map(\.workspaceId)
+            if (try? await inSession(session, { await $0.areasRead(areas, since: since, for: id) })) == true { return true }
+            guard turn < 2, current(session) else { break }
+            if familyIndexing {
+                // The one under way may have begun before the last family was checked.
+                familyIndexAgain = familyIndexAgain || turn > 0
+                await familyIndexTurn.wait()
+            } else { await indexFamilies(session) }
+        }
+        return false
     }
 }

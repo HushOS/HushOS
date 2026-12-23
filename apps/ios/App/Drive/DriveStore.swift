@@ -178,6 +178,8 @@ final class DriveStore {
     @ObservationIgnored var familyIndexedAreas: Set<String>?
     @ObservationIgnored var familyIndexing = false
     @ObservationIgnored var familyIndexAgain = false
+    /* Woken once the pass under way (`familyIndexing`) has shown what it read. */
+    @ObservationIgnored let familyIndexTurn = Turn()
     /* The family folders' rows search shows now: judged again with the listings and Recent (`rejudgeFamilies`). */
     @ObservationIgnored var searchShown: [Opened] = []
     /* This account's own workspace; items from elsewhere (shared with this account) say nothing about who can open them. */
@@ -204,6 +206,7 @@ final class DriveStore {
     var route: AppLink? {
         get { routing }
         set {
+            if newValue != nil { routedAt = .now }
             if editorOpen, let newValue {
                 heldRoute = newValue
                 editorLeaveAsked += 1
@@ -213,6 +216,8 @@ final class DriveStore {
         }
     }
     private var routing: AppLink?
+    /* When the last link or notice was tapped: an answer from before it can't say that what it names is gone (Following). */
+    @ObservationIgnored var routedAt = ContinuousClock.now
     /* Moves with each round of the live sync that isn't offline (BrowseView's links that couldn't be opened yet). */
     private(set) var looksAgain = 0
     @ObservationIgnored private var heldRoute: AppLink?
@@ -433,6 +438,12 @@ final class DriveStore {
     var familiesServed: Bool?
     var familyDetails: [String: GroupDetail] = [:]
     var familySyncing: Set<String> = []
+    /* Woken as each check in `familySyncing` ends. */
+    @ObservationIgnored let familySyncTurn = Turn()
+    /* When the server was asked for the families it last listed, and whether one this phone knows is left that it neither listed nor said is over. */
+    @ObservationIgnored var familyListing: (asked: ContinuousClock.Instant, unsettled: Bool)?
+    /* When each family's last answered check began. */
+    @ObservationIgnored var familyAsked: [String: ContinuousClock.Instant] = [:]
     /* Join screens open per family (a count: two screens for one family never turn the gate off for each other). While any is open the screen owns the family, so a background check neither clears nor forgets it. */
     var familyJoining: [String: Int] = [:]
 
@@ -1168,17 +1179,6 @@ final class DriveStore {
         // A fresh catalogue may know it (a folder made elsewhere since the last sync).
         await sync()
         return known(id)
-    }
-
-    /* The folders from the top down to `item` (excluded), for a navigation path. */
-    func trail(to item: Opened) async -> [Opened] {
-        var chain: [Opened] = []
-        var cursor = item.node.parentId
-        while let id = cursor, id != rootId, chain.count < 64, let folder = await lookUp(id) {
-            chain.insert(folder, at: 0)
-            cursor = folder.node.parentId
-        }
-        return chain
     }
 
     /* Whose `item` is, for what is said about who can open it; `.unknown` until this account's own workspace is loaded. */

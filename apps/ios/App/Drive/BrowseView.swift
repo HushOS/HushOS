@@ -54,7 +54,10 @@ struct BrowseView: View {
                         link.again()
                         Task { await follow(link) }
                     }
-                    .onFinishedAppearing { waiting = true }
+                    .onFinishedAppearing {
+                        waiting = true
+                        if link.answered { Task { await follow(link) } }
+                    }
                     .onDisappear { waiting = false }
                 }
             }
@@ -91,13 +94,13 @@ struct BrowseView: View {
             guard top else { return }
             linkedFamily = nil
             // Back from a link still being looked for: it opens nothing any more.
-            if following?.looking == true || following?.failed == true { following = nil }
+            if following?.paged == true { following = nil }
         }
         // Another session of the same account goes on looking; a link never opens on another account.
         .onChange(of: store.sessionKey) { _, _ in
             guard let link = following else { return }
             if store.account == link.account { Task { await follow(link) } } else {
-                if link.looking || link.failed { path = NavigationPath() }
+                if link.paged { path = NavigationPath() }
                 following = nil
             }
         }
@@ -119,7 +122,7 @@ struct BrowseView: View {
         switch link {
         case .files, .node:
             store.route = nil
-            let link = Following(link, for: store.account)
+            let link = Following(link, since: store.routedAt, for: store.account)
             following = link
             Task { await follow(link) }
         default:
@@ -132,67 +135,72 @@ struct BrowseView: View {
      * known where that is, its place waits here: Files with a notice over it would say something that may be wrong.
      */
     private func follow(_ link: Following) async {
-        // Another link, Back, or another session: nothing of this one opens.
+        let attempt = link.begin()
+        // Another link, Back, another session, or this one looked for again since: nothing of this time opens.
         let session = store.sessionKey
-        var stands: Bool { following === link && store.sessionKey == session }
+        var stands: Bool { following === link && link.attempt == attempt && store.sessionKey == session && store.account == link.account }
         func looking() {
-            guard stands, !link.looking else { return }
-            link.began()
-            if !link.failed { path = NavigationPath([FollowingRoute()]) }
+            guard stands, !link.paged else { return }
+            link.page()
+            path = NavigationPath([FollowingRoute()])
         }
-        /* Nil: not known yet, which the waiting page says, or this link was left. */
+        /* Nil: this time is over, or not known, which the link's page says. */
         func sought(_ id: String) async -> Sought? {
-            let found = await store.seek(id, looking: looking)
+            let found = await store.seek(id, since: link.since, looking: looking)
             guard stands else { return nil }
-            guard case .unanswered(let why) = found else { return found }
+            guard case .unknown(let why) = found else { return found }
+            looking()
             link.ended(why)
             return nil
         }
         _ = await store.loadRoot()
         guard stands else { return }
-        var (folder, preview): (String?, String?) = (nil, nil)
+        // The folders to open, and the file: nil without one, and when it is gone from a folder that isn't.
+        var (trail, file, missing): ([Opened], Opened?, Bool) = ([], nil, false)
         switch link.link {
-        case .files(let named, let file): (folder, preview) = (named == store.rootId ? nil : named, file)
+        case .files(let folder, let preview):
+            if let folder, folder != store.rootId {
+                guard let found = await sought(folder) else { return }
+                guard case .here(let item, let above) = found, item.isFolder else { return gone(link) }
+                trail = above + [item]
+            }
+            if let preview {
+                guard let found = await sought(preview) else { return }
+                if case .here(let item, _) = found, !item.isFolder { file = item } else { missing = true }
+            }
         case .node(let id):
             guard let found = await sought(id) else { return }
-            guard case .here(let item) = found else { return await gone(link) }
-            if item.isFolder { folder = item.id == store.rootId ? nil : item.id } else { (folder, preview) = (item.node.parentId == store.rootId ? nil : item.node.parentId, item.id) }
+            guard case .here(let item, let above) = found else { return gone(link) }
+            trail = above + (item.isFolder && item.id != store.rootId ? [item] : [])
+            file = item.isFolder ? nil : item
         default: return
         }
-        var target: Opened?
-        if let folder {
-            guard let found = await sought(folder) else { return }
-            guard case .here(let item) = found, item.isFolder else { return await gone(link) }
-            target = item
-        }
-        var file: Opened?
-        if let preview {
-            guard let found = await sought(preview) else { return }
-            if case .here(let item) = found, !item.isFolder { file = item }
-        }
-        let trail: [Opened] = if let target { await store.trail(to: target) + [target] } else { [] }
-        await pageShown(link)
-        guard stands else { return }
+        guard shown(link) else { return }
         following = nil
         path = NavigationPath(trail)
-        linkedFamily = target.flatMap { store.familyAreaGroups[$0.node.workspaceId.lowercased()] }
-        guard preview != nil else { return }
-        guard let file else { return store.notify("This isn’t available any more.") }
+        linkedFamily = trail.last.flatMap { store.familyAreaGroups[$0.node.workspaceId.lowercased()] }
+        if missing { store.notify("This isn’t available any more.") }
+        guard let file else { return }
         let parent = file.node.parentId ?? store.rootId ?? ""
         if store.folders[parent] == nil { await store.refresh(folder: parent) }
+        // Left while its folder loaded, for Back or another link: it opens nothing any more.
+        guard store.sessionKey == session, following == nil, path.count == trail.count else { return }
         store.deepSiblings = (store.folders[parent] ?? [file]).filter { !$0.isFolder }
         Opener.open(file, store: store) { store.deepFile = $0 }
     }
 
-    /* Its waiting page, where it has one, on screen. Another tab in front counts as not: what comes next is there once this one is again. */
-    private func pageShown(_ link: Following) async {
-        while link.looking, !waiting, following === link { try? await Task.sleep(for: .milliseconds(50)) }
+    /*
+     * Whether a link's answer may show now: its page, where it has one, is on screen. If not (still sliding in, or another tab
+     * is in front), nothing waits and nothing is kept of the answer: the page's appearing looks again.
+     */
+    private func shown(_ link: Following) -> Bool {
+        if link.paged, !waiting { link.waits() }
+        return !link.answered
     }
 
-    private func gone(_ link: Following) async {
-        await pageShown(link)
-        guard following === link, store.account == link.account else { return }
-        if link.looking || link.failed { path = NavigationPath() }
+    private func gone(_ link: Following) {
+        guard shown(link) else { return }
+        if link.paged { path = NavigationPath() }
         following = nil
         store.notify("This isn’t available any more.")
     }
