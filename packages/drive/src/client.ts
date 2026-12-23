@@ -1314,9 +1314,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * against the keys this person trusts. Rows asked for through a link never
      * come here (`decorate`). Checking fails closed: without signers, or when
      * loading them or the check fails, every record is `unchecked`, never left
-     * unmarked. `sure`: throws instead where the check couldn't run, for a
-     * record signed again by what it says. `unchecked` is then what the check
-     * itself found, and would find again.
+     * unmarked. `sure`: throws instead where the check couldn't run or left a
+     * record out, for one signed again by what it says. `unchecked` is then
+     * what the check itself found, and would find again.
      */
     async function verify(nodes: NodeView[], sure = false) {
         const out = new Map<string, NodeIntegrity>();
@@ -1335,6 +1335,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const version = node.currentVersion
                     ? result?.versions.find((v) => v.id === node.currentVersion!.id)
                     : undefined;
+                if (sure && (!result || (node.currentVersion && !version)))
+                    throw new Error(RECORD_UNSURE);
                 const rekeyed = {
                     metadata: rekeyNoteOf(
                         node.metadataRekey,
