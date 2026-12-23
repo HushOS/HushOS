@@ -22,6 +22,8 @@ const TO_10000: u64 = TO_1970 + 253_402_300_800;
 
 const MADE: &[u8] = b"com.apple.quicktime.creationdate";
 const PLACE: &[u8] = b"com.apple.quicktime.location.ISO6709";
+/// What an iPhone, iPad or Mac calls the tracks of every video it writes: "Core Media Video".
+const APPLE: &[u8] = b"Core Media ";
 
 /// In millionths of a degree, latitude first.
 type Point = (i32, i32);
@@ -32,7 +34,7 @@ pub(crate) struct VideoInfo {
     pub length_ms: Option<u32>,
     /// Apple's own date, by the clock there: "2026-11-30T16:20:05+0100".
     pub made_there: Option<Vec<u8>>,
-    /// The header's date, in milliseconds since 1970.
+    /// The header's date, in milliseconds since 1970; none where it is only when the file was written.
     pub made: Option<i64>,
     pub place: Option<Point>,
 }
@@ -42,7 +44,8 @@ pub(crate) fn video_info(read: Read, size: u64) -> CoreResult<VideoInfo> {
     let mut header = Header { window: Window::new(read, size, READ_MAX), boxes: 0 };
     let ([moov], _) = header.find(Span { from: 0, end: size }, [b"moov"])?;
     let Some(moov) = moov else { return Ok(VideoInfo::default()) };
-    let ([mvhd, mvex, meta, udta], whole) = header.find(moov, [b"mvhd", b"mvex", b"meta", b"udta"])?;
+    let ([mvhd, mvex, trak, meta, udta], whole) =
+        header.find(moov, [b"mvhd", b"mvex", b"trak", b"meta", b"udta"])?;
     let mut said = VideoInfo::default();
     if let Some(mvhd) = mvhd {
         let (made, scale, length) = header.movie(mvhd)?;
@@ -64,6 +67,13 @@ pub(crate) fn video_info(read: Read, size: u64) -> CoreResult<VideoInfo> {
     }
     if let (None, Some(place)) = (said.place, place) {
         said.place = header.android(place)?;
+    }
+    // Apple's cameras and its screen recorder write their own date. In the header of what Apple writes is
+    // when it wrote that: also of a video trimmed in Photos, or sent by an app, which may have lost the other.
+    if let (Some(_), Some(trak)) = (said.made, trak) {
+        if header.by_apple(trak)? {
+            said.made = None;
+        }
     }
     Ok(said)
 }
@@ -155,6 +165,15 @@ impl Header<'_> {
             .filter(|made| (TO_1970 + 1..TO_10000).contains(made))
             .map(|made| (made - TO_1970) as i64 * 1000);
         Ok((made, scale.unwrap_or(0), length))
+    }
+
+    /// Whether Apple's own writer made the file, by the name of a track's handler.
+    fn by_apple(&mut self, trak: Span) -> CoreResult<bool> {
+        let ([Some(mdia)], _) = self.find(trak, [b"mdia"])? else { return Ok(false) };
+        let ([Some(hdlr)], _) = self.find(mdia, [b"hdlr"])? else { return Ok(false) };
+        // Behind 24 bytes; a MOV has its length first.
+        let head = self.start(hdlr, 64)?;
+        Ok([24, 25].iter().any(|&at| head.get(at..).is_some_and(|name| name.starts_with(APPLE))))
     }
 
     /// `mvex`: how long a video in pieces plays, pieces and all, where its header knew.

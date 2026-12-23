@@ -124,6 +124,31 @@ fn a_date_of_zero_or_before_1970_is_not_known() {
     assert_eq!(made(TO_10000 - 1), Some(253_402_300_799_000));
 }
 
+/// Photos gives a trimmed video its own header: no date of the camera's, and in the plain one when it was
+/// trimmed. Of a file that no Apple device wrote, the plain date is the camera's.
+#[test]
+fn the_date_apple_wrote_the_file_on_is_not_when_it_was_filmed() {
+    let track = |name: &[u8]| {
+        let handler = part(b"hdlr", &[&[0; 24], name].concat());
+        part(
+            b"trak",
+            &[part(b"tkhd", &[0; 84]), part(b"mdia", &[part(b"mdhd", &[0; 24]), handler].concat())].concat(),
+        )
+    };
+    let made = |rest: &[Vec<u8>]| {
+        let said = read(&file(&[&[mvhd(DATE, 600, 600)], rest].concat())).0;
+        (said.made_there.is_some(), said.made.is_some(), said.length_ms)
+    };
+    let (mov, mp4) = (track(b"\x10Core Media Video"), track(b"Core Media Audio\0"));
+    assert_eq!(made(std::slice::from_ref(&mov)), (false, false, Some(1000)));
+    assert_eq!(made(&[mp4]), (false, false, Some(1000)));
+    let own = apple(&[("com.apple.quicktime.creationdate", "2026-11-30T16:20:05+0100")]);
+    assert_eq!(made(&[mov, own]), (true, false, Some(1000)));
+    for other in [&b"VideoHandle\0"[..], b"\x0CVideoHandler", b"", b"Not by Core Media "] {
+        assert_eq!(made(&[track(other)]), (false, true, Some(1000)));
+    }
+}
+
 #[test]
 fn reads_apples_date_and_place_and_no_name_like_them() {
     let all = [

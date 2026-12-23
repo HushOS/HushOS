@@ -127,7 +127,7 @@ fn place_of(info: &PhotoInfo) -> PhotoSpot {
     }
 }
 
-/* Apple's date says what the clock there said, and a video that was cut or sent on keeps it; the header's is then of the copy. */
+/* Apple's date says what the clock there said, and a video that was sent on often keeps it; the header's may be the copy's. */
 fn made_of(info: &VideoInfo) -> PhotoTaken {
     let there = info.made_there.as_deref().and_then(clock);
     there.or(info.made.map(|at| PhotoTaken::Utc { at })).unwrap_or(PhotoTaken::Unknown)
