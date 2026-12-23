@@ -1,0 +1,43 @@
+apps/web/src/components/drive/family-access.test.tsx
+  s_4677cab5ae2f49::t_dc0cde29fa887a 34-35,37-38,72,91,100-102,116,140,258-261,268,274-286
+apps/web/src/components/drive/sharing/add-link-off.tsx
+  s_4677cab5ae2f49::t_27476d478515b9 4-5,22,42,45,54-63,67,71-73,75,77,138-140,154,266-267,385
+apps/web/src/components/drive/sharing/add-link-words.ts
+  s_4677cab5ae2f49::t_3d14f36037251c 14-16,31-52,56-57,63,68-69,82,86,89,92-94,119,138
+apps/web/src/components/drive/sharing/add-link.test.ts
+  s_4677cab5ae2f49::t_b54cc3defc10f0 7-9
+apps/web/src/components/drive/sharing/add-link.tsx
+  s_4677cab5ae2f49::t_c16a979332e988 5,32,153,157,281,554-555,558,560-561,570
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_e0066902fd8608 59-64,106,161-163,220,226-231,236-237,296-298,302,1465,1500,1504,1608,1612-1613,1619-1624,1626,1630-1632,1634-1635,1660-1715
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_5f8870b97a9700 47,243-245,279-283,1970
+apps/web/src/components/drive/sharing/shared-by-me.test.tsx
+  s_4677cab5ae2f49::t_cf4f446825f30b 1-127
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_015800cb487a48 23,518-519,522-524,697,764,923-924,926
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_435506d16c0a0c 603
+packages/db/src/add-links.ts
+  s_4677cab5ae2f49::t_696d70dc3f00e0 315-318,322-325
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_091be66222f177 271-283,293
+packages/db/src/undo-link.test.ts
+  s_4677cab5ae2f49::t_7dc604ce597e67 18,167,170,172,177-178,180-182,189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eb5216aca5bdc86c27aee29d6c5d8783e58a262f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
