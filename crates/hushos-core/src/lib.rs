@@ -41,6 +41,7 @@ pub use drive::content_v4::*;
 pub use drive::device_copies::*;
 pub use drive::drive::*;
 pub use drive::kept::*;
+pub use drive::link_note::*;
 pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;

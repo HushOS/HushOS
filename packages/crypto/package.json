@@ -30,6 +30,7 @@
         "./contacts": "./src/trust/contacts.ts",
         "./fingerprint": "./src/primitives/fingerprint.ts",
         "./links": "./src/drive/links.ts",
+        "./link-note": "./src/drive/link-note.ts",
         "./pins": "./src/trust/pins.ts",
         "./first-seen": "./src/trust/first-seen.ts",
         "./join-check": "./src/groups/join-check.ts",

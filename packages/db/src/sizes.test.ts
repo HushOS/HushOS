@@ -75,6 +75,7 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_kept_keys.key_envelope': key,
     'drive_kept_steps.key_envelope': key,
     'drive_links.link_envelope': key,
+    'drive_links.note_envelope': [SIZES.linkNote],
     'drive_links.record_ml_dsa_key': mlDsas,
     'drive_links.record_signature': hybrids,
     'drive_nodes.key_envelope': key,

@@ -1,0 +1,119 @@
+{
+    "settingsKey": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    "ctx": {
+        "userId": "6b1a3f0e-2c4d-4e5f-8a9b-0c1d2e3f4a5b",
+        "workspaceId": "22222222-2222-4222-8222-222222222222",
+        "nodeId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "linkId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    },
+    "typed": [
+        {
+            "name": "plain",
+            "typed": "Erik, tax papers",
+            "note": "Erik, tax papers"
+        },
+        {
+            "name": "ends trimmed",
+            "typed": "  ﻿\tErik \n",
+            "note": "Erik"
+        },
+        {
+            "name": "composed",
+            "typed": "Café Zoë",
+            "note": "Café Zoë"
+        },
+        {
+            "name": "emoji of several characters",
+            "typed": "👩‍👩‍👧 holiday",
+            "note": "👩‍👩‍👧 holiday"
+        },
+        {
+            "name": "longest",
+            "typed": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "note": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+            "name": "decomposed longer than it may be, composed not",
+            "typed": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "note": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        },
+        {
+            "name": "empty",
+            "typed": "",
+            "note": ""
+        },
+        {
+            "name": "only space",
+            "typed": " 　\n ",
+            "note": ""
+        },
+        {
+            "name": "one too long",
+            "typed": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "note": null
+        },
+        {
+            "name": "a line break inside",
+            "typed": "Erik\nMaya",
+            "note": null
+        },
+        {
+            "name": "a line separator inside",
+            "typed": "Erik Maya",
+            "note": null
+        },
+        {
+            "name": "a right-to-left override",
+            "typed": "Erik ‮gpj.exe",
+            "note": null
+        },
+        {
+            "name": "an isolate",
+            "typed": "⁧Erik",
+            "note": null
+        },
+        {
+            "name": "a delete character",
+            "typed": "Erik",
+            "note": null
+        }
+    ],
+    "web": {
+        "note": "Erik, tax papers",
+        "envelope": "qY_sqxPqoKvLuS9FmxHRn72YvICznRQEDceOcHTHcUCIWMJbJv9cCyjBGnNmofmicLQ3HzdOZF7YHtajdBzMkmPR5rrBWda825PFRRkk04sL6unldGEyyEIv12tEqmZauTP7FYIdiDDapfcmiPFjYNH6XQrGCgksQ3gRIbFMerzM1W0g7SAgIxgRD9Pu85aDif5ed0tztWkr09zB4P7HAkRnPTEbFrgNA4BAb54wXjeANNVeumvT9DUotQJu2sijDyjOaY6PgFQKHgOzyhuYcCq1QOZ-SPvHlzi8jlVN0KdrMm6pyDhm8hb3c2J6_huIEw-oU5vuosByhGdRInhPVdP0HkD6yY67IbdGsIZhpd2Hv9FuMakRPLtRvuDQ6bdK9B_Ua3fkElIer_e8riyl_D_bmcORNydGWct_PO3Cj2wbDtPkSy-YXlp3ao74yY5-ntKEC8ymBhZpsIHXZAX40F0bTS3a2f_e4V4pP3uIvg13CZE6JyOUh-3uIjXgxpdMwaj-APM0gWVTGSdPpWKYt8hEoQCA2Ex1WZj4q4_9w2ngYs8JwOHB3NZl6xeu0C-QhnJkkUSFNH6tsg"
+    },
+    "core": {
+        "note": "Zoë, holiday photos",
+        "envelope": "Yn1-XQFRtOu-9es0XBkK0wq4wxZnZ2ON6qdyzgFZ02PzX1rD0jQnjaRaH57AguefUPoQ2XgimswLMVgLuRifsbMhPgnSHvcJ7bu3eSxD-B5RAnODUMFNM2P-ABzzYPqtApzh7MF74jg_L2XWveL-DGEtjxDU5hcC99Iq6sEKXtPmyClhr4D8s5zBh1J-Fff6W-zSesIYDpJCRuRNUvXlRpipOsOoMYYZdMPzLDljS0amHYzNWN-1sumou3bRgocCKWnxj7J9-qBpaofswXMkLltep5OuiWvjco8JUYOmM4v1MprIkCPyyftH7C5NyYV4bEN4d7HiVKxacmXzl6JCUpjXcvYw4SFVFbRyKjqlPME7w_nCrINHsD5nbBmjd6CjYgB6aqsXx4skKJHoXj102IqmcxnildaF6r0iVCuQcIGnmquWskMZLiq498KZX2UfFR6mNUb7F3dku5cFzsd9gDVDBhvqQUDS9YDojI8Znr1uBfKSoAz3gTEN0vlLDeskbQSlaZkXIwlqRh_9M485JnsNz2roTAmxQQgPVBkSKOeen6cANd0Fdq0D4htZIdEOqqSg0DTvBqbAlw"
+    },
+    "refused": [
+        {
+            "name": "no length",
+            "envelope": "qQcIowpHFEz6-PYnEcvZhvRHmvdCXYBhXt35689BnSTP3EvZrKM2IITl6afj3tr7eo9IShRvONUEJ_GK68Onbxf-mBen339ip3xko3nkz1t8lTncjgjciya4TqVU8vQBDY5InbETM50lLmlWGXQwG6R7voUr_MIYsacldgpqkbXLkpJaRuExZUQJ9WY3ZK2MUnjF-KwRKqnxeUWIj5C7gIAOd0eOMXuTOq_7gzIlrYZMm14xMKw1M_sU66x1N0dpPUdnW1IQylMIpzWpDMAZYLNaYIU6qJr8Vt51s2Kjgmq3qay62WmXg2yFM9ATAbhQoxf9jCmCy8myUG0Octmo8jCGUN9pcClPbuxoUeJ6GWIGM4rpwl21FFFgMn1yMRiyI8cLXtRim2lCd0gHdeEBs21puoOPizaXJyn4YqRcAeX-2rWnTRPbRD9T6oMnrd5AHabFCeLYvzYxJsIoTf6JTqvl_NchIivqPlmscxwxE8IEYF-swy7wDIhhkFxam860d3g9TVZToEfWFYgTn4dOlmeMxZqOk8AfjJsIHqb2wa7bSdN2mlg7s7xhPUSWyQ4_LFIwdeGmF2K_4A"
+        },
+        {
+            "name": "a length past the end",
+            "envelope": "Gkb0DQbezmzZh681YcwkqcBkhlq_4SI1_2EJa6QuXwg7KPHYkRbFA94HLoNp4_sta7JenP7eWqrqArTlvZSPrYrD_xzeE1lxx09G8JLtDAPIjdKDdLXbUkRcfPD8NBwoNnIG-tnkMviWHHJ81SrBv92IUnsfeKB0kF4bHCHGd2_ct2hXRczYLI7ZAUA3MDmLuR9Jq5h8Ul5n3D0mtgrxxmGMTvse42XMIJsRZiTJdPa0EmVfS_Ppj-00dz_ZDS9qTOlZEtruY5Rz2xaq0tRVpPX6mO5ZKZggoQfnwx95-EoOpmJs-f33JdTG5VR3vpooyVML6x6dk0-UHbCI2uz-ioPkOqI7TXIwqJfqHzvXEP0s_nsTjEbD17y4xL7CteG2sA0XSvVAGLqagmDDpZBTKzKaI46DARUSWDFBaexXvDvyGRozyeQQRi1-1ilSeHCQMza5BXb1IB3mwgtN6_BgMSJs1Ff8WO3lANQjqIHg7nCb9tQo618Us01HbeMLENmC2i-SROyAWLoahjjka0tm-HEu62ASQV9yTE3tFlLKU3UT5yZfUrE95cp-Rh8pjl2mVBZK9xUA1q8e7g"
+        },
+        {
+            "name": "something after the note",
+            "envelope": "yYHoc5lNFXSXt4wDVvBC5OCV6dXEJ4dtpBvwBUNjSbSI34k41dJcvgLS5k_K5L1swPAatnzkNAEVRhiF02S7IZqu3cTEZgWJCSfuhDI7zF1kHuB3RqdwtGPvJ5AFvRpPf_nxuFDAoSvnZLcd-t0Qy3JIzYQK3llCDt1LkQAnC93KnNaW3W1UxzgVP-uquBApta5qZF_dQjUUTDNPErGkBGema5fwxhWQGbFNHLbXbdE-OZ75fKHaJhF_HaqbdKR-tH9JoWJGrk_rKik-NiUntg7vJuLhTd1Zb-YEUUX_N0YXZcUr_g3wyO3bxlxLiq3WOrlzUMgOJM6X69_usP9anOMN9uQFbwCwvnJLB6slUkAnhcmb3OC21cVs2eCVpwGdtXGX75OjE8IzSk-z0V9mM9uecNN9ToF43q5iUNif9QZVa-wf295rJgfWKOBEtwg-wayUBk4slOEsXr5MQrm45mOB4zOAaiX0HPKI7skqNR7icx88MUV2bFGZKNJlc0qXi1OHRON5xvNwgjwS0Z4jkWrINp-L3jW02hso31hJD2zhB4aLETi88wvmLlei90YfxuD1YSMzbctIUQ"
+        },
+        {
+            "name": "not UTF-8",
+            "envelope": "H-ZSJfsmcemLA6uQEL7NVSPlLU2jNZvi8T_wTV9--IBAX6n33RmMwj2LPVNlROKm78O1YrhQKMSgCcZY87Dfcg6Q2OGoHlr-zxoRI6U9V0Xy7PPeaxNykH3cAe1DSKDYk0P-C8h-xDuf6WrFai3-B42IatYP7zatzng-bZ-BmkmTDCu7vA4e2Wmw8zTgwd9iNbEDWVzjkLER62geQcrfB2481hgbmkh6wLxlgZE1LPWSwR4ZAqpD3dWWnFfVnCjCJ0dwBYdQWo5xg0bPLuf9bhh3UqHmiR3DiHzJCKIC0yuPLPrHsTZcaGBHETzf7vTWG9o5eBskQCJKxzIlMlyWupZNWPDgZEw4bWfrTYnYjpLG9GIPXvj49vk2LzkoPezRusufPCQ_tEaVGYwMghTmXXIQoEVAUOvBCmL_Hgw-jCUJdfLYgDwG-aiyhwbv1QXqWeLW-8gCN6Zcm03BYUgzb8FthNcx-DP1BvmyLPvfk3sNiVy-iODaCLr2mvH888WBeqLwbRMTxxIMlq0op-_3uvG82tqDxSQzDqgKh3ITH76shK8G9K9MSwtt5n3q6w2Mj5xrUJI7lVRa7Q"
+        },
+        {
+            "name": "a line break",
+            "envelope": "fv3XLv1dyhZ4iu70ahzKWyTCj-4PMRpSG4CvmiyU7qmKro6DjtoLf_qvKE5eOzDTaoJnWkI-jXPrElVTzWPeD7KHs3exH0Mzxy7K31_6B1450pJjA1_ErLrrwYukAjWmpqqxVX5e2VpR52V7kzLZXlhb94NHBXsm-W5vUNVYhP2SxwW_DIDImQx9OMibrXZoFyilyXpWBeKz-HW4MYBANb-abrBNgm7P-G3oIBvg8IcHADMr93jmzcPWeYPdPCKYNM-oVmaA91daL9uXoMU3WZKhCWhv1aIR0umTekyPruqqqldzFu6ff34mNe5v1SR2QoVNTzhZf2XP1dhrD5J9VVpnO9lq5rw20cAjIpWK_MpNbOfAB1ixfDR6F25km_hkT6d9k_x7PfSh8A-USOqH5qBEEWk5rYaXTK0WXyAj2O6eL0BDEr9VHg9uODwHDkKeVx8A7w7xAy4mupH8T0L5kyJJ8L92gtrLnlLXD-FU7aqCRSvWVjV7H_Zd_T_RgKz0egJUQ_l1lQIMT6MNNgEsVRB0zjfb0m46bqOtsnmN7pOrvikDXJBHRFmU79hsosUMGF5W3-EQaCNYCw"
+        },
+        {
+            "name": "a right-to-left override",
+            "envelope": "ewA2NycNStyBBoEANOxliEqPcv6d0FI4GGM7XEsZ_k_q1_MPOLLMbAaZdLGyAhzsSJ2PJRcF6IMGwkFfoS9OViEFqI8nTEEJ8bG13yLxwYNpzJgij8ijbvNZ_XGU8cRXsj-uTc-o7Eoe9MA9VSI-ZZm3Phkhkl4gdcDYn3KUc4hqYAKbColohwwjsNQHOQWq8eTkdinw9Lf5fgOg-US6D-g3LwvgQLZzspuLm1sx_T4aCGexA3pejGi1RjHmlf8RpgrD4txLfTCb8trGQaNSgnNhsVmWlCrB9ZY1D4vfU-clBE8c199ZE0_kvezH_O1XAZwg2oLPLb0xliiYBCw_jig4wcTNGxDiKUMS4mkgNKgKPBziNpOj2ZyOHAzy1YLpTXTui57b7cy33BGolZxwRWJiLyhNcTF7D7IPH6W1LrR7RX2y2WZdEhHXYI5lrwFwvzzf8Xm7HMbr7O6CKwU4FFIzB7aJdWk7bf7vBMj8RL_nAJTDaQeuQVM7RgtgoU2V8VgJbIQAesromllHIl95bzF41kWLUnmZ4sf2I1-sbxNetunXp2JLWSK-HgRk2KsD9BgZermdH6tMJw"
+        },
+        {
+            "name": "one character too long",
+            "envelope": "xSBSl8nMSTyYX6A5R01GyS6mDOCTYQDbNvyN21VUlLaa6FC3iSqT0uuY3DinWKwD_Bx_rPfZqElnm4-woHA1fTkt1qSyc88XG13s7fT8v7a7TNjSCMwqVFAOBqP3qnDJ7GuEf7lz2H7JJhSc4wi7nEwUfE8CiJKoMF522BhAnLDhVRDR9Z52DDeafKqvKmiCQ4AwrtliGorvQP_ezYuK7dFOO-pWXvwXaYrve8kTDcP5FAhyDn-PScgzwHjmFSUM39tEADQgkGhoDi1ptlmVpIQnbvsWGqTWQcOvIEhq0ErLcG-dlkTqc85Wmkex2A_HJ3B8vKvYuZ-tIsGQfqBsi6Fzrcg_3gQgvcFfuE0bRYVe8XP2x5yeE_OIy3zvWapKEWDNduJgZ-uPv-w9egEbSicBW0Meg5s4l-ugch5zGg7MADvWfHF9_ukNy2AgzOfAg20riY7jMaUdAjJKdDZh2IsR1sfLvtKJvlof6A6Tb25B_y7vwVDi31Gafe8b0tCXbiGGvAcXGaD4tIskIQBeKkZSv_XMstjX_ThsOjKnJX2MTrcPxYKg7LEB3XD8D4bWEWfGtVlJsnkDWQ"
+        }
+    ]
+}

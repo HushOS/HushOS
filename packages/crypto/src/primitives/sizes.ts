@@ -154,6 +154,8 @@ export const SIZES = {
     versionEnvelopeV4: sealed(KEY + 8 + 4 + DIGEST + 4),
     /* What a file's record says of its bytes (drive/photo.ts), by the value's version: one length whatever it says. */
     photo: { 1: sealed(131) },
+    /* A link's private note (drive/link-note.ts): its length and at most 400 bytes, one length whatever it says. */
+    linkNote: sealed(2 + 400),
     /* What a writer signs a file's or a folder's records with, by the statement's version. */
     writerSignature: { 1: ED25519.signature },
 } as const;

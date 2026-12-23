@@ -6704,11 +6704,20 @@ const linkColumns = {
     recordSignature: driveLinks.recordSignature,
     recordMlDsaKey: driveLinks.recordMlDsaKey,
 };
+/*
+ * The same for whoever may be its maker, with who that is and the maker's private note: the service
+ * hands the note to them alone. A visitor's read (resolveLink) takes linkColumns, without it.
+ */
+const managedLinkColumns = {
+    ...linkColumns,
+    makerId: sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`,
+    noteEnvelope: driveLinks.noteEnvelope,
+};
 
 /* The owner's view of a node's links: live ones, never the token, which was shown once. */
 export async function listNodeLinks(workspaceId: string, nodeId: string) {
     return db
-        .select(linkColumns)
+        .select(managedLinkColumns)
         .from(driveLinks)
         .where(
             and(
@@ -6723,7 +6732,7 @@ export async function listNodeLinks(workspaceId: string, nodeId: string) {
 export async function listLinksByGranter(userId: string) {
     return db.transaction(async (tx) => {
         const rows = await tx
-            .select(linkColumns)
+            .select(managedLinkColumns)
             .from(driveLinks)
             .where(
                 and(
@@ -6745,7 +6754,8 @@ export async function listLinksByGranter(userId: string) {
 /*
  * Changes what a link asks for or how long it lasts, keeping the link itself:
  * a new seal under a new password (the owner re-sealed the same secret), or a
- * new expiry. Refused when the node's key epoch moved since the envelope was sealed.
+ * new expiry; or its maker's private note, which no one but its maker may write, a manager included.
+ * Refused when the node's key epoch moved since the envelope was sealed.
  */
 export async function updateLink(input: {
     workspaceId: string;
@@ -6758,6 +6768,8 @@ export async function updateLink(input: {
         secretEnvelope?: Buffer;
     };
     expiresAt?: Date | null;
+    /* Null for none; absent, it stays as it is. */
+    noteEnvelope?: Buffer | null;
     /* Who asks: in a family folder, the link's maker or a manager (docs/family-sharing-design.md 4). */
     userId: string;
 }) {
@@ -6799,13 +6811,20 @@ export async function updateLink(input: {
             return familySharingRefused;
         if (!(await mayEnd(tx, input.workspaceId, input.userId, link.sharedBy, link.granterUserId)))
             return { status: 'forbidden' as const };
+        if (
+            input.noteEnvelope !== undefined &&
+            (link.sharedBy ?? link.granterUserId) !== input.userId
+        )
+            return { status: 'forbidden' as const };
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
-        if (await inFrozen(tx, link.nodeId)) return { status: 'frozen' as const };
+        // The note is under none of the item's keys, so neither its state nor its epoch holds it up.
+        const noteAlone = !input.seal && input.expiresAt === undefined;
+        if (!noteAlone && (await inFrozen(tx, link.nodeId))) return { status: 'frozen' as const };
         // Every app names the epoch the link is sealed under, as it was served. A link a key change
         // left behind (linkOpens) takes an end date under its own, but no new seal: a password's
         // would stand under the old epoch, which no device could open or seal again.
-        if (link.keyEpoch !== input.keyEpoch) return { status: 'stale' as const };
+        if (!noteAlone && link.keyEpoch !== input.keyEpoch) return { status: 'stale' as const };
         if (input.seal && link.keyEpoch !== chain.node.key_epoch)
             return { status: 'stale' as const };
         const changeSeq = input.seal ? await nextChangeSeq(tx, input.workspaceId) : null;
@@ -6817,9 +6836,10 @@ export async function updateLink(input: {
                 // A fresh seal is made with the derivation every client uses now.
                 ...(input.seal ? { kdfVersion: LINK_KDF_VERSION } : {}),
                 ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+                ...(input.noteEnvelope !== undefined ? { noteEnvelope: input.noteEnvelope } : {}),
             })
             .where(eq(driveLinks.id, link.id))
-            .returning(linkColumns);
+            .returning(managedLinkColumns);
         return { status: 'ok' as const, link: row!, changeSeq };
     });
 }

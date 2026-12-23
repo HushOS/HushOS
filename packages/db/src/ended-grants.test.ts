@@ -85,6 +85,7 @@ async function grantsOn(node: { id: string; keyEpoch: number }) {
             linkEnvelope: randomBytes(72),
             linkSalt: randomBytes(16),
             secretEnvelope: randomBytes(104),
+            noteEnvelope: randomBytes(442),
             hasPassword: true,
             kdfVersion: 1,
             expiresAt: new Date(Date.now() + 86_400_000),
@@ -143,6 +144,7 @@ async function expectEmptied({ node, share, link }: Grants, madeAt = share.creat
         linkEnvelope: Buffer.alloc(0),
         linkSalt: Buffer.alloc(0),
         secretEnvelope: null,
+        noteEnvelope: null,
         hasPassword: false,
         kdfVersion: 2,
         expiresAt: null,
@@ -284,6 +286,7 @@ describe('a share and a link that end', () => {
                 keyEpoch: 9,
                 linkEnvelope: randomBytes(72),
                 secretEnvelope: randomBytes(104),
+                noteEnvelope: randomBytes(442),
                 useCount: sql`${driveLinks.useCount} + 1`,
             })
             .where(eq(driveLinks.id, link.id));
@@ -312,16 +315,16 @@ describe('a share and a link that end', () => {
 });
 
 test('the migration empties what ended before it and leaves the rest', async () => {
-    const folderName = readdirSync(new URL('../drizzle/', import.meta.url)).find((name) =>
-        /^\d{14}_ended_grants$/.test(name),
-    )!;
-    const statements = readFileSync(
-        new URL(`../drizzle/${folderName}/migration.sql`, import.meta.url),
-        'utf8',
-    )
-        .split('--> statement-breakpoint')
-        .map((statement) => statement.trim())
-        .filter(Boolean);
+    // Every migration that writes what ending clears, in order.
+    const statements = readdirSync(new URL('../drizzle/', import.meta.url))
+        .filter((name) => /^\d{14}_(ended_grants|link_note)$/.test(name))
+        .sort()
+        .flatMap((name) =>
+            readFileSync(new URL(`../drizzle/${name}/migration.sql`, import.meta.url), 'utf8')
+                .split('--> statement-breakpoint')
+                .map((statement) => statement.trim())
+                .filter(Boolean),
+        );
     const ended = await grantsOn(await folder());
     const live = await grantsOn(await folder());
     const at = new Date('2026-12-20T09:00:00Z');
@@ -346,7 +349,8 @@ test('the migration empties what ended before it and leaves the rest', async () 
             'drop function drive_shares_end',
             'drop function drive_links_end',
             'alter table drive_shares drop constraint drive_shares_ended_empty',
-            'alter table drive_links drop constraint drive_links_ended_empty',
+            // Its two checks go with it.
+            'alter table drive_links drop column note_envelope',
             'alter table drive_links alter column token_hash set not null',
         ])
             await tx.execute(sql.raw(undo));
@@ -361,6 +365,7 @@ test('the migration empties what ended before it and leaves the rest', async () 
     await expectEmptied(ended, at);
     expect((await shareRow(ended.share.id)).revokedAt).toEqual(at);
     expect((await linkRow(ended.link.id)).revokedAt).toEqual(at);
-    await expectUntouched(live);
+    // Its note went with the column above.
+    await expectUntouched({ ...live, link: { ...live.link, noteEnvelope: null } });
     expect(await heard()).toEqual(before);
 });

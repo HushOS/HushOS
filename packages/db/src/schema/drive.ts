@@ -688,6 +688,12 @@ export const driveLinks = pgTable(
         linkSalt: bytea('link_salt').notNull(),
         // The secret and token sealed under the node key: the owner's way to show the link again or change it.
         secretEnvelope: bytea('secret_envelope'),
+        /*
+         * What its maker wrote about it for themselves, sealed under their settings key
+         * (@hushos/crypto/link-note); null for none. Served to nobody else, a family's managers
+         * included. It names no key epoch, so a key change leaves it as it is.
+         */
+        noteEnvelope: bytea('note_envelope'),
         hasPassword: boolean('has_password').notNull().default(false),
         // How the link key is derived (see @hushos/crypto/links): 1 before the labelled derivation.
         kdfVersion: smallint('kdf_version').notNull().default(2),
@@ -706,6 +712,10 @@ export const driveLinks = pgTable(
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
         check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
+            'drive_links_note_valid',
+            sql`${table.noteEnvelope} is null or octet_length(${table.noteEnvelope}) = ${bytes(SIZES.linkNote)}`,
+        ),
+        check(
             'drive_links_record_valid',
             sql`(${table.record} is null) = (${table.recordSignature} is null) and (${table.record} is null) = (${table.recordMlDsaKey} is null) and (${table.record} is null or (octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)}))`,
         ),
@@ -715,7 +725,7 @@ export const driveLinks = pgTable(
         ),
         check(
             'drive_links_ended_empty',
-            sql`${table.revokedAt} is null or (${table.tokenHash} is null and ${table.linkEnvelope} = ''::bytea and ${table.linkSalt} = ''::bytea and ${table.secretEnvelope} is null and not ${table.hasPassword} and ${table.expiresAt} is null and ${table.useCount} = 0 and ${table.lastUsedAt} is null and ${table.record} is null)`,
+            sql`${table.revokedAt} is null or (${table.tokenHash} is null and ${table.linkEnvelope} = ''::bytea and ${table.linkSalt} = ''::bytea and ${table.secretEnvelope} is null and not ${table.hasPassword} and ${table.expiresAt} is null and ${table.useCount} = 0 and ${table.lastUsedAt} is null and ${table.noteEnvelope} is null and ${table.record} is null)`,
         ),
     ],
 );

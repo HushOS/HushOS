@@ -174,6 +174,8 @@ const linkFields = {
     useCount: t.Integer(),
     lastUsedAt: t.Nullable(t.String()),
     createdAt: t.String(),
+    /* The maker's private note, sealed, or null for none; served to its maker alone. */
+    noteEnvelope: t.Optional(t.Nullable(t.String())),
     sharedById: t.Optional(t.Nullable(t.String())),
     recordDigest: t.Optional(t.Nullable(t.String())),
     record: t.Optional(t.Nullable(shareRecord)),

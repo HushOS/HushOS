@@ -202,6 +202,7 @@ import {
     openDraft,
     sealDraft,
 } from './account/drafts';
+import { openLinkNote, sealLinkNote, type LinkNoteContext } from './drive/link-note';
 import {
     openRollbackMarks,
     RollbackMarksError,
@@ -366,6 +367,17 @@ type BaseRequests = {
      * this root (it was re-wrapped by a rotation since, or it is not this account's).
      */
     rollbackMarksKey: { userId: string; settingsKey: SettingsKeyEnvelope };
+    /*
+     * The private notes this account wrote on its own links (drive/link-note.ts), under the settings
+     * key, which must be open for `userId`. Open answers null for a note that does not open: the
+     * link still stands, and is listed without it. Named as Drive's, so a note refused for its text
+     * locks nothing (@hushos/auth ordinary-failure.ts).
+     */
+    driveLinkNoteSeal: LinkNoteContext & { note: string };
+    driveLinkNotesOpen: {
+        userId: string;
+        links: (Omit<LinkNoteContext, 'userId'> & { envelope: string })[];
+    };
     /*
      * Shares. Seal wraps an open node key to a contact's identity keys in share
      * suite 4 or 5, as the two people's keys ask for (share-form.ts), with the granter's hybrid signature;
@@ -1148,6 +1160,8 @@ type BaseResults = {
         | { refused: true }
         | { refused: false; marks: RollbackMarks; envelope: string; changed: boolean };
     rollbackMarksKey: { opened: boolean };
+    driveLinkNoteSeal: { envelope: string };
+    driveLinkNotesOpen: { notes: (string | null)[] };
     /* `record`: in a family folder, the share's record its granter signed (design 2). */
     driveSealShare: { shareEnvelope: string; record?: SignedShareRecord };
     driveOpenShare: { opened: true };
@@ -3074,6 +3088,31 @@ export function createCryptoSession() {
                     if (error instanceof RollbackMarksError) return { marks: null };
                     throw error;
                 }
+            }
+            case 'driveLinkNoteSeal':
+            case 'driveLinkNotesOpen': {
+                const { userId } = message.input;
+                if (!accountKey || unlockedUserId !== userId)
+                    throw new CryptoError('Unlock your account first.');
+                if (!settingsKey || settingsKey.userId !== userId)
+                    throw new CryptoError('Open your settings key first.');
+                const key = settingsKey.key;
+                if (message.operation === 'driveLinkNoteSeal')
+                    return {
+                        envelope: encode(
+                            await sealLinkNote(message.input.note, key, message.input),
+                        ),
+                    };
+                return {
+                    notes: await Promise.all(
+                        message.input.links.map(({ envelope, ...link }) =>
+                            (async () =>
+                                openLinkNote(decode(envelope), key, { userId, ...link }))().catch(
+                                () => null,
+                            ),
+                        ),
+                    ),
+                };
             }
             case 'driveSealShare': {
                 const { workspaceId, nodeId, keyEpoch, granterUserId, granteeUserId } =
