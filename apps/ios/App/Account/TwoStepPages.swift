@@ -11,13 +11,8 @@ import SwiftUI
 @Observable
 @MainActor
 final class TwoStepSettings {
-    private(set) var status: TwoStepStatus?
-    private(set) var loaded = false
-    private(set) var problem = ""
-    /* Read before a change since: `status` is not what the account has now. */
-    private var stale = false
-    /* Changes made so far: an answer asked for before the last of them doesn't end `stale`. */
-    private var changes = 0
+    /* Nil inside: this server has two-step off. */
+    private var read = PageRead<TwoStepStatus?>()
     private(set) var events: [SecurityEvent] = []
     /* Whether this iPhone can use a passkey or security key for the server it is signed in to: read with the settings. */
     private(set) var passkeys = false
@@ -48,35 +43,39 @@ final class TwoStepSettings {
         }
     }
 
-    func load(_ store: DriveStore) async {
-        let asked = changes
-        do {
-            let next = try await TwoStep.status()
-            passkeys = Passkeys.usableNow
-            ownKey = DeviceApprovals.ownKey != nil
-            status = next
-            problem = ""
-            loaded = true
-            if asked == changes { stale = false }
-            // The log is beside the settings, never instead of them: a failure there leaves it out.
-            if next != nil { events = (try? await TwoStep.securityEvents()) ?? events }
-        } catch {
-            // An ended session is said as everywhere (the signed-out alert), not swallowed here.
-            if endsSession(error) { store.report(error); return }
-            if let words = ErrorWords.say(error, otherwise: "Two-step sign-in couldn’t be loaded.") { problem = words }
-        }
-    }
+    /* As last read, for a page to know whether its way is still there. What a page offers is `current`. */
+    var status: TwoStepStatus? { read.value ?? nil }
+    /* What the account has now, for every page to show: nothing while it is being read after a change, or couldn't be read (`TwoStepUnread` says so). */
+    var current: TwoStepStatus? { read.current ?? nil }
+    var problem: String { read.problem ?? "" }
+    var reading: Bool { read.reading }
+
+    func load(_ store: DriveStore) async { await answer(read.ask(), store) }
 
     /* A sheet is done, or may have changed something: what it says, once, and the settings read again. `ways`: which ways there are may be what changed. */
     func finish(_ said: String, _ store: DriveStore, ways: Bool = true) {
         if !said.isEmpty { store.notify(said) }
-        if ways { stale = true; changes += 1 }
-        Task { await load(store) }
+        let question = read.ask(changed: ways)
+        Task { await answer(question, store) }
     }
 
-    /* What the account has now, for every page to show: nothing while it is being read after a change, or couldn't be read (`TwoStepUnread` says so). */
-    var current: TwoStepStatus? { problem.isEmpty && loaded && !stale ? status : nil }
-    var reading: Bool { problem.isEmpty && (!loaded || stale) }
+    /* In a task of its own: a page that goes, or a pull that ends, never takes the question along that every page waits for. */
+    private func answer(_ question: Int, _ store: DriveStore) async {
+        await Task {
+            do {
+                let next = try await TwoStep.status()
+                guard read.answer(next, to: question) else { return }
+                passkeys = Passkeys.usableNow
+                ownKey = DeviceApprovals.ownKey != nil
+                // The log is beside the settings, never instead of them: a failure there leaves it out.
+                if next != nil, let log = try? await TwoStep.securityEvents(), read.decides(question) { events = log }
+            } catch {
+                // An ended session is said as everywhere (the signed-out alert), not swallowed here.
+                if endsSession(error) { store.report(error); return }
+                if let words = ErrorWords.say(error, otherwise: "Two-step sign-in couldn’t be loaded.") { read.fail(words, to: question) }
+            }
+        }.value
+    }
 
     /* Which kind is asked for first: it changes only an order, so no password and no step. */
     func askFirst(_ kind: StepKind, _ store: DriveStore) {
@@ -143,7 +142,7 @@ struct TwoStepView: View {
         .alpineGrouped()
         .listSectionSpacing(Alpine.Space.s4)
         .navigationTitle("Two-step sign-in")
-        .screenChrome(title: "Two-step sign-in", badge: settings.status?.on == true ? "On" : nil)
+        .screenChrome(title: "Two-step sign-in", badge: settings.current?.on == true ? "On" : nil)
         .task { await settings.load(store) }
         .refreshable { await settings.load(store) }
     }

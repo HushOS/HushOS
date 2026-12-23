@@ -9,15 +9,14 @@ import UIKit
  */
 struct InviteView: View {
     @Environment(DriveStore.self) private var store
-    @State private var failed = false
+    @State private var read = PageRead<Void>()
 
     private var invite: Invite? { if case .served(let invite) = store.accountInvite { invite } else { nil } }
 
     var body: some View {
         List {
+            if let problem = read.problem { NotRead(words: problem) { await load() } }
             if let invite {
-                // The link still works; what it brings may have changed since.
-                if failed { NotRead(words: "This page couldn’t be updated.") { await load() } }
                 let sells = store.accountBilling?.enabled == true
                 Section {
                     copied("Your link", invite.shownLink, copies: invite.url.absoluteString, as: "Copy link", said: "Link copied")
@@ -34,9 +33,7 @@ struct InviteView: View {
                 } header: {
                     if invite.earns(sells: sells) { SectionTitle("Space you earn") }
                 }
-            } else if failed {
-                NotRead(words: "Your invite didn’t load.") { await load() }
-            } else {
+            } else if read.reading {
                 ProgressView().frame(maxWidth: .infinity).bareRow()
             }
         }
@@ -49,8 +46,12 @@ struct InviteView: View {
     }
 
     private func load() async {
-        let whole = await store.loadInvite()
-        failed = !whole || invite == nil
+        let question = read.ask()
+        // In a task of its own: a pull that ends doesn't make a failure of it.
+        let whole = await Task { await store.loadInvite() }.value
+        if whole, invite != nil { read.answer((), to: question) }
+        // The link still works; what it brings may have changed since.
+        else { read.fail(invite == nil ? "Your invite didn’t load." : "This page couldn’t be updated.", to: question) }
     }
 
     private func copied(_ title: String, _ value: String, copies: String, as label: String, said: String) -> some View {
