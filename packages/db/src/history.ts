@@ -425,7 +425,7 @@ export async function isPastKey(tx: Tx, nodeId: string, keyId: Buffer | null | u
 
 /*
  * Said in the transaction before a file with past keys gets another key: the database takes that only from a release
- * that says so (the triggers in the migration 20261223071632_past_keys).
+ * that says so (the triggers in the migration 20261223074450_past_keys).
  */
 export async function carriesPastKeys(tx: Tx) {
     await tx.execute(sql`select set_config('drive.carries_past_keys', 'yes', true)`);
