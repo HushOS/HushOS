@@ -667,7 +667,7 @@ object TransferQueue {
                 enqueueSlot(context, failed.slot, failed.name, failed.family, generation)
             } else if (savesInFiles(failed.reason)) {
                 val copy = ofItsOwn(context, failed, job, generation) ?: return Retry.GONE
-                enqueueJob(context, job, copy, failed.mime, failed.folder!!, null, null, job.toString(), Shared.session(context))
+                Reservations.whileAccount(generation) { enqueueJob(context, job, copy, failed.mime, failed.folder!!, null, null, job.toString(), Shared.session(context)) } ?: throw SessionEnded()
                 return Retry.SENT
             } else if (!retryUpload(failed, job) { id, ledger ->
                     Reservations.whileAccount(generation) {
