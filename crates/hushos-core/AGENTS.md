@@ -530,13 +530,13 @@ Design: docs/identity-pq-design.md.
     - `contact_keys_at` answers whose keys a person signed with under one key version. None is "not known", never "never had".
     - `replaced_keys_with` notes the identity a pin leaves with no chain (Continue).
     - `identity_links_read` reads the server's links for both phones. A kind it doesn't know refuses them all.
-    - `served_identity_verify` checks the keys statement of a version 2 or 3 identity.
+    - `served_identity_verify` checks the keys statement of a version 2 or 3 identity. One the server calls version 1 never holds, whatever keys come with it.
 - The guard's rule (design 2.8):
     - `GuardEntry`, `GuardState`. `Absent` is first use; `Unreadable` never is.
     - `guard_agrees` checks the chain from the guard's own keys with `follow_identity_links`, never from the pin's or a link's.
     - `guard_entry_next`.
     - The guard's store is the app's.
-- Fixtures: `fixtures/pin-cases.json` covers trust and commitment, comparisons, pins of served keys, guards without a chain, kept admissions, and the 0.10.0 apps' pin readers by their JSON shapes. No fuzz kind yet.
+- Fixtures: `fixtures/pin-cases.json` covers trust and commitment, comparisons, pins of served keys, guards without a chain, which links can be read, which served identities hold, kept admissions, and the 0.10.0 apps' pin readers by their JSON shapes. No fuzz kind yet.
 
 ### Settings document
 
