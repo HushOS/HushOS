@@ -204,6 +204,42 @@ import Testing
     }
 
     /*
+     * A start with a session in hand while the Files sheet signs someone else in: the sheet has claimed the phone, and its session
+     * is about to be stored. Fails if the start looks and claims without the sheet's lock, or claims when it can't have it: what
+     * the next account has here would go for a session that is no longer the stored one.
+     */
+    @Test @MainActor func aStartClaimsNothingFromUnderASignIn() async throws {
+        let phone = phone, tried = tried
+        phone.store.settle()
+        func claim(_ session: SharedKeychain.Session, _ patience: Duration = .seconds(600)) async -> SessionLaunch.Claim {
+            await SessionVerdicts.$home.withValue(phone.folder.appendingPathComponent("verdicts", isDirectory: true)) {
+                await locked { await SessionLaunch.claim(session, stored: { phone.session }, store: phone.store, patience: patience) }
+            }
+        }
+        let sheet = try holder(), over = Flag()
+        try phone.store.claim(AccountOwner(someoneElse))
+        phone.keep("next")
+        // Not to be had: nothing is claimed, and nothing opens.
+        #expect(await claim(ended, .milliseconds(50)) == .refused)
+        #expect(phone.data == "next")
+        tried.lower()
+        let starting = Task { @MainActor in
+            defer { over.raise() }
+            return await claim(ended)
+        }
+        try await Self.until { tried.isSet || over.isSet }
+        #expect(phone.data == "next", "claimed while the sheet held the lock")
+        phone.stored = .read(someoneElse)
+        close(sheet)
+        #expect(await starting.value == .changed)
+        #expect(phone.data == "next" && phone.store.owner() == AccountOwner(someoneElse))
+        // The phone is that account's already: its own start asks for no lock.
+        let held = try holder()
+        #expect(await claim(someoneElse, .zero) == .mine)
+        close(held)
+    }
+
+    /*
      * Signing out while the server hangs: the phone is empty, and the sign-out over, before the server answers anything; then
      * it is told of the session that left, from memory. Fails if what is on the phone waits for the server.
      */

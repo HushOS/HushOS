@@ -2,8 +2,9 @@ import Foundation
 
 /*
  * The app group's lock over the stored session: a `flock` on `local/session.lock`, which the app and its extensions each open
- * for themselves. An account's wipe holds it (`AccountWipe`), and a sign-in while it claims the phone and stores its session
- * (`Auth.land`), so a sign-in in the Files sheet lands before the wipe's last look, which then stops, or after the whole wipe.
+ * for themselves. An account's wipe holds it (`AccountWipe`), a start while it claims the phone for the stored session
+ * (`SessionLaunch.claim`), and a sign-in while it claims the phone and stores its session (`Auth.land`), so a sign-in in the
+ * Files sheet lands before the wipe's or the start's last look, which then stops, or after all of it.
  *
  * The system kills a process it suspends with a lock held in the group's container (0xdead10cc), so it is held only inside
  * time the system granted, 30 seconds at most, never across a request to the server, and never waited for on a blocked

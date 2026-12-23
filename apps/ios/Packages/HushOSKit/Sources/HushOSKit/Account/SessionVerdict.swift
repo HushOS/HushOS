@@ -131,10 +131,29 @@ public enum SessionLaunch: Equatable, Sendable {
         case refused
     }
 
-    /* The session `decide` said to open, for an app without a drive of its own on screen. */
-    public static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session? = { SharedKeychain.session }, store: AccountStore = .shared) -> Claim {
-        guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
-        guard store.owed()?.session != session.tag, (try? store.adopt(AccountOwner(session))) != nil else { return .refused }
+    /*
+     * The session `decide` said to open. Where the phone isn't recorded as its account's yet, looking at what is stored and
+     * claiming it are one step under `SessionLock`, as a sign-in's are (`Auth.land`): one in the Files sheet comes before the
+     * look, which then finds its session, or after the claim. Without the lock nothing is claimed.
+     */
+    @MainActor public static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session? = { SharedKeychain.session }, store: AccountStore = .shared) async -> Claim {
+        await claim(session, stored: stored, store: store, patience: .seconds(15))
+    }
+
+    @MainActor static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session?, store: AccountStore, patience: Duration) async -> Claim {
+        func look() -> Claim? {
+            guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
+            return store.owed()?.session == session.tag ? .refused : nil
+        }
+        if let said = look() { return said }
+        if store.owner() != AccountOwner(session) {
+            let claimed = await SessionLock.hold(patience: patience) { _ -> Claim? in
+                if let said = look() { return said }
+                return (try? store.adopt(AccountOwner(session))) == nil ? .refused : nil
+            }
+            guard let claimed else { return .refused }
+            if let said = claimed { return said }
+        }
         guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
         return SharedKeychain.inUse(session, store: store) == nil ? .refused : .mine
     }

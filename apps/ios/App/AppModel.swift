@@ -117,13 +117,15 @@ final class AppModel {
                 case .replaced: continue
                 }
             case let .open(session, user, device):
-                guard SharedKeychain.session == session else { continue }
+                switch await SessionLaunch.claim(session) {
+                case .changed: continue
                 // Nothing opens beside what another account left, or while whose it is can't be told: sign-in, and the
                 // stored session's drive is tried again on coming back to the front or at the next launch.
-                guard claimed(session) else {
+                case .refused:
                     lastOwner = AccountOwner(session)
                     state = .signedOut
                     return
+                case .mine: break
                 }
                 guard let user else {
                     guard openDrive(as: SessionUser(id: session.userId, name: "", email: LastEmail.placeholder(for: session, verdict: SessionVerdicts.of(session)), credentialVersion: 0, role: "member")) else { continue }
@@ -178,17 +180,24 @@ final class AppModel {
      */
     private func stands(_ session: SharedKeychain.Session, _ user: SessionUser, _ device: SessionDevice?) {
         guard SharedKeychain.sessionInUse == session else { return }
+        let signIns = signInGeneration
         if state == .signedIn, vault?.api.session == session {
             confirmed(user, at: session.origin, of: session)
             if let device { Task { try? await Auth.registerDevice(if: device, as: session, email: user.email) } }
             if driveStore?.error == DriveStore.sessionEnded { driveStore?.error = nil }
             sessionCheck = .none
-        } else if state == .signedOut, wiping == nil, pendingStep == nil, !recovering, !signingUp, !creatingAccount {
-            declinedToken = nil
-            _ = enter(session, user, device)
         }
-        Task { await BackgroundTransfers.shared.pump() }
+        Task {
+            if nobodyComesIn, await SessionLaunch.claim(session) == .mine, nobodyComesIn, signIns == signInGeneration {
+                declinedToken = nil
+                _ = enter(session, user, device)
+            }
+            await BackgroundTransfers.shared.pump()
+        }
     }
+
+    /* Sign-in shows, and nobody is on their way through it. */
+    private var nobodyComesIn: Bool { state == .signedOut && wiping == nil && pendingStep == nil && !recovering && !signingUp && !creatingAccount }
 
     /* A sign-up link that arrived while `start` was still checking the stored session. */
     private var deferredSignup: URL?
@@ -328,12 +337,12 @@ final class AppModel {
         return true
     }
 
-    /* Signed in before the store recorded owners: what is on the phone is this account's (another's goes). False when it couldn't be claimed: nothing may open then. */
-    private func claimed(_ session: SharedKeychain.Session) -> Bool { (try? AccountStore.shared.adopt(AccountOwner(session))) != nil }
-
-    /* The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, and with what is on the phone claimed for it. */
+    /*
+     * The stored session's drive on screen, for `user` as far as they are known: only with a vault for it in hand, and with what is
+     * on the phone already claimed for it, by its sign-in (`Auth.land`) or by the look at what was stored (`SessionLaunch.claim`).
+     */
     private func openDrive(as user: SessionUser) -> Bool {
-        guard let session = SharedKeychain.sessionInUse, claimed(session) else { return false }
+        guard let session = SharedKeychain.sessionInUse, AccountStore.shared.owner() == AccountOwner(session) else { return false }
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
         pendingStep = nil
         stepNotice = ""

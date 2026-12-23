@@ -278,27 +278,31 @@ extension OfflineStore {
      * The Mac's start, about a session that is good: what stands in its way and will still stand there at once is refused, and only
      * another session or another word of this one asks to look again. Fails if the start goes round for ever, with nothing on screen.
      */
-    @Test func aSessionThatCantHaveThePhoneIsRefused() throws {
+    @Test @MainActor func aSessionThatCantHaveThePhoneIsRefused() async throws {
         let folder = root.appendingPathComponent("local"), file = folder.appendingPathComponent("account-owner")
         func set(_ mode: Int, _ url: URL) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path) }
         func session(_ user: String) -> SharedKeychain.Session { .init(origin: "https://hushos.com", token: user, userId: user) }
-        func claim(_ user: String, stored: String? = nil) -> SessionLaunch.Claim { SessionLaunch.claim(session(user), stored: { session(stored ?? user) }, store: store) }
-        try SessionVerdicts.$home.withValue(root.appendingPathComponent("verdicts", isDirectory: true)) {
+        func claim(_ user: String, stored: String? = nil) async -> SessionLaunch.Claim {
+            await SessionLock.$file.withValue(root.appendingPathComponent("session.lock").path) {
+                await SessionLock.$ask.withValue({ $0.grant() }) { await SessionLaunch.claim(session(user), stored: { session(stored ?? user) }, store: store) }
+            }
+        }
+        try await SessionVerdicts.$home.withValue(root.appendingPathComponent("verdicts", isDirectory: true)) {
             try store.claim(alice)
             try leaveAlicesData()
             try set(0, file)
-            for user in ["alice", "bob"] { #expect(claim(user) == .refused) }
+            for user in ["alice", "bob"] { #expect(await claim(user) == .refused) }
             for file in alicesFiles { #expect(exists(file), "\(file.lastPathComponent)") }
             try set(0o600, file)
-            #expect(claim("alice") == .mine)
-            #expect(claim("alice", stored: "bob") == .changed)
+            #expect(await claim("alice") == .mine)
+            #expect(await claim("alice", stored: "bob") == .changed)
             // One that isn't stored any more takes nothing of the account that is.
-            #expect(claim("bob", stored: "alice") == .changed)
+            #expect(await claim("bob", stored: "alice") == .changed)
             #expect(store.owner() == alice)
             SessionVerdicts.suspend(session("alice"))
-            #expect(claim("alice") == .changed)
+            #expect(await claim("alice") == .changed)
             // Another account's session gets the phone, once what is here has gone.
-            #expect(claim("bob") == .mine)
+            #expect(await claim("bob") == .mine)
             #expect(store.owner() == bob)
             for file in alicesFiles { #expect(!exists(file), "\(file.lastPathComponent)") }
         }
