@@ -1,0 +1,41 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_73bbd43667a179 733-756
+apps/ios/App/Transfers/Uploads.swift
+  s_4677cab5ae2f49::t_8f786baeed317a 59-65,88,115,123-124,132-134,136,139,148-150,165-166,170-171,175-179,181,185-186,216-217,230-231,234,236-237,250-256,314-317,350,366-373,391,393,395,401,404,408,421,452-453,455,458,481
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_6e96eeac6dac2a 79-80,151-152,213,215-216,218-220,252-253,257,271-272,281,366-372,375-378,423,604-605,950,995-1013,1162,1168
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_af74a3d307a41d 473-519
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_cee169d2fd52c9 200,843
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_f27622fe30a583 455
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/QueueSessionTests.swift
+  s_4677cab5ae2f49::t_7968da90e86260 1-55
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_9a68b29f3babac 434-438,752,760,797,2474,2522,2525,2724,2728,3433-3434,3436,3439-3440,3442-3443,3446-3449,3451,3453-3456,3460-3467,3472-3489
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/QueueSession.swift
+  s_4677cab5ae2f49::t_1fcf1c63eb924a 1-45
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_c8d871371bf146 127
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_4ee0345f1528f6 159-161,394-395,397-398,402,406-409,411,413
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_29efd938fbd29f 854-856,859,913-915,5631-5632,5655-5661,5686,5735,5751,5762-5763,5778,5860-5861,5889,5941-5942,5946
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3346dd07c424434028fec42af12fa82006b0fb49",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
