@@ -1387,6 +1387,14 @@ object Auth {
 
     fun billing(context: Context, `as`: Shared.Session? = null): BillingSummary = BillingSummary.from(call(context, "/api/billing", `as` = `as`))
 
+    /* The account's invite, or that this server doesn't know the page. Throws when it can't be asked or its answer isn't one. */
+    fun invite(session: Shared.Session): InviteAnswer {
+        val reply = requestAt(session, "/api/billing/referrals")
+        InviteAnswer.read(reply.status, reply.body)?.let { return it }
+        if (reply.status !in 200..299) refused(reply, whole = false, lost = StepWords.LOST_CHANGE)
+        throw AuthFailure("Your invite didn’t load.")
+    }
+
     /* A family's plan as this member may see it (FamilyPlan); `groupId` a lowercase UUID, checked by the caller. */
     fun familyBilling(context: Context, groupId: String, session: Shared.Session): JSONObject = call(context, "/api/billing/groups/$groupId", `as` = session)
 

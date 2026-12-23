@@ -493,6 +493,8 @@ final class DriveStore {
     var accountTwoStep: TwoStepStatus?
     /* How many contacts and devices there are: Settings' rows say it, and each one's own page keeps it right. */
     var accountContacts: Int?
+    /* The invite Settings › Invite friends shows: nil until the server answers, `none` where it doesn't know the page. */
+    var accountInvite: InviteAnswer?
     var accountDevices: Int?
     /* Asks for them, numbered, and the newest that answered each one (`askAccount`). */
     @ObservationIgnored private var accountAsks = 0
@@ -1008,7 +1010,7 @@ final class DriveStore {
     func refreshSharing() async { await sharingLoads.now() }
 
     private enum AccountAnswer: Sendable {
-        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?), contacts(Int), devices(Int)
+        case allowance(StorageAllowance), billing(BillingSummary), breakdown(StorageBreakdown), twoStep(TwoStepStatus?), contacts(Int), devices(Int), invite(InviteAnswer)
         var field: String {
             switch self {
             case .allowance: "allowance"
@@ -1017,6 +1019,7 @@ final class DriveStore {
             case .twoStep: "twoStep"
             case .contacts: "contacts"
             case .devices: "devices"
+            case .invite: "invite"
             }
         }
     }
@@ -1027,13 +1030,16 @@ final class DriveStore {
     /* Two-step's row alone, as after its settings closed. */
     func loadTwoStep() async { await askAccount(twoStep: true, figures: false) }
 
+    /* The invite alone, as its own page reads it. */
+    func loadInvite() async { await askAccount(twoStep: false, figures: false, invite: true) }
+
     /*
      * Each asked as this store's own session, never whichever the keychain holds by then (a sign-in from the Files sheet
      * changes it before the store's vault is replaced), and each shown as it comes, so a slow billing answer holds back
      * nothing. Only while this is still the store's vault, and only over what an earlier ask found: the startup prefetch
      * and Settings' own refresh can both be out. A failed one keeps what was there (`forgetPlan` says when not to).
      */
-    private func askAccount(twoStep: Bool, figures: Bool) async {
+    private func askAccount(twoStep: Bool, figures: Bool, invite: Bool = false) async {
         let asked = vault
         let owner = asked.api.session
         accountAsks += 1
@@ -1046,6 +1052,7 @@ final class DriveStore {
                 group.addTask { (try? await asked.contacts()).map { AccountAnswer.contacts($0.count) } }
                 group.addTask { (try? await Devices.list(as: owner)).map { AccountAnswer.devices($0.count) } }
             }
+            if figures || invite { group.addTask { (try? await Auth.invite(as: owner)).map(AccountAnswer.invite) } }
             if twoStep {
                 // Nil from the server (two-step off there) is an answer; a failure is none.
                 group.addTask { do { return .twoStep(try await TwoStep.status(as: owner)) } catch { return nil } }
@@ -1060,6 +1067,7 @@ final class DriveStore {
                 case .twoStep(let value): accountTwoStep = value
                 case .contacts(let value): accountContacts = value
                 case .devices(let value): accountDevices = value
+                case .invite(let value): accountInvite = value
                 }
             }
         }
