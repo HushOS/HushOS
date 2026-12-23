@@ -1,0 +1,25 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_4433de41577c3a 1149
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_7deacb87e42691 211,249,263,525,530
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Disk.swift
+  s_4677cab5ae2f49::t_3c477b1617935e 66-76
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_4677cab5ae2f49::t_490d97cb650a5a 2414-2444
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cc9d51739b9d35f128be32de107777792f8653b2",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
