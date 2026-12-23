@@ -392,13 +392,58 @@ extension OnFakeDrive {
         #expect(await vault.takeCatalogueWithdrawn() == (answer == "refused"))
         #expect(first.rotated == ["gone": 0, "served again": 2][answer])
         #expect(owed.entries(in: server.workspace).map(\.nodeId) == (["gone", "served again"].contains(answer) ? [] : [server.a]))
-        guard answer != "gone" else { return }
+        // The way back from a refusal starts with the drive read again (`keysOwedThroughARefusalChangeWithTheNextSync`).
+        guard !["gone", "refused"].contains(answer) else { return }
 
         server.intercept = nil
         feed.refusal = nil
         if answer != "served again" { #expect(await vault.changeKeys(of: root).rotated == 2) }
         #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
         #expect(owed.entries(in: server.workspace).isEmpty)
+    }
+
+    /*
+     * The server refuses the drive as folder A is to have new keys: this device lets go of its copy, and A stays owed. The
+     * app's next sync after the drive is served makes the change, with no folder opened, in the same run or after a restart.
+     * Fails if A waits for someone to open it, or if what is owed goes with the copy.
+     */
+    @Test(arguments: [false, true]) @MainActor func keysOwedThroughARefusalChangeWithTheNextSync(restarted: Bool) async throws {
+        // Served with the grant that opens it: the refusal takes the drive's key from memory too.
+        let drives = CatalogueFeedTests()
+        let drive = try await drives.openable()
+        let server = drive.feed.drive
+        drives.answers(drive, refusedBy: nil)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("owed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        /* As the app's own: what is owed follows a sync that reached the server. Whether it did. */
+        func sync(_ vault: Vault, _ changes: OwedKeyChanges) async -> Bool {
+            guard case .some(.some) = try? await vault.sync() else { return false }
+            await changes.finish(vault, walk: { await vault.changeKeys(of: $0) }, say: { _ in Issue.record("said as done for") })
+            return true
+        }
+        var vault = try await drives.launched(drive)
+        await vault.keep(owed: RotationsOwed(session: vault.copySession, folder: home, memory: .init()))
+        var changes = OwedKeyChanges()
+        #expect(await vault.buildCatalogue())
+        _ = await vault.rotationsOwed.add(server.a, in: server.workspace)
+
+        drive.feed.refusal = 404
+        server.intercept = { _, parts, _ in parts.last == "changes" ? nil : (404, ["code": "not-found", "message": "This workspace does not exist."]) }
+        for root in await vault.keyChangesOwed() { _ = await vault.changeKeys(of: root) }
+        #expect(await vault.takeCatalogueWithdrawn(), "the copy was kept: nothing is tested")
+        #expect(await !sync(vault, changes))
+        #expect(server.nodes[server.a]?.keyEpoch == 1)
+
+        if restarted {
+            // Nothing of the last run but what is on disk.
+            vault = try await drives.launched(drive)
+            await vault.keep(owed: RotationsOwed(session: vault.copySession, folder: home, memory: .init()))
+            changes = OwedKeyChanges()
+        }
+        drives.answers(drive, refusedBy: nil)
+        #expect(await sync(vault, changes))
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(await vault.rotationsOwed.entries(in: server.workspace).isEmpty)
     }
 
     /*
