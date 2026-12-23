@@ -196,7 +196,11 @@ describe('beginning', () => {
         const last = input(ticket);
         const first = await sending.beginSentFile(on.token, ADDRESS, last);
         const opened = store.opened.length;
-        expect(await sending.beginSentFile(on.token, ADDRESS, last)).toEqual(first);
+        // The addresses are signed anew, for the parts of the same upload.
+        expect(await sending.beginSentFile(on.token, ADDRESS, last)).toEqual({
+            ...first,
+            urlExpiresAt: expect.any(String),
+        });
         expect([store.opened.length, store.dropped]).toEqual([opened, []]);
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(5 * SIZE) });
         // Another file under its id, and the same one from another visit, are no such thing.
@@ -216,7 +220,7 @@ describe('beginning', () => {
         const both = await Promise.all(
             [once, once].map((file) => sending.beginSentFile(on.token, ADDRESS, file)),
         );
-        expect(both[0]).toEqual(both[1]);
+        expect(both[0]).toEqual({ ...both[1], urlExpiresAt: expect.any(String) });
         expect(await rows()).toHaveLength(1);
         expect(store.dropped).toHaveLength(store.opened.length - 1);
         expect(await storage()).toEqual({ used: 0n, reserved: BigInt(SIZE) });
