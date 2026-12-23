@@ -31,7 +31,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,6 +56,7 @@ import com.hushos.app.data.account.PhraseCheck
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.drive.DriveViewModel
@@ -162,10 +162,10 @@ private fun FirstKit(model: DriveViewModel, signingUp: Boolean, onDone: () -> Un
                     val label = if (entering) "Opening HushOS…" else "Continue"
                     // One filled button a screen: the password's own, while it is asked for.
                     if (current != null || away) Button(enabled = !entering, onClick = { enter(saved.session, saved.version) }, modifier = wide) { Text(label) }
-                    else OutlinedButton(enabled = !entering, onClick = { enter(saved.session, saved.version) }, modifier = wide) { Text(label) }
+                    else SecondButton(enabled = !entering, onClick = { enter(saved.session, saved.version) }, modifier = wide) { Text(label) }
                 } else if (current != null) Button(enabled = !entering, onClick = { save(current) }, modifier = wide) { Text("Save the kit") }
-                if (away) OutlinedButton(enabled = !entering, onClick = check::ask, modifier = wide) { Text(PhraseAskWords.SHOW) }
-                if (current != null) OutlinedButton(enabled = !entering, onClick = { checking = current }, modifier = wide) { Text("I’ll write them down") }
+                if (away) SecondButton(enabled = !entering, onClick = check::ask, modifier = wide) { Text(PhraseAskWords.SHOW) }
+                if (current != null) SecondButton(enabled = !entering, onClick = { checking = current }, modifier = wide) { Text("I’ll write them down") }
             }
             if (current != null) Text("Save it or write it down, and keep it somewhere safe.", style = MaterialTheme.typography.bodySmall, color = alpine.inkMuted)
         }

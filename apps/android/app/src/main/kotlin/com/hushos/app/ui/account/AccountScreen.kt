@@ -55,7 +55,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -100,6 +99,7 @@ import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.FieldLabel
 import com.hushos.app.ui.Frame
 import com.hushos.app.ui.OfflineCapsule
+import com.hushos.app.ui.SecondButton
 import com.hushos.app.ui.SecureWindow
 import com.hushos.app.ui.SensitiveClipboard
 import com.hushos.app.ui.TrashScreen
@@ -553,9 +553,9 @@ fun PhraseScreen(model: DriveViewModel, fresh: Boolean, onDone: () -> Unit) {
                     // One filled button a screen: while the check below is offered, it is that one.
                     val checkOffered = fresh || !current.confirmed
                     Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                        if (checkOffered) OutlinedButton(onClick = { shareKit(context, model.state.value.user, current) }) { Text("Save the kit") }
+                        if (checkOffered) SecondButton(onClick = { shareKit(context, model.state.value.user, current) }) { Text("Save the kit") }
                         else Button(onClick = { shareKit(context, model.state.value.user, current) }) { Text("Save the kit") }
-                        OutlinedButton(onClick = {
+                        SecondButton(onClick = {
                             SensitiveClipboard.copy(context, "Recovery phrase", current.phrase)
                             model.notify("Copied. Paste it somewhere private, then clear your clipboard.")
                         }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
@@ -772,8 +772,8 @@ internal fun FreshWordsScreen(model: DriveViewModel, held: DriveViewModel.HeldWo
             if (state !is PhraseCheck.State.Shown) { PhraseAsk(check, state); return@Column }
             PhraseWords(phrase)
             Row(horizontalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-                OutlinedButton(onClick = { shareKit(context, held.email, held.userId, kit) }) { Text("Save the kit") }
-                OutlinedButton(onClick = {
+                SecondButton(onClick = { shareKit(context, held.email, held.userId, kit) }) { Text("Save the kit") }
+                SecondButton(onClick = {
                     SensitiveClipboard.copy(context, "Recovery phrase", phrase)
                     model.notify("Copied. Paste it somewhere private, then clear your clipboard.")
                 }) { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(AlpineSpace.S2)); Text("Copy") }
