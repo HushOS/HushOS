@@ -1,0 +1,75 @@
+DESIGN.md
+  s_4677cab5ae2f49::t_48447b8d375cb2 344,347,699,845-846
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_bbde739389378d 107,414,416,418,420,422,429
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_f5b1878d7ccf72 2079-2080
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_6c747ca56564d2 134
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_da62f8219642c6 1983,1987,2777,3771,3863,3971
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_294af897a45108 240,679-680
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_1df0c5bda3f5f2 104-125
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_f35f9ccbf69521 80,90,92-93,117,132,134,139,252,338,345,354-355,357,360,385,414,416-425,428,437,462,508-509
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/MarkdownViewer.kt
+  s_4677cab5ae2f49::t_b9e2de5574ea9a 81,87,90,99-101,109,114
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TableGrid.kt
+  s_4677cab5ae2f49::t_5bad079583352b 203-204,279,300,313,320
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/ContactTrustTest.kt
+  s_4677cab5ae2f49::t_ae13fe28926959 306
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/ViewerPagesTest.kt
+  s_4677cab5ae2f49::t_9989db6f5d42f7 47
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_e1fe9f1a1cd87e 293,295
+apps/ios/App/Account/SettingsPages.swift
+  s_4677cab5ae2f49::t_57a5e6a2dadd75 12
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_b498d57d4e801b 464,633
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_11cf0e9696d763 1007,1032,1151,1190,1203,2347
+apps/ios/App/Drive/NodeActions.swift
+  s_4677cab5ae2f49::t_b6db732227f102 203,547,549,562
+apps/ios/App/Sharing/Received.swift
+  s_4677cab5ae2f49::t_c5451c08cfaf1c 788
+apps/ios/App/Sharing/Unverified.swift
+  s_4677cab5ae2f49::t_137d8132815f4b 106
+apps/ios/App/Viewers/PagedContent.swift
+  s_4677cab5ae2f49::t_cd5adc21bf2895 144
+apps/ios/App/Viewers/TableGridView.swift
+  s_4677cab5ae2f49::t_e459a0a51679bb 36-37,44,55,72,130,145,159,176-177,255,264,267,285-286,319,322,325,584,599-600,622
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_27d901bc5af8bf 6-11,72,106-107,110-111,115-117,136,139-140,191,269,351,371,375,380-384,464-465
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ViewerDrawing.swift
+  s_4677cab5ae2f49::t_d03a666a291eaa 7,11,13,17
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_fefb54866a261c 1338,1343-1344
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_085d641bef8841 57-82
+crates/hushos-core/src/account/device_record.rs
+  s_4677cab5ae2f49::t_4c085394b00e2f 51,140-141,147,158,160,177,183
+docs/optional-verification.md
+  s_4677cab5ae2f49::t_34470aeee56bd6 109
+package.json
+  s_4677cab5ae2f49::t_ee372b66355b98 25
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_4a161f117ece1a 1305-1306,1320,1331,1357-1358,1413,4612,4625,4672
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "adb169f46a1b9e62a43fb33c53038a07092cacef",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
