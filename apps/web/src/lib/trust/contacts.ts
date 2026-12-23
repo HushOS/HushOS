@@ -11,18 +11,22 @@ import {
     keyCommitment,
     nextGuardEntry,
     pinTrust,
+    servedKeyDigest,
     settingsThatFit,
     settingsWithoutContact,
     settingsWithPin,
     withoutRemoval,
+    withReplacedKeys,
     type GuardEntry,
 } from '@hushos/crypto/pins';
+import type { MemberLink } from '@hushos/crypto/identity-v3';
 import type { ServedIdentity } from '@hushos/drive/api';
 import type { SharingLedger, TrustedGranter, TrustedGrantee } from '@hushos/drive/client';
 import {
     comparePin,
     GranteeRefusedError,
     granterKeysOf,
+    identityOf,
     keysPassedThrough,
     pinAfterSuccession,
     pinOfServed,
@@ -103,11 +107,17 @@ export const EMPTY: LoadedSettings['settings'] = { version: 2, contacts: {} };
 let opened: { userId: string; promise: Promise<OwnIdentity> } | undefined;
 let settingsKeyOpened: { userId: string; promise: Promise<void> } | undefined;
 let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } | undefined;
+/*
+ * By account and contact, the settings an upgrade was found not to fit: until they change, another
+ * look at one of the many items shared with her would read them and fail to save them again.
+ */
+const upgradesWithoutRoom = new Map<string, number>();
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId !== previous.unlockedUserId) {
         opened = undefined;
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
+        upgradesWithoutRoom.clear();
         // The worker forgot the settings it opened: they are fetched and opened again.
         forgetSettingsRead();
         settingsChanges++;
@@ -218,7 +228,11 @@ export function backfillOwnConsent(userId: string) {
             requireUnlocked(userId);
             await openIdentity(userId);
             return backfillConsent({
-                links: async () => (await authClient.contactSuccession(userId, 1)).links,
+                // The other kinds were signed by both identities when they were made.
+                links: async () =>
+                    (await authClient.contactSuccession(userId, 1)).links.filter(
+                        (link) => link.kind !== 'upgrade' && link.kind !== 'replacement',
+                    ),
                 identities: async () => {
                     const [{ identity }, { identities: history }] = await Promise.all([
                         authClient.identity(),
@@ -1141,17 +1155,26 @@ async function commitTrust(
  * A pin from before post-quantum identities, or a malformed one, as a
  * first-seen pin of the served keys (2.5, the crypto core's
  * firstSeenOfLegacy): only when its X25519 and Ed25519 keys are the served
- * ones and the keys statement holds, so the new keys are signed by the very
- * Ed25519 key pinned before. Never verified. Null when the rule does not apply.
+ * ones, or the ones their upgrade leads on from, and the keys statement holds,
+ * so the new keys are signed by the very Ed25519 key pinned before. Never
+ * verified. Null when the rule does not apply.
  */
 async function firstSeenOfLegacy(pin: Pin, served: Served): Promise<Pin | null> {
     const trust = await pinTrust(pin);
     if (trust !== 'legacy' && trust !== 'invalid') return null;
-    if (
-        pin.encryptionPublicKey !== served.encryptionPublicKey ||
-        pin.signingPublicKey !== served.signingPublicKey
-    )
-        return null;
+    const same =
+        pin.encryptionPublicKey === served.encryptionPublicKey &&
+        pin.signingPublicKey === served.signingPublicKey;
+    if (!same) {
+        // The pin has no ML-DSA key to hold against the link, so its own word is taken for that one.
+        const mlDsaPublicKeyHash =
+            served.upgrade && (await servedKeyDigest(served.upgrade.oldMlDsaPublicKey));
+        if (
+            !mlDsaPublicKeyHash ||
+            !(await chainTo(pin.userId, { ...pin, mlDsaPublicKeyHash }, served, false))
+        )
+            return null;
+    }
     if (!(await keysHold(pin.userId, served))) return null;
     try {
         return {
@@ -1162,50 +1185,58 @@ async function firstSeenOfLegacy(pin: Pin, served: Served): Promise<Pin | null> 
                 kemPublicKey: served.kemPublicKey!,
             })),
             fingerprint: '',
+            // What was shared with them is still sealed to the keys the upgrade replaced.
+            ...(same ? {} : { keysUpgradedAt: new Date().toISOString(), resealShares: true }),
         };
     } catch {
         return null;
     }
 }
 
-/* Whether a succession chain the server serves leads from `from` to the served keys; checked in the worker. */
-async function chainHolds(
-    contactId: string,
-    from: Pick<
-        Pin,
-        'keyVersion' | 'encryptionPublicKey' | 'signingPublicKey' | 'mlDsaPublicKeyHash'
-    >,
-    served: Served,
-    links?: SuccessionLink[],
-) {
-    if (!served.mlDsaPublicKey || !served.kemPublicKey || !from.mlDsaPublicKeyHash) return false;
-    try {
-        // Asked for whole, from the first key version, so the request does not say where the pin is.
-        const chain = links ?? (await authClient.contactSuccession(contactId, 1)).links;
-        if (!chain.length) return false;
-        const { valid } = await authClient.rpc('identityVerifyChain', {
+/*
+ * The links that lead from `from` to the served keys, checked in the worker, and whether the person
+ * replaced their keys on the way; null when none do. The link of an upgrade comes with the served
+ * keys and is taken on sight (docs/identity-v3-design.md 2). Any others are asked for only when the
+ * person's own act may `follow`, and then whole, from the first key version, so that the request
+ * doesn't say where the pin is.
+ */
+type KeysHeld = Pick<
+    Pin,
+    'keyVersion' | 'encryptionPublicKey' | 'signingPublicKey' | 'mlDsaPublicKeyHash'
+>;
+async function chainTo(contactId: string, from: KeysHeld, served: Served, follow: boolean) {
+    const { mlDsaPublicKeyHash } = from;
+    const { mlDsaPublicKey, kemPublicKey } = served;
+    if (!mlDsaPublicKey || !kemPublicKey || !mlDsaPublicKeyHash) return null;
+    const along = async (links: MemberLink[]) => {
+        if (!links.length) return null;
+        const { valid, replaced } = await authClient.rpc('identityVerifyChain', {
             userId: contactId,
             pinned: {
                 keyVersion: from.keyVersion ?? null,
                 encryptionPublicKey: from.encryptionPublicKey,
                 signingPublicKey: from.signingPublicKey,
-                mlDsaPublicKeyHash: from.mlDsaPublicKeyHash,
+                mlDsaPublicKeyHash,
             },
             served: {
                 keyVersion: served.keyVersion,
                 encryptionPublicKey: served.encryptionPublicKey,
                 signingPublicKey: served.signingPublicKey,
-                mlDsaPublicKey: served.mlDsaPublicKey,
-                kemPublicKey: served.kemPublicKey,
+                mlDsaPublicKey,
+                kemPublicKey,
             },
-            links: chain,
+            links,
         });
-        return valid;
+        return valid ? { links, replaced } : null;
+    };
+    try {
+        const upgraded = served.upgrade && (await along([served.upgrade]));
+        if (upgraded || !follow) return upgraded ?? null;
+        return await along((await authClient.contactSuccession(contactId, 1)).links);
     } catch {
-        return false;
+        return null;
     }
 }
-type SuccessionLink = Awaited<ReturnType<typeof authClient.contactSuccession>>['links'][number];
 
 /*
  * Where this device stands with one person, given the keys the server serves
@@ -1214,8 +1245,9 @@ type SuccessionLink = Awaited<ReturnType<typeof authClient.contactSuccession>>['
  *   holds the served keys, or follows them along a chain from the guard's
  *   keys (`followed`);
  * - new: nobody pinned: first use, or a contact removed from the settings
- *   whose guard holds the served keys (`removed`: the settings record that
- *   this account removed them, so nothing adds them back on its own);
+ *   whose guard holds the served keys, or the ones their upgrade replaced
+ *   (`removed`: the settings record that this account removed them, so nothing
+ *   adds them back on its own);
  * - succession: a signed succession not looked up (a background pass);
  * - changed: anything else, a pin missing from the settings included;
  * - not-upgraded: a pin from before post-quantum identities whose person has
@@ -1223,7 +1255,8 @@ type SuccessionLink = Awaited<ReturnType<typeof authClient.contactSuccession>>['
  * `act` writes what the person's act needs (a first guard entry, a legacy pin
  * made first-seen, a followed succession); `follow` looks a succession up,
  * only ever on the person's act, so the server cannot learn whom this device
- * pins by watching it look people up. Under the account's lock. `settings`: read
+ * pins by watching it look people up. The link of an upgrade comes with their
+ * keys, so it is followed either way. Under the account's lock. `settings`: read
  * for this one person, unless the caller judges several in one turn (trustGranters).
  */
 type Standing =
@@ -1257,7 +1290,9 @@ async function stand(
         const removed = contactRemoved(loaded.settings, contactId);
         if (entry === null) return { kind: 'new', entry, removed };
         const keys = await servedCommitment(served);
-        return keys !== null && keys === (await keyCommitment(entry))
+        return keys !== null &&
+            (keys === (await keyCommitment(entry)) ||
+                (await chainTo(contactId, entry, served, false)) !== null)
             ? { kind: 'new', entry, removed }
             : changed();
     }
@@ -1302,10 +1337,10 @@ async function stand(
     if ((await agreement(entry, pin)) === 'changed') {
         // The settings moved away from what this device holds: taken only along a chain this
         // device verifies from the guard's keys to the served ones, which must be the pin's.
-        if (!follow || entry === null) return changed();
+        if (entry === null) return changed();
         const keys = await servedCommitment(served);
         if (keys === null || keys !== (await keyCommitment(pin))) return changed();
-        if (!(await chainHolds(contactId, entry, served))) return changed();
+        if (!(await chainTo(contactId, entry, served, follow))) return changed();
         if (act) entry = await rememberKeys(userId, contactId, entry, pin, kept);
     }
     const comparison = await comparePin(pin, served);
@@ -1315,54 +1350,55 @@ async function stand(
         return { kind: 'ok', pin, entry, followed: false };
     }
     if (comparison !== 'succession') return changed();
-    if (!follow) return { kind: 'succession', pin };
-    let links;
-    try {
-        ({ links } = await authClient.contactSuccession(pin.userId, 1));
-    } catch {
-        return changed();
-    }
-    if (!(await chainHolds(contactId, pin, served, links))) return changed();
+    const chain = await chainTo(contactId, pin, served, follow);
+    if (!chain) return follow ? changed() : { kind: 'succession', pin };
     const from = pin;
-    const next = await pinAfterSuccession(
-        from,
-        { ...served, mlDsaPublicKey: served.mlDsaPublicKey!, kemPublicKey: served.kemPublicKey! },
-        new Date(),
-        await keysPassedThrough(from, links),
-    );
-    if (!act) return { kind: 'ok', pin: next, entry, followed: true };
     const at = new Date();
-    const passed = await keysPassedThrough(from, links);
-    ({ pin, entry } = await commitTrust(
-        boundQueryClient,
-        userId,
-        contactId,
-        entry,
-        next,
-        async (settings) => {
-            const current = pinOf(settings.contacts, contactId)?.pin ?? null;
-            // Another device followed it first: its pin is kept as it is, a check included.
-            if (current !== null && (await sameKeys(current, next)))
-                return withoutRemoval(settings, contactId);
-            // Only from the keys the chain was checked from, by every key.
-            if (current === null || !(await sameKeys(current, from))) throw new TrustMovedError();
-            // What the chain carries over is the source pin's standing as it is now: a check
-            // another device made of these keys meanwhile stays a check after the succession.
-            return withPinOnce(
-                settings,
-                await pinAfterSuccession(
-                    current,
-                    {
-                        ...served,
-                        mlDsaPublicKey: served.mlDsaPublicKey!,
-                        kemPublicKey: served.kemPublicKey!,
-                    },
-                    at,
-                    passed,
-                ),
-            );
-        },
-    ));
+    const passed = await keysPassedThrough(from, chain.links);
+    const after = (current: Pin) =>
+        pinAfterSuccession(
+            current,
+            {
+                ...served,
+                mlDsaPublicKey: served.mlDsaPublicKey!,
+                kemPublicKey: served.kemPublicKey!,
+            },
+            at,
+            passed,
+            chain.replaced,
+        );
+    const next = await after(from);
+    const looked = `${userId} ${contactId}`;
+    const noRoom = !chain.replaced && upgradesWithoutRoom.get(looked) === loaded.version;
+    if (!act || noRoom) return { kind: 'ok', pin: next, entry, followed: true };
+    try {
+        ({ pin, entry } = await commitTrust(
+            boundQueryClient,
+            userId,
+            contactId,
+            entry,
+            next,
+            async (settings) => {
+                const current = pinOf(settings.contacts, contactId)?.pin ?? null;
+                // Another device followed it first: its pin is kept as it is, a check included.
+                if (current !== null && (await sameKeys(current, next)))
+                    return withoutRemoval(settings, contactId);
+                // Only from the keys the chain was checked from, by every key.
+                if (current === null || !(await sameKeys(current, from)))
+                    throw new TrustMovedError();
+                // What the chain carries over is the source pin's standing as it is now: a check
+                // another device made of these keys meanwhile stays a check after the succession.
+                return withPinOnce(settings, await after(current));
+            },
+        ));
+    } catch (error) {
+        // An upgrade with no room to note it holds all the same: its link is served, and checked,
+        // every time. A replacement isn't, and one was never followed without being saved.
+        if (chain.replaced || !(error instanceof Error) || error.message !== CONTACTS_FULL)
+            throw error;
+        upgradesWithoutRoom.set(looked, loaded.version);
+        return { kind: 'ok', pin: next, entry, followed: true };
+    }
     return { kind: 'ok', pin, entry, followed: true };
 }
 
@@ -1416,17 +1452,17 @@ export type Lookup = {
     /* The pin followed their signed succession to the keys looked up just now. */
     followed: boolean;
     /*
-     * Whether their identity is version 2 with a keys statement that holds: the
+     * Whether their identity is version 2 or 3 with a keys statement that holds: the
      * only kind that can be pinned or checked. False for someone who has not
      * signed in since the post-quantum release.
      */
     upgraded: boolean;
 };
 
-/* Whether a served identity is version 2 and its keys statement holds; not by itself a reason to trust it. */
+/* Whether a served identity has all four keys and its keys statement holds; not by itself a reason to trust it. */
 async function keysHold(contactUserId: string, served: Served) {
     if (
-        served.identityVersion !== 2 ||
+        served.identityVersion === 1 ||
         !served.mlDsaPublicKey ||
         !served.kemPublicKey ||
         !served.keysSignature
@@ -1666,7 +1702,7 @@ async function withPinIf(
  */
 function acceptedPin(
     before: Pin | null,
-    base: Pick<Pin, 'signingPublicKey' | 'previousSigningKeys'> | null,
+    base: (KeysHeld & Pick<Pin, 'previousSigningKeys'>) | null,
     contact: ContactIdentity,
     keys: Awaited<ReturnType<typeof pinOfServed>>,
 ): Pin {
@@ -1674,6 +1710,7 @@ function acceptedPin(
     delete kept.trustedVia;
     delete kept.trustedViaFamily;
     delete kept.keysReplacedAt;
+    delete kept.keysUpgradedAt;
     delete kept.replacementSeen;
     const previous: string[] = [];
     for (const key of [...(base?.previousSigningKeys ?? []), base?.signingPublicKey])
@@ -1687,6 +1724,9 @@ function acceptedPin(
         pinnedAt: new Date().toISOString(),
         firstSeen: before?.firstSeen ?? 'added',
         ...(previous.length ? { previousSigningKeys: previous } : {}),
+        ...(base
+            ? { replacedKeys: withReplacedKeys(before?.replacedKeys, ...identityOf(base)) }
+            : {}),
         resealShares: true,
     } as Pin;
 }

@@ -1,3 +1,4 @@
+import { keysChangedAt } from '@hushos/drive/trust';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDownIcon, RotateCcwIcon } from 'lucide-react';
 import { useState } from 'react';
@@ -111,7 +112,7 @@ export function CheckContactStep({
     }
 
     const lookup = found.data;
-    const replacedAt = lookup?.pinned?.keysReplacedAt ?? null;
+    const replacedAt = lookup?.pinned ? keysChangedAt(lookup.pinned) : null;
     const vouched = lookup?.pinned ? vouchLine(lookup.pinned) : null;
 
     if (stage === 'remove')

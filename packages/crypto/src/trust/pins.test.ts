@@ -5,11 +5,13 @@ import {
     checkGroupPin,
     guardAfter,
     keyCommitment,
+    keysAt,
     NOT_THIS_CHAIN,
     pinKeysOfServed,
     pinTrust,
     pinVerified,
     settingsRolledBack,
+    withReplacedKeys,
 } from './pins';
 
 /*
@@ -345,5 +347,82 @@ describe('the family guard (docs/optional-verification.md 2.8)', () => {
             { ...until(5, 2), rosterDigests: [...until(5, 2).rosterDigests].reverse() },
         ])
             expect(() => guardAfter(GROUP, at(3, 1), at(5, 2), history)).toThrow(NOT_THIS_CHAIN);
+    });
+});
+
+describe('the larger keys in a pin', () => {
+    const served = (mlDsa: number, kem: number) => ({
+        keyVersion: 1,
+        encryptionPublicKey: encode(key(1)),
+        signingPublicKey: encode(key(2)),
+        mlDsaPublicKey: encode(new Uint8Array(mlDsa).fill(3)),
+        kemPublicKey: encode(new Uint8Array(kem).fill(4)),
+    });
+
+    test('both sizes of an identity are pinned, and nothing made of one key of each', async () => {
+        for (const [mlDsa, kem] of [
+            [1952, 1184],
+            [2592, 1568],
+        ] as const)
+            expect(await pinVerified(await pinKeysOfServed(served(mlDsa, kem), 'verified'))).toBe(
+                true,
+            );
+        for (const [mlDsa, kem] of [
+            [2592, 1184],
+            [1952, 1568],
+            [2591, 1568],
+            [2592, 1567],
+        ] as const)
+            await expect(pinKeysOfServed(served(mlDsa, kem), 'seen')).rejects.toThrow(CryptoError);
+    });
+});
+
+describe('the keys somebody had under a version', () => {
+    const was = (keyVersion: number, ed: number, mlDsa: number) => ({
+        keyVersion,
+        signingPublicKey: encode(key(ed)),
+        mlDsaPublicKeyHash: hex(key(mlDsa)),
+    });
+    const answer = (ed: number, mlDsa: number) => ({
+        signingPublicKey: encode(key(ed)),
+        mlDsaPublicKeyDigest: encode(key(mlDsa)),
+    });
+
+    test('are the ones of that version alone, and not known for any other', async () => {
+        // An upgrade from 3 to 4: one Ed25519 key, two ML-DSA keys. Version 2 passed unseen.
+        const pin = {
+            ...(await v3(9, 2, 6, 7)),
+            keyVersion: 4,
+            replacedKeys: [was(1, 1, 5), was(3, 2, 3)],
+        };
+        expect(keysAt(pin, 4)).toEqual(answer(2, 6));
+        expect(keysAt(pin, 3)).toEqual(answer(2, 3));
+        expect(keysAt(pin, 1)).toEqual(answer(1, 5));
+        for (const version of [0, 2, 5]) expect(keysAt(pin, version)).toBeNull();
+    });
+
+    test('are not known when a pin has two identities under one version, or a value nobody could have signed with', async () => {
+        const pin = { ...(await v3(9, 2, 6, 7)), keyVersion: 2 };
+        // Somebody who started over has version 1 twice.
+        expect(keysAt({ ...pin, replacedKeys: [was(1, 1, 5), was(1, 3, 8)] }, 1)).toBeNull();
+        expect(keysAt({ ...pin, replacedKeys: [was(2, 1, 5)] }, 2)).toBeNull();
+        expect(
+            keysAt({ ...pin, replacedKeys: [{ ...was(1, 1, 5), mlDsaPublicKeyHash: 'odd' }] }, 1),
+        ).toBeNull();
+        expect(
+            keysAt({ ...pin, replacedKeys: [{ ...was(1, 1, 5), signingPublicKey: '' }] }, 1),
+        ).toBeNull();
+        expect(keysAt({ ...pin, replacedKeys: 'odd' as never }, 1)).toBeNull();
+        expect(keysAt({ ...pin, mlDsaPublicKeyHash: null }, 2)).toBeNull();
+    });
+
+    test('are noted once each, and nothing else of the identity with them', () => {
+        const more = { ...was(1, 1, 5), encryptionPublicKey: encode(key(9)) };
+        expect(withReplacedKeys(undefined, more, more)).toEqual([was(1, 1, 5)]);
+        // The same version with another key is another identity, and is kept beside it.
+        expect(withReplacedKeys([was(1, 1, 5)], was(1, 3, 8), was(1, 1, 5))).toEqual([
+            was(1, 1, 5),
+            was(1, 3, 8),
+        ]);
     });
 });

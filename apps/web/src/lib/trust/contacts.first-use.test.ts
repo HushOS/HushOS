@@ -1045,7 +1045,9 @@ describe('a check another device saves while this one rewrites the pin', () => {
             ],
         });
         auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain' ? { valid: true } : w.device.call(operation, input),
+            operation === 'identityVerifyChain'
+                ? { valid: true, replaced: true }
+                : w.device.call(operation, input),
         );
         // Another device checks Maya's old keys while this one follows her to the new ones.
         const checked = await verifiedOf(w.maya, { firstSeen: 'added' });
@@ -1335,7 +1337,9 @@ describe('a signed succession', () => {
         };
         auth.contactSuccession.mockResolvedValue({ links: [link] });
         auth.rpc.mockImplementation(async (operation, input) =>
-            operation === 'identityVerifyChain' ? { valid: true } : w.device.call(operation, input),
+            operation === 'identityVerifyChain'
+                ? { valid: true, replaced: true }
+                : w.device.call(operation, input),
         );
         const saves = w.server.saves;
         await expect(trustGranter(granter(next))).rejects.toBeInstanceOf(GranterWaitingError);
@@ -1353,7 +1357,7 @@ describe('a signed succession', () => {
         // Her keys statement is over key version 1 in this fixture; the chain is what is tested.
         auth.rpc.mockImplementation(async (operation, input) =>
             operation === 'identityVerifyChain' || operation === 'identityVerifyKeys'
-                ? { valid: true }
+                ? { valid: true, replaced: true }
                 : w.device.call(operation, input),
         );
         const looked = await lookupContact(query, ME, MAYA_EMAIL);
