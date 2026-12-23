@@ -1,0 +1,97 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_dbef6f00ba13d4 92
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_83964c44909aba 12,1249-1254,1284,1286,1326,1540-1544
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_1ff932163660b9 33,150,169-176
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  s_4677cab5ae2f49::t_084a19f959b6ae 11,17,78-79,103-104,286-292,296-299
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Backup.kt
+  s_4677cab5ae2f49::t_4c63c056266d69 183-185
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PhotoValue.kt
+  s_4677cab5ae2f49::t_fef03d76cb77dd 7-9,24,138-158
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_ff73a9d45ab06e 614-615
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6ea07c1fba079b 102,1849
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_03874375cf58bc 388-394
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoFinderTest.kt
+  s_4677cab5ae2f49::t_c60bc3edda4e30 12-14,16-20,23-25,27-28,30-31,74-78,112-118,143-168,291-294,299-441
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_62017aef8f910e 461
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_8d1749b3ca73dd 921-924
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_c0008a4fc3efc3 625-627,645-649
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Keychain.swift
+  s_4677cab5ae2f49::t_5cfd950a686466 27-28,147
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoFinder.swift
+  s_4677cab5ae2f49::t_bfb169832f7c2c 53-54,102-103,299-305,312-314
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/PhotoValue.swift
+  s_4677cab5ae2f49::t_df856779b55496 94-109
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Backup.swift
+  s_4677cab5ae2f49::t_782571aea06dad 153-157
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_c8d9bab6fb76a7 249-251,926-927
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoFinderTests.swift
+  s_4677cab5ae2f49::t_afacdb5dd3418d 61-70,76-77,79-83,99,107-115,145,202-233,341-471
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_942f400eca58bb 34,179-180
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_fd2a6463d69d6f 63-65,213
+apps/web/src/lib/auth/auth-client.ts
+  s_4677cab5ae2f49::t_4ed72cc82bf6e9 13,40
+apps/web/src/lib/drive/backup-here.ts
+  s_4677cab5ae2f49::t_9ca09d158c123b 14,40-46
+docs/photos-design.md
+  s_4677cab5ae2f49::t_5ec9d60b2508a4 471,473,475
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_49db625d196923 87-92,389,1586-1587,1618-1619
+packages/auth/src/client.two-step.test.ts
+  s_4677cab5ae2f49::t_49612de7644b14 897,904,922-937,939-940,1165,1174-1175,1182,1191-1194
+packages/crypto/src/drive/photo.test.ts
+  s_4677cab5ae2f49::t_5e654540ed4e22 18,20,122-135
+packages/crypto/src/drive/photo.ts
+  s_4677cab5ae2f49::t_d0c0e31787143a 79,217-261
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_8442b9c1615f18 71-78,287-291,681-685,1188,1297-1298,1403-1414,2346-2356,2792-2793,3908,3912-3929
+packages/crypto/src/session.two-step.test.ts
+  s_4677cab5ae2f49::t_e032bec30b28d1 16-19,228,272,295-328,363-420
+packages/crypto/src/trust/security.ts
+  s_4677cab5ae2f49::t_8c278354eb41f3 15,113-115,124-128,157,221-225,257
+packages/drive/src/backup.test.ts
+  s_4677cab5ae2f49::t_923b4de80d2f15 39-40,104,124-131,424-449
+packages/drive/src/backup.ts
+  s_4677cab5ae2f49::t_c48d6a633b2878 4,171-177,182,201,204-215,276
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PhotoKeys.kt
+  s_a37d7cf3778f34::t_41bc578588923c 1-103
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/PhotoKeys.swift
+  s_a37d7cf3778f34::t_62a59e6be24b97 1-114
+apps/web/src/lib/drive/replaced-photo-key.ts
+  s_a37d7cf3778f34::t_15bfd5bf2fc233 1-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9d7347670867a0f5c019f6f90941dae24662b7f3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a37d7cf3778f34": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad0de5b157cd24610",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
