@@ -121,6 +121,7 @@ extension DriveStore {
         tagLists.dropFamilies()
         trashes = trashes.filter { $0.key == .mine }
         familyDetails = [:]
+        familyPlans = [:]
         familyNames = [:]
         // The family folders' rows in search and Recent were the ended session's index: the new vault indexes them again.
         dropFamilyIndexed(Set(familyIndexed.values.map { $0.node.workspaceId.lowercased() }))
@@ -568,6 +569,8 @@ extension DriveStore {
      * opened from them. The folders stay family folders, read only, for the session.
      */
     func clearFamily(_ groupId: String, roots: [String], details: Bool, problem: FolderProblem = .family(FamilyWords.openAgain)) {
+        // Whatever folders it has here, none included.
+        if details { (familyDetails[groupId], familyPlans[groupId]) = (nil, nil) }
         let areas = Set(familyAreaGroups.filter { $0.value == groupId }.map(\.key))
         guard !areas.isEmpty else { return }
         for area in areas { familyGrants[area] = nil }
@@ -610,7 +613,6 @@ extension DriveStore {
         // Its folders' tag lists go with the rest of what this phone opened of them.
         for area in areas { tagLists.drop(area) }
         trashes[.family(groupId)] = nil
-        if details { familyDetails[groupId] = nil }
         // Off search and Recent too: nothing of a family that isn't accepted is found or listed.
         dropFamilyIndexed(areas)
     }
@@ -738,15 +740,14 @@ extension DriveStore {
 }
 
 /*
- * Where a stack goes in a family: its folders (from Files' top), its settings (from Settings, or from
- * its folders) and a family folder. Pushed by value, as a family folder's own rows push their
- * subfolders (`Opened`): a value link in a view pushed with NavigationLink(destination:) pops that
- * view instead of pushing, so a family folder's subfolders never opened. BrowseView and SettingsView
- * declare the destinations at their stack's root (`familyDestinations`).
+ * Where a stack goes in a family: its page, at its folders (from Files' top) or its people (from Settings), and a family
+ * folder. Pushed by value, as a family folder's own rows push their subfolders (`Opened`): a value link in a view pushed
+ * with NavigationLink(destination:) pops that view instead of pushing, so a family folder's subfolders never opened.
+ * BrowseView and SettingsView declare the destinations at their stack's root (`familyDestinations`).
  */
 enum FamilyRoute: Hashable {
     case folders(String)
-    case settings(String)
+    case people(String)
     case folder(String, String)
 }
 
@@ -757,12 +758,12 @@ struct LeftFamily: Equatable {
 }
 
 extension View {
-    /* A family's pages at a stack's root; `left` takes the stack back there once this person left the family. */
+    /* A family's page and folders at a stack's root; `left` takes the stack back there once this person left the family. */
     func familyDestinations(store: DriveStore, left: @escaping () -> Void) -> some View {
         navigationDestination(for: FamilyRoute.self) { route in
             switch route {
             case .folders(let groupId): FamilyPage(groupId: groupId, part: .folders, left: left).environment(store)
-            case .settings(let groupId): FamilyPage(groupId: groupId, part: .settings, left: left).environment(store)
+            case .people(let groupId): FamilyPage(groupId: groupId, part: .people, left: left).environment(store)
             case .folder(let id, let title): FolderView(folderId: id, title: title).environment(store)
             }
         }
@@ -903,6 +904,7 @@ extension DriveStore {
             couldntRemove(groupId, words)
         }
         familyWalks[groupId] = nil
+        familyPlans[groupId] = nil
         forgetPlan()
         accountGeneration += 1
         await refreshFamilies(force: true)
@@ -1044,7 +1046,7 @@ extension DriveStore {
 
 
 /*
- * Settings' family rows: one per family, opening its settings, with what this person is in it. Somebody in none is
+ * Settings' family rows: one per family, opening its people, with what this person is in it. Somebody in none is
  * told where one is made, with nothing to press (App Review 3.1.1); no row on a server without families, or before it answered.
  */
 struct FamilySettingsRows: View {
@@ -1053,7 +1055,7 @@ struct FamilySettingsRows: View {
     var body: some View {
         if let list = store.familyList, !list.isEmpty {
             ForEach(list) { family in
-                NavigationLink(value: FamilyRoute.settings(family.id)) { FamilyRow(family: family) }.alpineRow()
+                NavigationLink(value: FamilyRoute.people(family.id)) { FamilyRow(family: family) }.alpineRow()
             }
         } else if store.familiesServed == true {
             SettingsRow(symbol: "person.2", title: "Family", note: "Made on the web").alpineRow()
@@ -1221,20 +1223,38 @@ private struct StateBadge: View {
 }
 
 /*
- * One family, as two pages that share its check on this phone (the hard warning, Couldn't check, not
- * in it any more) and its join: its folders (the web's /app/family/folders), which Files opens, and
- * its settings (the web's /app/family): who is in it with their roles, sharing, invitations, the
- * member list's technical details and leaving.
+ * One family, one page in four parts (the web's tabs): Folders, People, Sharing, and Plan and storage where there is
+ * something in it. Files opens it on its folders, Settings on its people. What this phone's check of the family found (the
+ * hard warning, Couldn't check, not in it any more, what is being finished) stands over every part, and its join takes the
+ * page's place. The bar holds the part's one way to add, and a menu with Rename family, Technical details and Leave family.
  */
 struct FamilyPage: View {
-    enum Part { case folders, settings }
+    enum Part: Hashable {
+        case folders, people, sharing, plan
+
+        var title: String {
+            switch self {
+            case .folders: "Folders"
+            case .people: "People"
+            case .sharing: "Sharing"
+            case .plan: "Plan and storage"
+            }
+        }
+    }
 
     @Environment(DriveStore.self) private var store
     let groupId: String
-    let part: Part
     let left: () -> Void
+    /* The part asked for last; `showing` is what the page can show of it. */
+    @State private var part: Part
 
-    /* On screen: its settings can be up over its folders, and in Files and Settings at once, so only the one seen draws the store's dialogs. */
+    init(groupId: String, part: Part, left: @escaping () -> Void) {
+        self.groupId = groupId
+        self.left = left
+        _part = State(initialValue: part)
+    }
+
+    /* On screen: the page can be up in Files and Settings at once, so only the one seen draws the store's dialogs. */
     @State private var shown = false
 
     private var summary: GroupSummary? { store.familyList?.first { $0.id == groupId } }
@@ -1254,6 +1274,9 @@ struct FamilyPage: View {
 
     /* Who this person checked in the family, on this phone (3.8), as read for one member list and trust load: nil until read, or when it couldn't be (no labels then). */
     @State private var labels: MemberLabels?
+    /* The checks couldn't be read here: said on each row, where no label would now look like "not verified". */
+    @State private var unread = false
+    @State private var showingTechnical = false
     /* Whom this person's family check was with: their own words check them once their keys changed since (6.10). */
     @State private var checkedWith: String?
     /* Moved after every check, so the labels are read again. */
@@ -1274,6 +1297,16 @@ struct FamilyPage: View {
         return firstName(member.name)
     }
 
+    private var manages: Bool { store.manages(groupId) }
+    private var plan: FamilyPlanShown {
+        let detail = store.familyDetails[groupId]
+        return FamilyPlanShown.of(store.familyPlans[groupId]) { read in
+            read.plan.flatMap { FamilyPlanLines.of($0, groupId: groupId, me: me, roles: summary?.roles ?? [], members: detail?.members, seats: detail?.seats, allowance: read.allowance) }
+        }
+    }
+    private var parts: [Part] { [.folders, .people, .sharing] + (plan == .nothing ? [] : [.plan]) }
+    private var showing: Part { parts.contains(part) ? part : .folders }
+
     var body: some View {
         List {
             if joining {
@@ -1281,45 +1314,45 @@ struct FamilyPage: View {
                 // the join screen is where that goes on (the web's family page redirects to it too).
                 JoinSections(groupId: groupId, family: name, title: { waitTitle = $0 })
             } else if let view {
+                // A row, not a section's header: as a header VoiceOver found one empty heading and none of the parts.
+                Section { PartPicker(parts: parts, shown: Binding(get: { showing }, set: { part = $0 })).bareRow(bottom: 0) }
                 alerts
-                switch part {
+                switch showing {
                 case .folders:
                     waitingNotice
                     folders(view)
-                case .settings:
-                    if store.manages(groupId), let summary { FamilyManageSections(summary: summary) }
+                case .people:
+                    if manages, let summary { FamilyManageSections(summary: summary) }
                     members(view)
+                    if manages { FamilyInvitationsSection(groupId: groupId) }
+                case .sharing:
                     if let summary { FamilySharingSections(summary: summary, view: view) }
-                    if store.manages(groupId) { FamilyInvitationsSection(groupId: groupId) }
-                    technical(view)
-                    leavingSection
+                case .plan:
+                    FamilyPlanSections(shown: plan) { Task { await store.readFamilyPlan(groupId) } }
                 }
-            } else if state == nil || store.familySyncing.contains(groupId) {
-                alerts
-                Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s4).bareRow() }
             } else {
                 alerts
-                // A family that couldn't be checked, or that shows another history, can still be left.
-                if part == .settings, summary?.state == "active", state != .wiped { leavingSection }
+                if state == nil || store.familySyncing.contains(groupId) {
+                    Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s4).bareRow() }
+                }
             }
         }
         .listStyle(.insetGrouped)
         .alpineGrouped()
         .listSectionSpacing(Alpine.Space.s4)
         .screenChrome(title: joining ? (waitTitle ?? "Join \(name)") : name) {
-            switch part {
-            case .folders:
-                // Who is in it, inviting and leaving: the web's Family settings. Also for a family that couldn't be checked.
-                if !joining, state != .wiped, summary != nil {
-                    NavigationLink(value: FamilyRoute.settings(groupId)) { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Family settings")
+            if !joining {
+                if manages, view != nil {
+                    switch showing {
+                    case .folders:
+                        Button { store.askNewFolder(groupId) } label: { Image(systemName: "folder.badge.plus") }.accessibilityLabel("New family folder")
+                    case .people:
+                        Button { store.askInvite(groupId) } label: { Image(systemName: "person.badge.plus") }.accessibilityLabel("Invite someone")
+                    case .sharing, .plan:
+                        EmptyView()
+                    }
                 }
-            case .settings:
-                // A manager's: Rename family, beside the name (the web's pencil).
-                if store.manages(groupId), !joining, view != nil {
-                    Button { renameFamily() } label: { Image(systemName: "pencil") }
-                        .accessibilityLabel("Rename family")
-                }
+                pageMenu
             }
         }
         .onAppear { shown = true }
@@ -1334,8 +1367,22 @@ struct FamilyPage: View {
             guard let summary else { return }
             if store.manages(groupId) { await store.loadManaged(summary) } else { await store.letGoOfRemovals(summary) }
         }
-        .modifier(FamilyManageDialogs(groupId: groupId, part: part, shown: shown))
-        .modifier(FamilyRoleDialogs(groupId: groupId, shown: shown && part == .settings))
+        // The plan, with this account's own figures for what is free: again after every finished check of the family.
+        .task(id: "\(summary?.state ?? "")-\(store.familyRefreshed[groupId] ?? 0)") {
+            if summary?.state == "active" { await store.readFamilyPlan(groupId) }
+        }
+        // Who is in the family, read here even when its check didn't accept it (a fork, a failed check after a cold start),
+        // so the menu says up front what the server would refuse.
+        .task(id: "\(summary?.state ?? "")-\(state == nil)") {
+            guard summary?.state == "active", state != nil, store.familyDetails[groupId] == nil else { return }
+            let groupId = groupId
+            if let detail = try? await store.inFamily(nil, { try await $0.members(groupId) }) { store.familyDetails[groupId] = detail }
+        }
+        // A tapped "waiting to join" notice, with the page already open at another part.
+        .onChange(of: store.letInOpening) { _, opening in if opening?.groupId == groupId { part = .people } }
+        .modifier(FamilyManageDialogs(groupId: groupId, shown: shown))
+        .modifier(FamilyRoleDialogs(groupId: groupId, shown: shown))
+        .sheet(isPresented: $showingTechnical) { if let view { FamilyTechnicalSheet(view: view) } }
         // The labels are read again after every finished check of the family (pull to refresh included), every trust
         // reload and every check made here: a pin changed on another device never leaves someone shown Verified.
         .task(id: "\(view?.rosterDigest ?? "")-\(checks)-\(store.familyRefreshed[groupId] ?? 0)-\(store.trustGeneration)") {
@@ -1348,10 +1395,11 @@ struct FamilyPage: View {
             // A newer read began (the list, a check or trust moved) or the session ended: an older read never lands last.
             guard !Task.isCancelled, store.current(session) else { return }
             labels = read
+            unread = read == nil
             checkedWith = with
         }
         // The dialog's state is the store's (a scene change keeps it); Cancel and a swipe do nothing while a leave is in flight.
-        .sheet(isPresented: Binding(get: { shown && part == .settings && store.leaving?.groupId == groupId }, set: { if !$0 { store.dismissLeave() } })) {
+        .sheet(isPresented: Binding(get: { shown && store.leaving?.groupId == groupId }, set: { if !$0 { store.dismissLeave() } })) {
             LeaveFamilySheet(name: name, members: store.familyDetails[groupId]?.members).environment(store)
         }
         // Left: back to Files' or Settings' own page.
@@ -1418,7 +1466,7 @@ struct FamilyPage: View {
         if store.manages(groupId), !gone.isEmpty {
             let who = gone.map { id in detail?.members.first { $0.userId.lowercased() == id.lowercased() }.map { firstName($0.name) } ?? "Someone" }
             let names = who.count > 1 ? who.dropLast().joined(separator: ", ") + " and " + who.last! : who[0]
-            notice(title: "\(names) left the family. A manager needs to finish that before anyone can join or roles change.",
+            notice(title: "\(names) left the family. A manager must finish that before anyone joins or roles change.",
                    message: store.dueRunning.contains(groupId) ? "HushOS is finishing it on this device now."
                        : "HushOS tries again by itself.",
                    danger: false) { EmptyView() }
@@ -1443,7 +1491,7 @@ struct FamilyPage: View {
             Section {
                 VStack(alignment: .leading, spacing: Alpine.Space.s2) {
                     Text("Replacing keys in the family folders").font(Theme.Text.headline).foregroundStyle(Alpine.ink)
-                    Text("\(what) \(progress)Everything stays readable meanwhile; an upload to a folder waits until its new keys reach it.\(waiting)")
+                    Text("\(what) \(progress)You can still open everything; uploads wait until it’s done.\(waiting)")
                         .font(Theme.Text.callout).foregroundStyle(Alpine.ink)
                 }
                 .padding(.vertical, Alpine.Space.s1)
@@ -1461,28 +1509,39 @@ struct FamilyPage: View {
             }
         }
         ForEach((walks?.stopped ?? [:]).sorted { $0.key < $1.key }, id: \.key) { workspace, words in
-            notice(title: "Replacing keys in \(nameOf(workspace)) stopped", message: words == WalkStopped.outdated.message ? words : "\(words) HushOS tries again the next time it checks \(name).",
+            notice(title: "Replacing keys in \(nameOf(workspace)) stopped", message: words == WalkStopped.outdated.message ? words : "\(words) HushOS tries again by itself.",
                    danger: false) { EmptyView() }
         }
     }
 
     /*
-     * Leaving (the web's family page): Leave family, held back with the reason when the member list
-     * already shows the server would refuse it, and while the members aren't loaded.
+     * What is done to the family itself: Rename family for those who manage it, Technical details, and Leave family, held
+     * back with the reason when the member list already shows the server would refuse it (`FamilyLeave.blocker`). A family
+     * that couldn't be checked, or shows another history, can still be left.
      */
-    @ViewBuilder private var leavingSection: some View {
-        let offer = FamilyLeave.offered(userId: me, members: store.familyDetails[groupId]?.members)
-        Section {
-            Text(offer.line).font(Theme.Text.callout).foregroundStyle(offer.enabled ? Alpine.inkMuted : Alpine.ink)
-            Button(role: .destructive) { store.askLeave(groupId) } label: { Text("Leave family") }
-                .disabled(!offer.enabled)
-        }
-        // Who is in the family, read for this section even when the family's check didn't accept it (a fork, a failed
-        // check after a cold start), so a refusal the list shows is said up front.
-        .task(id: groupId) {
-            guard store.familyDetails[groupId] == nil else { return }
-            let groupId = groupId
-            if let detail = try? await store.inFamily(nil, { try await $0.members(groupId) }) { store.familyDetails[groupId] = detail }
+    @ViewBuilder private var pageMenu: some View {
+        let active = summary?.state == "active" && state != .wiped
+        if active || view != nil {
+            Menu {
+                Group {
+                    if manages, view != nil { Button("Rename family", systemImage: "pencil") { renameFamily() } }
+                    if view != nil { Button("Technical details", systemImage: "info.circle") { showingTechnical = true } }
+                    if active {
+                        let offer = FamilyLeave.offered(userId: me, members: store.familyDetails[groupId]?.members)
+                        Section {
+                            Button(role: .destructive) { store.askLeave(groupId) } label: {
+                                Text("Leave family")
+                                if !offer.enabled { Text(offer.line) }
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                            }
+                            .disabled(!offer.enabled)
+                        }
+                    }
+                }.menuItems()
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("More for \(name)")
         }
     }
 
@@ -1499,16 +1558,21 @@ struct FamilyPage: View {
         }
     }
 
-    /* What the family's count in Files stands for, said where it leads (the web's notice): its settings say who. */
+    /* What the family's count in Files stands for, said where the page opens: who waits, and People, where they are let in. */
     @ViewBuilder private var waitingNotice: some View {
-        let waiting = store.waitingInFamily(groupId)
-        if waiting > 0 {
+        let people = (store.waitingToJoin[groupId] ?? []).filter { !$0.inFamily }
+        if manages, let first = people.first {
             Section {
-                NavigationLink(value: FamilyRoute.settings(groupId)) {
-                    Text(waiting == 1 ? "Someone is waiting for you" : "\(waiting) people are waiting for you")
-                        .font(Theme.Text.headline).foregroundStyle(Alpine.ink)
+                Button { part = .people } label: {
+                    HStack(spacing: Alpine.Space.s3) {
+                        if people.count == 1 { PersonAvatar(name: first.name, seed: first.userId) }
+                        Text(people.count == 1 ? "\(lineName(first.name, email: first.email) ?? "Someone") is waiting to join" : "\(people.count) people are waiting to join").foregroundStyle(Alpine.ink)
+                        Spacer(minLength: 0)
+                        SettingsArrow(symbol: "chevron.right")
+                    }
+                    .padding(.vertical, Alpine.Space.s1).frame(minHeight: Theme.row).contentShape(Rectangle())
                 }
-                .listRowBackground(Alpine.tint)
+                .itemRow()
             }
         }
     }
@@ -1516,15 +1580,9 @@ struct FamilyPage: View {
     @ViewBuilder private func folders(_ view: Accepted) -> some View {
         Section {
             if view.areas.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("No family folders yet").foregroundStyle(Alpine.ink)
-                    // A manager makes one from the row below, so the line names only who can.
-                    if !store.manages(groupId) {
-                        Text("Someone who manages the family can make one.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                    }
-                }
-                .frame(minHeight: Theme.row - 12, alignment: .leading)
-                .alpineRow()
+                // A manager makes one from the bar, so the line names only who can.
+                EmptyStateView(title: "No family folders yet", message: store.manages(groupId) ? nil : "Someone who manages the family can make one.")
+                    .bareRow(top: Alpine.Space.s8)
             }
             ForEach(view.areas.sorted { ($0.name ?? "").localizedStandardCompare($1.name ?? "") == .orderedAscending }) { area in
                 if area.openable, let root = area.root {
@@ -1540,11 +1598,6 @@ struct FamilyPage: View {
                     folderRow(area).itemRow()
                         .contextMenu { folderMenu(area, rootId: nil).menuItems() }
                 }
-            }
-            // A manager's: New family folder, last in the list (the web's header button, Android's row).
-            if store.manages(groupId) {
-                Button { store.askNewFolder(groupId) } label: { Label("New family folder", systemImage: "folder.badge.plus") }
-                    .foregroundStyle(Alpine.primary).alpineRow()
             }
         }
     }
@@ -1621,22 +1674,33 @@ struct FamilyPage: View {
         .contentShape(Rectangle())
     }
 
+    /* The organizer first, then everyone in the list's own order, as on the web. */
+    private func organizerFirst(_ view: Accepted) -> [FamilyMember] {
+        let organizers = view.members.filter { $0.roles.contains("billing") }
+        return organizers + view.members.filter { !$0.roles.contains("billing") }
+    }
+
     @ViewBuilder private func members(_ view: Accepted) -> some View {
         Section {
             // The member list this phone accepted says who is in the family and with what roles; route 3 gives the names.
-            ForEach(view.members) { member in
+            ForEach(organizerFirst(view)) { member in
                 if member.userId.lowercased() == me {
-                    memberRow(member, you: true).itemRow()
+                    memberRow(member, you: true).alignmentGuide(.listRowSeparatorLeading) { _ in Theme.mark + Alpine.Space.s3 }.itemRow()
                 } else {
                     let standing = label(member, in: view)
                     let who = served(member.userId)
                     let ref = FamilyMemberRef(userId: member.userId, email: who?.email ?? "", name: who?.name ?? "Someone")
                     Menu {
                         Group {
-                            Button(standing == .verified ? "Check again" : "Check it’s \(firstName(ref.name))", systemImage: "checkmark.shield") {
+                            Button {
                                 // An account that changed, or a family check over keys that changed since: their own twelve words (6.10).
                                 let personal = standing == .changed || (checkedWith?.lowercased() == member.userId.lowercased() && standing != .verified)
                                 checking = MemberCheck(member: ref, personal: personal)
+                            } label: {
+                                Text(standing == .verified ? "Check again" : "Check it’s \(firstName(ref.name))")
+                                // Said here only: on the row it read as a warning about somebody just invited.
+                                if standing == .notVerified { Text("Not verified") }
+                                Image(systemName: "checkmark.shield")
                             }
                             .disabled(ref.email.isEmpty)
                             // A manager's role changes (the web's MemberList menu): managing the family, and the handover.
@@ -1671,8 +1735,9 @@ struct FamilyPage: View {
                     } label: {
                         memberRow(member, you: false)
                     }
-                    .accessibilityLabel("More for \(ref.name)")
+                    // Read as the row is seen: a label of its own would keep "Account changed" from VoiceOver.
                     .disabled(store.roleChanges.busy != nil)
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in Theme.mark + Alpine.Space.s3 }
                     .itemRow()
                 }
             }
@@ -1704,50 +1769,120 @@ struct FamilyPage: View {
     private func memberRow(_ member: FamilyMember, you: Bool) -> some View {
         let served = served(member.userId)
         let name = served?.name ?? "Someone"
-        let standing = view.flatMap { label(member, in: $0) }
+        let role = DriveStore.rolesLine(member.roles)
         return HStack(spacing: Alpine.Space.s3) {
             PersonAvatar(name: name, seed: member.userId)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(you ? "\(name) (you)" : name).foregroundStyle(Alpine.ink).lineLimit(1)
-                if let email = served?.email, !email.isEmpty {
-                    Text(email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1)
+            // The role at the row's end while the name fits beside it whole, else under it.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Alpine.Space.s2) {
+                    about(you ? "\(name) (you)" : name, member, email: served?.email, you: you, whole: true)
+                    Text(role).foregroundStyle(Alpine.inkMuted).lineLimit(1).fixedSize()
                 }
-                Text(DriveStore.rolesLine(member.roles)).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                if standing == .changed {
-                    Text("Account changed").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                VStack(alignment: .leading, spacing: 2) {
+                    about(you ? "\(name) (you)" : name, member, email: served?.email, you: you, whole: false)
+                    Text(role).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
             }
-            Spacer(minLength: 0)
-            if !you, let standing, standing != .changed { VerifiedLabel(verified: standing == .verified) }
+            if !you { Image(systemName: "ellipsis").dynamicTypeSize(...DynamicTypeSize.xxxLarge).foregroundStyle(Alpine.inkMuted).accessibilityHidden(true) }
         }
+        // A menu's label centres what wraps.
+        .multilineTextAlignment(.leading)
         .padding(.vertical, Alpine.Space.s1)
         .frame(minHeight: Theme.row)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
-    private func technical(_ view: Accepted) -> some View {
-        Section {
-            DisclosureGroup("Technical details") {
-                fact("Member list version", String(view.rosterVersion))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Member list digest").foregroundStyle(Alpine.inkMuted)
-                    Text(view.rosterDigest).font(.footnote.monospaced()).foregroundStyle(Alpine.ink).textSelection(.enabled)
-                }
-                fact("Family key version", String(view.groupKeyVersion))
-                fact("Family folders", String(view.areas.count))
+    /* Name, address, and what this phone's check says where it matters: Verified, or a warning. "Not verified" is in the menu. */
+    private func about(_ name: String, _ member: FamilyMember, email: String?, you: Bool, whole: Bool) -> some View {
+        let standing = view.flatMap { label(member, in: $0) }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(name).foregroundStyle(Alpine.ink).lineLimit(whole ? 1 : 3).fixedSize(horizontal: whole, vertical: false)
+            if let email, !email.isEmpty {
+                Text(email).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1).truncationMode(.middle)
+                    .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
-            .tint(Alpine.ink)
-            .alpineRow()
+            if !you {
+                if standing == .changed {
+                    Text("Account changed").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                } else if standing == .verified {
+                    VerifiedLabel(verified: true)
+                } else if unread {
+                    Text("Couldn’t check").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
+                }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/* The family's parts in the system's segmented control, each as wide as its words: in equal quarters "Plan and storage" was cut. */
+private struct PartPicker: UIViewRepresentable {
+    let parts: [FamilyPage.Part]
+    @Binding var shown: FamilyPage.Part
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let control = UISegmentedControl()
+        control.apportionsSegmentWidthsByContent = true
+        control.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .valueChanged)
+        return control
     }
 
-    private func fact(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label).foregroundStyle(Alpine.inkMuted)
-            Spacer()
-            Text(value).monospacedDigit().foregroundStyle(Alpine.ink)
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        context.coordinator.picker = self
+        if context.coordinator.drawn != parts {
+            context.coordinator.drawn = parts
+            control.removeAllSegments()
+            for (index, part) in parts.enumerated() { control.insertSegment(withTitle: part.title, at: index, animated: false) }
         }
+        let index = parts.firstIndex(of: shown) ?? UISegmentedControl.noSegment
+        if control.selectedSegmentIndex != index { control.selectedSegmentIndex = index }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISegmentedControl, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? uiView.intrinsicContentSize.width, height: uiView.intrinsicContentSize.height)
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var picker: PartPicker
+        var drawn: [FamilyPage.Part] = []
+        init(_ picker: PartPicker) { self.picker = picker }
+
+        @objc func changed(_ control: UISegmentedControl) {
+            guard drawn.indices.contains(control.selectedSegmentIndex) else { return }
+            picker.shown = drawn[control.selectedSegmentIndex]
+        }
+    }
+}
+
+/* What the family's member list and key are on this phone, to compare with someone else's: from the page's menu. */
+private struct FamilyTechnicalSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let view: HushOSKit.FamilyView
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    SettingsRow(title: "Member list version", value: String(view.rosterVersion)).alpineRow()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Member list digest").foregroundStyle(Alpine.ink)
+                        Text(view.rosterDigest).font(.footnote.monospaced()).foregroundStyle(Alpine.inkMuted).textSelection(.enabled)
+                    }
+                    .alpineRow()
+                    SettingsRow(title: "Family key version", value: String(view.groupKeyVersion)).alpineRow()
+                    SettingsRow(title: "Family folders", value: String(view.areas.count)).alpineRow()
+                }
+            }
+            .listStyle(.insetGrouped)
+            .alpineGrouped()
+            .navigationTitle("Technical details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

@@ -48,6 +48,8 @@ function photosOf(ids: string, counts: number[], unsettled = ''): Photos {
 const WIDTH = 392;
 const STEP = 132;
 beforeEach(() => {
+    // Nothing scrolls here (photo-grid.test.tsx has what stays in place).
+    Element.prototype.scrollBy = () => {};
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(WIDTH);
     vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(2_000);
     vi.stubGlobal(
@@ -83,6 +85,7 @@ function Page({
                 selection={selection}
                 menu={menu}
                 onMenu={() => {}}
+                viewing={false}
                 onOpen={(photo) => opened(photos.idAt(photo))}
             />
             <output>{selection.nodes.map((node) => node.id).join('')}</output>

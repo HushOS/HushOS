@@ -297,6 +297,8 @@ export class SignedOutError extends Error {
  */
 export const PHOTO_READ_MAX = 64 * 1024 * 1024;
 
+/* What rendering a file's thumbnail gives: a WebP, and a video's length, each null where there is none. */
+export type Rendered = { picture: Blob | null; lengthMs: number | null };
 /* What a file's own bytes say of it, without the hash; with no `bytes`, only what kind of file it is. */
 export type ReadPhoto = (
     file: { name: string; type: string },
@@ -442,9 +444,10 @@ export type TransferManagerOptions = {
      * Renders a thumbnail for a file: a WebP of at most 64 KiB, or null when the
      * type has none. Started when the upload starts and awaited before begin,
      * because the worker seals it into the object as its trailer and the
-     * envelope and the declared size must be final before a byte leaves.
+     * envelope and the declared size must be final before a byte leaves. A video
+     * is open for it, so it says how long that is too, with or without a picture.
      */
-    thumbnail?: (file: File, mime: string | null) => Promise<Blob | null>;
+    thumbnail?: (file: File, mime: string | null) => Promise<Rendered | null>;
     onEvent?: (event: {
         type: 'started' | 'done' | 'failed' | 'cancelled' | 'locked' | 'restored' | 'lost';
         item: UploadItem;
@@ -526,8 +529,8 @@ type Internal = {
     /* The queued row, from enqueue until the upload is settled; the only row a waiting file has. */
     queued: QueuedEntry | null;
     stash: string | null;
-    /* The thumbnail in flight (a render, or an in-memory file's own), started with the upload. */
-    thumbnail: Promise<Uint8Array | null> | null;
+    /* The thumbnail in flight (a render, or an in-memory file's own), started with the upload, and a video's length. */
+    thumbnail: Promise<{ picture: Uint8Array | null; lengthMs: number | null }> | null;
     /* Whether the worker currently holds this upload's content key. */
     prepared: boolean;
     /* Preparation is under way: a pause holds the file afterwards, a resume must not start it twice. */
@@ -1872,14 +1875,18 @@ export function createTransferManager(options: TransferManagerOptions) {
         parent: DriveNode,
     ) {
         // An in-memory file brings its thumbnail: rendering one would need its bytes in a Blob.
-        if (inMemory(file)) u.thumbnail ??= Promise.resolve(file.thumbnail ?? null);
+        if (inMemory(file))
+            u.thumbnail ??= Promise.resolve({ picture: file.thumbnail ?? null, lengthMs: null });
         else if (options.thumbnail && !u.thumbnail) {
             const render = options.thumbnail;
             u.thumbnail = render(file, u.item.mime)
-                .then(async (blob) =>
-                    blob?.size ? new Uint8Array(await blob.arrayBuffer()) : null,
-                )
-                .catch(() => null);
+                .then(async (made) => ({
+                    picture: made?.picture?.size
+                        ? new Uint8Array(await made.picture.arrayBuffer())
+                        : null,
+                    lengthMs: made?.lengthMs ?? null,
+                }))
+                .catch(() => ({ picture: null, lengthMs: null }));
         }
         if (u.queued?.replacesId && !u.replaces) throw new Error(REPLACED_GONE);
         if (u.replaces && !u.produced && u.expected === undefined) {
@@ -1896,6 +1903,12 @@ export function createTransferManager(options: TransferManagerOptions) {
             ? null
             : await describePhoto(u, generation, file);
         if (u.generation !== generation) return;
+        // Nothing is said of one that changes as it is sent.
+        if (details?.kind === 'video' && !u.changing) {
+            const made = await u.thumbnail;
+            if (u.generation !== generation) return;
+            details.lengthMs = made?.lengthMs ?? details.lengthMs;
+        }
         const metadata: NodeMetadata = {
             name: u.item.name,
             mime: u.item.mime,
@@ -2067,7 +2080,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 if (u.generation !== generation) return;
                 // The thumbnail is sealed as the object's trailer at prepare, so its render
                 // is waited for here: after this, nothing about the object changes.
-                const thumbnail = u.thumbnail ? await u.thumbnail : null;
+                const thumbnail = (await u.thumbnail)?.picture;
                 if (u.generation !== generation) return;
                 // A fresh content key, under the node key just made (or the replaced file's key as
                 // just looked up): the worker forgets any it held for this object first.

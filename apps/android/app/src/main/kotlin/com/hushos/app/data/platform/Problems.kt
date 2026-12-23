@@ -49,6 +49,8 @@ object Problems {
             error is ApiError -> when {
                 error.status == 404 || error.status == 410 -> GONE
                 error.status == 402 || error.status == 413 || error.status == 507 || roomy(raw) -> Problem("Not enough room", ROOM)
+                // A family manager's pause: nobody shared this, and it passes when the pause ends.
+                error.held -> Problem("That didn’t work", ApiError.LEGACY_HELD)
                 error.status == 403 -> Problem("You can’t do that here", "Ask whoever shared it.", alone = "You can’t do that here. Ask whoever shared it.")
                 // A key change hasn't reached the folder yet: nothing was changed elsewhere, and it passes by itself.
                 error.status == 409 && error.code == "rotating" -> Problem("Keys are being changed", KEY_CHANGE)

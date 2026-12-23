@@ -131,6 +131,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -262,6 +264,8 @@ data class DriveState(
     val thumbnails: Map<String, ByteArray> = emptyMap(),
     val storage: StorageBreakdown? = null,
     val shares: List<Vault.ShareMount>? = null,
+    /* Another number with each answer of what is shared with this account. */
+    val sharesSeen: Int = 0,
     val offline: List<Offline.Entry> = emptyList(),
     /* Folders kept on this phone; their files are in `offline` with `via` set. */
     val keptFolders: List<Offline.Folder> = emptyList(),
@@ -513,6 +517,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * its copy was here before that list. Let go of with the vault: the next account's own files are never judged by it.
      */
     private var undecided: Map<ShareCopies.Place, Boolean> = emptyMap()
+    /* The shares no longer listed, until they are again. */
+    private var sharesEnded: Set<ShareCopies.Place> = emptySet()
+    /* Those of them the app has told of, and what it named: whatever else was open through that share closes without a second notice. */
+    private var endedTold: Set<ShareCopies.Place> = emptySet()
     private var vault: Vault? = null
         set(value) {
             // Its session ended or was replaced: the drive's load of it stops, and nothing here holds it (its keys, its tree,
@@ -521,6 +529,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 endRootLoad()
                 pendingUploads.clear()
                 undecided = emptyMap()
+                sharesEnded = emptySet()
+                endedTold = emptySet()
+                endQuestions = EndQuestions()
                 _state.update { it.copy(adding = emptyList(), creating = emptyList(), ahead = emptyMap()) }
             }
             field = value
@@ -939,24 +950,29 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* Sends a recorded failure again; its row makes way for the new job. */
     private fun retryRecorded(row: com.hushos.app.data.transfers.FailedTransfer) = viewModelScope.launch {
-        // A copy whose folder isn't known (TransferQueue.NO_FOLDER) goes into your own files, under a name free there.
+        // A copy whose folder is gone, or isn't known (TransferQueue.savesInFiles), goes into your own files, under a name free there.
         val job = java.util.UUID.randomUUID()
-        val failed = if (row.reason != com.hushos.app.data.TransferQueue.NO_FOLDER) row else {
+        val failed = if (!com.hushos.app.data.TransferQueue.savesInFiles(row.reason)) row else {
             val root = state.value.rootId ?: return@launch notify("This didn’t finish. Try again.")
             val pressed = Pick(vault)
             val listed = if (root in state.value.folders || state.value.unreachable) emptyList() else catchUp(listOf(root))[root].orEmpty()
             // The session may have ended while its folder was read: its row waits for the account.
             if (!current(pressed)) return@launch
             // Nothing suspends between the name and its claim: two retried at once never settle on one.
-            row.copy(folder = root, name = nameNow(row.name, root, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
+            row.copy(folder = root, family = null, familyWorkspace = null, name = nameNow(row.name, root, emptyList(), listed).also { pendingUploads.claim(job, root, it) })
         }
         // A ledger that couldn't hand the failed job's reservations over: nothing queued, the row stays.
-        val ok = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed, job) } }
+        var listed = true
+        val ok = withContext(Dispatchers.IO) {
+            runCatching { com.hushos.app.data.TransferQueue.retryOutcome(context, failed, job) }
+                // Pressed twice: the first took the copy and the row with it, and there is nothing to say.
+                .also { if (failed !== row) listed = com.hushos.app.data.transfers.FailedTransfers.of(context).has(row.id) }
+        }
         if (ok.getOrNull() != com.hushos.app.data.TransferQueue.Retry.SENT) pendingUploads.release(job)
         failedChanged.value++
         ok.onFailure { notify("This didn’t finish. Try again.") }
         when (ok.getOrNull()) {
-            com.hushos.app.data.TransferQueue.Retry.GONE -> notify("The file to upload is gone. Pick it again.")
+            com.hushos.app.data.TransferQueue.Retry.GONE -> if (listed) notify("The file to upload is gone. Pick it again.")
             // Still not kept (a disk still full, say): its edit and row stay, the row's own reason says why.
             com.hushos.app.data.TransferQueue.Retry.NOT_KEPT -> notify(failed.reason)
             else -> Unit
@@ -2073,22 +2089,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * shares are looked at too, through their shares (a few requests, so not on every tick), and a share that
      * stopped takes its kept copies with it.
      */
-    private fun refreshKeptFolders(withShares: Boolean = false) {
+    private fun refreshKeptFolders(withShares: Boolean = false, refused: Boolean = false) {
         val folders = Offline.folders(context)
         val own = vault?.ownWorkspaceId
         val entries = Offline.entries(context)
         val files = own != null && entries.any(::keptFromShare)
         val copies = if (withShares) ShareCopies.opened(context.cacheDir) else emptySet()
-        val open = withShares && shareOnScreen()
+        val open = withShares && (refused || shareOnScreen())
         if (folders.isEmpty() && !(withShares && (files || copies.isNotEmpty() || open))) return
-        val from = vault
+        val look = SharesLook(vault, copies, folders, entries)
         viewModelScope.launch {
-            val shared = folders.filter { it.shareRoot != null }
-            if (withShares && (shared.isNotEmpty() || files || copies.isNotEmpty() || open)) quietly { it.mountShares() }?.let { mounts ->
-                val before = state.value.shares
-                // Shared shows them too: a row left at an older version would open what is kept of that one as if it were current.
-                _state.update { it.copy(shares = mounts) }
-                dropOpened(before.orEmpty(), mounts, copies, from) { dropUnshared(mounts, folders, entries, from) }
+            // Shared shows them too: a row left at an older version would open what is kept of that one as if it were current.
+            if (withShares && (folders.any { it.shareRoot != null } || files || copies.isNotEmpty() || open)) quietly { it.listShares() }?.let { list ->
+                acceptShares(look, list)
                 // Replaced by its owner: the shares just listed hold a file's new row, which this drive's feed never names.
                 if (files) refreshLoose(Offline.entries(context).filter(::keptFromShare))
             }
@@ -2104,7 +2117,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val open = state.value
         val shares = open.shares.orEmpty().mapTo(HashSet()) { it.share.workspaceId.lowercase() }
         return (open.viewing?.pages.orEmpty().map { it.node.workspaceId } + open.archive?.workspace + open.reading?.workspace).any { it?.lowercase() in shares } ||
-            undecided.isNotEmpty() && openPlaces(showing = false).any(undecided::contains)
+            foldersOnScreen?.top?.through != null || undecided.isNotEmpty() && openPlaces(showing = false).any(undecided::contains)
     }
 
     private fun roots(shares: List<Vault.ShareMount>) = shares.mapTo(HashSet()) { ShareCopies.Place(it.share.workspaceId, it.share.node.id) }
@@ -2120,50 +2133,186 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ) + pages.orEmpty().map(::sharePlace)
     }
 
-    /*
-     * What was opened from a share that ended: its viewer closes, and its copies go from the cache. `copies`: those here
-     * before the shares were asked for; one whose folders aren't known here goes as well, as it comes down again. Something
-     * open closes only when `before`, the shares as they were listed last, held it and `mounts` don't. While anything
-     * else of that drive is shared, a folder above it that isn't known here may be, so only the server's answer for the item
-     * closes it, asked once it is on screen (`settleOpened`). `dropKept` comes before that question: what is kept closes as
-     * its copy is removed, and is told of then. One kept that stays, its owner having put it in the Trash, closes like the rest.
-     */
-    private suspend fun dropOpened(before: List<Vault.ShareMount>, mounts: List<Vault.ShareMount>, copies: Set<ShareCopies.Place>, from: Vault?, dropKept: suspend () -> Unit) {
-        if (vault !== from) return
-        val (then, now) = roots(before) to roots(mounts)
-        val (unsure, certain) = openPlaces(showing = false).filter { place -> (place in undecided || within(then, place, from)) && !within(now, place, from) }
-            .partition { place -> mounts.any { it.share.workspaceId.equals(place.workspaceId, ignoreCase = true) } }
-        // Noted before the server is asked: the next list may come first, and no longer names the share that held it.
-        undecided = unsure.associateWith { it in copies }
-        closeOpened(certain.filterTo(HashSet()) { place -> state.value.offline.none { it.id == place.nodeId && it.workspaceId.equals(place.workspaceId, ignoreCase = true) } })
-        dropKept()
-        settleOpened(from)
-        if (vault !== from) return
-        val shared = roots(state.value.shares.orEmpty())
-        forgetCopies(copies.filterNotTo(HashSet()) { it in undecided || within(shared, it, from) }, from)
+    /* The folders open on the screen in front, as they lie over one another (BrowseScreen). */
+    var foldersOnScreen: FolderStack? = null
+
+    /* The shared item, of `shares`, that is `item` or holds it. Null is no word that it ended: a folder above it may not be held here just now (its keys are changing). */
+    private fun holding(shares: List<Vault.ShareMount>, item: ShareCopies.Place): ShareCopies.Place? {
+        val vault = vault
+        return roots(shares).firstOrNull { within(setOf(it), item, vault) }
     }
 
-    private suspend fun forgetCopies(gone: Set<ShareCopies.Place>, from: Vault?) {
-        if (gone.isNotEmpty()) withContext(Dispatchers.IO) {
-            synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) { if (vault === from) ShareCopies.forget(context.cacheDir, gone) }
+    /*
+     * What `item`, being opened, is open through: the listed share that holds it, or the highest folder known here where none
+     * is known to. Null for this account's own and a family's.
+     */
+    fun openedThrough(item: Opened): ShareCopies.Place? {
+        val from = vault ?: return null
+        val drive = item.node.workspaceId
+        if (from.ownWorkspaceId?.equals(drive, ignoreCase = true) != false || families.isFamilyItem(item) || from.isFamilyWorkspace(drive)) return null
+        holding(state.value.shares.orEmpty(), sharePlace(item))?.let { return it }
+        var top = item
+        repeat(256) { top = top.node.parentId?.let { from.item(drive, it) } ?: return sharePlace(top) }
+        return sharePlace(top)
+    }
+
+    /* What was here before the shares were asked for, which is all their answer is about. */
+    private class SharesLook(val from: Vault?, val copies: Set<ShareCopies.Place>, val folders: List<Offline.Folder>, val kept: List<Offline.Entry>)
+    private val takingShares = kotlinx.coroutines.sync.Mutex()
+
+    /*
+     * Lists count in the order they were asked for (Vault.listShares). What an ended share left here goes with each that counts,
+     * by the list alone: nothing in here asks the network, so the next list never waits for an answer. What the list can't say
+     * is asked about after it (`askInDoubt`).
+     */
+    private suspend fun acceptShares(look: SharesLook, list: Vault.ShareList) {
+        takingShares.withLock {
+            if (vault !== look.from || list.number <= state.value.sharesSeen) return
+            val before = state.value.shares.orEmpty()
+            val listed = roots(list.mounts)
+            sharesEnded = sharesEnded + roots(before) - listed
+            endedTold = endedTold.filterNotTo(HashSet()) { within(listed, it, vault) }
+            _state.update { it.copy(shares = list.mounts, sharesSeen = list.number) }
+            // What is kept first: its removal is what the app tells of, and all that closes by it says nothing more.
+            val received = list.mounts.associate { it.share.node.id to it.share.workspaceId }
+            val folders = com.hushos.app.data.drive.KeepRules.unshared(look.folders, received.keys)
+            val doubted = ArrayList<ShareCopies.Place>()
+            val files = look.from?.ownWorkspaceId?.let { own ->
+                com.hushos.app.data.drive.KeepRules.unsharedFiles(look.kept, own, received) { entry -> entry.workspaceId?.let { doubted.add(ShareCopies.Place(it, entry.id)) }; false }
+            }.orEmpty()
+            dropKept(folders, files)
+            if (vault !== look.from) return
+            dropOpened(look, before, list.mounts)
+            if (vault === look.from) askInDoubt(doubted)
         }
     }
 
     /*
-     * Asks the server about what is on screen and undecided: what ended closes, and its copy goes if it was here before the
-     * list. Without an answer it stays, and is asked about again at the next look.
+     * What the list just taken leaves open is asked of the server: the file on screen, the folder on top, and `kept`, the files
+     * kept on their own. Each question goes by itself and nothing waits for it. Without an answer it stays, and is asked again
+     * with the next list.
      */
-    private suspend fun settleOpened(from: Vault?) {
+    private fun askInDoubt(kept: List<ShareCopies.Place>) {
+        val open = openPlaces(showing = true).filter { it in undecided }
+        open.forEach { askEnded(it, folder = false) }
+        folderInDoubt()?.let { askEnded(it.place, folder = true) }
+        kept.forEach { if (it !in open) askEnded(it, folder = false, onScreen = false) }
+    }
+
+    /*
+     * One session's questions: what is asked about, on screen or as kept, until its requests are over (their own time limits),
+     * however long that is, and the turns the kept ones take. The next session begins with none and waits for none of these.
+     */
+    private class EndQuestions { val asked = HashSet<Pair<ShareCopies.Place, Boolean>>(); val keptTurns = kotlinx.coroutines.sync.Semaphore(4) }
+    private var endQuestions = EndQuestions()
+    private fun sharesOf(drive: String): Set<String> = state.value.shares.orEmpty().filter { it.share.workspaceId.equals(drive, ignoreCase = true) }.mapTo(HashSet()) { it.share.id }
+
+    /*
+     * Whether nothing shares `item` any more. A list that comes meanwhile doesn't end the question, and its answer counts
+     * whenever it comes. It is asked again if its owner shared something more since, which may be a folder above it: the answer
+     * was about before that. What is only kept takes its turn, and a file in its owner's Trash stays kept.
+     */
+    private fun askEnded(item: ShareCopies.Place, folder: Boolean, onScreen: Boolean = true) {
+        val from = vault ?: return
+        val questions = endQuestions
+        val asked = item to onScreen
+        if (!questions.asked.add(asked)) return
+        viewModelScope.launch {
+            val again = try {
+                if (onScreen) wasEnded(item, folder, onScreen, from) else questions.keptTurns.withPermit { wasEnded(item, folder, onScreen, from) }
+            } finally { questions.asked.remove(asked) }
+            if (again && vault === from) askEnded(item, folder, onScreen)
+        }
+    }
+
+    /* Asks `from`, the session `item` is of: once that has ended (it may have while this waited its turn), nobody. True: to be asked again. */
+    private suspend fun wasEnded(item: ShareCopies.Place, folder: Boolean, onScreen: Boolean, from: Vault): Boolean {
+        if (vault !== from) return false
+        val shares = sharesOf(item.workspaceId)
+        val kept = Offline.entries(context).firstOrNull { it.id == item.nodeId && it.via == null && keptFromShare(it) && it.workspaceId.equals(item.workspaceId, ignoreCase = true) }
+        val end = quietly { if (it === from) it.sharedItemEnd(item.workspaceId, item.nodeId, folder, trash = onScreen) else null } ?: return false
+        return takingShares.withLock {
+            // Compared once it is this answer's turn: a list taken while it waited may hold a new share.
+            if (vault !== from) return@withLock false
+            if (!shares.containsAll(sharesOf(item.workspaceId))) return@withLock true
+            itemEnded(item, kept.takeIf { end == Vault.SharedEnd.GONE })
+            false
+        }
+    }
+
+    /* Nothing shares `item` any more: its kept copy goes, what is open of it closes, and its opened copy goes if it was here before its share left the list. */
+    private suspend fun itemEnded(item: ShareCopies.Place, kept: Offline.Entry?) {
+        val from = vault
+        if (kept != null) dropKept(emptyList(), listOf(kept))
         if (vault !== from) return
-        val ended = openPlaces(showing = true).filter { it in undecided }
-            .filterTo(HashSet()) { place -> quietly { it.sharedItemGone(place.workspaceId, place.nodeId, folder = false) } == true }
-        if (vault !== from) return
-        // Shared again, and listed so, while it was asked about: no longer undecided.
-        ended.retainAll(undecided.keys)
-        val copies = ended.filterTo(HashSet()) { undecided[it] == true }
-        undecided = undecided - ended
-        closeOpened(ended)
-        forgetCopies(copies, from)
+        val copied = undecided[item] == true
+        closeOpened(setOf(item))
+        undecided = undecided - item
+        foldersOnScreen?.folders?.forEach { if (it.place == item && it.through != null) it.ended = true }
+        if (copied) forgetCopies(setOf(item)) { vault === from }
+    }
+
+    /* `item`'s share having ended, that share, as far as it is known. */
+    private fun endedShare(item: ShareCopies.Place): ShareCopies.Place? = sharesEnded.firstOrNull { within(setOf(it), item, vault) }
+
+    /* `item` closes, its share (`through`) having ended: told once for each share, by whatever goes first (`dropKept`, for what was kept). */
+    fun sayShareEnded(name: String, item: ShareCopies.Place?, through: ShareCopies.Place? = item?.let(::endedShare)) {
+        val about = setOfNotNull(item, through)
+        if (about.any(endedTold::contains)) return
+        endedTold = endedTold + about
+        notifyUntilRead("“$name” is no longer shared with you.")
+    }
+
+    /*
+     * The shares are asked for now: something out of one is on screen and was refused, or a folder out of one comes back. And
+     * for a file the server refused (`refused`) whatever is on screen, since nothing else may be open to say its share ended.
+     */
+    fun askSharesNow(refused: Opened? = null) {
+        val shared = refused != null && openedThrough(refused) != null
+        if (shared || shareOnScreen()) refreshKeptFolders(withShares = true, refused = shared)
+    }
+
+    /*
+     * What was opened from a share that ended: its viewer closes, and its copies go from the cache, of those here before the
+     * shares were asked for; one whose folders aren't known here goes as well, as it comes down again. Something open closes
+     * only when `before`, the shares as they were listed last, held it and `mounts` don't. While anything else of that drive
+     * is shared, a folder above it that isn't known here may be, so only the server's answer for the item closes it, asked
+     * once it is on screen (`askInDoubt`).
+     */
+    private suspend fun dropOpened(look: SharesLook, before: List<Vault.ShareMount>, mounts: List<Vault.ShareMount>) {
+        val from = look.from
+        val (then, now) = roots(before) to roots(mounts)
+        val (unsure, certain) = openPlaces(showing = false).filter { place -> (place in undecided || within(then, place, from)) && !within(now, place, from) }
+            .partition { place -> mounts.any { it.share.workspaceId.equals(place.workspaceId, ignoreCase = true) } }
+        undecided = unsure.associateWith { undecided[it] == true || it in look.copies }
+        closeOpened(certain.toSet())
+        settleFolders()
+        forgetCopies(look.copies.filterNotTo(HashSet()) { it in undecided || within(now, it, from) }) { vault === from }
+    }
+
+    private suspend fun forgetCopies(gone: Set<ShareCopies.Place>, still: () -> Boolean) {
+        if (gone.isNotEmpty() && still()) withContext(Dispatchers.IO) {
+            synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) { if (still()) ShareCopies.forget(context.cacheDir, gone) }
+        }
+    }
+
+    /*
+     * The folders on screen by the list just taken: each notes the share it is open through, and one whose share is no longer
+     * listed has ended once nothing of that drive is shared. While something is, only the server's answer for the folder says
+     * so, asked of the one on top; those under it are asked about as Back comes to them. The screen closes what ended.
+     */
+    private fun settleFolders() {
+        val shares = state.value.shares.orEmpty()
+        for (folder in foldersOnScreen?.folders?.toList().orEmpty()) {
+            val through = folder.through ?: continue
+            val holder = holding(shares, folder.place)
+            if (holder != null) { folder.through = holder; folder.ended = false }
+            else if (through !in roots(shares) && sharesOf(folder.place.workspaceId).isEmpty()) folder.ended = true
+        }
+    }
+    fun folderInDoubt(): OpenFolder? {
+        val shares = state.value.shares.orEmpty()
+        return foldersOnScreen?.top?.takeIf { it.through != null && !it.ended && it.through !in roots(shares) && holding(shares, it.place) == null }
     }
 
     /* The viewer closes for the file on screen; the others only leave it. */
@@ -2183,36 +2332,37 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val pages = viewing.pages.filterNot { com.hushos.app.ui.viewers.ViewerPages.key(it) in left }
             s.copy(viewing = viewing.copy(pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, showing, viewing.start)))
         }
-        (archive?.name ?: reading?.name ?: page?.name)?.let { notifyUntilRead("“$it” is no longer shared with you.") }
+        val told = archive?.run { workspace?.let { ShareCopies.Place(it, id) } to name } ?: reading?.run { workspace?.let { ws -> node?.let { ShareCopies.Place(ws, it) } } to name } ?: page?.let { sharePlace(it) to it.name }
+        if (told != null) sayShareEnded(told.second, told.first)
     }
 
     /*
-     * Folders and files kept out of shares that stopped: their copies leave the phone, and the app says so. `keptFolders`,
-     * `kept` and `from`: what was kept here, and by whom, before the shares were asked for. What was kept since, or kept
-     * anew, isn't what that answer is about.
+     * Folders and files kept out of shares that stopped: their copies leave the phone, and the app says so. Only of what was
+     * kept here before the shares, or the file itself, were asked about: what was kept since, or kept anew, isn't what that
+     * answer is about.
      */
-    private suspend fun dropUnshared(mounts: List<Vault.ShareMount>, keptFolders: List<Offline.Folder>, kept: List<Offline.Entry>, from: Vault?) {
-        val received = mounts.associate { it.share.node.id to it.share.workspaceId }
-        val folders = com.hushos.app.data.drive.KeepRules.unshared(keptFolders, received.keys)
-        val files = quietly { vault -> vault.ownWorkspaceId?.let { own -> com.hushos.app.data.drive.KeepRules.unsharedFiles(kept, own, received, vault::sharedFileGone) } }.orEmpty()
+    private suspend fun dropKept(folders: List<Offline.Folder>, files: List<Offline.Entry>) {
         if (folders.isEmpty() && files.isEmpty()) return
-        val gone = withContext(Dispatchers.IO) {
+        val from = vault
+        val removed = withContext(Dispatchers.IO) {
             synchronized(com.hushos.app.data.drive.FamilyCopies.LOCK) {
                 // Asked of the last session, whose files went with it: the one signed in since loses nothing by its answers.
-                if (vault !== from) return@withContext emptyList()
-                val foldersNow = Offline.folders(context).toSet()
-                val now = Offline.entries(context).toSet()
-                // Shared again, and listed so, while the server was asked: it stays.
-                val listed = state.value.shares.orEmpty().mapTo(HashSet()) { it.share.node.id }
-                val left = folders.filter { it in foldersNow && it.shareRoot !in listed }.onEach { Offline.forgetFolder(context, it.key) }.map { it.name }
-                left + files.filter { it in now && it.id !in listed }.onEach { Offline.forget(context, it.key) }.map { it.name }
+                if (vault !== from) return@withContext emptyList<Triple<String, ShareCopies.Place, ShareCopies.Place?>>()
+                val (foldersNow, now) = Offline.folders(context).toSet() to Offline.entries(context).toSet()
+                val (goneFolders, gone) = folders.filter { it in foldersNow } to files.filter { it in now }
+                goneFolders.forEach { Offline.forgetFolder(context, it.key) }
+                gone.forEach { Offline.forget(context, it.key) }
+                goneFolders.map { Triple(it.name, ShareCopies.Place(it.workspaceId, it.id), it.shareRoot?.let { root -> ShareCopies.Place(it.workspaceId, root) }) } +
+                    gone.map { val at = ShareCopies.Place(it.workspaceId.orEmpty(), it.id); Triple(it.name, at, endedShare(at)) }
             }
         }
         // Signed out while they were removed: the next person isn't told what the last one had.
-        if (gone.isEmpty() || vault !== from) return
+        if (removed.isEmpty() || vault !== from) return
         refreshOffline()
+        val untold = removed.filter { (_, item, share) -> item !in endedTold && share !in endedTold }
+        endedTold = endedTold + removed.flatMap { listOfNotNull(it.second, it.third) }
+        if (untold.isNotEmpty()) notifyUntilRead(if (untold.size == 1) "“${untold[0].first}” is no longer shared with you, so this phone removed it." else "${untold.size} items are no longer shared with you, so this phone removed them.")
         closeRemovedReading()
-        notifyUntilRead(if (gone.size == 1) "“${gone[0]}” is no longer shared with you, so this phone removed it." else "${gone.size} items are no longer shared with you, so this phone removed them.")
     }
 
     /* The app came to the front: changes are picked up now rather than at the next tick. */
@@ -2244,14 +2394,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     private val saidRemoved = HashSet<String>()
 
-    /* A kept file open here whose copy just left the phone closes with it: a Markdown file, a picture or a PDF, a zip. */
+    /*
+     * A kept file open here whose copy just left the phone closes with it: a Markdown file, a picture or a PDF, a zip. A page
+     * still shared by itself stays, read from the server from now on, and the viewer with it if that is the one it shows.
+     */
     private fun closeRemovedReading() {
         fun left(id: String?, workspace: String?) = state.value.offline.none { it.id == id && it.workspaceId.orEmpty().equals(workspace.orEmpty(), ignoreCase = true) }
         if (state.value.archive?.let { it.kept != null && left(it.id, it.workspace) } == true) closeArchive()
         _state.update { s ->
             s.copy(
                 reading = s.reading?.takeUnless { r -> r.uri.pathSegments.firstOrNull() == "offline" && left(r.node, r.workspace) },
-                viewing = s.viewing?.takeUnless { v -> v.pages.any { com.hushos.app.ui.viewers.ViewerPages.key(it) in v.kept && left(it.id, it.node.workspaceId) } },
+                viewing = s.viewing?.let { v ->
+                    val without = v.pages.filter { com.hushos.app.ui.viewers.ViewerPages.key(it) in v.kept && left(it.id, it.node.workspaceId) }
+                    val (stay, go) = without.partition { page -> vault?.item(page.node.workspaceId, page.id) != null && holding(s.shares.orEmpty(), sharePlace(page)) != null }
+                    val (keys, gone) = stay.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet() to go.map(com.hushos.app.ui.viewers.ViewerPages::key).toSet()
+                    val shown = onScreen(v)
+                    if (shown in gone) null
+                    else if (keys.isEmpty() && gone.isEmpty()) v
+                    else {
+                        val pages = v.pages.filterNot { com.hushos.app.ui.viewers.ViewerPages.key(it) in gone }.map { page -> if (page in stay) vault?.item(page.node.workspaceId, page.id) ?: page else page }
+                        v.copy(kept = v.kept - keys - gone, fromKept = v.fromKept - keys - gone, pages = pages, start = com.hushos.app.ui.viewers.ViewerPages.indexOf(pages, shown, v.start))
+                    }
+                },
             )
         }
     }
@@ -2829,10 +2993,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* An item by id for a link, from this phone's tree or asked of the server; null when it is gone or not this account's. */
-    suspend fun find(id: String): Opened? {
+    /* An item by id (in `workspace` when given) for a link, from this phone's tree or asked of the server; null when it is gone or not this account's. */
+    suspend fun find(id: String, workspace: String? = null): Opened? {
         loadRoot().join()
-        return quietly { vault -> vault.item(id) ?: runCatching { vault.resolve(id) }.getOrNull() }?.takeIf { it.node.trashedAt == null }
+        return quietly { vault ->
+            fun here() = if (workspace == null) vault.item(id) else vault.item(workspace, id)
+            here() ?: runCatching { vault.resolve(id) }.getOrNull()?.let { if (workspace == null) it else here() }
+        }?.takeIf { it.node.trashedAt == null }
     }
 
     fun follow(request: String) = _state.update { it.copy(following = Following(request, since = requestedAt)) }
@@ -3118,18 +3285,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun refreshShares() = viewModelScope.launch {
         _state.update { it.copy(loading = it.loading + "shares", sharesFailed = false) }
         var failed = false
-        val from = vault
-        val keptFolders = Offline.folders(context)
-        val kept = Offline.entries(context)
-        val copies = ShareCopies.opened(context.cacheDir)
-        val mounts = io({ failed = true }) { it.mountShares() }
+        val look = SharesLook(vault, ShareCopies.opened(context.cacheDir), Offline.folders(context), Offline.entries(context))
+        val list = io({ failed = true }) { it.listShares() }
         // Signed out meanwhile: that account's shares are neither shown to the next one nor what its kept folders are judged by.
-        if (vault !== from) return@launch
-        mounts?.let { shares ->
-            val before = state.value.shares
-            _state.update { it.copy(shares = shares) }
-            dropOpened(before.orEmpty(), shares, copies, from) { dropUnshared(shares, keptFolders, kept, from) }
-        }
+        if (vault !== look.from) return@launch
+        list?.let { acceptShares(look, it) }
         _state.update { it.copy(loading = it.loading - "shares", sharesFailed = failed && it.shares == null) }
         // Opening shares may have followed a granter's succession: their new keys count from now.
         refreshTrust()
@@ -4205,8 +4365,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var viewerAt: Pair<Long, String>? = null
     fun viewerShows(token: Long, key: String) {
         viewerAt = token to key
-        val from = vault
-        if (openPlaces(showing = true).any(undecided::contains)) viewModelScope.launch { settleOpened(from) }
+        openPlaces(showing = true).filter { it in undecided }.forEach { askEnded(it, folder = false) }
     }
     private fun onScreen(viewing: com.hushos.app.ui.viewers.Viewing): String? =
         viewerAt?.takeIf { it.first == viewing.token }?.second ?: viewing.pages.getOrNull(viewing.start)?.let(com.hushos.app.ui.viewers.ViewerPages::key)
@@ -6074,7 +6233,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             return null
         }
         // A failure is said on a notice, not an alert: the row it came from is still there to try again.
-        if (!ok && !quiet && !state.value.unreachable) notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}")
+        if (!ok && !quiet && !state.value.unreachable) { notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}"); askSharesNow(refused = item) }
         if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }
         return if (ok) FileProvider.getUriForFile(context, "${context.packageName}.shared", file) to item else null
     }

@@ -1,0 +1,138 @@
+package com.hushos.app.foreign
+
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.lifecycle.viewModelScope
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.freshMirror
+import com.hushos.app.ui.drive.ClosesWithShare
+import com.hushos.app.ui.drive.DriveViewModel
+import com.hushos.app.ui.drive.FolderStack
+import com.hushos.app.ui.drive.Gate
+import com.hushos.app.ui.freshCompose
+import com.hushos.app.ui.viewers.TextEdit
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/*
+ * A text being edited in a shared folder whose share ends, over the real view model, vault and FakeDrive. Here, not beside
+ * DriveViewModelTest: the editor reads the text through a foreign trait (ObjectSource).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w412dp-h900dp-mdpi")
+class SharedTextEditTest {
+    private val server = FakeDrive()
+    private lateinit var model: DriveViewModel
+
+    @Before
+    fun signIn() {
+        FamilyFixture.signIn(server, "shared-text-edit-test")
+        freshMirror()
+        freshCompose()
+        val app = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
+        eventually("the drive is open") { model.state.value.rootId != null }
+    }
+
+    @After
+    fun close() {
+        model.viewModelScope.cancel()
+        server.close()
+    }
+
+    private fun main() = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+
+    private fun eventually(what: String, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (true) {
+            main()
+            if (check()) return
+            if (System.currentTimeMillis() > until) throw AssertionError("$what: ${model.state.value.gate} ${model.state.value.error}")
+            Thread.sleep(20)
+        }
+    }
+
+    /* Grace's folder S, opened as the screens open it; `closed` says how often it asked to be closed. */
+    private class OnScreen(var closed: Int = 0)
+    private fun opened(folder: String): OnScreen {
+        model.refresh(folder)
+        eventually("the folder is listed") { model.state.value.folders[folder]?.isNotEmpty() == true }
+        val row = model.itemIn(server.graceWorkspace, folder)!!
+        val screen = OnScreen()
+        val stack = FolderStack(model::openedThrough).apply { open(row) }
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
+            val state by produceState(model.state.value) { model.state.collect { value = it } }
+            ClosesWithShare(model, state, stack) { screen.closed++ }
+        }
+        eventually("it is on screen") { model.foldersOnScreen === stack }
+        return screen
+    }
+
+    /* The look at what is shared, as the app makes it every half a minute, waited for until the server was asked and answered. */
+    private fun look() {
+        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } }
+        repeat(3) {
+            val round = model.viewModelScope.launch { model.liveSync() }
+            eventually("a round is over") { round.isCompleted }
+        }
+        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } } > before }
+        repeat(20) { main(); Thread.sleep(10) }
+    }
+
+    /*
+     * Grace stops sharing a folder while a folder in it is open and one of its texts is being edited: the folder closes and
+     * says so once, and the editor keeps what was typed. Fails if the names stay on screen, or if the text goes with them.
+     */
+    @Test
+    fun aSharedFolderClosesWithItsShareAndAnOpenEditorKeepsItsText() {
+        val s = server.folder(server.graceRoot, "S")
+        val inner = server.folder(s, "Inner")
+        server.file(inner, "t.txt", "theirs".toByteArray())
+        server.shareWithMe(s)
+        server.pinGrace()
+        model.refreshShares()
+        eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
+        model.refresh(s)
+        eventually("the share is listed") { model.state.value.folders[s]?.size == 1 }
+        val screen = opened(inner)
+        model.edit(model.state.value.folders.getValue(inner).single())
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        editor.buffer.append(", and mine")
+        editor.markEdited()
+        look()
+        assertEquals("it stays while it is shared", 0, screen.closed)
+
+        server.extraRoutes = { method, segments, _, _ ->
+            if (method == "GET" && segments == listOf("drive", "shares")) 200 to JSONObject().put("shares", JSONArray()) else null
+        }
+        look()
+        eventually("the folder closed") { screen.closed > 0 }
+        assertEquals("once", 1, screen.closed)
+        assertEquals("“Inner” is no longer shared with you.", model.state.value.notice?.text)
+        assertTrue("the editor is still open", model.textEdit === editor && model.state.value.editing == editor.target.id)
+        assertEquals("theirs, and mine", editor.buffer.toString())
+        assertTrue(editor.changed())
+    }
+}
