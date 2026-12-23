@@ -111,7 +111,7 @@ class UploadWorkerTest {
         assertTrue("its copy is kept", file.exists())
         assertEquals(listOf(id.toString() to com.hushos.app.data.platform.Problems.UPDATE), FailedTransfers.of(app).all().map { it.id to it.reason })
 
-        val refused = 401 to org.json.JSONObject().put("message", "Sign in to open Drive.")
+        val refused = 401 to org.json.JSONObject().put("message", "Sign in to open Drive.").put("code", "forbidden")
         server.extraRoutes = { method, segments, query, body -> if (segments == listOf("drive", "workspace")) refused else inner?.invoke(method, segments, query, body) }
         com.hushos.app.data.platform.AppUpdate.ask(session.origin)
         server.extraRoutes = inner
@@ -120,8 +120,79 @@ class UploadWorkerTest {
         assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
         val again = WorkManager.getInstance(app).getWorkInfosByTag("ledger:$id").get().single()
         val old = WorkInfo(id, WorkInfo.State.FAILED, request.tags, androidx.work.workDataOf("message" to com.hushos.app.data.platform.Problems.UPDATE))
-        TransferQueue.recordUnrecordedFailures(app, listOf(old, again), emptySet(), Reservations.generation) { "Notes.txt" }
+        fun looked(vararg jobs: WorkInfo) = TransferQueue.recordUnrecordedFailures(app, jobs.toList(), emptySet(), Reservations.generation) { "Notes.txt" }
+        looked(old, again)
         assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        looked(old)
+        assertEquals("a list from before the new job made a row again", emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+    }
+
+    /* What waits for the update, `n` files' rows as their uploads left them. */
+    private fun waitingForTheUpdate(n: Int, kind: String = TransferQueue.UPLOAD): List<FailedTransfer> = List(n) {
+        val id = UUID.randomUUID()
+        FailedTransfer(id.toString(), kind, "Notes $it.txt", com.hushos.app.data.platform.Problems.UPDATE, 1L, staged(id).path, "text/plain", server.root,
+            node = family.rootId.takeIf { kind == TransferQueue.KEEP }).also(FailedTransfers.of(app)::record)
+    }
+    private fun jobs(row: FailedTransfer) = WorkManager.getInstance(app).getWorkInfosByTag("ledger:${row.ledgerKey}").get()
+
+    /*
+     * The process dies after a waiting file has its new job and before its row is gone. Fails if the app's next look at what
+     * waits, or a press on Retry, sends the file a second time, or if the row stays beside the job.
+     */
+    @Test
+    fun aFileThatHasItsNewJobIsNotSentTwice() {
+        val (first, second) = waitingForTheUpdate(2)
+        for ((row, again) in listOf<Pair<FailedTransfer, () -> Unit>>(first to { TransferQueue.goOn(app) }, second to { assertTrue(TransferQueue.retry(app, second)) })) {
+            WorkManager.getInstance(app).enqueue(TransferQueue.uploadRequest(UUID.randomUUID(), File(row.file!!), row.mime, row.folder!!, null,
+                ledger = row.ledgerKey, session = TransferQueue.accountTag(Shared.session(app)!!)))
+            again()
+            assertEquals(1, jobs(row).size)
+            assertFalse(FailedTransfers.of(app).has(row.id))
+            FailedTransfers.of(app).record(row)
+            TransferQueue.recordUnrecordedFailures(app, jobs(row), emptySet(), Reservations.generation) { row.name }
+            assertFalse("a row beside its job", FailedTransfers.of(app).has(row.id))
+        }
+    }
+
+    /* The account leaves the phone while its files are being sent again. Fails if one of them goes out after that, under whoever is here next. */
+    @Test
+    fun nothingGoesOnOnceItsAccountLeft() {
+        val rows = waitingForTheUpdate(3)
+        FailedTransfers.beforeWrite = { FailedTransfers.beforeWrite = null; Reservations.wipe(app.filesDir) }
+        try { TransferQueue.goOn(app) } finally { FailedTransfers.beforeWrite = null }
+        assertEquals(1, rows.sumOf { jobs(it).size })
+    }
+
+    /* A kept file's look was refused for the update. Fails if the app keeps it again by itself: it may have been taken off this phone since. */
+    @Test
+    fun aKeptFileIsNotKeptAgainUnasked() {
+        val row = waitingForTheUpdate(1, TransferQueue.KEEP).single()
+        TransferQueue.goOn(app)
+        assertTrue(FailedTransfers.of(app).has(row.id))
+        assertEquals(0, WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().size)
+    }
+
+    /*
+     * A 426 to one upload alone, from the server and from something in front of it. Fails if the file waits in silence for an
+     * update nobody asked for, or if the whole app is taken for too old.
+     */
+    @Test
+    fun oneUploadRefusedDoesNotWaitForAnUpdate() {
+        com.hushos.app.data.platform.AppUpdate.load(app)
+        val inner = server.extraRoutes!!
+        fun reason(code: String?): String {
+            server.extraRoutes = { method, segments, query, body ->
+                if (method == "POST" && segments == listOf("drive", "uploads")) 426 to org.json.JSONObject().put("message", "Update HushOS to upload.").put("code", code)
+                else inner(method, segments, query, body)
+            }
+            val id = UUID.randomUUID()
+            run(worker(id, staged(id)))
+            server.extraRoutes = inner
+            return FailedTransfers.of(app).all().single { it.id == id.toString() }.reason
+        }
+        assertEquals("The transfer failed.", reason(null))
+        assertEquals(com.hushos.app.data.platform.Problems.UPDATE_TO_FINISH, reason("unsupported"))
+        assertFalse(com.hushos.app.data.platform.AppUpdate.owed(Shared.session(app)!!.origin))
     }
 
     private fun records() = Reservations.all(app)

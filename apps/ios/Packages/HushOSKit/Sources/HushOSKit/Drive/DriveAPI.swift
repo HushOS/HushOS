@@ -234,6 +234,9 @@ public final class DriveAPI: Sendable {
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
+    /* A 426's body: whether the app is too old for the server altogether (AppUpdate). */
+    func heardTooOld(_ body: Data) async { await AppUpdate.heard(body, session.origin, transport: http.configuration) }
+
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
     private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false) async throws -> Data {
         try await gate(request)
@@ -264,7 +267,7 @@ public final class DriveAPI: Sendable {
                 throw HeldDeleteUnsupported()
             }
             if status == 426 {
-                AppUpdate.heard(data, session.origin)
+                await heardTooOld(data)
                 throw DriveAPIError.server(426, AppUpdate.words)
             }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }

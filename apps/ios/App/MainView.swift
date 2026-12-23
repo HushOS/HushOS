@@ -223,23 +223,6 @@ struct MainView: View {
                     let tapped = model.linkTapped
                     Task { await route(url, store: store, tapped: tapped) }
                 }
-                // The moment a request says the session is over, find out whether this phone was removed.
-                .onChange(of: store.error) { _, error in
-                    // Marked before the question goes out, so the alert below never shows ahead of the answer.
-                    if error == DriveStore.sessionEnded {
-                        model.sessionCheck = .checking
-                        let refused = store.vault.api.session
-                        Task { await model.sessionEnded(refused: refused) }
-                    }
-                }
-                .alert("You’ve been signed out", isPresented: Binding(get: { store.error == DriveStore.sessionEnded && model.sessionCheck == .kept }, set: { if !$0 { store.error = nil } })) {
-                    Button("Sign in") {
-                        store.error = nil
-                        model.sessionLost(ended: store.vault.api.session)
-                    }
-                } message: {
-                    Text("You were signed out. Sign in to carry on.")
-                }
                 // Notifications, in the app's own words, where iOS allows HushOS already (PhonePush.askOnce): once per account.
                 .alert("Turn on notifications?", isPresented: Binding(get: { PhonePush.shared.offer != nil }, set: { if !$0 { PhonePush.shared.offer = nil } })) {
                     Button("Not now", role: .cancel) { PhonePush.shared.offer = nil }
@@ -256,14 +239,32 @@ struct MainView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
             }
         }
+        // The moment a request says the session is over, find out whether this phone was removed: under the tabs and UpdateView alike.
+        .onChange(of: store?.error) { _, error in
+            // Marked before the question goes out, so the alert below never shows ahead of the answer.
+            if error == DriveStore.sessionEnded, let refused = store?.vault.api.session {
+                model.sessionCheck = .checking
+                Task { await model.sessionEnded(refused: refused) }
+            }
+        }
+        .alert("You’ve been signed out", isPresented: Binding(get: { store?.error == DriveStore.sessionEnded && model.sessionCheck == .kept }, set: { if !$0 { store?.error = nil } })) {
+            Button("Sign in") {
+                guard let store else { return }
+                store.error = nil
+                model.sessionLost(ended: store.vault.api.session)
+            }
+        } message: {
+            Text("You were signed out. Sign in to carry on.")
+        }
         #if DEBUG
         // Evidence runs: -HushOSTab files|shared|settings|search picks the tab at launch (DebugStart).
         .task { if let start = DebugStart.tab { tab = start } }
         #endif
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         // Notifications, asked once per account once this screen settles (after a sign-in, a sign-up's words, or the
-        // first start of a build that asks), never over a sheet or dialog. Again for each session the screen shows.
-        .task(id: model.vault.map(ObjectIdentifier.init)) { await PhonePush.shared.askOnce() }
+        // first start of a build that asks), never over a sheet or dialog. Again for each session the screen shows. Not while an
+        // update is owed: the question's alert is the tabs', and it would count as asked.
+        .task(id: updateOwed ? nil : model.vault.map(ObjectIdentifier.init)) { if !updateOwed { await PhonePush.shared.askOnce() } }
         .task(id: updateOwed) {
             while updateOwed, !updating, !Task.isCancelled {
                 if store != nil, nothingOpen {

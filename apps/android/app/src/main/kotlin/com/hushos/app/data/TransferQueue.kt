@@ -46,6 +46,7 @@ import com.hushos.app.data.transfers.attempt
 import com.hushos.app.data.transfers.stoppable
 import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import java.io.File
 import java.util.UUID
@@ -378,7 +379,7 @@ object TransferQueue {
         val records = FailedTransfers.of(context)
         val landed = LandedJobs.of(context)
         for (info in infos) {
-            if (info.state != WorkInfo.State.FAILED || info.id in hidden || !sessionCurrent(context, info.tags) || sentAgain(info, infos, records)) continue
+            if (info.state != WorkInfo.State.FAILED || info.id in hidden || info.id.toString() in sentOn || !sessionCurrent(context, info.tags) || sentAgain(info, infos, records)) continue
             // The panel's watch must go on when a row can't be written (a full disk, a list that can't be read): looked at again.
             runCatching {
                 Reservations.whileAccount(generation) {
@@ -387,7 +388,21 @@ object TransferQueue {
                 }
             }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }
         }
+        // A row whose Retry has its job, the process gone before the row was: that job says how it goes.
+        runCatching { Reservations.whileAccount(generation) { records.forgetWhere { row -> infos.any { takesOver(it, row) } } } }
+            .onFailure { android.util.Log.w("HushOS", "a retried transfer stayed listed: ${it.javaClass.name}") }
     }
+
+    /*
+     * Whether `job`, waiting, running or done, is a later one sending what `row` failed to: a Retry carries the ledger key on.
+     * Not one a Retry took on from (`sentOn`), which an old list may still show running. A slot's jobs settle themselves.
+     */
+    private fun takesOver(job: WorkInfo, row: FailedTransfer): Boolean =
+        job.state != WorkInfo.State.FAILED && job.state != WorkInfo.State.CANCELLED && row.kind == UPLOAD && row.slot == null && row.stage == null &&
+            job.id.toString() != row.id && job.id.toString() !in sentOn && "ledger:${row.ledgerKey}" in job.tags
+
+    /* The failed jobs whose work a Retry took on in this process: a list of WorkManager's from before that makes no row of them again. */
+    private val sentOn: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /* Whether a later job took over what this failed one was to send (its Retry carries its ledger key, or its slot): that job's row says how it went. */
     private fun sentAgain(info: WorkInfo, infos: List<WorkInfo>, records: FailedTransfers): Boolean {
@@ -531,12 +546,18 @@ object TransferQueue {
 
     fun retry(context: Context, failed: FailedTransfer): Boolean = retryOutcome(context, failed) == Retry.SENT
 
-    /* `job`: the id an upload's new job goes under. */
-    fun retryOutcome(context: Context, failed: FailedTransfer, job: UUID = UUID.randomUUID()): Retry {
-        // The account it's pressed in: what it keeps and queues is that account's, or nothing (a sign-out since took the slot).
-        val generation = Reservations.generation
+    /*
+     * `job`: the id an upload's new job goes under. `generation`: the account it's pressed in; what it keeps and queues is that
+     * account's, or nothing (a sign-out since took the slot). One at a time, so two never send the same copy.
+     */
+    @Synchronized
+    fun retryOutcome(context: Context, failed: FailedTransfer, job: UUID = UUID.randomUUID(), generation: Long = Reservations.generation): Retry {
         if (failed.cancelled) return Retry.GONE
         val records = FailedTransfers.of(context)
+        if (failed.kind == UPLOAD && WorkManager.getInstance(context).getWorkInfosByTag("ledger:${failed.ledgerKey}").get().any { takesOver(it, failed) }) {
+            Reservations.whileAccount(generation) { records.forget(failed.id) }
+            return Retry.SENT
+        }
         // A failure ended its wait for a key change (`recordFailure`), or couldn't write that: ended here then, so it has its half hour.
         if (failed.kind == UPLOAD && failed.stage == null) failed.file?.let { runCatching { SaveRecord.of(File(it)).waitEnded() } }
         when (failed.kind) {
@@ -627,15 +648,22 @@ object TransferQueue {
                 if (WriteBacks.pending(context, failed.slot) == null) return Retry.GONE
                 enqueueSlot(context, failed.slot, failed.name, failed.family, generation)
             } else if (!retryUpload(failed, job) { id, ledger ->
-                    enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
-                        failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
+                    Reservations.whileAccount(generation) {
+                        enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
+                            failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
+                    } ?: throw SessionEnded()
                 }) return Retry.GONE
-            KEEP -> keep(context, failed.node ?: return Retry.GONE, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot,
-                family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
+            KEEP -> {
+                val node = failed.node ?: return Retry.GONE
+                Reservations.whileAccount(generation) {
+                    keep(context, node, failed.name, folder = failed.isFolder, again = true, shareRoot = failed.shareRoot,
+                        family = failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } })
+                } ?: throw SessionEnded()
+            }
             else -> return Retry.GONE
         }
         // Under the wipe's lock: a sign-out meanwhile finds the list written already, never written back after it.
-        Reservations.whileAccount(generation) { records.forget(failed.id) }
+        Reservations.whileAccount(generation) { sentOn.add(failed.id); records.forget(failed.id) }
         return Retry.SENT
     }
 
@@ -647,17 +675,21 @@ object TransferQueue {
     }
 
     /*
-     * What waited because the server no longer served this version (its reason says so): sent again, as its Retry would, once the
-     * app is updated or the server serves it again. One at a time (a start and the app's coming to the front can both ask): the
-     * second finds the first one's rows gone, so nothing is sent twice.
+     * The uploads that waited because the server no longer served this version (their reason says so): sent again, as their Retry
+     * would, once the app is updated or the server serves it again. One at a time (a start and the app's coming to the front can
+     * both ask): the second finds the first one's rows gone. For the account it begins in: once that leaves, no more goes.
      */
     @Synchronized
     fun goOn(context: Context) {
+        val generation = Reservations.generation
         val session = Shared.session(context) ?: return
         if (com.hushos.app.data.platform.AppUpdate.owed(session.origin)) return
-        val waited = FailedTransfers.of(context).all().filter { it.reason == Problems.UPDATE }
-        for (transfer in waited) runCatching { retryOutcome(context, transfer) }
-            .onFailure { android.util.Log.w("HushOS", "a transfer that waited for an update stayed: ${it.javaClass.name}") }
+        val waited = FailedTransfers.of(context).all().filter { it.kind == UPLOAD && it.reason == Problems.UPDATE }
+        for (transfer in waited) {
+            if (Reservations.generation != generation) return
+            runCatching { retryOutcome(context, transfer, generation = generation) }
+                .onFailure { android.util.Log.w("HushOS", "a transfer that waited for an update stayed: ${it.javaClass.name}") }
+        }
         if (waited.isNotEmpty()) FailedTransfers.changed()
     }
 
@@ -1279,10 +1311,19 @@ private fun CoroutineWorker.outcome(error: Exception, inputs: androidx.work.Data
     else -> failed(when {
         error is NotAuthenticated -> "Sign in again to finish this."
         error is ApiError && error.status == 402 -> TransferQueue.NO_ROOM
+        // Only an upload waits for the update, and only once the server said it serves this version no more: not over one refusal.
+        Problems.refusedAsOld(error) -> when {
+            inputData.getString("kind") != TransferQueue.UPLOAD -> "The transfer failed."
+            updateOwed() -> Problems.UPDATE
+            (error as? ApiError)?.code == "unsupported" -> Problems.UPDATE_TO_FINISH
+            else -> "The transfer failed."
+        }
         // Words for the transfers sheet; the exception's own text goes to the log.
         else -> Problems.say(error.also { android.util.Log.w("HushOS", "transfer failed", it) }, "The transfer failed.")
     }, inputs, generation)
 }
+
+private fun CoroutineWorker.updateOwed(): Boolean = Shared.session(applicationContext)?.let { com.hushos.app.data.platform.AppUpdate.owed(it.origin) } == true
 
 /*
  * A job that failed for good: it goes on the app's own record (FailedTransfers), so its row
@@ -1308,8 +1349,8 @@ private fun CoroutineWorker.recordFailure(kind: String, message: String, file: S
         family = inputData.getString("family"), familyWorkspace = inputData.getString("familyWorkspace"), ledger = inputData.getString("ledger"),
         slot = inputData.getString("slot"),
     ))
-    // Waiting for an update of the app isn't an end (TransferQueue.goOn): the app's screen says so, and no notification does.
-    if (message == Problems.UPDATE) TransferNotices.settled(applicationContext, id.toString())
+    // Waiting for an update of the app isn't an end (TransferQueue.goOn), nor is a kept item's look meanwhile: the app's screen says so, no notification.
+    if (message == Problems.UPDATE || kind == TransferQueue.KEEP && updateOwed()) TransferNotices.settled(applicationContext, id.toString())
     else TransferNotices.ended(applicationContext, TransferNotices.Outcome(id.toString(), jobName(), kind == TransferQueue.UPLOAD, TransferQueue.reasonWords(message), inputData.getString("folder")))
 }
 

@@ -29,29 +29,40 @@ public enum AppUpdate {
     public static let changed = Notification.Name("com.hushos.app.update-owed")
 
     /*
-     * A 426 to a request every version still served may make: the drive's, and a family's reads. Never a family's write, whose
-     * own 426 names what that write needs, and only the server's own answer, never one of something in front of it.
+     * The server's own 426 to one request. It may be about that request alone (restoring a version sealed with an old key, say),
+     * so the server is asked whether it still serves this version at all.
      */
-    static func heard(_ body: Data, _ origin: String) {
-        guard answer(body)?["code"] as? String == "unsupported" else { return }
+    static func heard(_ body: Data, _ origin: String, transport: URLSessionConfiguration) async {
+        guard !owed(origin), refuses(426, answer(body)), await serves(origin, transport) == false else { return }
         keep(origin, DriveAPI.clientHeader)
     }
 
-    /*
-     * While an update is owed, whether that still holds: asked at a start and when the app comes to the front. Without the session,
-     * so no answer says anything about it: the server looks at the version first, and only a version it serves is told to sign in.
-     * No answer, or anybody else's, leaves it as it was.
-     */
+    /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. */
     public static func ask(_ origin: String, transport: URLSessionConfiguration = .ephemeral) async {
-        guard owed(origin), let url = URL(string: origin + "/api/drive/workspace") else { return }
+        if owed(origin), await serves(origin, transport) == true { keep(origin, nil) }
+    }
+
+    /*
+     * Whether the server serves this version, by a read every version may make. Without the session, so no answer says anything
+     * about it: the server looks at the version first, and only a version it serves is told to sign in. Nil for no answer, and
+     * for one of something in front of the server.
+     */
+    private static func serves(_ origin: String, _ transport: URLSessionConfiguration) async -> Bool? {
+        guard let url = URL(string: origin + "/api/drive/workspace") else { return nil }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
         request.timeoutInterval = 20
         request.setValue(DriveAPI.clientHeader, forHTTPHeaderField: "HushOS-Client")
-        guard let (body, response) = try? await URLSession(configuration: transport).data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 401, answer(body)?["message"] is String else { return }
-        keep(origin, nil)
+        guard let (body, response) = try? await URLSession(configuration: transport).data(for: request) else { return nil }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let said = answer(body)
+        if refuses(status, said) { return false }
+        guard status == 401, said?["code"] as? String == "forbidden", (said?["message"] as? String)?.hasPrefix("Sign in") == true else { return nil }
+        return true
     }
+
+    /* The server's own refusal: a proxy's 426 carries no code of its own. */
+    private static func refuses(_ status: Int, _ said: [String: Any]?) -> Bool { status == 426 && said?["code"] as? String == "unsupported" }
 
     private static func key(_ origin: String) -> String { "update-owed:\(origin)" }
     private static func answer(_ body: Data) -> [String: Any]? { try? JSONSerialization.jsonObject(with: body) as? [String: Any] }

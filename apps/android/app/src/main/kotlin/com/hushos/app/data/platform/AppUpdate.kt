@@ -26,29 +26,38 @@ object AppUpdate {
     fun owed(origin: String): Boolean = prefs?.getString(origin, null) == CLIENT_HEADER
 
     /*
-     * A 426 to a request every version still served may make: the drive's, and a family's reads. Never a family's write, whose own
-     * 426 names what that write needs, and only the server's own answer, never one of something in front of it.
+     * The server's own 426 to one request. It may be about that request alone (restoring a version sealed with an old key, say),
+     * so the server is asked whether it still serves this version at all. Blocks.
      */
     fun heard(origin: String, body: String) {
-        if (answer(body)?.optString("code") == "unsupported") keep(origin, CLIENT_HEADER)
+        if (!owed(origin) && refuses(426, answer(body)) && serves(origin) == false) keep(origin, CLIENT_HEADER)
+    }
+
+    /* While an update is owed, whether that still holds: asked at a start and when the app comes to the front. Blocks. */
+    fun ask(origin: String) {
+        if (owed(origin) && serves(origin) == true) keep(origin, null)
     }
 
     /*
-     * While an update is owed, whether that still holds: asked at a start and when the app comes to the front. Without the
-     * session, so no answer says anything about it: the server looks at the version first, and only a version it serves is told
-     * to sign in. No answer, or anybody else's, leaves it as it was. Blocks.
+     * Whether the server serves this version, by a read every version may make. Without the session, so no answer says anything
+     * about it: the server looks at the version first, and only a version it serves is told to sign in. Null for no answer, and for one of something in front of the server.
      */
-    fun ask(origin: String) {
-        if (!owed(origin)) return
-        val served = runCatching {
-            val connection = URL("$origin/api/drive/workspace").openConnection() as HttpURLConnection
-            connection.setRequestProperty("HushOS-Client", CLIENT_HEADER)
-            connection.connectTimeout = 20_000
-            connection.readTimeout = 20_000
-            connection.responseCode == 401 && answer(connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())?.opt("message") is String
-        }.getOrDefault(false)
-        if (served) keep(origin, null)
-    }
+    private fun serves(origin: String): Boolean? = runCatching {
+        val connection = URL("$origin/api/drive/workspace").openConnection() as HttpURLConnection
+        connection.setRequestProperty("HushOS-Client", CLIENT_HEADER)
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 20_000
+        val status = connection.responseCode
+        val said = answer(connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty())
+        when {
+            refuses(status, said) -> false
+            status == 401 && said?.optString("code") == "forbidden" && said.optString("message").startsWith("Sign in") -> true
+            else -> null
+        }
+    }.getOrNull()
+
+    /* The server's own refusal: a proxy's 426 carries no code of its own. */
+    private fun refuses(status: Int, said: JSONObject?) = status == 426 && said?.optString("code") == "unsupported"
 
     private fun answer(body: String): JSONObject? = runCatching { JSONObject(body) }.getOrNull()
 

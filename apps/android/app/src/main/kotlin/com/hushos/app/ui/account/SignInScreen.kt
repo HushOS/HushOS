@@ -141,7 +141,7 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
         error?.let { said ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(said, color = alpine.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f, fill = false))
-                // The server's words to a version it no longer serves are the app's own (Problems.UPDATE).
+                // Said for the server's 426 alone (Auth.post).
                 if (said == com.hushos.app.data.platform.Problems.UPDATE) TextButton(onClick = model::openStore) { Text("Update") }
             }
         }

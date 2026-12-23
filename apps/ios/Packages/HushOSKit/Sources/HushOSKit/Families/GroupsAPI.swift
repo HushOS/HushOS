@@ -319,7 +319,7 @@ public final class GroupsAPI: Sendable {
         if status == 401 { throw DriveAPIError.notAuthenticated(session: drive.session.tag) }
         // A read is refused so only below the server's minimum for the app; a write's own 426 names what that write needs.
         if status == 426 {
-            AppUpdate.heard(data, drive.session.origin)
+            await drive.heardTooOld(data)
             throw DriveAPIError.server(426, AppUpdate.words)
         }
         guard (200 ..< 300).contains(status) else { throw GroupsAPIError.refusal(status: status, body: data) }

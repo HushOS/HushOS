@@ -21,9 +21,11 @@ import java.net.InetSocketAddress
 @Config(sdk = [35])
 class AppUpdateTest {
     private val refusal = 426 to """{"message":"Update HushOS to keep using it.","code":"unsupported"}"""
-    private val served = 401 to """{"message":"Sign in to open Drive."}"""
+    private val served = 401 to """{"message":"Sign in to open Drive.","code":"forbidden"}"""
 
     @Volatile private var answer: Pair<Int, String> = refusal
+    /* What a request without a session is answered with, where that differs. */
+    @Volatile private var signedOut: Pair<Int, String>? = null
     @Volatile private var cookie: String? = null
     private val servers = ArrayList<HttpServer>()
 
@@ -31,7 +33,7 @@ class AppUpdateTest {
         createContext("/") { exchange ->
             cookie = exchange.requestHeaders.getFirst("Cookie")
             exchange.requestBody.readBytes()
-            val (status, body) = answer
+            val (status, body) = signedOut?.takeIf { cookie == null } ?: answer
             exchange.sendResponseHeaders(status, body.toByteArray().size.toLong())
             exchange.responseBody.use { it.write(body.toByteArray()) }
         }
@@ -60,6 +62,22 @@ class AppUpdateTest {
     }
 
     /*
+     * One thing this version can't do (restoring a version sealed with an old key), refused with the same status and code. Fails
+     * if that shuts the person out of the whole app while the server still serves it, or while nobody says so.
+     */
+    @Test
+    fun oneThingRefusedTakesOnlyThatAway() {
+        answer = 426 to """{"message":"Update HushOS to restore this version.","code":"unsupported"}"""
+        for (said in listOf(served, 503 to """{"message":"Unavailable"}""", 426 to "<html>Upgrade required</html>")) {
+            signedOut = said
+            val here = server().origin
+            val refused = runCatching { DriveApi(session(here)).restoreVersion("v", "w") }.exceptionOrNull()
+            assertEquals(426, (refused as com.hushos.app.data.drive.ApiError).status)
+            assertFalse("$said", AppUpdate.owed(here))
+        }
+    }
+
+    /*
      * Asked again: only an answer the server gives to a version it serves ends it. Fails if no network, a server in trouble or a
      * hotel's sign-in page brings back screens that can't load, or if the app stays shut once the server answers. The session
      * never goes along, so no answer can end it.
@@ -69,6 +87,7 @@ class AppUpdateTest {
         val here = server()
         AppUpdate.heard(here.origin, refusal.second)
         for ((next, stays) in listOf(refusal to true, (503 to """{"message":"Unavailable"}""") to true, (401 to "<html>Sign in to the Wi-Fi</html>") to true,
+            (401 to """{"message":"Unauthorized"}""") to true,
             (200 to "<html></html>") to true, served to false)) {
             answer = next
             AppUpdate.ask(here.origin)
@@ -85,10 +104,11 @@ class AppUpdateTest {
     @Test
     fun aRestartKeepsItAndTheUpdatedAppOwesNothing() {
         val app = RuntimeEnvironment.getApplication()
-        AppUpdate.heard("https://here.test", refusal.second)
+        val here = server().origin
+        AppUpdate.heard(here, refusal.second)
         AppUpdate.load(app)
-        assertTrue(AppUpdate.owed("https://here.test"))
-        app.getSharedPreferences("app-update", android.content.Context.MODE_PRIVATE).edit().putString("https://here.test", "android/0.0.1").commit()
-        assertFalse(AppUpdate.owed("https://here.test"))
+        assertTrue(AppUpdate.owed(here))
+        app.getSharedPreferences("app-update", android.content.Context.MODE_PRIVATE).edit().putString(here, "android/0.0.1").commit()
+        assertFalse(AppUpdate.owed(here))
     }
 }

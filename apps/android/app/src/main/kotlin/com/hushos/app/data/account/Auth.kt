@@ -354,6 +354,8 @@ object Auth {
 
     private fun post(origin: String, path: String, body: JSONObject, cookie: String? = null): Reply {
         val reply = send(origin, path, body, cookie)
+        // The server's own words also send Android 10 to the browser, and this app runs on none.
+        if (reply.status == 426 && reply.body.optString("code") == "unsupported") throw AuthFailure(Problems.UPDATE, reply.status)
         if (reply.status !in 200..299) throw AuthFailure(Problems.signIn(reply.status, reply.body.optString("message")))
         return Reply(reply.body, reply.cookie, reply.enrollment, reply.text)
     }

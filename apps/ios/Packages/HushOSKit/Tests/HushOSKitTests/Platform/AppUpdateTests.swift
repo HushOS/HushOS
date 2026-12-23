@@ -5,7 +5,7 @@ import Testing
 /* What raises "Update HushOS" over the whole app, and what takes it back. */
 @Suite struct AppUpdateTests {
     private static let refusal = (426, #"{"message":"Update HushOS to keep using it.","code":"unsupported"}"#)
-    private static let served = (401, #"{"message":"Sign in to open Drive."}"#)
+    private static let served = (401, #"{"message":"Sign in to open Drive.","code":"forbidden"}"#)
 
     private func origin() -> String { "http://\(UUID().uuidString.lowercased()).test" }
     private func api(_ origin: String) -> DriveAPI {
@@ -32,6 +32,20 @@ import Testing
     }
 
     /*
+     * One thing this version can't do (restoring a version sealed with an old key), refused with the same status and code. Fails
+     * if that shuts the person out of the whole app while the server still serves it, or while nobody says so.
+     */
+    @Test func oneThingRefusedTakesOnlyThatAway() async {
+        for said in [Self.served, (503, #"{"message":"Unavailable"}"#), (426, "<html>Upgrade required</html>"), nil] as [(Int, String)?] {
+            let here = origin()
+            AnswerProtocol.answers.set(here, said)
+            AnswerProtocol.answers.refuse(here, (426, #"{"message":"Update HushOS to restore this version.","code":"unsupported"}"#))
+            await #expect(throws: DriveAPIError.self) { try await api(here).restoreVersion("v", workspaceId: "w") }
+            #expect(!AppUpdate.owed(here), "\(String(describing: said))")
+        }
+    }
+
+    /*
      * Asked again: only an answer the server gives to a version it serves ends it. Fails if no network, a server in trouble or a
      * hotel's sign-in page brings back screens that can't load, or if the app stays shut once the server answers. The session never
      * goes along, so no answer can end it.
@@ -41,6 +55,7 @@ import Testing
         AnswerProtocol.answers.set(here, Self.refusal)
         _ = try? await api(here).workspace()
         for (answer, stays) in [(nil, true), (Self.refusal, true), ((503, #"{"message":"Unavailable"}"#), true), ((401, "<html>Sign in to the Wi-Fi</html>"), true),
+                                ((401, #"{"message":"Unauthorized"}"#), true),
                                 ((200, "<html></html>"), true), (Self.served, false)] as [((Int, String)?, Bool)] {
             await ask(here, answer)
             #expect(AppUpdate.owed(here) == stays, "\(String(describing: answer))")
@@ -64,11 +79,14 @@ private final class AnswerProtocol: URLProtocol {
     final class Answers: @unchecked Sendable {
         private let lock = NSLock()
         private var all: [String: (Int, String)] = [:]
+        private var one: [String: (Int, String)] = [:]
         private var cookies: [String: String] = [:]
+        /* What anything but the workspace is answered with. */
+        func refuse(_ origin: String, _ answer: (Int, String)) { lock.withLock { one[origin] = answer } }
         func set(_ origin: String, _ answer: (Int, String)?) { lock.withLock { all[origin] = answer; cookies[origin] = nil } }
         func of(_ request: URLRequest) -> (Int, String)? {
             let origin = "http://\(request.url?.host() ?? "")"
-            return lock.withLock { cookies[origin] = request.value(forHTTPHeaderField: "Cookie"); return all[origin] }
+            return lock.withLock { cookies[origin] = request.value(forHTTPHeaderField: "Cookie"); return request.url?.path().hasSuffix("/drive/workspace") == true ? all[origin] : one[origin] ?? all[origin] }
         }
         func cookie(_ origin: String) -> String? { lock.withLock { cookies[origin] } }
     }
