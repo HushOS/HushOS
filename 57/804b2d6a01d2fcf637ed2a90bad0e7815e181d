@@ -1,0 +1,95 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyLines.kt
+  s_4677cab5ae2f49::t_3c58b9e4c1bf13 111-112,308-319,378
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  s_4677cab5ae2f49::t_3c221388d5279e 347-348,353,612-614,626-627,1432-1433,1450
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_44fb5bdb8446e6 202-218,463-464
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultTakingIn.kt
+  s_4677cab5ae2f49::t_9144f6cd1680de 72-76,83,86-88
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_0e6265509326b8 860-865,929
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/NodeRow.kt
+  s_4677cab5ae2f49::t_baa3301cd0c41e 345,404-405
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_f37994272b29f5 546
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_2da6fa9408d49c 1217
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/SavedCopyTest.kt
+  s_4677cab5ae2f49::t_febb310f0b5a56 12,122,125,136
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/DraftsTest.kt
+  s_4677cab5ae2f49::t_55fbf19b567b2d 157
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/ImageEditingTest.kt
+  s_4677cab5ae2f49::t_4cb0304e810cca 568,589
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/TextEditingTest.kt
+  s_4677cab5ae2f49::t_62541496be1086 457
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_4677cab5ae2f49::t_d2c5d40a742f7f 405,408-409,433-434,436,438,444,449-450,2138,2672-2674
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_8a648f26554e6b 636,638-639,781
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_7ac371bf2d1427 1554-1559
+apps/ios/App/Drive/NodeRow.swift
+  s_4677cab5ae2f49::t_1e2d6569ce69e5 143
+apps/ios/App/Sharing/Arrivals.swift
+  s_4677cab5ae2f49::t_33407b9ab6d7cb 120,124-125
+apps/ios/App/Sharing/Unverified.swift
+  s_4677cab5ae2f49::t_c79b4b8e4d919a 114,116
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyIntegrity.swift
+  s_4677cab5ae2f49::t_5de02fdb55211a 320-330
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_e816e330224f4a 190-191,198,1589-1590
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveRuns.swift
+  s_4677cab5ae2f49::t_ca9d7849ccd136 112,777-778,792,794,1815,1817,1834
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_2ddf600992e5f3 294-309,421-422
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+TakingIn.swift
+  s_4677cab5ae2f49::t_d77db8142e6688 37,40-41,46,52,56-59,64-65
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/DraftsTests.swift
+  s_4677cab5ae2f49::t_92f80db36d9570 227,230
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/TextEditingTests.swift
+  s_4677cab5ae2f49::t_fff45815fc2ac1 581
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyLinesTests.swift
+  s_4677cab5ae2f49::t_5c1eb38d61447d 41-43
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SaveRunTests.swift
+  s_4677cab5ae2f49::t_795ec50d6f2787 451,453-454,456,478,480,482,488,493-494,2093-2094,2194,2368-2370
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/IntegrityTests.swift
+  s_4677cab5ae2f49::t_607677678d938a 599,604,632
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_7f59e531a4816d 46,376-386,483,485,489
+apps/web/src/components/drive/sent-line.tsx
+  s_4677cab5ae2f49::t_c652dbfbe465df 6,17,22,27,32
+apps/web/src/components/drive/sharing/unverified-mark.tsx
+  s_4677cab5ae2f49::t_ce4731c877f23b 125-126,139-140
+apps/web/src/lib/drive/sent-by.ts
+  s_4677cab5ae2f49::t_50c82da2ce76e5 8,10,15-18,23-25
+apps/web/src/lib/trust/integrity-lines.test.ts
+  s_4677cab5ae2f49::t_378af80b35a9d4 134-141
+apps/web/src/lib/trust/integrity-lines.ts
+  s_4677cab5ae2f49::t_6b6331e54f9cde 712-713,720,737-738,747
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_6924ab391fc77a 165-166,724
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_8b7ba87706e8fd 105-106
+packages/db/src/undo-link.test.ts
+  s_4677cab5ae2f49::t_5f823e4ed8ff28 144-157,159-160
+packages/drive/src/save-runs.test.ts
+  s_4677cab5ae2f49::t_7cb85f57acf68e 296,354-358,362-366,377,390,398,837,845,893-894,896-898,901-904,908-910,1734
+packages/drive/src/trust.ts
+  s_4677cab5ae2f49::t_d14108763f50a6 106,147-148,164-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "57804b2d6a01d2fcf637ed2a90bad0e7815e181d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
