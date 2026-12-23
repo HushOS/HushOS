@@ -377,6 +377,7 @@ export {
     type RecentNode,
 } from './catalogue';
 export * from './tags';
+export { grantRefused } from './write-gate';
 export * from './colour';
 
 export function splitPath(input: string) {
@@ -927,21 +928,6 @@ function keyMoved(error: unknown) {
 /* Whether `now` is still what a person was shown as `seen`: the same name, over the same contents. */
 export function sameAsShown(seen: DriveNode, now: DriveNode) {
     return now.name === seen.name && now.currentVersion?.id === seen.currentVersion?.id;
-}
-/*
- * Whether a share or link whose request went out was definitely not made: the server answered that it
- * refused it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may
- * have made it.
- */
-export function grantRefused(error: unknown) {
-    // Kept back by the write gate: it never left the browser.
-    if (isUnsent(error)) return true;
-    return (
-        error instanceof DriveApiError &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408
-    );
 }
 async function recorded<T>(granted: T, note: () => Promise<void> | undefined) {
     try {

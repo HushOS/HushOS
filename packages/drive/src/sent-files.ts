@@ -103,12 +103,28 @@ export function requireOpen(status: string) {
 
 /*
  * One the visit began already, asked for again because the answer was lost: it goes on with that, whatever
- * room or tries are left, since it is counted. Another file under the same id is refused.
+ * room or tries are left, since it is counted. Another file under the same id is refused, and so is
+ * the same one sealed another way: its parts wouldn't open under what is kept here.
  */
-async function goOn(row: sentFilesRepository.SentFileRow, asked: { id: string; objectId: string }) {
+async function goOn(
+    row: sentFilesRepository.SentFileRow,
+    asked: Pick<sentFilesRepository.BeginSentFile, 'id' | 'object' | 'keyEnvelope' | 'body'>,
+) {
     const { multipartId, expiresAt, status } = row;
-    if (row.objectId !== asked.objectId || status !== 'open' || !multipartId || !expiresAt)
+    const { object } = asked;
+    if (
+        row.objectId !== object.id ||
+        row.chunkCount !== object.chunkCount ||
+        row.ciphertextSize !== object.ciphertextSize ||
+        !row.contentNonce.equals(object.contentNonce) ||
+        !row.keyEnvelope.equals(asked.keyEnvelope) ||
+        !row.body.equals(asked.body) ||
+        status !== 'open' ||
+        !multipartId ||
+        !expiresAt
+    )
         throw idTaken();
+    if (expiresAt.getTime() <= Date.now()) throw noUpload();
     return {
         id: asked.id,
         expiresAt: expiresAt.toISOString(),
@@ -142,9 +158,10 @@ export async function beginSentFile(
         keyEnvelope: decodeEnvelope(input.keyEnvelope, SIZES.addFiles.dropKey),
         body: dropBody(input.body),
     };
+    const asked = { id: input.id, ...sealed, object };
     const before = await sentFilesRepository.getSentFile(visit, input.id);
     requireOpen(before.status);
-    if (before.status === 'ok') return goOn(before.row, input);
+    if (before.status === 'ok') return goOn(before.row, asked);
     // Nothing is opened at the store for an address whose tries keep coming to nothing.
     const failed = hashToken(`add:failed:${address}`);
     if (!(await authRepository.rateLimitHasRoom(failed, FAILED_PER_ADDRESS)))
@@ -157,9 +174,7 @@ export async function beginSentFile(
         multipartId = await primaryStore().createMultipart(object.objectKey);
         result = await sentFilesRepository.beginSentFile({
             visit,
-            id: input.id,
-            ...sealed,
-            object,
+            ...asked,
             multipartId,
             expiresAt,
         });
@@ -170,7 +185,7 @@ export async function beginSentFile(
         }
     }
     // Both tries were on their way at once, and the other was first.
-    if (result.status === 'begun') return goOn(result.row, input);
+    if (result.status === 'begun') return goOn(result.row, asked);
     const { status } = result;
     if (status === 'ok')
         return {

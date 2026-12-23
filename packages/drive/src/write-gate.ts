@@ -1,4 +1,4 @@
-import type { DriveApi } from './api';
+import { DriveApiError, type DriveApi } from './api';
 
 /*
  * Fast-open rule 9 on the web (docs/fast-open-design.md): rows drawn from the device are for
@@ -46,6 +46,21 @@ export function isBehind(error: unknown) {
 }
 export function isUnsent(error: unknown) {
     return error instanceof WriteRefused || (error instanceof Object && unsentErrors.has(error));
+}
+/*
+ * Whether a write whose request went out was definitely not made: the server answered that it refused
+ * it. Anything else (no answer, a server error, a timeout, an answer that can't be read) may have made
+ * it.
+ */
+export function grantRefused(error: unknown) {
+    // Kept back by the write gate: it never left the browser.
+    if (isUnsent(error)) return true;
+    return (
+        error instanceof DriveApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+    );
 }
 /* `error`, read as unsent from now on (`isUnsent`); itself, so callers keep what they caught. */
 export function markUnsent<E>(error: E) {

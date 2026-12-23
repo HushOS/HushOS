@@ -208,10 +208,40 @@ describe('beginning', () => {
             await expect(sending.beginSentFile(on.token, ADDRESS, other)).rejects.toMatchObject({
                 name: 'DriveError',
             });
+        // The same one said to be otherwise: its parts wouldn't open under what is kept.
+        for (const over of [
+            { ciphertextSize: String(SIZE + 1) },
+            { chunkCount: 2, ciphertextSize: String(12 * SIZE) },
+            { contentNonce: b64(randomBytes(16)) },
+            { keyEnvelope: b64(randomBytes(1704)) },
+            { body: b64(randomBytes(340)) },
+        ])
+            await expect(
+                sending.beginSentFile(on.token, ADDRESS, { ...last, ...over }),
+                Object.keys(over).join(),
+            ).rejects.toMatchObject({ code: 'conflict' });
         const whole = { ticket, id: last.id, parts: PARTS };
         expect(await sending.completeSentFile(on.token, ADDRESS, whole)).toEqual({
             received: true,
         });
+    });
+
+    test('asked again a day later it is over, though the clean-up hasn’t come yet', async () => {
+        const on = await link();
+        const file = input(await on.visit());
+        await sending.beginSentFile(on.token, ADDRESS, file);
+        const endsIn = (seconds: number) =>
+            db.$client.query(
+                'update drive_sent_files set expires_at = now() + make_interval(secs => $1) where id = $2',
+                [seconds, file.id],
+            );
+        await endsIn(60);
+        await sending.beginSentFile(on.token, ADDRESS, file);
+        await endsIn(-1);
+        await expect(sending.beginSentFile(on.token, ADDRESS, file)).rejects.toMatchObject({
+            code: 'not-found',
+        });
+        expect(store.opened).toHaveLength(1);
     });
 
     test('asked twice at once, it is one upload, and the other is closed at the store', async () => {

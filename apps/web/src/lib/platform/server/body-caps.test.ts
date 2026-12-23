@@ -123,7 +123,12 @@ describe('every other write', () => {
 
         // As many through a link, from somebody without an account, and no more than that.
         const path = `/api/drive/add-links/files/${ID}/complete`;
-        const sent = JSON.stringify({ ticket: 'A'.repeat(96), parts });
+        // Each ETag as long as partSchema lets one be: how a store makes them is its own business.
+        const longest = parts.map(({ partNumber }) => ({
+            partNumber,
+            etag: `"${'e'.repeat(254)}"`,
+        }));
+        const sent = JSON.stringify({ ticket: 'A'.repeat(96), parts: longest });
         const through = await boundBody(send('POST', path, sent), signedOut);
         expect(through).toBeInstanceOf(Request);
         expect(await (through as Request).text()).toBe(sent);

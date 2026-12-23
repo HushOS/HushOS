@@ -18,7 +18,7 @@ import {
 import type { DriveNode, Rpc } from './client';
 import { CONTENT_SUITE } from './protocol';
 import { holdFolder } from './walk-holds';
-import { isUnsent } from './write-gate';
+import { grantRefused } from './write-gate';
 
 /*
  * Links that let people add files (docs/editable-links-design.md 3), as a client uses them: making and
@@ -44,6 +44,13 @@ export type WaitingFile = { file: WaitingFileView; workspaceId: string } & (
 
 /* What became of one, or `here`: its object is a file's in that drive already, and stays that one's. */
 export type TakenIn = TakenInView | { id: string; status: 'here'; nodeId: string };
+
+/* One of a batch's requests. None: whoever sealed them saw it in the drive, which has changed again. */
+function requestOf(sealed: Map<string, TakeInInput>, objectId: string) {
+    const request = sealed.get(objectId);
+    if (!request) throw new Error('This changed meanwhile. Try again.');
+    return request;
+}
 
 const makers = (workspaceId: string, link: AddLinkView) => {
     if (!link.maker) throw new Error('Only whoever made this link can change it.');
@@ -76,9 +83,12 @@ export function createMakersLinks(drive: {
     const { rpc, api } = drive;
     /*
      * What the server was asked to take in, by object, until it said what became of it or the drive
-     * shows it. Sent again as it was: under new ids the server couldn't tell that it had done it.
+     * shows it. Sent again as it was: under new ids the server couldn't tell that it had done it. Held
+     * from the first moment, the sealing still to come, so that two batches at once ask for a file in
+     * one way, a batch's in one entry. `lost`: those sent of which it isn't known what came.
      */
-    const asked = new Map<string, TakeInInput>();
+    type Asked = { sealed: Promise<Map<string, TakeInInput>>; lost: Set<string> };
+    let asked = new Map<string, Asked>();
 
     async function createAddLink(folder: DriveNode, choices: AddLinkChoices) {
         const userId = await drive.keyholder(true);
@@ -249,27 +259,67 @@ export function createMakersLinks(drive: {
         audience: AudienceDigest,
     ): Promise<TakenIn[]> {
         const { workspaceId } = folder;
-        const filed = await drive.filed(workspaceId);
-        for (const objectId of asked.keys()) if (filed.has(objectId)) asked.delete(objectId);
-        const coming = files.filter(({ file }) => !filed.has(file.objectId));
-        const fresh = coming.filter(({ file }) => !asked.has(file.objectId));
-        const sealed = await sealTakeIn(folder, fresh, audience);
-        for (const [at, { file }] of fresh.entries()) asked.set(file.objectId, sealed[at]!);
+        // A lock begins another one: what comes of these then is nobody's any more.
+        const held = asked;
+        const filing = drive.filed(workspaceId);
+        const fresh = files.filter(({ file }) => !held.has(file.objectId));
+        const sealed = filing.then((filed) =>
+            sealTakeIn(
+                folder,
+                fresh.filter(({ file }) => !filed.has(file.objectId)),
+                audience,
+            ),
+        );
+        // Heard below, unless something before it failed.
+        sealed.catch(() => {});
+        const mine: Asked = { sealed, lost: new Set() };
+        for (const { file } of fresh) held.set(file.objectId, mine);
+        const batch = files.map(({ file }) => ({ file, entry: held.get(file.objectId)! }));
+        const forget = (some: typeof batch) => {
+            for (const { file, entry } of some)
+                if (held.get(file.objectId) === entry) held.delete(file.objectId);
+        };
+
+        let filed: Map<string, string>;
+        let sending: TakeInInput[];
+        try {
+            filed = await filing;
+            for (const objectId of held.keys()) if (filed.has(objectId)) held.delete(objectId);
+            sending = await Promise.all(
+                batch.flatMap(({ file, entry }) =>
+                    filed.has(file.objectId)
+                        ? []
+                        : [entry.sealed.then((of) => requestOf(of, file.objectId))],
+                ),
+            );
+        } catch (error) {
+            forget(batch.filter(({ entry }) => entry === mine));
+            throw error;
+        }
+        const coming = batch.filter(({ file }) => !filed.has(file.objectId));
         let answers: TakenInView[] = [];
         if (coming.length)
             try {
-                const sending = coming.map(({ file }) => asked.get(file.objectId)!);
                 answers = (
                     await drive.send(workspaceId, (server) => server.takeIn(workspaceId, sending))
                 ).results;
             } catch (error) {
-                // Refused whole, or never sent: nothing came of these.
-                if (isUnsent(error) || (error instanceof DriveApiError && error.status < 500))
-                    for (const { file } of fresh) asked.delete(file.objectId);
+                if (grantRefused(error))
+                    // Nothing came of these, but of one sent before it may have.
+                    forget(
+                        coming.filter(
+                            ({ file, entry }) => entry === mine && !entry.lost.has(file.objectId),
+                        ),
+                    );
+                else
+                    for (const { file, entry } of coming) {
+                        entry.lost.add(file.objectId);
+                        held.set(file.objectId, entry);
+                    }
                 throw error;
             }
         const said = new Map(coming.map(({ file }, at) => [file.objectId, answers[at]!]));
-        for (const [objectId, { status }] of said) if (status === 'refused') asked.delete(objectId);
+        forget(coming.filter(({ file }) => said.get(file.objectId)?.status === 'refused'));
         await forgetWaiting(
             files.filter(({ file }) => said.get(file.objectId)?.status !== 'refused'),
         );
@@ -286,14 +336,14 @@ export function createMakersLinks(drive: {
         folder: Parameters<typeof takeIn>[0],
         files: Parameters<typeof takeIn>[1],
         audience: AudienceDigest,
-    ): Promise<TakeInInput[]> {
-        if (!files.length) return [];
+    ): Promise<Map<string, TakeInInput>> {
+        if (!files.length) return new Map();
         const { workspaceId } = folder;
         const from = await drive.epochs(workspaceId, files.length);
         // Confirmed before the hold is taken: nothing waits on the server holding a key change up.
         await drive.ready(workspaceId);
         return holdFolder(drive.worker, workspaceId, folder, async () => {
-            const out: TakeInInput[] = [];
+            const out = new Map<string, TakeInInput>();
             for (const [at, { file, name, photo }] of files.entries()) {
                 const [{ id, seed }, version] = [
                     await newId('node', workspaceId),
@@ -316,7 +366,7 @@ export function createMakersLinks(drive: {
                         photo,
                     },
                 );
-                out.push({
+                out.set(file.objectId, {
                     linkId: file.linkId,
                     id: file.id,
                     audience,
@@ -356,7 +406,7 @@ export function createMakersLinks(drive: {
         deleteWaiting,
         forgetWaiting,
         /* A lock: what was asked for is another session's. */
-        forgetAsked: () => asked.clear(),
+        forgetAsked: () => void (asked = new Map()),
     };
 }
 

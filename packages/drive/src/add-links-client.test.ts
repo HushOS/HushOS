@@ -126,6 +126,9 @@ function maker(waits: string[]) {
     const filed = new Map<string, string>();
     const sealed: string[] = [];
     const next: ((ask: () => { results: unknown[] }) => { results: unknown[] })[] = [];
+    /* What a file's sealing waits for, by its name; and the drops each request named. */
+    const slow = new Map<string, () => Promise<void>>();
+    const sent: string[][] = [];
     const take = ({ id, node }: TakeInInput) => {
         if (waiting.delete(id)) files.set(node.id, id);
         return files.get(node.id) === id
@@ -133,11 +136,15 @@ function maker(waits: string[]) {
             : { id, status: 'gone' };
     };
     const rpc = (async (operation: string, input: { name: string }) => {
-        if (operation === 'driveSentTakeIn') sealed.push(input.name);
+        if (operation === 'driveSentTakeIn') {
+            sealed.push(input.name);
+            await slow.get(input.name)?.();
+        }
         return {};
     }) as unknown as Rpc;
     const api = {
         takeIn: async (_ws: string, asked: TakeInInput[]) => {
+            sent.push(asked.map(({ id }) => id));
             const how = next.shift() ?? ((ask) => ask());
             return how(() => ({ results: asked.map(take) }));
         },
@@ -152,27 +159,41 @@ function maker(waits: string[]) {
         ready: async () => {},
         filed: async () => filed,
     });
-    const takeIn = (id: string, name = `${id}.jpg`) =>
-        links.takeIn(
-            FOLDER,
-            [{ file: { id, linkId: 'link', objectId: `object-${id}` }, name, photo }],
-            '',
-        );
-    return { takeIn, files, filed, sealed, next };
+    const drop = (id: string, name = `${id}.jpg`) => ({
+        file: { id, linkId: 'link', objectId: `object-${id}` },
+        name,
+        photo,
+    });
+    const takeIn = (id: string, name?: string) => links.takeIn(FOLDER, [drop(id, name)], '');
+    const takeBoth = () => links.takeIn(FOLDER, [drop('a'), drop('b')], '');
+    return { takeIn, takeBoth, files, filed, sealed, next, slow, sent };
 }
 
-test('a file whose answer was lost goes again as it was, and is one file that says so', async () => {
-    const { takeIn, files, sealed, next } = maker(['a']);
-    next.push((ask) => {
-        ask();
-        throw new TypeError('network');
-    });
-    await expect(takeIn('a')).rejects.toThrow('network');
-    const [said] = await takeIn('a', 'a (1).jpg');
-    expect(said).toMatchObject({ status: 'taken', node: { id: [...files.keys()][0] } });
-    expect(files.size).toBe(1);
-    expect(sealed).toEqual(['a.jpg']);
-});
+test.each([
+    new TypeError('network'),
+    refused(0, 'unavailable'),
+    refused(408, 'unavailable'),
+    refused(503, 'unavailable'),
+])(
+    'a file whose answer was lost goes again as it was, and is one file that says so',
+    async (lost) => {
+        const { takeIn, files, sealed, next } = maker(['a']);
+        next.push((ask) => {
+            ask();
+            throw lost;
+        });
+        await expect(takeIn('a')).rejects.toBe(lost);
+        // Refused all together since, which says nothing of the first time.
+        next.push(() => {
+            throw refused(429, 'conflict');
+        });
+        await expect(takeIn('a')).rejects.toMatchObject({ status: 429 });
+        const [said] = await takeIn('a', 'a (1).jpg');
+        expect(said).toMatchObject({ status: 'taken', node: { id: [...files.keys()][0] } });
+        expect(files.size).toBe(1);
+        expect(sealed).toEqual(['a.jpg']);
+    },
+);
 
 test('one that was refused, alone or with all of them, is sealed anew for what is asked then', async () => {
     const { takeIn, sealed, next } = maker(['a']);
@@ -184,6 +205,31 @@ test('one that was refused, alone or with all of them, is sealed anew for what i
     await expect(takeIn('a', 'b.jpg')).rejects.toMatchObject({ status: 429 });
     expect(await takeIn('a', 'c.jpg')).toMatchObject([{ status: 'taken' }]);
     expect(sealed).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+});
+
+test('two batches at once ask for a file in one way, and one that is refused spoils no other', async () => {
+    const { takeIn, takeBoth, files, sealed, next, slow, sent } = maker(['a', 'b']);
+    let release = () => {};
+    const stopped = new Promise<void>((resolve) => (release = resolve));
+    slow.set('b.jpg', () => stopped);
+    next.push(() => ({ results: [{ id: 'a', status: 'refused', code: 'stale', message: '' }] }));
+    const [alone, both] = [takeIn('a'), takeBoth()];
+    expect(await alone).toMatchObject([{ status: 'refused' }]);
+    release();
+    expect(await both).toMatchObject([
+        { id: 'a', status: 'taken' },
+        { id: 'b', status: 'taken' },
+    ]);
+    expect([sent, sealed, files.size]).toEqual([[['a'], ['a', 'b']], ['a.jpg', 'b.jpg'], 2]);
+});
+
+test('what couldn’t be sealed is sealed anew at the next try', async () => {
+    const { takeIn, slow, sealed } = maker(['a']);
+    slow.set('a.jpg', () => Promise.reject(new Error('worker')));
+    await expect(takeIn('a')).rejects.toThrow('worker');
+    slow.clear();
+    expect(await takeIn('a')).toMatchObject([{ status: 'taken' }]);
+    expect(sealed).toEqual(['a.jpg', 'a.jpg']);
 });
 
 test('one the drive already has is not taken in again, whatever the server lists', async () => {

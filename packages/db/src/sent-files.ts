@@ -76,6 +76,9 @@ const columns = {
     objectKey: driveObjects.objectKey,
     chunkCount: driveObjects.chunkCount,
     ciphertextSize: driveObjects.ciphertextSize,
+    contentNonce: driveObjects.contentNonce,
+    keyEnvelope: driveSentFiles.keyEnvelope,
+    body: driveSentFiles.body,
 };
 export type SentFileRow = Awaited<ReturnType<typeof read>>[number];
 function read(tx: Tx | typeof db, which: SQL) {
