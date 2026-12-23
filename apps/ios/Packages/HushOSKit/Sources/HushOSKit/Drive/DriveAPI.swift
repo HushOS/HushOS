@@ -295,8 +295,8 @@ public final class DriveAPI: Sendable {
     func requestPublic(_ path: String, query: [URLQueryItem] = []) throws -> URLRequest { try request(path, query: query) }
     func mutationPublic(_ path: String, method: String = "POST", body: [String: Any]) throws -> URLRequest { try mutation(path, method: method, body: body) }
     func performDataPublic(_ request: URLRequest, certain: Bool = false) async throws -> Data { try await performData(request, certain: certain) }
-    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil) async throws -> T {
-        try await perform(request, as: type, kept: kept)
+    func performPublic<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
+        try await perform(request, as: type, kept: kept, certain: certain)
     }
 
     /* A route outside `/api/drive` (the group routes), with the same cookie and headers. */
@@ -343,8 +343,9 @@ public final class DriveAPI: Sendable {
         return try await perform(try request("/nodes/\(nodeId)/children", query: query), as: Listing.self, certain: certain)
     }
 
-    public func versionURL(_ versionId: String, workspaceId: String) async throws -> VersionURL {
-        try await perform(try request("/versions/\(versionId)/url", query: query(workspaceId)), as: VersionURL.self)
+    /* `certain`: asked to know whether it is gone, so any 404 but the server's own is no answer (as `versions`). */
+    public func versionURL(_ versionId: String, workspaceId: String, certain: Bool = false) async throws -> VersionURL {
+        try await perform(try request("/versions/\(versionId)/url", query: query(workspaceId)), as: VersionURL.self, certain: certain)
     }
 
     public func versions(of nodeId: String, workspaceId: String, certain: Bool = false) async throws -> [VersionListView] {

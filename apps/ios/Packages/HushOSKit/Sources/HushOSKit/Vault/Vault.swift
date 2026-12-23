@@ -1568,13 +1568,17 @@ public actor Vault {
         let gate = copyGate(familyWorkspace: beganFamily ? workspace.lowercased() : nil)
         let opened = try openVersion(item)
         guard opened.versionId == versionId else { throw VersionChanged() }
-        guard var url = URL(string: try await api.versionURL(versionId, workspaceId: workspace).url) else { throw DriveAPIError.server(500, "Bad object URL") }
+        guard var url = URL(string: try await api.versionURL(versionId, workspaceId: workspace, certain: true).url) else { throw DriveAPIError.server(500, "Bad object URL") }
         for index in 0 ..< (try opened.layout).chunkCount {
-            let piece = try await Resumable.run(onExpired: { if let fresh = URL(string: (try await api.versionURL(versionId, workspaceId: workspace)).url) { url = fresh } }) {
+            let piece = try await Resumable.run(onExpired: { if let fresh = URL(string: (try await api.versionURL(versionId, workspaceId: workspace, certain: true)).url) { url = fresh } }) {
                 #if DEBUG
                 if let beforeChunk { await beforeChunk(index) }
                 #endif
-                return try chunkDecrypt(content: opened.content, index: index, ciphertext: try await api.range(url, try opened.range(index)))
+                let range = try opened.range(index)
+                let sealed = try await api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                guard UInt64(sealed.count) == range.end - range.start + 1 else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+                return try chunkDecrypt(content: opened.content, index: index, ciphertext: sealed)
             }
             // As `download`: not under a share's key once its folder is proven a family's.
             if !beganFamily, isFamilyWorkspace(workspace) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }

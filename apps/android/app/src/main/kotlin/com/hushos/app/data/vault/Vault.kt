@@ -2889,7 +2889,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var url = api.versionUrl(v.versionId, item.node.workspaceId)
         for (index in 0uL until v.layout.chunkCount) {
             val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
-                chunkDecrypt(v.content, index, api.range(url, chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)))
+                val range = chunkRange(v.content.suite, v.content.plaintextSize, v.content.thumbnailBytes, index)
+                val sealed = api.range(url, range)
+                // An answer that was cut short doesn't open either, and would pass for a file whose bytes are broken.
+                if (sealed.size.toULong() != range.end - range.start + 1uL) throw Unreachable()
+                chunkDecrypt(v.content, index, sealed)
             }
             if (closed) throw SessionEnded()
             // As `download`: not under a key its family let go of, nor under a share's once the folder is proven a family's.

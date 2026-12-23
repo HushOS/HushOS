@@ -74,7 +74,7 @@ final class Mirror {
     private static let photoTables = [
         "photos_sent": """
             (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
-            blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, ours INTEGER NOT NULL, original INTEGER NOT NULL, edited INTEGER NOT NULL, node_id TEXT NOT NULL,
+            blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, node_id TEXT NOT NULL,
             version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL, lost TEXT, owed TEXT,
             PRIMARY KEY (space, folder, photo, role))
             """,
@@ -88,8 +88,8 @@ final class Mirror {
     /* Thrown where the disk refused: a photo whose list isn't written must not be taken for one that has no row. */
     struct PhotosUnkept: Error {}
 
-    private func keepingPhotos(_ body: () -> Bool) throws {
-        guard try writing({ makePhotos() && body() }) else { throw PhotosUnkept() }
+    private func keepingPhotos(_ gate: FamilyCopyGate, _ body: () -> Bool) throws {
+        guard try gate.perform({ try writing { makePhotos() && body() } }) else { throw PhotosUnkept() }
     }
     private func photos<T>(_ sql: String, bind: [Any], row: (OpaquePointer) -> T?) throws -> [T] {
         guard makePhotos(), let rows = checkedQuery(sql, bind: bind, row: row) else { throw PhotosUnkept() }
@@ -101,21 +101,21 @@ final class Mirror {
     private func says(_ name: String, _ value: String) -> Bool { run("INSERT OR REPLACE INTO photos_state (name, value) VALUES (?, ?)", bind: [name, value]) }
 
     /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
-    func photosBegin(key: String) throws {
+    func photosBegin(key: String, gate: FamilyCopyGate) throws {
         guard try photoState("key") != key else { return }
-        try keepingPhotos { exec("UPDATE photos_sent SET print = NULL") && exec("DELETE FROM photos_read") && says("key", key) }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && says("key", key) }
     }
 
     /*
      * The library is this one, and its marks count from now on. If they began again, all the old ones go in one step: one that
      * came up a second time would pass an edit for the photo that was sent.
      */
-    func photosFollow(era: String) throws {
+    func photosFollow(era: String, gate: FamilyCopyGate) throws {
         guard try photoState("era") != era else { return }
-        try keepingPhotos { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET mark = NULL") && says("era", era) }
     }
 
-    private static let photoColumns = "photo, role, mark, print, blanked, hidden, ours, edited, node_id, version_id, asked_at, shared, lost, owed, original"
+    private static let photoColumns = "photo, role, mark, print, blanked, hidden, node_id, version_id, asked_at, shared, lost, owed"
     private static let onePhoto = "space = ? AND folder = ? AND photo = ? AND role = ?"
     private static func one(_ photo: PhotoRef, _ place: PhotoTarget) -> [Any] { [place.space, place.folder, photo.id, photo.role] }
     private static let losses: [PhotoLoss: String] = [.missing: "missing", .notBackedUp: "not-backed-up", .lostThere: "lost-there"]
@@ -125,14 +125,14 @@ final class Mirror {
     private func listed(_ row: OpaquePointer) -> (PhotoRef, ListedPhoto) {
         func maybe(_ column: Int32) -> String? { sqlite3_column_type(row, column) == SQLITE_NULL ? nil : text(row, column) }
         func flag(_ column: Int32) -> Bool { sqlite3_column_int64(row, column) != 0 }
-        let owed = (maybe(13) ?? "").split(separator: " ").compactMap { one -> PhotoOwed? in
+        let owed = (maybe(11) ?? "").split(separator: " ").compactMap { one -> PhotoOwed? in
             guard let at = one.firstIndex(of: ":") else { return nil }
             return PhotoOwed(fingerprint: String(one[one.index(after: at)...]), loss: Self.loss(one[..<at]))
         }
-        let sent = PhotoSent(mark: maybe(2), fingerprint: maybe(3), blanked: flag(4), hidden: flag(5), ours: flag(6), original: flag(14), edited: flag(7), lost: maybe(12).map(Self.loss), owed: owed)
+        let sent = PhotoSent(mark: maybe(2), fingerprint: maybe(3), blanked: flag(4), hidden: flag(5), lost: maybe(10).map(Self.loss), owed: owed)
         return (PhotoRef(id: text(row, 0), role: text(row, 1)), ListedPhoto(
-            sent: sent, copy: PhotoCopy(id: text(row, 8), versionId: text(row, 9)),
-            askedAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 10))), shared: flag(11)))
+            sent: sent, copy: PhotoCopy(id: text(row, 6), versionId: text(row, 7)),
+            askedAt: Date(timeIntervalSince1970: Double(sqlite3_column_int64(row, 8))), shared: flag(9)))
     }
 
     func photo(_ photo: PhotoRef, at place: PhotoTarget) throws -> ListedPhoto? {
@@ -140,42 +140,30 @@ final class Mirror {
     }
 
     /*
-     * `era`: the library's when the row's mark was read. If it began again since, the mark means nothing and isn't kept.
-     * `over`: the version the photo went over. Other photos that stood at it have lost their backup with that and are sent
-     * again: in one step, or the phone could stop with nobody knowing.
+     * The row as `change` makes it from what it is now, in one step: the month's question writes here while a photo is on its
+     * way. Nil leaves it alone. `era`: the library's when the row's mark was read. If it began again since, the mark means
+     * nothing and isn't kept.
      */
-    func putPhoto(_ photo: PhotoRef, at place: PhotoTarget, _ row: ListedPhoto, era: String, over: PhotoCopy? = nil) throws {
-        try keepingPhotos {
-            if let over {
-                guard run("UPDATE photos_sent SET lost = ? WHERE space = ? AND node_id = ? AND version_id = ? AND NOT (\(Self.onePhoto))",
-                          bind: [Self.losses[.missing]!, place.space, over.id, over.versionId] + Self.one(photo, place)) else { return false }
-            }
-            guard let stands = checkedQuery("SELECT value FROM photos_state WHERE name = 'era'", row: { text($0, 0) }) else { return false }
+    func changePhoto(_ photo: PhotoRef, at place: PhotoTarget, era: String, gate: FamilyCopyGate, _ change: (ListedPhoto?) -> ListedPhoto?) throws {
+        try keepingPhotos(gate) {
+            guard let stands = checkedQuery("SELECT value FROM photos_state WHERE name = 'era'", row: { text($0, 0) }),
+                  let now = checkedQuery("SELECT \(Self.photoColumns) FROM photos_sent WHERE \(Self.onePhoto)", bind: Self.one(photo, place), row: { listed($0).1 }) else { return false }
+            guard let row = change(now.first) else { return true }
             let owed = row.sent.owed.map { "\(Self.losses[$0.loss]!):\($0.fingerprint)" }.joined(separator: " ")
-            return run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: Self.one(photo, place) + [
+            return run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: Self.one(photo, place) + [
                 (stands.first == era ? row.sent.mark : nil) ?? NSNull(), row.sent.fingerprint ?? NSNull(),
-                row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.sent.ours ? 1 : 0, row.sent.edited ? 1 : 0, row.copy.id, row.copy.versionId,
-                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), owed.isEmpty ? NSNull() : owed, row.sent.original ? 1 : 0,
+                row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.copy.id, row.copy.versionId,
+                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), owed.isEmpty ? NSNull() : owed,
             ])
         }
     }
 
     /* What the month's question said of `copy`, unless another one stands for the photo by now. */
-    func photoChecked(_ photo: PhotoRef, at place: PhotoTarget, _ copy: PhotoCopy, lost: PhotoLoss?, askedAt: Date, shared: Bool) throws {
-        try keepingPhotos {
+    func photoChecked(_ photo: PhotoRef, at place: PhotoTarget, _ copy: PhotoCopy, lost: PhotoLoss?, askedAt: Date, shared: Bool, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
             run("UPDATE photos_sent SET lost = ?, asked_at = ?, shared = ? WHERE \(Self.onePhoto) AND node_id = ? AND version_id = ?", bind: [
                 lost.map { Self.losses[$0]! } ?? NSNull(), Int(askedAt.timeIntervalSince1970), shared ? 1 : 0] + Self.one(photo, place) + [copy.id, copy.versionId])
         }
-    }
-
-    /* Whether another photo stands at this file, or this one for another folder: whatever goes over it takes their backup away. */
-    func photoNeeded(by photo: PhotoRef, at place: PhotoTarget, _ copy: PhotoCopy) throws -> Bool {
-        try !photos("SELECT 1 FROM photos_sent WHERE space = ? AND node_id = ? AND NOT (\(Self.onePhoto)) LIMIT 1", bind: [place.space, copy.id] + Self.one(photo, place)) { _ in true }.isEmpty
-    }
-
-    /* Whether a photo on the list stands at this file with another version: this backup put it there. */
-    func photoOvertaken(at place: PhotoTarget, _ copy: PhotoCopy) throws -> Bool {
-        try !photos("SELECT 1 FROM photos_sent WHERE space = ? AND node_id = ? AND version_id <> ? LIMIT 1", bind: [place.space, copy.id, copy.versionId]) { _ in true }.isEmpty
     }
 
     /* The photos of this place the server said nothing of since `before`, longest ago first. */
@@ -193,8 +181,8 @@ final class Mirror {
     func photoRead(_ versionId: String) throws -> String? {
         try photos("SELECT print FROM photos_read WHERE version_id = ?", bind: [versionId]) { text($0, 0) }.first
     }
-    func putPhotoRead(_ versionId: String, _ print: String) throws {
-        try keepingPhotos { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
+    func putPhotoRead(_ versionId: String, _ print: String, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("INSERT OR REPLACE INTO photos_read (version_id, print) VALUES (?, ?)", bind: [versionId, print]) }
     }
 
     /*

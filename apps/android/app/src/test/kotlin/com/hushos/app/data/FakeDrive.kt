@@ -289,6 +289,8 @@ class FakeDrive : AutoCloseable {
 
     /* The object store's answer to a request, when this gives one (a status with no body): a download refused for good. */
     @Volatile var storeStatus: ((method: String, path: String) -> Int?)? = null
+    /* What the store sends of the bytes it was asked for, when set: an answer something on the way cut short. */
+    @Volatile var storeSends: ((ByteArray) -> ByteArray)? = null
     /* Runs after a request was handled, before its reply: true drops the reply (the work is done, the answer lost). */
     @Volatile var dropReply: ((method: String, path: String) -> Boolean)? = null
     private val workers = java.util.concurrent.Executors.newCachedThreadPool()
@@ -821,7 +823,7 @@ class FakeDrive : AutoCloseable {
             method == "GET" && parts[0] == "objects" -> {
                 val bytes = objects.getValue(parts[1])
                 val (start, end) = exchange.requestHeaders.getFirst("Range")!!.removePrefix("bytes=").split("-").map { it.toInt() }
-                val slice = bytes.copyOfRange(start, minOf(end + 1, bytes.size))
+                val slice = bytes.copyOfRange(start, minOf(end + 1, bytes.size)).let { storeSends?.invoke(it) ?: it }
                 exchange.sendResponseHeaders(206, slice.size.toLong())
                 exchange.responseBody.use { it.write(slice) }
             }

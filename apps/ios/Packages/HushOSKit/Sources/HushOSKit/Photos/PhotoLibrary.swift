@@ -24,8 +24,6 @@ public protocol PhotoLibrary: Sendable {
     func whole() async -> Bool
     /* The library's change mark of the photo as it is now; nil where it gives none. */
     func mark(of photo: PhotoRef) async -> String?
-    /* Whether the library says that nobody changed the photo since it was taken, or that every change was undone; false where it doesn't say. */
-    func untouched(_ photo: PhotoRef) async -> Bool
     /* The photo's bytes as the phone has them, handed over piece by piece; NoSuchPhoto for one the library doesn't hold any more. */
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
 }

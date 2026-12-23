@@ -44,13 +44,17 @@ struct ListedPhoto: Equatable {
 struct PhotoList {
     let mirror: Mirror
     let key: SymmetricKey
+    /* Every write goes through it: none after the session it was asked for in ended, or was suspended. */
+    let gate: FamilyCopyGate
 
-    init(_ mirror: Mirror, key: Data) throws {
+    init(_ mirror: Mirror, key: Data, gate: FamilyCopyGate) throws {
         self.mirror = mirror
+        self.gate = gate
         self.key = SymmetricKey(data: key)
         // A list that came without its key (a restore, a keychain that lost it): nothing compares equal to its fingerprints, and
-        // every photo would look like an edit. Without them it is read again, and HushOS is asked for a match.
-        try mirror.photosBegin(key: keyed("this list's key"))
+        // every photo would look like an edit. Without them it is read again, and HushOS is asked for a match. What is owed goes
+        // too: nobody could ever tell that those bytes are back, and it would be said to be lost for good.
+        try mirror.photosBegin(key: keyed("this list's key"), gate: gate)
     }
 
     /* A fingerprint as this phone keeps and compares it. */

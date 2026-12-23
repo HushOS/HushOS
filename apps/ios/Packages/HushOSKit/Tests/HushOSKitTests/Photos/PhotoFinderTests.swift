@@ -20,8 +20,6 @@ extension OnFakeDrive {
         var marks: [String: String] = [:]
         var era = "library-1"
         var exact = true
-        /* What was taken is what begins with an "a", as in "a|home": anything else is an edit. */
-        var knows = true
         var shows = true
         var reads = 0
         /* Those it can't read now: only in iCloud, and no network. */
@@ -31,7 +29,6 @@ extension OnFakeDrive {
         func take(_ id: String, _ text: String, _ mark: String) { (bytes[id], marks[id]) = (text, mark) }
         func whole() async -> Bool { shows }
         func mark(of photo: PhotoRef) async -> String? { marks[photo.id] }
-        func untouched(_ photo: PhotoRef) async -> Bool { knows && bytes[photo.id]?.first == "a" }
         /* The place is the part after the bar; a phone that hides it hands over the rest. */
         func given(_ photo: PhotoRef) throws -> Data {
             guard let whole = bytes[photo.id] else { throw NoSuchPhoto() }
@@ -52,6 +49,8 @@ extension OnFakeDrive {
         nonisolated(unsafe) static var fetched = 0
         /* What the store answers instead of the file. */
         nonisolated(unsafe) static var instead: (status: Int, bytes: Int)?
+        /* How many bytes short its answers come: something on the way cut them. */
+        nonisolated(unsafe) static var short = 0
         override func startLoading() {
             let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
             guard request.httpMethod == "GET", parts.first == "objects", let server = FakeDrive.current else { return super.startLoading() }
@@ -67,7 +66,7 @@ extension OnFakeDrive {
             let range = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst("bytes=".count).split(separator: "-").compactMap { Int($0) }
             guard range.count == 2, range[0] <= range[1], range[1] < whole.count else { client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: whole.subdata(in: range[0] ..< range[1] + 1))
+            client?.urlProtocol(self, didLoad: whole.subdata(in: range[0] ..< range[1] + 1 - Self.short))
             client?.urlProtocolDidFinishLoading(self)
         }
     }
@@ -75,7 +74,7 @@ extension OnFakeDrive {
     /* This phone, its account and the server. */
     private final class Here: @unchecked Sendable {
         let feed: FeedServer
-        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        var file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         let phone = Phone()
         let accountKey: Data
         var key: Data
@@ -85,12 +84,11 @@ extension OnFakeDrive {
         private var seq = 100
         // The server's word: what each file is said to be, where it isn't simply there and nobody else's to open.
         var said: [String: (String, Bool)] = [:]
-        var linked: Set<String> = []
         var refuses: Int?
-        var sharingDown = false
+        /* What the server answers instead of the address of a version's bytes. */
+        var noAddress: (Int, Any)?
+        var whileAsked: () -> Void = {}
         var asked: [[String: Any]] = []
-        /* Whose shares or links were asked for. */
-        var sharing: [String] = []
 
         var server: FakeDrive { feed.drive }
         var place: PhotoTarget { PhotoTarget(space: server.workspace, folder: server.a, open: false) }
@@ -107,6 +105,7 @@ extension OnFakeDrive {
         private func answer(_ method: String, _ path: [String], _ body: [String: Any]) -> (Int, Any)? {
             if path.suffix(2) == ["copies", "check"] {
                 asked.append(body)
+                whileAsked()
                 if let refuses { return (refuses, ["code": refuses == 404 ? "not-found" : "down", "message": "No."]) }
                 let items = body["items"] as? [[String: String]] ?? []
                 // As the server does (packages/drive, checkCopies): one file named twice, or more than 200, and nothing is answered.
@@ -120,13 +119,9 @@ extension OnFakeDrive {
                 }])
             }
             if method == "GET", path.count == 5, path[2] == "versions", path[4] == "url" {
-                return (200, ["url": "https://drive.test/objects/\(path[3])", "expiresAt": "2099-01-01T00:00:00Z"])
+                return noAddress ?? (200, ["url": "https://drive.test/objects/\(path[3])", "expiresAt": "2099-01-01T00:00:00Z"] as [String: Any])
             }
-            guard method == "GET", path.count == 5, path[2] == "nodes", path[4] == "shares" || path[4] == "links" else { return nil }
-            sharing.append(path[3])
-            if sharingDown { return (503, ["message": "Down."]) }
-            let link: [String: Any] = ["id": "l", "keyEpoch": 1, "hasPassword": false, "useCount": 0, "createdAt": "2026-12-01T00:00:00.000Z", "expiresAt": NSNull()]
-            return (200, [path[4]: path[4] == "links" && linked.contains(path[3]) ? [link] : []])
+            return nil
         }
 
         /* The app as its next launch finds this phone: what is on disk. */
@@ -156,19 +151,15 @@ extension OnFakeDrive {
         }
 
         /* Sent the way any file is, by the app's own upload; the list isn't told. */
-        func send(_ bytes: Data, _ name: String = "IMG_1.HEIC", over: PhotoCopy? = nil) async throws -> PhotoCopy {
+        func send(_ bytes: Data, _ name: String = "IMG_1.HEIC") async throws -> PhotoCopy {
             let url = AppGroup.temporary.appendingPathComponent(UUID().uuidString)
             try bytes.write(to: url)
             defer { try? FileManager.default.removeItem(at: url) }
-            var replaced: Opened?
-            if let over { replaced = try #require(await vault.item(over.id)) }
-            let up = try await vault.upload(fileURL: url, name: name, mime: "image/heic", in: server.a, replacing: replaced)
+            let up = try await vault.upload(fileURL: url, name: name, mime: "image/heic", in: server.a)
             changed(up.id)
             return try #require(up.photoCopy)
         }
-        func send(_ going: PhotoGoing, _ name: String = "IMG_1.HEIC") async throws -> PhotoCopy {
-            try await send(try phone.given(going.photo), name, over: going.over)
-        }
+        func send(_ going: PhotoGoing, _ name: String = "IMG_1.HEIC") async throws -> PhotoCopy { try await send(try phone.given(going.photo), name) }
         func back(_ step: PhotoStep, _ photo: PhotoRef = one) async throws -> PhotoCopy {
             let going = try goes(step, try await look(photo))
             let copy = try await send(going)
@@ -213,6 +204,14 @@ extension OnFakeDrive {
         func list() throws -> Mirror { try #require(Mirror(url: file)) }
 
         var files: Int { server.nodes.values.count { $0.parentId == server.a && $0.id != server.f } }
+        var gate: FamilyCopyGate { vault.copyGate(familyWorkspace: nil) }
+        func put(_ photo: PhotoRef, _ row: ListedPhoto, in list: Mirror? = nil) throws {
+            try (list ?? self.list()).changePhoto(photo, at: place, era: phone.era, gate: gate) { _ in row }
+        }
+        /* The month's question finds the photo's copy lost. */
+        func lose(_ photo: PhotoRef, _ copy: PhotoCopy) {
+            do { try list().photoChecked(photo, at: place, copy, lost: .missing, askedAt: clock, shared: false, gate: gate) } catch { Issue.record(error) }
+        }
         func row(_ photo: PhotoRef = one) async throws -> ListedPhoto? { try Mirror(url: file)?.photo(photo, at: place) }
     }
 
@@ -247,8 +246,11 @@ extension OnFakeDrive {
         #expect(here.files == 1)
     }
 
-    /* A favourite moves the mark and not the picture; an edit goes beside the original, and the next one over the edited file alone. */
-    @Test func anEditNeverGoesOverTheOriginal() async throws {
+    /*
+     * A favourite moves the mark and not the picture; every edit is a photo of its own beside the others. Fails if one goes over
+     * a file, or if the same picture goes up a second time: an edit undone, or made again, is what HushOS has already.
+     */
+    @Test func everyEditGoesUpBesideWhatIsThere() async throws {
         let here = try await Here()
         here.phone.take("1", "a|home", "7")
         let original = try await here.back(.send)
@@ -258,33 +260,17 @@ extension OnFakeDrive {
         _ = try await here.look()
         #expect(here.phone.reads == reads, "read once for each move of the mark")
         here.phone.take("1", "b|home", "9")
-        let first = try here.goes(.edited, try await here.look())
-        #expect(first.over == nil, "not over the original")
-        let edited = try await here.send(first, "IMG_1 (edited).HEIC")
-        try await here.finder().landed(first, as: edited, asRead: true)
+        let first = try await here.back(.edited)
         here.phone.take("1", "c|home", "10")
-        #expect(try here.goes(.edited, try await here.look()).over == edited)
-        // Not one with a link of its own, whose people see no change; and nothing is known without an answer.
-        here.linked = [edited.id]
-        #expect(try here.goes(.edited, try await here.look()).over == nil)
-        here.sharingDown = true
-        #expect(try await here.look() == .waits(Self.one))
-        // Undone: HushOS has these bytes, as the original. Another edit must not take it for the edited file.
-        here.sharingDown = false
-        here.phone.take("1", "a|home", "11")
-        #expect(try await here.look() == .settled(Self.one))
-        #expect(try await here.row()?.copy.id == original.id)
-        here.phone.take("1", "d|home", "12")
-        #expect(try here.goes(.edited, try await here.look()).over == nil)
-        // Nor where the phone can't say that the first it sent was the photo as it was taken: it may have been undone since.
-        here.phone.knows = false
-        let two = PhotoRef(id: "2")
-        here.phone.take("2", "e|home", "7")
-        _ = try await here.back(.send, two)
-        here.phone.take("2", "a2|home", "8")
-        _ = try await here.back(.edited, two)
-        here.phone.take("2", "f|home", "9")
-        #expect(try here.goes(.edited, try await here.look(two)).over == nil)
+        let sent = [original, first, try await here.back(.edited)]
+        for (mark, text, copy) in [("11", "a|home", original), ("12", "b|home", first), ("13", "a|home", original)] {
+            here.phone.take("1", text, mark)
+            #expect(try await here.look() == .settled(Self.one))
+            #expect(try await here.row()?.copy == copy)
+        }
+        let there = here.server.nodes.values.filter { $0.parentId == here.server.a && $0.id != here.server.f }
+        #expect(Set(there.compactMap { node in node.currentVersion.map { PhotoCopy(id: node.id, versionId: $0.id) } }) == Set(sent), "each as it was sent, and nothing else")
+        #expect(there.count == 3 && there.allSatisfy { $0.trashedAt == nil })
     }
 
     /* Uploaded by hand before backup was on. Only a copy the server vouches for, where a copy counts, stands for the photo. */
@@ -337,13 +323,22 @@ extension OnFakeDrive {
         here.phone.take("1", "a|home", "7")
         here.phone.take("2", "b|home", "7")
         let before = Store.fetched
-        // As long as both, and neither.
+        // As long as both, and neither. Both asked about at once: a photo with many of its length would never get to the last.
         _ = try here.goes(.send, try await here.look(PhotoRef(id: "2")))
+        #expect(here.asked.count == 1)
         #expect(try await here.look() == .settled(Self.one))
         let row = try #require(try await here.row())
-        #expect(row.copy.id == old.id && !row.sent.ours, "found there, not sent by this backup")
+        #expect(row.copy.id == old.id)
         _ = try here.goes(.send, try await here.look(PhotoRef(id: "2")))
         #expect(Store.fetched - before == 2, "each of the two read once")
+        // Thrown away in HushOS, by a person who sent it with an older app: it doesn't come back.
+        let (four, thrown) = (PhotoRef(id: "4"), try await here.send(Data("thrown|home".utf8)))
+        try here.says(thrown.id, [:])
+        here.trash(thrown.id)
+        here.phone.take("4", "thrown|home", "7")
+        here.asked = []
+        #expect(try await here.look(four) == .settled(four))
+        #expect(here.asked.count == 1, "one answer, used to the end")
         // One HushOS can't hand over now may be this very photo: it waits. One that isn't in its store any more is no copy.
         let three = PhotoRef(id: "3")
         let big = try await here.send(Data("quite another|home".utf8))
@@ -353,6 +348,20 @@ extension OnFakeDrive {
         // More than was asked for: said once, not a reason to try again for minutes.
         Store.instead = (206, 1 << 20)
         #expect(try await here.look(three) == .waits(three))
+        Store.instead = nil
+        func says(_ status: Int, _ code: String?) { here.noAddress = (status, code.map { ["message": "No.", "code": $0] } ?? ["message": "No."]) }
+        for (status, code) in [(404, nil), (400, "invalid"), (403, "forbidden")] as [(Int, String?)] {
+            says(status, code)
+            #expect(try await here.look(three) == .waits(three), "not HushOS's word on the file (\(status))")
+        }
+        // Nothing gets further with this app, and the person has to hear of it.
+        says(426, "outdated")
+        await #expect { try await here.look(three) } throws: { if case DriveAPIError.server(426, _) = $0 { true } else { false } }
+        for (status, code) in [(404, "not-found"), (409, "not-ready")] {
+            says(status, code)
+            _ = try here.goes(.send, try await here.look(three))
+        }
+        here.noAddress = nil
         Store.instead = (404, 0)
         _ = try here.goes(.send, try await here.look(three))
         Store.instead = nil
@@ -387,138 +396,70 @@ extension OnFakeDrive {
         #expect(Set(here.asked.flatMap(named)) == all)
         here.said[try #require(here.asked.last.flatMap { named($0).last })] = ("there", true)
         #expect(try await here.look(three) == .settled(three))
-        let sent = PhotoSent(mark: "7", fingerprint: "x", blanked: false, hidden: false, ours: true, original: true, edited: false, lost: nil, owed: [])
+        let sent = PhotoSent(mark: "7", fingerprint: "x", blanked: false, hidden: false, lost: nil, owed: [])
         let list = try here.list()
         for at in 0 ..< 201 {
-            try list.putPhoto(PhotoRef(id: "m\(at)"), at: here.place, ListedPhoto(sent: sent, copy: PhotoCopy(id: UUID().uuidString, versionId: UUID().uuidString), askedAt: here.clock, shared: false), era: here.phone.era)
+            try here.put(PhotoRef(id: "m\(at)"), ListedPhoto(sent: sent, copy: PhotoCopy(id: UUID().uuidString, versionId: UUID().uuidString), askedAt: here.clock, shared: false), in: list)
         }
         here.clock += 31 * 24 * 60 * 60
         #expect(try await here.finder().recheck(most: 300) == 204, "the month's question")
     }
 
-    /* The phone hid the place, then shows it: the original goes over the very version that was sent, unless somebody was given that file. */
-    @Test func anOriginalWaitsForTheServersWordOnWhoHasTheFile() async throws {
+    /*
+     * The phone hid the place, then shows it: what was sent stays as it is, and nothing goes up for the place alone, nor for a
+     * favourite after that. Fails if a whole library goes up a second time, or if an edit is passed over.
+     */
+    @Test func aPlaceThatIsShownLaterSendsNothing() async throws {
         let here = try await Here()
         here.phone.shows = false
         here.phone.take("1", "a|home", "7")
         let blanked = try await here.back(.send)
         here.phone.shows = true
-        here.sharingDown = true
-        #expect(try await here.look() == .waits(Self.one))
-        here.sharingDown = false
-        #expect(try here.goes(.original, try await here.look()).over == blanked)
-        // A link made a moment ago, which this phone's tree hasn't heard of.
-        here.linked = [blanked.id]
-        #expect(try here.goes(.edited, try await here.look()).over == nil)
-        // A mark that an edit can keep doesn't say that this is the picture that was sent.
-        here.linked = []
-        here.phone.exact = false
-        #expect(try here.goes(.edited, try await here.look()).over == nil)
-    }
-
-    /*
-     * Somebody was given the copy without its place, so the original goes beside it. It is found there if the phone stops
-     * before its list has it, and stays when the photo is edited. Fails if the only whole original is replaced.
-     */
-    @Test func anOriginalBesideItsBlankedCopyStaysForGood() async throws {
-        let here = try await Here()
-        here.phone.shows = false
-        here.phone.take("1", "a|home", "7")
-        here.linked = [try await here.back(.send).id]
-        here.phone.shows = true
-        let beside = try here.goes(.edited, try await here.look())
-        let original = try await here.send(beside)
-        let row = try #require(try await here.row())
-        #expect(try await here.look() == .settled(Self.one), "found, not sent once more")
-        #expect(try await here.row()?.copy == original)
+        #expect(try await here.look() == .settled(Self.one))
+        let reads = here.phone.reads
+        _ = try await here.look()
+        #expect(here.phone.reads == reads, "read once for it")
+        here.phone.marks["1"] = "8"
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(try await here.row()?.copy == blanked)
+        here.phone.take("1", "b|home", "9")
+        _ = try await here.back(.edited)
+        #expect(here.server.nodes[blanked.id]?.currentVersion?.id == blanked.versionId)
         #expect(here.files == 2)
-        // The same, had its landing been written.
-        try here.list().putPhoto(Self.one, at: here.place, row, era: here.phone.era)
-        try await here.finder().landed(beside, as: original, asRead: true)
-        here.phone.take("1", "b|home", "8")
-        #expect(try here.goes(.edited, try await here.look()).over == nil)
+        // Edited before the phone had read it with its place: it can't tell, so it isn't passed over.
+        let two = PhotoRef(id: "2")
+        here.phone.shows = false
+        here.phone.take("2", "c|home", "7")
+        _ = try await here.back(.send, two)
+        here.phone.shows = true
+        here.phone.take("2", "d|home", "8")
+        _ = try here.goes(.edited, try await here.look(two))
     }
 
-    /*
-     * The edited file of one photo is the backup of another, which has the same bytes: the next edit doesn't take it away. Fails
-     * if the other photo is called backed up while its only copy is an earlier version that goes.
-     */
-    @Test func aFileAnotherPhotoStandsAtIsNotReplaced() async throws {
-        let two = PhotoRef(id: "2"), three = PhotoRef(id: "3")
-        do {
-            let here = try await Here()
-            here.phone.take("1", "a|home", "7")
-            _ = try await here.back(.send)
-            here.phone.take("1", "b|home", "8")
-            _ = try await here.back(.edited)
-            here.phone.take("1", "c|home", "9")
-            here.phone.take("2", "b|home", "7")
-            // Both looked at at once, the edit first.
-            _ = try await here.vault.sync()
-            let both = try await here.finder().find([Self.one, two])
-            #expect(both[1] == .settled(two))
-            #expect(try here.goes(.edited, both[0]).over == nil)
-            #expect(try here.goes(.edited, try await here.look()).over == nil)
-        }
-        // Found there while the edit was on its way over it: that one has to go up again, and isn't called backed up until then.
+    /* The month's question answers while a look is under way. Fails if the look writes over it what it had read before. */
+    @Test func aLossFoundDuringALookStays() async throws {
         let here = try await Here()
         here.phone.take("1", "a|home", "7")
-        _ = try await here.back(.send)
-        here.phone.take("1", "b|home", "8")
-        let edited = try await here.back(.edited)
-        here.phone.take("1", "c|home", "9")
-        let over = try here.goes(.edited, try await here.look())
-        #expect(over.over == edited)
-        here.phone.take("3", "b|home", "7")
-        #expect(try await here.look(three) == .settled(three))
-        try await here.finder().landed(over, as: try await here.send(over), asRead: true)
+        let copy = try await here.back(.send)
+        here.phone.marks["1"] = "8"
+        here.phone.whileReading = { here.lose(Self.one, copy) }
+        #expect(try await here.look() == .settled(Self.one))
+        here.phone.whileReading = {}
         #expect(try await here.finder().lost() == [.notBackedUp: 1])
-        let again = try here.goes(.send, try await here.look(three))
-        try await here.finder().landed(again, as: try await here.send(again, "IMG_3.HEIC"), asRead: true)
-        #expect(try await here.finder().lost() == [:])
-    }
-
-    /*
-     * Edits that wait for one another: 3 is found where 1 was going over, and 4 where 2 was. Each photo is decided and each
-     * question asked once, or a phone would go on asking for as long as it is awake.
-     */
-    @Test func aLookEndsHoweverThePhotosStandToEachOther() async throws {
-        let here = try await Here()
-        let two = PhotoRef(id: "2"), three = PhotoRef(id: "3"), four = PhotoRef(id: "4")
-        here.phone.take("1", "a|home", "7")
+        // An edit that HushOS already has: the photo stands at that file from now on, and the original is still lost.
+        let two = PhotoRef(id: "2"), three = PhotoRef(id: "3")
         here.phone.take("2", "a2|home", "7")
-        for photo in [Self.one, two] { _ = try await here.back(.send, photo) }
-        here.phone.take("1", "b|home", "8")
-        here.phone.take("2", "c|home", "8")
-        for photo in [Self.one, two] { _ = try await here.back(.edited, photo) }
-        here.phone.take("1", "d|home", "9")
-        here.phone.take("2", "e|home", "9")
-        here.phone.take("3", "b|home", "7")
-        here.phone.take("4", "c|home", "7")
-        _ = try await here.vault.sync()
-        (here.phone.reads, here.asked, here.sharing) = (0, [], [])
-        let found = try await here.finder().find([Self.one, two, three, four])
-        #expect(Array(found.suffix(2)) == [.settled(three), .settled(four)])
-        for photo in found.prefix(2) { #expect(try here.goes(.edited, photo).over == nil) }
-        #expect(here.phone.reads == 4)
-        #expect(here.asked.count == 1)
-        // The shares and the links of the two files, once.
-        #expect(here.sharing.count == 4)
-    }
-
-    /* Another device put its own version over the edited file: the next edit doesn't name the one that was, and isn't refused for ever. */
-    @Test func onlyTheVersionThatWasSentIsReplaced() async throws {
-        let here = try await Here()
-        here.phone.take("1", "a|home", "7")
-        _ = try await here.back(.send)
-        here.phone.take("1", "b|home", "8")
-        let edited = try await here.back(.edited)
-        here.phone.take("1", "c|home", "9")
-        #expect(try here.goes(.edited, try await here.look()).over == edited)
-        try here.replace(edited.id)
-        #expect(try here.goes(.edited, try #require(try await here.finder().find([Self.one]).first)).over == nil, "the server knows, the tree not yet")
-        here.said[edited.id] = ("there", true)
-        #expect(try here.goes(.edited, try await here.look()).over == nil, "the tree knows")
+        let original = try await here.back(.send, two)
+        here.phone.take("3", "b2|home", "7")
+        _ = try await here.back(.send, three)
+        here.phone.take("2", "b2|home", "8")
+        here.whileAsked = { here.lose(two, original) }
+        #expect(try await here.look(two) == .settled(two))
+        here.whileAsked = {}
+        #expect(try await here.finder().lost() == [.notBackedUp: 2])
+        // Without the list's key nobody could ever tell that those bytes are back: it isn't said for good.
+        here.key = try randomBytes(length: 32)
+        #expect(try await here.finder().lost() == [.notBackedUp: 1])
     }
 
     /* Half of the old bytes and half of the new ones: nothing is decided, and it is read again though the mark is what it was. */
@@ -538,9 +479,9 @@ extension OnFakeDrive {
         _ = try await here.back(.send, two)
         here.phone.marks["2"] = "8"
         here.phone.whileReading = { [phone = here.phone] in phone.marks["2"] = "9" }
-        try await here.launch(whole: false)
+        here.feed.refusal = 503
         #expect(try await here.finder().find([two]) == [.waits(two)])
-        try await here.launch()
+        here.feed.refusal = nil
         here.phone.whileReading = {}
         here.phone.take("2", "b2|home", "7")
         _ = try here.goes(.edited, try await here.look(two))
@@ -599,9 +540,9 @@ extension OnFakeDrive {
         let row = try #require(try await here.row())
         let list = try here.list()
         sqlite3_commit_hook(list.db, { _ in 1 }, nil)
-        #expect(throws: Mirror.PhotosUnkept.self) { try list.photosFollow(era: "library-2") }
-        #expect(throws: Mirror.PhotosUnkept.self) { try list.putPhoto(PhotoRef(id: "2"), at: here.place, row, era: here.phone.era) }
-        #expect(throws: Mirror.PhotosUnkept.self) { try list.photoChecked(Self.one, at: here.place, copy, lost: .missing, askedAt: here.clock, shared: false) }
+        #expect(throws: Mirror.PhotosUnkept.self) { try list.photosFollow(era: "library-2", gate: here.gate) }
+        #expect(throws: Mirror.PhotosUnkept.self) { try here.put(PhotoRef(id: "2"), row, in: list) }
+        #expect(throws: Mirror.PhotosUnkept.self) { try list.photoChecked(Self.one, at: here.place, copy, lost: .missing, askedAt: here.clock, shared: false, gate: here.gate) }
         #expect(try await here.row() == row)
     }
 
@@ -628,13 +569,67 @@ extension OnFakeDrive {
         _ = try here.goes(.edited, try await here.look(all: true))
     }
 
-    /* Without the whole tree nobody knows what is there: nothing is sent twice, and nothing called backed up. */
+    /* Without the whole tree as it is now nobody knows what is there: her other phone sent the photo a moment ago. Fails if it is sent twice. */
     @Test func nothingIsDecidedWithoutTheTree() async throws {
         let here = try await Here()
         here.phone.take("1", "a|home", "7")
-        _ = try await here.send(try here.goes(.send, try await here.look()))
-        try await here.launch(whole: false)
+        let going = try here.goes(.send, try await here.look())
+        let this = here.vault
+        try await here.launch()
+        _ = try await here.send(going)
+        here.vault = this
+        here.feed.refusal = 503
         #expect(try await here.finder().find([Self.one]) == [.waits(Self.one)])
+        here.feed.refusal = nil
+        #expect(try await here.finder().find([Self.one]) == [.settled(Self.one)])
+        #expect(here.files == 1)
+        // Just started, and nothing opened yet.
+        try await here.launch(whole: false)
+        here.feed.refusal = 503
+        here.phone.take("2", "b|home", "7")
+        #expect(try await here.finder().find([PhotoRef(id: "2")]) == [.waits(PhotoRef(id: "2"))])
+        // A folder nobody told this phone of, in its first fill: what is in it may be the photo.
+        here.feed.refusal = nil
+        here.file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        here.feed.hide([here.server.b])
+        try await here.launch(whole: false)
+        _ = await here.vault.buildCatalogue()
+        #expect(try await here.finder().find([PhotoRef(id: "2")]) == [.waits(PhotoRef(id: "2"))])
+        here.changed(here.server.b)
+        _ = try here.goes(.send, try #require(try await here.finder().find([PhotoRef(id: "2")]).first))
+    }
+
+    /* A lost file goes back where it was, not where somebody has moved it out of since. */
+    @Test func aLostFileIsJudgedWhereItIsNow() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        let copy = try await here.back(.send)
+        let (row, folder) = (try #require(here.server.nodes[copy.id]), try #require(here.server.nodes[here.server.b]))
+        let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: here.server.workspace, nodeId: copy.id, parentId: folder.id, parentKeyEpoch: folder.keyEpoch, keyEpoch: row.keyEpoch),
+                                   parentKey: try here.server.serverKeyForTests(folder.id), nodeKey: try here.server.serverKeyForTests(copy.id))
+        here.server.nodes[copy.id] = row.placed(folder.id, parentKeyEpoch: folder.keyEpoch, keyEnvelope: base64urlEncode(bytes: wrapped), changeSeq: 0)
+        here.changed(copy.id)
+        here.said[copy.id] = ("missing", true)
+        here.clock += 31 * 24 * 60 * 60
+        here.feed.refusal = 503
+        #expect(try await here.finder().recheck() == 0, "nobody knows where it is, so it is asked again")
+        here.feed.refusal = nil
+        #expect(try await here.finder().recheck() == 1)
+        #expect(try await here.finder().lost() == [.notBackedUp: 1])
+        #expect(try await here.look() == .settled(Self.one), "not put back")
+    }
+
+    /* Signed out while a photo is on its way: its landing isn't written into what the next account finds. */
+    @Test func nothingIsWrittenAfterTheSignOut() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        let finder = try await here.finder()
+        let found = try #require(try await finder.find([Self.one]).first)
+        let going = try here.goes(.send, found)
+        let copy = try await here.send(going)
+        TemporaryCopies.endAccount(here.epoch)
+        await #expect(throws: (any Error).self) { try await finder.landed(going, as: copy, asRead: true) }
+        #expect(try await here.row() == nil)
     }
 
     /*
@@ -693,7 +688,6 @@ extension OnFakeDrive {
         #expect(try await here.finder().lost() == [.notBackedUp: 1])
         here.phone.take("1", "a|home", "10")
         let undone = try here.goes(.edited, try await here.look())
-        #expect(undone.over == nil)
         try await here.finder().landed(undone, as: try await here.send(undone), asRead: true)
         #expect(try await here.finder().lost() == [:])
     }

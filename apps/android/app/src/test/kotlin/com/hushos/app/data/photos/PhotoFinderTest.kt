@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
@@ -61,12 +62,11 @@ class PhotoFinderTest {
 
     // The server's word: what each file is said to be, where it isn't simply there and nobody else's to open.
     private val said = HashMap<String, Pair<String, Boolean>>()
-    private val linked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     @Volatile private var refuses: Int? = null
-    @Volatile private var sharingDown = false
+    /* What the server answers instead of the address of a version's bytes. */
+    @Volatile private var noAddress: Pair<Int, JSONObject>? = null
+    @Volatile private var whileAsked: () -> Unit = {}
     private val asked = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
-    /* Whose shares or links were asked for. */
-    private val sharing = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     /* A library that can do what the real ones do. */
     private class Phone : PhotoLibrary {
@@ -74,8 +74,6 @@ class PhotoFinderTest {
         val marks = HashMap<String, String?>()
         override var era = "library-1"
         override var exact = true
-        /* What was taken is what begins with an "a", as in "a|home": anything else is an edit. */
-        var knows = true
         var shows = true
         var reads = 0
         val broken = HashSet<String>()
@@ -84,7 +82,6 @@ class PhotoFinderTest {
         fun take(id: String, text: String, mark: String?) { bytes[id] = text.toByteArray(); marks[id] = mark }
         override fun whole() = shows
         override fun mark(photo: PhotoRef) = marks[photo.id]
-        override fun untouched(photo: PhotoRef) = knows && bytes[photo.id]?.firstOrNull() == 'a'.code.toByte()
         override fun open(photo: PhotoRef): InputStream {
             if (photo.id in broken) throw java.io.IOException("the phone can't read it now")
             val whole = bytes[photo.id] ?: throw NoSuchPhoto()
@@ -107,6 +104,7 @@ class PhotoFinderTest {
             when {
                 path.takeLast(2) == listOf("copies", "check") -> {
                     asked += body
+                    whileAsked()
                     // As the server does (packages/drive, checkCopies): one file named twice, or more than 200, and nothing is answered.
                     val named = items(body).map { it.first.lowercase() }
                     if (named.isEmpty() || named.size > 200 || named.toSet().size != named.size) return@handler 400 to JSONObject().put("code", "invalid").put("message", "An item is named twice.")
@@ -120,11 +118,7 @@ class PhotoFinderTest {
                         JSONObject().put("id", id).put("state", state).put("placed", placed)
                     })))
                 }
-                method == "GET" && path.size == 4 && path[1] == "nodes" && path[3] in listOf("shares", "links") -> when {
-                    !sharing.add(path[2]) || sharingDown -> 503 to JSONObject().put("message", "Down.")
-                    path[3] == "links" && path[2] in linked -> 200 to JSONObject().put("links", JSONArray().put(link(path[2])))
-                    else -> 200 to JSONObject().put(path[3], JSONArray())
-                }
+                noAddress != null && path.lastOrNull() == "url" -> noAddress
                 else -> null
             }
         }
@@ -142,8 +136,6 @@ class PhotoFinderTest {
     }
 
     private fun items(body: JSONObject) = body.getJSONArray("items").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }.map { it.getString("id") to it.getString("versionId") }
-    private fun link(node: String) = JSONObject().put("id", UUID.randomUUID().toString()).put("nodeId", node).put("createdAt", "2026-12-01T00:00:00Z")
-        .put("expiresAt", JSONObject.NULL).put("hasPassword", false).put("keyEpoch", 1).put("secretEnvelope", "").put("tokenEnvelope", "").put("suspendedAt", JSONObject.NULL)
 
     private fun finder(at: PhotoTarget = place) = PhotoFinder(vault, phone, at) { clock }
     private fun look(photo: PhotoRef = one, at: PhotoTarget = place, all: Boolean = false): PhotoFound { vault.sync(); return finder(at).find(listOf(photo), all).single() }
@@ -152,8 +144,7 @@ class PhotoFinderTest {
     /* Sent the way any file is, by the app's own upload; the list isn't told. */
     private fun send(goes: PhotoFound.Goes, name: String = "IMG_1.HEIC"): Copy {
         val file = File(context.cacheDir, UUID.randomUUID().toString()).apply { writeBytes(phone.open(goes.photo).use { it.readBytes() }) }
-        val over = goes.over?.let { vault.item(it.id) }
-        val up = vault.upload(file, name, "image/heic", camera, over)
+        val up = vault.upload(file, name, "image/heic", camera)
         return Copy(up.id, up.node.currentVersion!!.id)
     }
     private fun back(step: PhotoStep, photo: PhotoRef = one, at: PhotoTarget = place): Copy {
@@ -162,6 +153,7 @@ class PhotoFinderTest {
     }
     private fun files() = server.children(camera).size
     private fun list() = PhotoList(context, vault.mirror, server.userId)
+    private fun put(photo: PhotoRef, row: ListedPhoto) = list().change(place, photo, phone.era) { row }
     private fun row(photo: PhotoRef = one): ListedPhoto? = list().of(place, photo)
     private fun month(at: PhotoTarget = place): Int { clock += 31L * 24 * 60 * 60_000; vault.sync(); return finder(at).recheck() }
     /* What the app keeps on the disk outside its databases. */
@@ -198,9 +190,12 @@ class PhotoFinderTest {
         assertEquals(1, files())
     }
 
-    /* A favourite moves the mark and not the picture; an edit goes beside the original, and the next one over the edited file alone. */
+    /*
+     * A favourite moves the mark and not the picture; every edit is a photo of its own beside the others. Fails if one goes over
+     * a file, or if the same picture goes up a second time: an edit undone, or made again, is what HushOS has already.
+     */
     @Test
-    fun anEditNeverGoesOverTheOriginal() {
+    fun everyEditGoesUpBesideWhatIsThere() {
         phone.take("1", "a|home", "7")
         val original = back(PhotoStep.SEND)
         phone.marks["1"] = "8"
@@ -209,32 +204,17 @@ class PhotoFinderTest {
         look()
         assertEquals("read once for each move of the mark", reads, phone.reads)
         phone.take("1", "b|home", "9")
-        val first = goes(PhotoStep.EDITED, look())
-        assertNull("not over the original", first.over)
-        val edited = send(first, "IMG_1 (edited).HEIC").also { finder().landed(first, it, asRead = true) }
+        val first = back(PhotoStep.EDITED)
         phone.take("1", "c|home", "10")
-        assertEquals(edited, goes(PhotoStep.EDITED, look()).over)
-        // Not one with a link of its own, whose people see no change; and nothing is known without an answer.
-        linked += edited.id
-        assertNull(goes(PhotoStep.EDITED, look()).over)
-        sharingDown = true
-        assertEquals(PhotoFound.Waits(one), look())
-        // Undone: HushOS has these bytes, as the original. Another edit must not take it for the edited file.
-        sharingDown = false
-        phone.take("1", "a|home", "11")
-        assertEquals(PhotoFound.Settled(one), look())
-        assertEquals(original.id, row()!!.copy.id)
-        phone.take("1", "d|home", "12")
-        assertNull(goes(PhotoStep.EDITED, look()).over)
-        // Nor where the phone can't say that the first it sent was the photo as it was taken: it may have been undone since.
-        phone.knows = false
-        val two = PhotoRef("2")
-        phone.take("2", "e|home", "7")
-        back(PhotoStep.SEND, two)
-        phone.take("2", "a2|home", "8")
-        back(PhotoStep.EDITED, two)
-        phone.take("2", "f|home", "9")
-        assertNull(goes(PhotoStep.EDITED, look(two)).over)
+        val sent = listOf(original, first, back(PhotoStep.EDITED))
+        for ((mark, text, copy) in listOf(Triple("11", "a|home", original), Triple("12", "b|home", first), Triple("13", "a|home", original))) {
+            phone.take("1", text, mark)
+            assertEquals(PhotoFound.Settled(one), look())
+            assertEquals(copy, row()!!.copy)
+        }
+        assertEquals("each as it was sent, and nothing else", sent.toSet(), server.children(camera).map { Copy(it.id, it.version!!.id) }.toSet())
+        assertEquals(sent.map { camera }, sent.map { server.node(it.id).parentId })
+        assertTrue(sent.none { server.node(it.id).trashedAt != null })
     }
 
     /* Uploaded by hand before backup was on. Only a copy the server vouches for, where a copy counts, stands for the photo. */
@@ -284,15 +264,21 @@ class PhotoFinderTest {
         server.file(camera, "IMG_2.HEIC", "z|home".toByteArray())
         phone.take("1", "a|home", "7")
         phone.take("2", "b|home", "7")
-        // As long as both, and neither.
+        // As long as both, and neither. Both asked about at once: a photo with many of its length would never get to the last.
         goes(PhotoStep.SEND, look(PhotoRef("2")))
+        assertEquals(1, asked.size)
         assertEquals(PhotoFound.Settled(one), look())
         assertEquals(old, row()!!.copy.id)
-        assertFalse("found there, not sent by this backup", row()!!.sent.ours)
         fun fetched() = server.requests.count { "/store/objects/" in it }
         val (before, disk) = fetched() to kept()
         goes(PhotoStep.SEND, look(PhotoRef("2")))
         assertEquals("each of the two read once", 2, fetched().also { assertEquals(before, it) })
+        // Thrown away in HushOS, by a person who sent it with an older app: it doesn't come back.
+        server.trash(server.file(camera, "IMG_4.HEIC", "thrown|home".toByteArray()))
+        phone.take("4", "thrown|home", "7")
+        asked.clear()
+        assertEquals(PhotoFound.Settled(PhotoRef("4")), look(PhotoRef("4")))
+        assertEquals("one answer, used to the end", 1, asked.size)
         // One HushOS can't hand over now may be this very photo: it waits. One that isn't in its store any more is no copy.
         val big = "q".repeat(9_000_000)
         server.file(camera, "IMG_3.HEIC", big.toByteArray())
@@ -301,6 +287,23 @@ class PhotoFinderTest {
         server.storeStatus = { _, _ -> if (pieces++ == 0) null else 500 }
         assertEquals(PhotoFound.Waits(PhotoRef("3")), look(PhotoRef("3")))
         assertTrue("stopped between two pieces", pieces > 1)
+        server.storeStatus = null
+        server.storeSends = { it.copyOf(it.size - 1) }
+        assertEquals("cut short on the way", PhotoFound.Waits(PhotoRef("3")), look(PhotoRef("3")))
+        server.storeSends = null
+        fun says(status: Int, code: String?) { noAddress = status to JSONObject().put("message", "No.").apply { code?.let { put("code", it) } } }
+        for ((status, code) in listOf(404 to null, 400 to "invalid", 403 to "forbidden")) {
+            says(status, code)
+            assertEquals("not HushOS's word on the file ($status)", PhotoFound.Waits(PhotoRef("3")), look(PhotoRef("3")))
+        }
+        // Nothing gets further with this app, and the person has to hear of it.
+        says(426, "outdated")
+        assertEquals(426, assertThrows(ApiError::class.java) { look(PhotoRef("3")) }.status)
+        for ((status, code) in listOf(404 to "not-found", 409 to "not-ready")) {
+            says(status, code)
+            goes(PhotoStep.SEND, look(PhotoRef("3")))
+        }
+        noAddress = null
         server.storeStatus = { _, _ -> 404 }
         goes(PhotoStep.SEND, look(PhotoRef("3")))
         // Signed out between two pieces: the rest is nobody's here.
@@ -334,131 +337,69 @@ class PhotoFinderTest {
         assertEquals(many.toSet(), asked.flatMap { items(it) }.map { it.first }.toSet())
         said[items(asked.last()).last().first] = "there" to true
         assertEquals(PhotoFound.Settled(PhotoRef("3")), look(PhotoRef("3")))
-        val sent = PhotoSent("7", "x", blanked = false, hidden = false, ours = true, original = true, edited = false, lost = null, owed = emptyList())
+        val sent = PhotoSent("7", "x", blanked = false, hidden = false, lost = null, owed = emptyList())
         clock += 31L * 24 * 60 * 60_000
-        repeat(201) { list().put(place, PhotoRef("m$it"), ListedPhoto(sent, Copy(UUID.randomUUID().toString(), UUID.randomUUID().toString()), clock, false), phone.era) }
+        repeat(201) { put(PhotoRef("m$it"), ListedPhoto(sent, Copy(UUID.randomUUID().toString(), UUID.randomUUID().toString()), clock, false)) }
         clock += 31L * 24 * 60 * 60_000
         assertEquals("the month's question", 204, finder().recheck(most = 300))
     }
 
-    /* The phone hid the place, then shows it: the original goes over the very version that was sent, unless somebody was given that file. */
+    /*
+     * The phone hid the place, then shows it: what was sent stays as it is, and nothing goes up for the place alone, nor for a
+     * favourite after that. Fails if a whole library goes up a second time, or if an edit is passed over.
+     */
     @Test
-    fun anOriginalWaitsForTheServersWordOnWhoHasTheFile() {
+    fun aPlaceThatIsShownLaterSendsNothing() {
         phone.shows = false
         phone.take("1", "a|home", "7")
         val blanked = back(PhotoStep.SEND)
         phone.shows = true
-        sharingDown = true
-        assertEquals(PhotoFound.Waits(one), look())
-        sharingDown = false
-        assertEquals(blanked, goes(PhotoStep.ORIGINAL, look()).over)
-        // A link made a moment ago, which this phone's tree hasn't heard of.
-        linked += blanked.id
-        assertNull(goes(PhotoStep.EDITED, look()).over)
-        // A mark that an edit can keep doesn't say that this is the picture that was sent.
-        linked.clear()
-        phone.exact = false
-        assertNull(goes(PhotoStep.EDITED, look()).over)
-    }
-
-    /*
-     * Somebody was given the copy without its place, so the original goes beside it. It is found there if the phone stops
-     * before its list has it, and stays when the photo is edited. Fails if the only whole original is replaced.
-     */
-    @Test
-    fun anOriginalBesideItsBlankedCopyStaysForGood() {
-        phone.shows = false
-        phone.take("1", "a|home", "7")
-        linked += back(PhotoStep.SEND).id
-        phone.shows = true
-        val beside = goes(PhotoStep.EDITED, look())
-        val original = send(beside)
-        val row = row()
-        assertEquals("found, not sent once more", PhotoFound.Settled(one), look())
-        assertEquals(original, row()!!.copy)
+        assertEquals(PhotoFound.Settled(one), look())
+        val reads = phone.reads
+        look()
+        assertEquals("read once for it", reads, phone.reads)
+        phone.marks["1"] = "8"
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals(blanked, row()!!.copy)
+        phone.take("1", "b|home", "9")
+        back(PhotoStep.EDITED)
+        assertEquals(blanked.versionId, server.node(blanked.id).version!!.id)
         assertEquals(2, files())
-        // The same, had its landing been written.
-        list().put(place, one, row!!, phone.era)
-        finder().landed(beside, original, asRead = true)
-        phone.take("1", "b|home", "8")
-        assertNull(goes(PhotoStep.EDITED, look()).over)
+        // Edited before the phone had read it with its place: it can't tell, so it isn't passed over.
+        val two = PhotoRef("2")
+        phone.shows = false
+        phone.take("2", "c|home", "7")
+        back(PhotoStep.SEND, two)
+        phone.shows = true
+        phone.take("2", "d|home", "8")
+        goes(PhotoStep.EDITED, look(two))
     }
 
-    /*
-     * The edited file of one photo is the backup of another, which has the same bytes: the next edit doesn't take it away. Fails
-     * if the other photo is called backed up while its only copy is an earlier version that goes.
-     */
+    /* The month's question answers while a look is under way. Fails if the look writes over it what it had read before. */
     @Test
-    fun aFileAnotherPhotoStandsAtIsNotReplaced() {
-        val (two, three) = PhotoRef("2") to PhotoRef("3")
+    fun aLossFoundDuringALookStays() {
+        fun found(photo: PhotoRef, copy: Copy) = list().checked(place, photo, copy, PhotoLoss.MISSING, clock, shared = false)
         phone.take("1", "a|home", "7")
-        back(PhotoStep.SEND)
-        phone.take("1", "b|home", "8")
-        val edited = back(PhotoStep.EDITED)
-        phone.take("1", "c|home", "9")
-        phone.take("2", "b|home", "7")
-        // Both looked at at once, the edit first.
-        vault.sync()
-        val (edit, found) = finder().find(listOf(one, two))
-        assertEquals(PhotoFound.Settled(two), found)
-        assertNull(goes(PhotoStep.EDITED, edit).over)
-        assertNull(goes(PhotoStep.EDITED, look()).over)
-        // Found there while the edit was on its way over it: that one has to go up again, and isn't called backed up until then.
-        phone.bytes.remove("2")
-        context.openOrCreateDatabase("mirror.db", Context.MODE_PRIVATE, null).use { it.delete("photos_sent", "photo = '2'", null) }
-        val over = goes(PhotoStep.EDITED, look())
-        assertEquals(edited, over.over)
-        phone.take("3", "b|home", "7")
-        assertEquals(PhotoFound.Settled(three), look(three))
-        finder().landed(over, send(over), asRead = true)
+        val copy = back(PhotoStep.SEND)
+        phone.marks["1"] = "8"
+        phone.whileReading = { found(one, copy) }
+        assertEquals(PhotoFound.Settled(one), look())
+        phone.whileReading = {}
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
-        val again = goes(PhotoStep.SEND, look(three))
-        finder().landed(again, send(again, "IMG_3.HEIC"), asRead = true)
-        assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
-    }
-
-    /*
-     * Edits that wait for one another: 3 is found where 1 was going over, and 4 where 2 was. Each photo is decided and each
-     * question asked once, or a phone would go on asking for as long as it is awake.
-     */
-    @Test
-    fun aLookEndsHoweverThePhotosStandToEachOther() {
-        val photos = (1..4).map { PhotoRef("$it") }
-        phone.take("1", "a|home", "7")
+        // An edit that HushOS already has: the photo stands at that file from now on, and the original is still lost.
+        val (two, three) = PhotoRef("2") to PhotoRef("3")
         phone.take("2", "a2|home", "7")
-        for (photo in photos.take(2)) back(PhotoStep.SEND, photo)
-        phone.take("1", "b|home", "8")
-        phone.take("2", "c|home", "8")
-        for (photo in photos.take(2)) back(PhotoStep.EDITED, photo)
-        phone.take("1", "d|home", "9")
-        phone.take("2", "e|home", "9")
-        phone.take("3", "b|home", "7")
-        phone.take("4", "c|home", "7")
-        vault.sync()
-        phone.reads = 0
-        asked.clear()
-        sharing.clear()
-        val found = finder().find(photos)
-        assertEquals(photos.drop(2).map { PhotoFound.Settled(it) }, found.drop(2))
-        for (photo in found.take(2)) assertNull(goes(PhotoStep.EDITED, photo).over)
-        assertEquals(4 to 1, phone.reads to asked.size)
-        // The shares and the links of the two files, once.
-        assertEquals(4, sharing.size)
-    }
-
-    /* Another device put its own version over the edited file: the next edit doesn't name the one that was, and isn't refused for ever. */
-    @Test
-    fun onlyTheVersionThatWasSentIsReplaced() {
-        phone.take("1", "a|home", "7")
-        back(PhotoStep.SEND)
-        phone.take("1", "b|home", "8")
-        val edited = back(PhotoStep.EDITED)
-        phone.take("1", "c|home", "9")
-        assertEquals(edited, goes(PhotoStep.EDITED, look()).over)
-        server.newVersion(edited.id, "somebody's own".toByteArray())
-        assertNull("the server knows, the tree not yet", goes(PhotoStep.EDITED, finder().find(listOf(one)).single()).over)
-        said[edited.id] = "there" to true
-        assertNull("the tree knows", goes(PhotoStep.EDITED, look()).over)
+        val original = back(PhotoStep.SEND, two)
+        phone.take("3", "b2|home", "7")
+        back(PhotoStep.SEND, three)
+        phone.take("2", "b2|home", "8")
+        whileAsked = { found(two, original) }
+        assertEquals(PhotoFound.Settled(two), look(two))
+        whileAsked = {}
+        assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 2), finder().lost())
+        // Without the list's key nobody could ever tell that those bytes are back: it isn't said for good.
+        context.getSharedPreferences("photo-finder-test", Context.MODE_PRIVATE).edit().remove("photo-list").commit()
+        assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
     }
 
     /* Half of the old bytes and half of the new ones: nothing is decided, and it is read again though the mark is what it was. */
@@ -478,10 +419,9 @@ class PhotoFinderTest {
         back(PhotoStep.SEND, two)
         phone.marks["2"] = "8"
         phone.whileReading = { phone.marks["2"] = "9" }
-        val before = vault
-        vault = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root) }
+        server.changePagesLeft = 0
         assertEquals(PhotoFound.Waits(two), finder().find(listOf(two)).single())
-        vault = before
+        server.changePagesLeft = null
         phone.whileReading = {}
         phone.take("2", "b2|home", "7")
         goes(PhotoStep.EDITED, look(two))
@@ -543,13 +483,54 @@ class PhotoFinderTest {
         goes(PhotoStep.EDITED, look(all = true))
     }
 
-    /* Without the whole tree nobody knows what is there: nothing is sent twice, and nothing called backed up. */
+    /*
+     * Without the whole tree as it is now nobody knows what is there: her other phone sent the photo a moment ago, or into a
+     * folder this one never heard of, or this one has only half of a first fill, which opens like a whole one. Fails if the
+     * photo is sent twice.
+     */
     @Test
     fun nothingIsDecidedWithoutTheTree() {
         phone.take("1", "a|home", "7")
-        send(goes(PhotoStep.SEND, look()))
+        server.file(camera, "IMG_1.HEIC", "a|home".toByteArray())
+        server.changePagesLeft = 0
+        assertEquals(PhotoFound.Waits(one), finder().find(listOf(one)).single())
+        // Started without a connection: what the phone holds opens, and is of yesterday.
+        server.changePagesLeft = null
+        server.dropReply = { _, path -> path.endsWith("/changes") }
         vault = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root) }
         assertEquals(PhotoFound.Waits(one), finder().find(listOf(one)).single())
+        server.dropReply = null
+        val folder = server.folder(camera, "2026")
+        server.missedByFeed += folder
+        phone.take("2", "b|home", "7")
+        server.file(folder, "IMG_2.HEIC", "b|home".toByteArray())
+        assertEquals("in a folder nobody told of", PhotoFound.Waits(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
+        server.missedByFeed.clear()
+        assertEquals(PhotoFound.Settled(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
+        freshMirror()
+        server.changesPage = 1
+        server.changePagesLeft = 2
+        vault = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root) }
+        assertEquals("half a fill", PhotoFound.Waits(one), finder().find(listOf(one)).single())
+        server.changesPage = null
+        server.changePagesLeft = null
+        assertEquals(PhotoFound.Settled(one), finder().find(listOf(one)).single())
+    }
+
+    /* A lost file goes back where it was, not where somebody has moved it out of since. */
+    @Test
+    fun aLostFileIsJudgedWhereItIsNow() {
+        phone.take("1", "a|home", "7")
+        val copy = back(PhotoStep.SEND)
+        server.moveAs(copy.id, server.root)
+        said[copy.id] = "missing" to true
+        clock += 31L * 24 * 60 * 60_000
+        server.changePagesLeft = 0
+        assertEquals("nobody knows where it is, so it is asked again", 0, finder().recheck())
+        server.changePagesLeft = null
+        assertEquals(1, finder().recheck())
+        assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
+        assertEquals("not put back", PhotoFound.Settled(one), look())
     }
 
     /*
@@ -607,7 +588,6 @@ class PhotoFinderTest {
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
         phone.take("1", "a|home", "10")
         val undone = goes(PhotoStep.EDITED, look())
-        assertNull(undone.over)
         finder().landed(undone, send(undone), asRead = true)
         assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
     }
