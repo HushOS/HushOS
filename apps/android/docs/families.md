@@ -219,7 +219,7 @@ Keep on this phone as My files has it (the same sheet rows, mark, panel and On t
 
 - The record (`Offline.Entry`, `Offline.Folder`) carries `family` (group id, and its name for the notice) and `seq`, how far the folder's feed had been read when it was kept. A record without them reads as before.
     - Records are looked up, replaced and removed by family, workspace and node (`Offline.Key`), never by a node's id alone: `via`, failures, list keys, job names (`TransferQueue.keepWork`) and the screens' marks too. A share of a family's kept file is a second record with a copy of its own.
-    - A row's key is `Vault.keepKey`: a family's only when that family's ledger opened the row. `Vault.keptCopy(item)` is the row's way to a copy, `Offline.file(entry)` On this phone's.
+    - A row's key is `Vault.keepKey`: a family's only when that family's ledger opened the row. `Vault.keptCopy(item)` is the row's way to a copy, `Offline.kept(context, entry)` On this phone's.
     - The bytes are sealed under `kept/family/<group>/<workspace>/<node>/<version>/` (`KeptPlace`), or still readable under `offline/family/…` with the same ids until `KeptReadable` has sealed them. Every id in a path is checked to be a UUID where the path is built; the server picks them.
     - A rename changes the record alone.
     - Two keeps of one file may overlap: `remember` replaces nothing for a version whose copy isn't there, nor for one whose `seq` is behind the record's.
