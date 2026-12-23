@@ -35,17 +35,18 @@ public struct AccountStore: Sendable {
     /* Whose open archives every wipe closes (`ArchiveSessions.account`: the app's "", a store's own in a test). */
     let archives: String
 
-    /* Under the group container: kept files, the queue's copies, Save to HushOS's staged copies, the
-     * lists of kept files, the last folder, recent searches and the last email (`Unbacked.state`), the
+    /* Under the group container: the queue's copies, Save to HushOS's staged copies, the
      * node-to-parent index, the families' records, the contact guard, the editor's drafts (sealed), and the rollback marks (sealed, and the plaintext
      * files earlier versions kept across sign-outs): a phone signed back in trusts the server as a new
-     * device does, the cost the web accepted too (docs/integrity-design.md, "Rollback marks"). */
+     * device does, the cost the web accepted too (docs/integrity-design.md, "Rollback marks"). What was kept (`KeptOwed`),
+     * and `state` with the lists that name it, go apart (`wiped`). */
     static let accountFiles = [
-        "offline", "kept", "transfers", "share-staging", "state", Unbacked.finderDownloads, Unbacked.finderFamilies, "local/files-parents.json", "local/groups", "local/marks", "local/guard",
-        "local/drafts", DiskJournal.path, DiskRefusals.path, SessionVerdicts.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
+        "transfers", "share-staging", Unbacked.finderDownloads, Unbacked.finderFamilies, "local/files-parents.json", "local/groups", "local/marks", "local/guard",
+        "local/drafts", DiskJournal.path, DiskRefusals.path, SessionVerdicts.path, Offline.FamiliesFile.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
     ]
 
-    private var ownerFile: URL { root.appendingPathComponent("local/account-owner") }
+    private static let ownerPath = "local/account-owner"
+    private var ownerFile: URL { root.appendingPathComponent(Self.ownerPath) }
     /* Not among the account's files: it outlives the wipe it is for (`OwedWipe`). */
     private var owedFile: URL { root.appendingPathComponent("local/wipe-owed.json") }
 
@@ -70,23 +71,29 @@ public struct AccountStore: Sendable {
         self.forgetStores = forgetStores
     }
 
-    /* What the owner file says: nothing, a bare user id (an older version, no server), or the account. */
+    /* What the owner file says: nothing, a bare user id (an older version, no server), or the account. `unsure`: it couldn't be read. */
     private enum Recorded: Equatable {
         case none
         case legacy(String)
         case owner(AccountOwner)
+        case unsure
     }
 
-    private func recorded() -> Recorded {
-        guard let data = try? Data(contentsOf: ownerFile) else { return .none }
+    private func recorded() -> Recorded { Self.recorded(in: ownerFile) }
+
+    private static func recorded(in file: URL) -> Recorded {
+        let data: Data
+        do { data = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return .none } catch { return .unsure }
         if let owner = try? JSONDecoder().decode(AccountOwner.self, from: data) { return .owner(owner) }
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? .none : .legacy(text.lowercased())
     }
 
     /* The account whose data is on the phone, or nil when none is recorded (or only a user id, without its server). */
-    public func owner() -> AccountOwner? {
-        if case let .owner(owner) = recorded() { return owner }
+    public func owner() -> AccountOwner? { Self.owner(in: root) }
+
+    static func owner(in root: URL) -> AccountOwner? {
+        if case let .owner(owner) = recorded(in: root.appendingPathComponent(ownerPath)) { return owner }
         return nil
     }
 
@@ -96,37 +103,57 @@ public struct AccountStore: Sendable {
      * or recorded without its server), is removed first. The same account signing in again
      * (after its session ended) keeps what it kept, unless a wipe of it is still owed, which
      * this is then. Returns whether anything was removed.
+     *
+     * Throws `SessionBusy`, and nothing may be opened for `owner`, when it couldn't be done: whose data is here can't be told
+     * (nothing is deleted then), or the disk doesn't take the new name. `whole`: also while the last account's mirror wouldn't
+     * go. Nor is the phone claimed, whatever that is, while what it kept is neither gone nor marked as owed: it would be on the next account's list, and the claim takes away what says a wipe is owed.
      */
     @discardableResult
-    public func claim(_ owner: AccountOwner) -> Bool { (try? claim(owner, whole: false)) ?? true }
-
-    /* `whole`: nothing is claimed (`SessionBusy`) while something of the last account wouldn't go. */
-    @discardableResult
-    func claim(_ owner: AccountOwner, whole: Bool) throws -> Bool {
-        let other = wouldWipe(owner)
-        if other, !wipe(), whole { throw SessionBusy() }
-        put(owner, in: ownerFile)
+    public func claim(_ owner: AccountOwner, whole: Bool = false) throws -> Bool {
+        let other = try wouldWipe(owner)
+        if other {
+            let went = wiped()
+            if !went.kept || whole && !went.mirror { throw SessionBusy() }
+        } else if KeptOwed(root: root).stands {
+            // This account's own stay, but for what an earlier one left under its mark, if it can go by now (`wiped` tries it too).
+            _ = Offline.changing { KeptOwed(root: root).clear() }
+        }
+        guard !other || put(owner, in: ownerFile) else { throw SessionBusy() }
         settle()
         return other
     }
 
-    func wouldWipe(_ owner: AccountOwner) -> Bool { recorded() != .owner(owner) || owed() != nil }
+    func wouldWipe(_ owner: AccountOwner) throws -> Bool {
+        let recorded = recorded()
+        if recorded == .unsure { throw SessionBusy() }
+        return recorded != .owner(owner) || owed() != nil
+    }
+
+    /* Whether what is on the phone may be opened for `owner`: it is theirs, or was kept before anyone was recorded (`adopt`). */
+    func admits(_ owner: AccountOwner) -> Bool {
+        switch recorded() {
+        case .none: true
+        case .legacy(let userId): userId == owner.userId
+        case .owner(let recorded): recorded == owner
+        case .unsure: false
+        }
+    }
 
     /*
      * A session already signed in when this store first runs: its data is its own, and an
      * older version's bare user id is completed with the server. Anything recorded for
-     * another account is claimed (removed) instead.
+     * another account is claimed (removed) instead, and what `claim` throws means the same here: the drive stays closed.
      */
-    public func adopt(_ owner: AccountOwner) {
+    public func adopt(_ owner: AccountOwner) throws {
         switch recorded() {
         case .none:
-            put(owner, in: ownerFile)
+            guard put(owner, in: ownerFile) else { throw SessionBusy() }
         case let .legacy(userId) where userId == owner.userId:
-            put(owner, in: ownerFile)
+            guard put(owner, in: ownerFile) else { throw SessionBusy() }
         case let .owner(existing) where existing == owner:
             break
         default:
-            claim(owner)
+            try claim(owner)
         }
     }
 
@@ -135,11 +162,17 @@ public struct AccountStore: Sendable {
      * decrypted or not, and the owner. The families' join checks (`local/groups/<user>_<group>.holds`)
      * go too, as the web's do (owner, 2026-10-28): kept, their names said which account and family
      * used the phone. The cost, recorded and accepted: a server that falsely answers "removed" resets
-     * a join's escalation on this phone (docs/groups-mobile-plan.md). Whether everything went: when the
-     * mirror didn't, the owner stays on record, so what is left is still known for theirs and is wiped again.
+     * a join's escalation on this phone (docs/groups-mobile-plan.md). Whether it is over: when the mirror
+     * didn't go, or what was kept is neither gone nor marked as owed (`KeptOwed`), the owner stays on record, so what is left
+     * is still known for theirs and is wiped again.
      */
     @discardableResult
     public func wipe() -> Bool {
+        let went = wiped()
+        return went.kept && went.mirror
+    }
+
+    private func wiped() -> (kept: Bool, mirror: Bool) {
         // No file tool goes on reading the account's files, and none starts.
         tools.end()
         let files = FileManager.default
@@ -166,11 +199,22 @@ public struct AccountStore: Sendable {
         for item in (try? files.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)) ?? [] {
             try? files.removeItem(at: item)
         }
+        var kept = leaveKept()
         for name in Self.accountFiles { try? files.removeItem(at: root.appendingPathComponent(name)) }
         forgetStores()
-        guard emptyMirror() else { return false }
-        try? files.removeItem(at: ownerFile)
-        return true
+        // A full disk didn't take the mark: what else went made room for it.
+        if !kept { kept = leaveKept() }
+        // The lists in clear are among it, the last folder, recent searches and the last email.
+        if kept { try? files.removeItem(at: root.appendingPathComponent("state")) }
+        let mirror = emptyMirror()
+        if kept, mirror { try? files.removeItem(at: ownerFile) }
+        return (kept, mirror)
+    }
+
+    /* Under the lock where it is had: the account leaves either way (`Offline.forgetAll`). */
+    private func leaveKept() -> Bool {
+        let owed = KeptOwed(root: root)
+        return Offline.changing { owed.leave() } ?? owed.leave(alone: false)
     }
 
     /* The server says this phone was removed from the account: the same as a sign-out. */

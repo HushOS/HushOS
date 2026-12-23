@@ -26,7 +26,7 @@ import Testing
             let mirror = folder.appendingPathComponent("mirror.sqlite")
             store = AccountStore(root: folder.appendingPathComponent("group"), temporary: folder.appendingPathComponent("tmp"),
                                  emptyMirror: { Mirror(url: mirror)?.wipe() ?? false })
-            store.claim(AccountOwner(session))
+            _ = try? store.claim(AccountOwner(session))
             keep("old")
         }
 
@@ -102,6 +102,74 @@ import Testing
         return descriptor
     }
 
+    /* A folder of kept files that the disk lets nobody change (`permissions` put back by the test). */
+    private func stuck(_ name: String) throws -> URL {
+        let folder = phone.folder.appendingPathComponent("group/\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: folder.appendingPathComponent("theirs.txt"))
+        try mode(0o500, folder)
+        return folder
+    }
+    private func mode(_ permissions: Int, _ folder: URL) throws { try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: folder.path) }
+
+    /*
+     * The disk doesn't let a kept file go: that holds up nobody, in the app or the Files sheet, and what is left stays marked as
+     * the last account's through the next sign-in. The one after that tries it again, whoever signs in, and takes nothing the
+     * account now here kept since. Fails if a sign-in is refused for it, takes the mark away, or leaves files that can go by then.
+     */
+    @Test(arguments: ["offline", "kept"], [false, true]) func keptFilesThatCouldntGoStayOwedThroughASignIn(at name: String, whole: Bool) throws {
+        let folder = try stuck(name), owed = KeptOwed(root: phone.folder.appendingPathComponent("group"))
+        #expect(phone.wipe())
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(try !phone.store.wouldWipe(AccountOwner(someoneElse)))
+        #expect(owed.stands)
+        try mode(0o700, folder)
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!owed.stands && !FileManager.default.fileExists(atPath: folder.path))
+        phone.keep("new")
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(phone.data == "new")
+    }
+
+    /* The next account is the first to sign in once they can go. Fails if its offline files are refused until the app is started again. */
+    @Test(arguments: ["offline", "kept"], [false, true]) func aSignInTriesWhatWasLeftFirst(at name: String, whole: Bool) throws {
+        let folder = try stuck(name), owed = KeptOwed(root: phone.folder.appendingPathComponent("group"))
+        #expect(phone.wipe() && owed.stands)
+        try mode(0o700, folder)
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!owed.stands && !FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /*
+     * Nor does it take the mark that says so: then nothing kept is deleted, the wipe stays owed, and nobody signs in over it, in
+     * the app either. Fails if the next account's sign-in clears the wipe that didn't happen.
+     */
+    @Test(arguments: [false, true]) func aWipeThatCouldntBeMarkedStaysOwedAndLetsNobodyIn(whole: Bool) throws {
+        let folder = try stuck("kept"), local = phone.folder.appendingPathComponent("group/local", isDirectory: true)
+        try mode(0o700, folder)
+        try mode(0o500, local)
+        #expect(!phone.wipe())
+        #expect(throws: SessionBusy.self) { try phone.store.claim(AccountOwner(someoneElse), whole: whole) }
+        // Nor by the stored session's way in, nor in another part of HushOS.
+        #expect(throws: SessionBusy.self) { try phone.store.adopt(AccountOwner(someoneElse)) }
+        #expect(SharedKeychain.inUse(someoneElse, store: phone.store) == nil)
+        try mode(0o700, local)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("theirs.txt").path) && phone.data == "old")
+        #expect(phone.store.owed() == OwedWipe(ended))
+        try phone.store.claim(AccountOwner(someoneElse), whole: whole)
+        #expect(!FileManager.default.fileExists(atPath: folder.path) && phone.data == nil && phone.store.owed() == nil)
+    }
+
+    /* Whether something is owed can't be told: nothing is taken for the last account's, and nothing is opened either. */
+    @Test func aMarkThatCantBeToldDeletesNothing() throws {
+        let group = phone.folder.appendingPathComponent("group"), local = group.appendingPathComponent("local"), owed = KeptOwed(root: group)
+        try mode(0, local)
+        #expect(owed.stands)
+        owed.clear()
+        try mode(0o700, local)
+        #expect(!owed.stands && phone.data == "old")
+    }
+
     /*
      * A rotation of the account that was here is about to write what this phone remembers of it when the Files sheet signs
      * someone else in, or the account is wiped. Fails if it writes without the lock, or without looking again under it: the
@@ -160,6 +228,42 @@ import Testing
         _ = phone.wipe()
         await #expect(throws: Mirror.PhotosUnkept.self) { try await key(ended) }
         guard case .read(nil) = item.held else { Issue.record("a key was put back after the wipe"); return }
+    }
+
+    /*
+     * A start with a session in hand while the Files sheet signs someone else in: the sheet has claimed the phone, and its session
+     * is about to be stored. Fails if the start looks and claims without the sheet's lock, or claims when it can't have it: what
+     * the next account has here would go for a session that is no longer the stored one.
+     */
+    @Test @MainActor func aStartClaimsNothingFromUnderASignIn() async throws {
+        let phone = phone, tried = tried
+        phone.store.settle()
+        func claim(_ session: SharedKeychain.Session, _ patience: Duration = .seconds(600)) async -> SessionLaunch.Claim {
+            await SessionVerdicts.$home.withValue(phone.folder.appendingPathComponent("verdicts", isDirectory: true)) {
+                await locked { await SessionLaunch.claim(session, stored: { phone.session }, store: phone.store, patience: patience) }
+            }
+        }
+        let sheet = try holder(), over = Flag()
+        try phone.store.claim(AccountOwner(someoneElse))
+        phone.keep("next")
+        // Not to be had: nothing is claimed, and nothing opens.
+        #expect(await claim(ended, .milliseconds(50)) == .refused)
+        #expect(phone.data == "next")
+        tried.lower()
+        let starting = Task { @MainActor in
+            defer { over.raise() }
+            return await claim(ended)
+        }
+        try await Self.until { tried.isSet || over.isSet }
+        #expect(phone.data == "next", "claimed while the sheet held the lock")
+        phone.stored = .read(someoneElse)
+        close(sheet)
+        #expect(await starting.value == .changed)
+        #expect(phone.data == "next" && phone.store.owner() == AccountOwner(someoneElse))
+        // The phone is that account's already: its own start asks for no lock.
+        let held = try holder()
+        #expect(await claim(someoneElse, .zero) == .mine)
+        close(held)
     }
 
     /*
@@ -346,7 +450,7 @@ import Testing
             let claimed = Flag()
             let signIn = Task {
                 try await SessionLock.hold(patience: .seconds(600)) { _ in
-                    phone.store.claim(AccountOwner(next))
+                    try phone.store.claim(AccountOwner(next))
                     phone.keep("new")
                     claimed.raise()
                     try await Self.until { tried.isSet || phone.data == nil }

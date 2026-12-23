@@ -44,7 +44,7 @@ data class ArchiveSubject(
     val id: String,
     val name: String,
     val item: Opened? = null,
-    val kept: java.io.File? = null,
+    val kept: com.hushos.app.data.drive.Offline.Entry? = null,
     val workspace: String? = item?.node?.workspaceId,
     /* Its size, for the large-file card a tar past 512 MiB waits behind. */
     val size: Long? = item?.size,

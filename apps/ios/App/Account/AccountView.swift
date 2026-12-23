@@ -120,8 +120,8 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Sign out", role: .destructive) { Task { await model.signOut() } }
             } message: {
-                // Signing out removes the kept copies; say so only when there are some.
-                Text("You’ll need your email and password to get back in." + (Offline.entries().isEmpty ? "" : " Files kept on this iPhone are removed."))
+                // Signing out removes the kept copies; say so when there are some, or when that can't be told.
+                Text("You’ll need your email and password to get back in." + (Offline.isKnown() && Offline.entries().isEmpty && store.unopened.isEmpty ? "" : " Files kept on this iPhone are removed."))
             }
             // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
             .onFinishedAppearing { onScreen = true }

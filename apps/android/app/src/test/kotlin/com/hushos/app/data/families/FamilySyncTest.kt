@@ -3,6 +3,7 @@ package com.hushos.app.data.families
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.drive.everything
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NotFound
@@ -485,15 +486,15 @@ class FamilySyncTest {
         // This phone holds the account (a kept file is only this account's to keep).
         AccountStore.of(app).adopt(Shared.session(app)!!.userId)
         phone.vault.keepDownloaded(root)
-        val kept = phone.vault.keptCopy(root)!!
+        assertNotNull(phone.vault.keptCopy(root))
         assertTrue(Offline.entries(app).any { it.id == family.fileId })
-        assertTrue(kept.exists())
+        assertEquals(1, Offline.everything(app).size)
         val opened = File(app.cacheDir, "opened/${family.fileId}/${root.node.currentVersion!!.id}/${root.name}")
         phone.vault.download(family.fileId, opened, workspaceId = family.workspaceId)
         assertTrue(opened.exists())
         accepted(phone)
         assertFalse("a share's kept file outlived its folder becoming a family's", Offline.entries(app).any { it.id == family.fileId })
-        assertFalse(kept.exists())
+        assertEquals(emptyList<String>(), Offline.everything(app))
         assertFalse(File(Offline.root(app), family.fileId).exists())
         assertFalse("a copy opened from the share outlived its folder becoming a family's", opened.exists())
         assertTrue(family.fileId in phone.vault.drainFamilyPurged())

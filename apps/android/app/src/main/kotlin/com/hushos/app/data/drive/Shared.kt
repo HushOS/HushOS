@@ -85,7 +85,7 @@ object Shared {
     }
 
     /*
-     * The stored session, with the account generation it was read under: taken before the read, and the read made again
+     * The stored session, unless what is on the phone is another account's or that can't be told, with the account generation it was read under: taken before the read, and the read made again
      * if a wipe moved it meanwhile, so credentials read before a wipe never carry the generation after it.
      */
     fun session(context: Context): Session? {
@@ -93,7 +93,7 @@ object Shared {
             val generation = com.hushos.app.data.transfers.Reservations.generation
             val session = readAccount(context, SESSION)?.let {
                 Session(it.getString("origin"), it.getString("token"), it.getString("userId"), it.optString("email"), generation)
-            }
+            }?.takeIf { com.hushos.app.data.account.AccountStore.admits(context, it.userId) }
             whileSessionReads?.invoke()
             if (com.hushos.app.data.transfers.Reservations.generation == generation) return session
         }

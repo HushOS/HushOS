@@ -1,5 +1,6 @@
 package com.hushos.app.data.account
 
+import com.hushos.app.data.drive.KeptOwed
 import com.hushos.app.data.transfers.JobNames
 import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.SaveRunJournal
@@ -106,7 +107,7 @@ class AccountStoreTest {
     /* The disk refuses to delete one of the files. Fails if the sign-out passes for done with it still there, so that nothing tries again. */
     @Test
     fun aFileThatCouldNotBeDeletedKeepsTheSignOutOwed() {
-        for (file in listOf(File(files, "offline/node-a/version-1/Tax return.pdf"), File(cache, "opened/node-a/version-1/Tax return.pdf"), File(noBackup, "drafts/AoryqQ4hNnH9KklxFbvPsw.json"))) {
+        for (file in listOf(File(cache, "opened/node-a/version-1/Tax return.pdf"), File(noBackup, "drafts/AoryqQ4hNnH9KklxFbvPsw.json"))) {
             store.claim("alice")
             leaveAlicesData()
             file.parentFile!!.setWritable(false)
@@ -121,6 +122,101 @@ class AccountStoreTest {
             assertTrue(store.leave { true })
             assertFalse(file.exists() || AccountStore.leaving(files))
         }
+    }
+
+    /*
+     * The disk refuses to delete a kept file, or to say what is in its folder: that holds up nobody. Everything else goes, the
+     * next account signs in, and what is left stays marked as the last one's. The next sign-in tries it again, whoever's it is,
+     * and takes nothing the account now here kept since. Fails if the sign-out isn't through for it, if a sign-in takes the mark
+     * away, or if one leaves files that can go by then.
+     */
+    @Test
+    fun aKeptFileThatCouldNotBeDeletedStaysOwedThroughASignIn() {
+        val file = File(files, "offline/node-a/version-1/Tax return.pdf")
+        for (locked in listOf<(File, Boolean) -> Boolean>(File::setWritable, File::setReadable)) {
+            store.claim("alice")
+            leaveAlicesData()
+            assertTrue(locked(file.parentFile!!, false))
+            try {
+                assertTrue(store.leave { true })
+                assertTrue(store.claim("bob"))
+                for (other in aliceFiles - file) assertFalse("$other waits for $file", other.exists())
+                assertTrue("nothing says whose it is", KeptOwed.stands(files))
+            } finally { locked(file.parentFile!!, true) }
+            assertTrue(store.claim("bob"))
+            assertFalse(file.exists() || KeptOwed.stands(files))
+            file.parentFile!!.mkdirs()
+            file.writeText("bob's")
+            assertTrue(store.claim("bob"))
+            assertEquals("bob's", file.readText())
+
+            // And once they can go, the first to sign in finds them gone.
+            assertTrue(locked(file.parentFile!!, false))
+            try { assertTrue(store.leave { true } && KeptOwed.stands(files)) } finally { locked(file.parentFile!!, true) }
+            assertTrue(store.claim("alice"))
+            assertFalse(file.exists() || KeptOwed.stands(files))
+        }
+    }
+
+    /*
+     * Nor does it take the mark that says so: then nothing kept is deleted, the sign-out isn't through, and nobody signs in over
+     * it. Fails if a kept file goes with nothing to say what was left, or if the next account signs in to it.
+     */
+    @Test
+    fun aWipeThatCouldNotBeMarkedTakesNothingKeptAndLetsNobodyIn() {
+        store.claim("alice")
+        leaveAlicesData()
+        val kept = File(files, "offline/node-a/version-1/Tax return.pdf")
+        assertTrue(files.setWritable(false))
+        try {
+            assertFalse(store.claim("bob"))
+            assertFalse(store.leave { true })
+            assertTrue(kept.exists())
+        } finally { files.setWritable(true) }
+        assertTrue(store.claim("bob"))
+        assertFalse(kept.exists())
+        assertEquals("bob", store.owner())
+    }
+
+    /*
+     * The disk doesn't say whose data is here: nobody is let in, Alice neither, and nothing goes. Once it does, she finds what she
+     * kept. Fails if a record that can't be read passes for none, or for somebody else's.
+     */
+    @Test
+    fun aPhoneThatCantSayWhoseItIsLetsNobodyIn() {
+        store.claim("alice")
+        leaveAlicesData()
+        val owner = File(files, "account-owner")
+        assertTrue(owner.setReadable(false))
+        try {
+            assertFalse(store.isKnown())
+            for (user in listOf("bob", "alice")) assertFalse(user, store.claim(user) || store.adopt(user))
+        } finally { owner.setReadable(true) }
+        for (file in aliceFiles) assertTrue("$file went", file.exists())
+        assertEquals(0, storesForgotten)
+        // Told again: a session of somebody else's still opens nothing, and takes nothing.
+        assertFalse(store.adopt("bob"))
+        assertEquals("alice", store.owner())
+        assertTrue(store.adopt("alice") && store.claim("alice"))
+        for (file in aliceFiles) assertTrue(file.exists())
+    }
+
+    /* Whether something is owed can't be told: nothing is taken for the last account's, and nothing is opened either. */
+    @Test
+    fun aMarkThatCantBeToldDeletesNothing() {
+        store.claim("alice")
+        leaveAlicesData()
+        assertTrue(files.setExecutable(false))
+        try {
+            assertTrue(KeptOwed.stands(files))
+            KeptOwed.looked = { throw AssertionError("it goes about deleting") }
+            KeptOwed(files).clear()
+        } finally {
+            KeptOwed.looked = null
+            files.setExecutable(true)
+        }
+        assertFalse(KeptOwed.stands(files))
+        assertTrue(File(files, "offline/node-a/version-1/Tax return.pdf").exists())
     }
 
     @Test
