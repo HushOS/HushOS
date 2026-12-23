@@ -179,6 +179,36 @@ extension OnFakeDrive {
         }
 
         /*
+         * What only an update finishes is remembered for the session it was found in and by the folder's change number. Fails if the
+         * next session of the phone, another account's in the same family, never walks it, or if one is left for good where the server
+         * gave no number.
+         */
+        @Test func aRunLeftForAnUpdateIsLeftByThisSessionAlone() async throws {
+            let (family, server, _) = try await Self.walkable()
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            guard case .accepted = await phone.sync.sync(family.summary) else { Issue.record("not accepted"); return }
+            _ = try await phone.vault.children(of: family.rootId)
+            try server.replaceKeys(target: 100)
+            let target = try await Self.dueWalk(phone, family)
+            server.lock.withLock { server.rotations.untaken = [family.docs.id] }
+            var unnumbered = target
+            unnumbered.changeSeq = nil
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, unnumbered, byItself: true) }
+            #expect(await !phone.sync.leftForUpdate(unnumbered))
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target, byItself: true) }
+            server.lock.withLock { server.rotations.untaken = [] }
+            let sent = server.rotationBatches.count
+            await #expect(throws: WalkStopped.outdated) { _ = try await phone.sync.walk(family.groupId, target, byItself: true) }
+            #expect(server.rotationBatches.count == sent)
+
+            let next = try await family.phone(server, records: phone.records, guards: phone.guards)
+            guard case .accepted = await next.sync.sync(family.summary) else { Issue.record("not accepted again"); return }
+            _ = try await next.vault.children(of: family.rootId)
+            #expect(try await next.sync.walk(family.groupId, target, byItself: true) == .walked())
+        }
+
+        /*
          * A photo's name an earlier key change took along since nothing opened it: the photo gets its new key with the rest, and its name
          * goes along as it is, still marked. Fails if the walk waits for it, or if the name is sealed again, here where it happens to open.
          */

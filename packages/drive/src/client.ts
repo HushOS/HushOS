@@ -6501,6 +6501,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         const missing = ring && !isWhole(ring);
                         if (status === 'unsupported' && source && missing)
                             pages.shut(source, 'version');
+                        // Else it is the form this version sends. What only a manager's device may send comes from
+                        // a look, which the server gives no other, and a version is named only if none has been.
                         // One that something was to go back of is sent again without that first.
                         if (status === 'unsupported' && !missing && !putting.has(id))
                             unsupported.set(id, part.find((n) => n.id === id)!.changeSeq);

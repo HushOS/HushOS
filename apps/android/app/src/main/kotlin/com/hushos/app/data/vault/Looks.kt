@@ -51,6 +51,10 @@ internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: UL
     /* The same for a folder in a family's change: owed a key before the change may end. */
     fun owes(folderId: String) { walk.shut(folderId) }
 
+    /*
+     * What only a manager's device may send comes from a look, which the server gives no other: a member's phone hears `unsupported`
+     * only of what a newer version of the app sends otherwise.
+     */
     fun answered(outcomes: List<Pair<String, String>>, sent: List<RotationWorkNode>) {
         for ((id, status) in outcomes) {
             if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.let { unsupported[id] = it.node.changeSeq ?: 0 } else unsupported.remove(id)

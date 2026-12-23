@@ -927,20 +927,18 @@ extension DriveStore {
             shown.waiting = shown.waiting.filter { rotating.contains($0.key) }
             familyWalks[groupId] = rotating.isEmpty && shown.carried.isEmpty ? nil : shown
         }
-        // One only an update finishes is left alone, until something in its folder changed.
-        let due = view.areas.compactMap(\.walkTarget).filter { walkOutdated[$0.key] == nil || walkOutdated[$0.key] != $0.changeSeq }
-        if !due.isEmpty { FamilyWalkTasks.soon(session: vault.api.session) }
-        for target in due {
+        for target in view.areas.compactMap(\.walkTarget) {
             let workspace = target.workspaceId.lowercased()
             if walking.contains(workspace) { continue }
             if let ended = walkEnded[target.key], Date() < ended.until { continue }
             walking.insert(workspace)
+            FamilyWalkTasks.soon(session: vault.api.session)
             // The walk's own work, never under the pass that started it: its last sync reads the folders as they are then.
             FamilySync.taskOutsidePass { [self] in
                 defer { walking.remove(workspace) }
                 do {
                     let walked = try await inFamily(session) { families in
-                        try await families.walk(groupId, target, progress: { done in
+                        try await families.walk(groupId, target, byItself: true, progress: { done in
                             Task { @MainActor [weak self] in self?.familyWalks[groupId, default: FamilyWalkShown()].done = done }
                         })
                     }
@@ -967,10 +965,8 @@ extension DriveStore {
                     let attempts = (walkEnded[target.key]?.attempts ?? 0) + 1
                     walkEnded[target.key] = (attempts, Date().addingTimeInterval(min(600, 30 * pow(2, Double(attempts - 1)))))
                     familyWalks[groupId, default: FamilyWalkShown()].stopped[workspace] = Self.walkWords(error)
-                    if error as? WalkStopped == .outdated {
-                        walkOutdated[target.key] = target.changeSeq
-                        return
-                    }
+                    // One only an update finishes is left alone, until something in its folder changed.
+                    if error as? WalkStopped == .outdated { return }
                     FamilyWalkTasks.soon(session: vault.api.session)
                 }
             }

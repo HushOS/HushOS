@@ -2011,6 +2011,36 @@ extension OnFakeDrive {
         }
 
         /*
+         * An item with a link that waits for the folder's list, in a folder the server takes only from a newer version of the app: the
+         * walk ends as the wait, so that it is walked again once the list stands. Fails if it ends as one only an update finishes,
+         * which is left alone until then, the item with it.
+         */
+        @Test func theWaitForTheListIsSaidBeforeAnUpdate() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.sharedFile(m)
+            let (workspace, root) = (m.family.workspaceId, m.family.rootId)
+            let later = try await m.phone.vault.createFolder(in: root, name: "Later")
+            let inner = try await m.phone.vault.createFolder(in: later.id, name: "Inner")
+            let link = try await m.phone.vault.createLink(for: try #require(try await m.phone.vault.children(of: later.id, in: workspace).first { $0.id == inner.id }),
+                                                          password: nil, expiresAt: nil).link
+            let read = try await m.phone.vault.readList(workspace)
+            let seen = try await m.phone.vault.checkList(workspace, read: read)
+            try m.server.replaceKeys()
+            _ = try await Self.view(m)
+            let rival = try await Self.elsewhere(m, after: nil, seen + [try Self.phantom(m)], version: read.version + 1)
+            m.server.storeDocument(workspace, "family-shares", version: read.version + 1, envelope: rival.envelope)
+            let served = try Self.workLink(m, link)
+            m.server.lock.withLock {
+                m.server.rotations.workLinks = [inner.id: [served]]
+                m.server.rotations.untaken = [later.id]
+            }
+            Self.serveLive(m, refused: true)
+            let target = WalkTarget(workspaceId: workspace, rotationId: nil, nodeId: root, targetEpoch: 100)
+            await #expect(throws: WalkStopped.listWaits) { _ = try await m.phone.vault.walkFamilyFolder(target, progress: { _ in }, checkStop: {}) }
+        }
+
+        /*
          * A share this phone ended and whose removal from the list it still owes stays off the list it writes again, and the
          * manager isn't told it ends: they ended it. Fails if the repair keeps it listed, or says it will end.
          */

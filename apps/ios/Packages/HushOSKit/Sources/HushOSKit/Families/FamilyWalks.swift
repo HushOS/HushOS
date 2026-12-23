@@ -28,7 +28,7 @@ public struct WalkTarget: Sendable, Equatable, Hashable {
     public let rotationId: String?
     public let nodeId: String
     public let targetEpoch: UInt64
-    /* The folder's change number when it was named. */
+    /* The folder's change number when it was named; nil where the server gave none, and then nothing is remembered by it. */
     public var changeSeq: Int?
 
     /* The run's identity: its id, or its top folder and target when the server gave none. */
@@ -130,11 +130,12 @@ public enum FamilyLocks {
 extension FamilySync {
     /*
      * Walks `target` to its end, unless route 25 no longer names it (another device finished it).
-     * `progress`: the nodes this walk re-keyed so far. Throws why it stopped short.
+     * `progress`: the nodes this walk re-keyed so far. `byItself`: nobody asked for this one, so one left for an update is left,
+     * with nothing asked of the server (`leftForUpdate`). Throws why it stopped short.
      */
-    public func walk(_ groupId: String, _ target: WalkTarget, progress: @escaping @Sendable (Int) -> Void = { _ in },
+    public func walk(_ groupId: String, _ target: WalkTarget, byItself: Bool = false, progress: @escaping @Sendable (Int) -> Void = { _ in },
                      checkStop: @escaping @Sendable () throws -> Void = {}) async throws -> WalkOutcome {
-        try await walk(groupId, target, endUnvouched: false, progress: progress, checkStop: checkStop)
+        try await walk(groupId, target, byItself: byItself, endUnvouched: false, progress: progress, checkStop: checkStop)
     }
 
     /*
@@ -149,12 +150,13 @@ extension FamilySync {
         }
     }
 
-    private func walk(_ groupId: String, _ target: WalkTarget, endUnvouched: Bool, progress: @escaping @Sendable (Int) -> Void = { _ in },
+    private func walk(_ groupId: String, _ target: WalkTarget, byItself: Bool = false, endUnvouched: Bool, progress: @escaping @Sendable (Int) -> Void = { _ in },
                       checkStop: @escaping @Sendable () throws -> Void = {}) async throws -> WalkOutcome {
         // However far it got, the folder's keys moved: a pass's folder listing from before it is asked for again.
         defer { landings &+= 1 }
         return try await FamilyLocks.walks.holding(target.workspaceId) {
             try checkStop()
+            if byItself, leftForUpdate(target) { throw WalkStopped.outdated }
             guard Self.stillRunning(try await api.spaces(), groupId: groupId, target: target) else { return .endedElsewhere }
             do {
                 return .walked(try await vault.walkFamilyFolder(target, endUnvouched: endUnvouched, progress: progress, checkStop: checkStop))
@@ -271,7 +273,7 @@ extension Vault {
                         continue
                     }
                     if !cursor.next(applied: 0, of: work) {
-                        guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? .outdated : Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                        guard try await setOwnItemAside(&look) else { throw try await stopped(look, shared: shared, notCarried: notCarried, waits: waits) }
                         cursor = WorkCursor()
                     }
                     continue
@@ -372,7 +374,7 @@ extension Vault {
                     continue
                 }
                 if !cursor.next(applied: kept.count, of: work) {
-                    guard try await setOwnItemAside(&look) else { throw try await updateFinishes(look) ? .outdated : Self.stuck(shared: shared, notCarried: notCarried, waits: waits) }
+                    guard try await setOwnItemAside(&look) else { throw try await stopped(look, shared: shared, notCarried: notCarried, waits: waits) }
                     cursor = WorkCursor()
                 }
             }
@@ -489,6 +491,13 @@ extension Vault {
         if shared { return .shared }
         if notCarried { return .notCarried }
         return .couldNotFinish
+    }
+
+    /* Why a walk with nothing more to do stopped. The wait for the folder's list first: once that stands, more of the work may go. */
+    private func stopped(_ look: WalkLook, shared: Bool, notCarried: Bool, waits: Bool?) async throws -> WalkStopped {
+        let why = Self.stuck(shared: shared, notCarried: notCarried, waits: waits)
+        if why.waiting { return why }
+        return try await updateFinishes(look) ? .outdated : why
     }
 
     /*

@@ -474,6 +474,22 @@ describe('familyWalks', () => {
         expect(h.walks).toBe(3);
     });
 
+    test('a run only an update can finish isn’t left for good where the server gives no change number', async () => {
+        const { h, walks } = harness();
+        const outdated = () => Promise.reject(new RotationOutdatedError());
+        h.outcomes.push(outdated, outdated);
+        const found = () =>
+            walks.pending('u1', GROUP, [
+                { ...state, view: { ...state.view, changeSeq: undefined } } as never,
+            ]);
+        found();
+        await settle();
+        h.time.advance(24 * 3_600_000);
+        found();
+        await settle();
+        expect(h.walks).toBe(2);
+    });
+
     test('a retry that joins a sync already running for an upload still walks, and is heard', async () => {
         const { h, walks } = harness();
         h.outcomes.push(cutOff);

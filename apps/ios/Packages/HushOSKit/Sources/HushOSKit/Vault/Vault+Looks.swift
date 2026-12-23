@@ -40,6 +40,10 @@ struct WalkLook {
 
     func parts(of node: NodeView) -> LookedParts? { walk.parts(id: node.id, changeSeq: UInt64(node.changeSeq ?? 0)) }
 
+    /*
+     * What only a manager's device may send comes from a look, which the server gives no other: a member's phone hears `unsupported`
+     * only of what a newer version of the app sends otherwise.
+     */
     mutating func answered(_ results: [RotationResults.Result], of sent: [RotationWorkNode]) {
         for result in results {
             let id = result.id.lowercased()

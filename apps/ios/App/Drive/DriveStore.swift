@@ -539,8 +539,6 @@ final class DriveStore {
     var dueRunning: Set<String> = []
     @ObservationIgnored var dueSaid: Set<String> = []
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
-    /* Runs only an update finishes, each at the folder's change number it was walked at. */
-    @ObservationIgnored var walkOutdated: [String: Int] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */
     var familyRefreshed: [String: Int] = [:]
     /* Moved by every trust reload (refreshSigners): pins saved or changed on another device are read again on it. */

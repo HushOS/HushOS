@@ -72,6 +72,7 @@ import {
     familyWalks,
     stillRunning,
     waitsForList,
+    waitsForUpdate,
     walkToEnd,
     type WalkTarget,
 } from '@/lib/groups/walks';
@@ -593,7 +594,8 @@ function walkFolder(
                 done: walkState.get(workspaceId)?.done ?? 0,
                 error: errorCopy(error),
                 unopened,
-                retry: null,
+                // Before `scheduled` says when, and for a walk started by hand, of which it never does.
+                retry: waitsForUpdate(error) ? 'update' : null,
                 ...(waitsForList(error) ? { waiting: true } : {}),
             });
             throw error;
@@ -634,6 +636,7 @@ const walks = familyWalks({
 export function walkArea(userId: string, groupId: string, rotation: WalkTarget): Promise<void> {
     return walks.walk(userId, groupId, rotation);
 }
+export const walkLeftForUpdate = walks.leftForUpdate;
 export function walkPending(
     userId: string,
     groupId: string,

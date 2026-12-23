@@ -465,6 +465,11 @@ export function familyWalks(deps: {
         failure === 'outdated' ? 'update' : (wait ?? (failure === 'offline' ? 'online' : null));
     // Runs only a newer version of the app can finish, each at the folder's change number it was walked at.
     const outdated = new Map<string, number>();
+    /* Whether the folder's run is one of those, with nothing changed there since: this version would end the same. */
+    function leftForUpdate({ workspaceId, view: { rotation, changeSeq } }: AreaState) {
+        const at = rotation && outdated.get(`${workspaceId}:${rotation.id}`);
+        return typeof at === 'number' && at === changeSeq;
+    }
 
     // Whether this account manages each family, as its last sync said: a retry's sync walks by it.
     const managing = new Map<string, boolean>();
@@ -484,8 +489,8 @@ export function familyWalks(deps: {
                 continue;
             const workspaceId = state.workspaceId;
             const key = `${workspaceId}:${rotation.id}`;
-            // Nothing changed there since: this version would end the same.
-            if (outdated.has(key) && outdated.get(key) === state.view.changeSeq) continue;
+            if (leftForUpdate(state)) continue;
+            const { changeSeq } = state.view;
             const target = {
                 workspaceId,
                 rotationId: rotation.id,
@@ -519,7 +524,8 @@ export function familyWalks(deps: {
                         if (waitsForList(error)) return 'waiting';
                         if (!waitsForUpdate(error))
                             return failureOf(userId, (attempt?.done ?? 0) > 0);
-                        outdated.set(key, state.view.changeSeq);
+                        // Nothing would tell of a change where the server gave no number.
+                        if (Number.isInteger(changeSeq)) outdated.set(key, changeSeq);
                         return 'outdated';
                     },
                     failed: (failure, wait) => deps.scheduled?.(workspaceId, nextOf(failure, wait)),
@@ -553,6 +559,7 @@ export function familyWalks(deps: {
         walk,
         /* Every run a sync of the family found that this device walks, when due. */
         pending,
+        leftForUpdate,
         /* A sync of the family for an upload waiting on a key change, then the walks it finds. */
         refresh,
         /* Signed out or locked: no retry fires, nothing settling later counts. */
