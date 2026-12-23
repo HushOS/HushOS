@@ -214,7 +214,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
             place.file?.let { file ->
-                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.downloadOpened(file)?.let { openWith(context, it, model) }
+                if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.fetchToOpen(file)?.let { openWith(context, it, model) }
             }
             // A launcher shortcut's action, in the folder just opened: the + menu's own.
             when (model.takeShortcut()) {
@@ -541,7 +541,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                         fun open(item: Opened) {
                             if (item.isFolder) { query = ""; stack.open(item) }
                             // An image or a PDF pages through the list as it shows: its sort, its filter, its search.
-                            else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } }
+                            else if (!model.showArchive(item) && !model.showViewer(item, items)) scope.launch { model.fetchToOpen(item)?.let { openWith(context, it, model) } }
                         }
                         // While this selection's batch runs, taps that would change it are ignored.
                         fun toggle(item: Opened) { if (!trashing) picked = if (item.id in picked) picked - item.id else picked + item.id }

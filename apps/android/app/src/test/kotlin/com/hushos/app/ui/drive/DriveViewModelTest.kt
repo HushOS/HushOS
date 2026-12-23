@@ -1739,6 +1739,43 @@ class DriveViewModelTest {
     }
 
     /*
+     * A file that came through a link and can run is sent from its kept copy, opened from On this phone, opened as an older copy
+     * and tapped in its folder; each time the answer is no. Nothing readable of it was made. After a yes it is there to be handed
+     * on. Fails if any of them makes the copy first, which then lies there until the app next starts.
+     */
+    @Test
+    fun nothingReadableIsMadeOfAFileThatStays() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val setup = server.file(trips, "Setup.exe", "runs".toByteArray(), mapOf("sent-link" to "a link"), mime = "application/octet-stream")
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == setup }
+        val vault = model.currentVault!!
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { vault.keepDownloaded(vault.resolve(setup)) }
+        val kept = com.hushos.app.data.drive.Offline.entries(app).single()
+        fun copies() = vault.openedCopyFolder(row)!!.walk().filter { it.isFile }.map { it.name }.toList()
+        val ways = mapOf<String, () -> Unit>(
+            "sent" to { model.sendKept(kept) }, "opened from On this phone" to { model.openKept(kept, emptyList()) }, "opened as an older copy" to { model.openOlder(kept) },
+            "tapped" to { model.viewModelScope.launch { model.fetchToOpen(row) } },
+        )
+        for ((way, go) in ways) {
+            go()
+            eventually("asked: $way") { model.addLinks.running != null }
+            assertEquals("asked: $way", emptyList<String>(), copies())
+            model.addLinks.answerRun(model.addLinks.running!!, false)
+            eventually("answered: $way") { model.addLinks.running == null }
+            repeat(10) { main(); Thread.sleep(20) }
+            assertEquals("after no: $way", emptyList<String>(), copies())
+        }
+        model.sendKept(kept)
+        eventually("asked again") { model.addLinks.running != null }
+        model.addLinks.answerRun(model.addLinks.running!!, true)
+        eventually("it went") { shadowOf(app).nextStartedActivity != null }
+        assertEquals(listOf("Setup.exe"), copies())
+    }
+
+    /*
      * A folder that doesn't open here holds a folder one of this account's links is on. Fails if its deletion for good is asked
      * about without the files that wait there, or if files sent elsewhere are counted with it.
      */

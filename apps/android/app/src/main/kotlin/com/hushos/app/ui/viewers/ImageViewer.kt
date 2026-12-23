@@ -1,6 +1,7 @@
 package com.hushos.app.ui.viewers
 
 import com.hushos.app.ui.drive.Leaving
+import com.hushos.app.ui.drive.leaving
 import android.graphics.ImageDecoder
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -422,8 +423,9 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         if (!handsOn(item)) return
         val (uri, file) = if (fromKept(item)) {
             val copy = keptCopy(item) ?: return
-            (model.handOn(copy.entry) ?: return) to copy.leaving
+            (model.handOn(copy.entry, com.hushos.app.ui.sharing.RunAsk.Way.OPEN, copy.leaving) ?: return) to copy.leaving
         } else {
+            if (!model.addLinks.mayLeave(listOf(item.leaving()), com.hushos.app.ui.sharing.RunAsk.Way.OPEN)) return
             val copy = model.downloadOpened(item) ?: return
             copy.uri to copy.file
         }

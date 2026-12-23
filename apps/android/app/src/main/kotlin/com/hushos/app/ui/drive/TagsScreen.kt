@@ -340,7 +340,7 @@ private fun TagItemsScreen(model: DriveViewModel, state: DriveState, placed: Pla
                 items(found.orEmpty(), key = { it.id }) { item ->
                     val away = state.unreachable && !item.isFolder && state.offline.none(model.keepKey(item)::names)
                     NodeRow(model, state, item, away = away, recent = true,
-                        onClick = { if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, found.orEmpty())) scope.launch { model.downloadOpened(item)?.let { openWith(context, it, model) } } },
+                        onClick = { if (item.isFolder) folder = item else if (!model.showArchive(item) && !model.showViewer(item, found.orEmpty())) scope.launch { model.fetchToOpen(item)?.let { openWith(context, it, model) } } },
                         onLongClick = { selected = item }, onMore = { selected = item })
                 }
             }
