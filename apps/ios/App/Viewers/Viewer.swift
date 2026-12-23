@@ -385,8 +385,9 @@ struct FileViewer: View {
     }
 
     private func closeEnded(_ item: Opened, through share: NodeRef?) {
-        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself.
-        if !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
+        // What was kept is told of as it is removed (DriveStore.sayUnshared), which comes first; and an editor that stays says so itself,
+        // not again over the copy it went on to save.
+        if !shareEnded, !editorSaysEnded(item) { store.sayShareEnded(item, through: share) }
         shareEnded = true
         if editing == nil, imageEditing == nil { dismiss() }
     }
