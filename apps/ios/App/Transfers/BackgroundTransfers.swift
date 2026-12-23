@@ -532,6 +532,8 @@ final class BackgroundTransfers {
         let directory = folder(record.id)
         let content = QueuedFile.url(in: directory)
         let thumbnail = await Thumbnails.make(for: content, mime: record.mime)
+        // The next pass takes it, if it is still there.
+        guard stillWaits(record.id, vault) else { pumpAgain = true; return }
         let look = try await WriteMarks.$upload.withValue(uploadMarks[record.id]) {
             try await vault.sealQueued(
                 fileURL: content, name: record.name, mime: record.mime, in: record.folderId!, replacingId: record.replacingId,
@@ -551,6 +553,12 @@ final class BackgroundTransfers {
             save()
             start(record.id, skipping: [])
         }
+    }
+
+    /* A video's picture can take half a minute. Asked after it: not cancelled, nor signed out or in again meanwhile. */
+    private func stillWaits(_ id: UUID, _ vault: Vault) -> Bool {
+        guard let now = record(id), now.state == .waiting, runnable(now) else { return false }
+        return currentVault() === vault
     }
 
     /*
@@ -666,6 +674,10 @@ final class BackgroundTransfers {
         sealing[id] = Task { @MainActor in
             defer { sealing[id] = nil }
             let thumbnail = await Thumbnails.make(for: FamilyUpload.content(in: directory), mime: upload.mime)
+            guard !Task.isCancelled, stillWaits(id, vault) else {
+                Task { await BackgroundTransfers.shared.pump() }
+                return
+            }
             let step = await WriteMarks.$upload.withValue(uploadMarks[id]) {
                 await FamilyUploads(vault: vault, families: families)
                     .seal(&upload, in: directory, thumbnail: thumbnail, goesOver: { try await BackgroundTransfers.shared.goesOver($0, id) }) { began in

@@ -378,6 +378,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             var rootId: String?
             var admitted: Vault?
             do {
+                // First, as a video's can take half a minute: who is signed in, and what is in the folder, is asked after it.
+                let mime = itemTemplate.contentType?.preferredMIMEType
+                let thumbnail: Data? = if let url, !isFolder { await Thumbnails.make(for: url, mime: mime) } else { nil }
                 let vault = try requireVault()
                 admitted = vault
                 #if os(macOS)
@@ -396,8 +399,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 if isFolder {
                     created = try await vault.addFolderFromDisk(key, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
                 } else if let url {
-                    let mime = itemTemplate.contentType?.preferredMIMEType
-                    let contents = DiskContents(file: url, mime: mime, thumbnail: await Thumbnails.make(for: url, mime: mime)) { fraction in
+                    let contents = DiskContents(file: url, mime: mime, thumbnail: thumbnail) { fraction in
                         progress.completedUnitCount = Int64(fraction * 100)
                     }
                     let made = try await vault.addFromDisk(key, contents, name: itemTemplate.filename, in: parentId, mayExist: mayExist)
@@ -457,6 +459,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             var rootId: String?
             var admitted: Vault?
             do {
+                // First, as in `createItem`.
+                let mime = item.contentType?.preferredMIMEType
+                let thumbnail: Data? = if let newContents, changedFields.contains(.contents) { await Thumbnails.make(for: newContents, mime: mime) } else { nil }
                 let vault = try requireVault()
                 admitted = vault
                 let top = try await vault.rootId()
@@ -474,8 +479,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 let renamed = changedFields.contains(.filename)
                 // The contents first: over a file someone else saved meanwhile they go beside it, and its name and place are theirs.
                 if changedFields.contains(.contents), let newContents {
-                    let mime = item.contentType?.preferredMIMEType
-                    let contents = DiskContents(file: newContents, mime: mime, thumbnail: await Thumbnails.make(for: newContents, mime: mime)) { fraction in
+                    let contents = DiskContents(file: newContents, mime: mime, thumbnail: thumbnail) { fraction in
                         progress.completedUnitCount = Int64(fraction * 100)
                     }
                     // Nothing on disk was ever known to be what HushOS has: nothing to go over.

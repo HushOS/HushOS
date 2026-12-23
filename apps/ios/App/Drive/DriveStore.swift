@@ -724,12 +724,18 @@ final class DriveStore {
         if let index = transfers.firstIndex(where: { $0.id == ticket }) {
             transfers[index].size = (try? FileManager.default.attributesOfItem(atPath: upload.url.path)[.size] as? Int64) ?? nil
         }
+        let thumbnail = await Thumbnails.make(for: upload.url, mime: upload.mime)
+        // A video's picture can take half a minute: signed out meanwhile, nothing is sent, and `upload` says so.
+        guard !closed else {
+            try? FileManager.default.removeItem(at: upload.url)
+            return false
+        }
         var why: String?
         let ok = await perform(in: upload.folder, failed: { why = $0 }) {
             do {
                 _ = try await vault.upload(
                     fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: upload.replacing,
-                    thumbnail: await Thumbnails.make(for: upload.url, mime: upload.mime)
+                    thumbnail: thumbnail
                 ) { fraction in Task { @MainActor in self.progress(ticket, fraction) } }
             } catch is UploadLanded {
                 // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
