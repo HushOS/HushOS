@@ -657,10 +657,12 @@ class KeptReadableTest {
      */
     @Test
     fun aCancelledKeepsPartGoesThoughItsRowIsCleared() {
-        val queue = androidx.work.testing.WorkManagerTestInitHelper.let { it.initializeTestWorkManager(app); androidx.work.WorkManager.getInstance(app) }
+        androidx.work.testing.WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        val queue = androidx.work.WorkManager.getInstance(app)
         val row = file("plan.txt")
         fun request() = TransferQueue.keepRequest(row.id, folder = false, shareRoot = null, session = TransferQueue.accountTag(Shared.session(app)!!), workspaceId = row.node.workspaceId)
-        for (cleared in listOf(false, true)) {
+        // The cleared one first: a job that finds the other's part would have nothing left to fetch, so nothing to be stopped at.
+        for (cleared in listOf(true, false)) {
             val request = request()
             if (!cleared) queue.enqueue(request).result.get()
             val worker = androidx.work.testing.TestListenableWorkerBuilder<com.hushos.app.data.KeepWorker>(app).setId(request.id)
