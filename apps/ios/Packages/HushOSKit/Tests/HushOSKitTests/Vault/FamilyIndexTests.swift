@@ -358,20 +358,21 @@ extension OnFakeDrive {
             let family = try FamilyFixture()
             let server = try server(family)
             let file = Self.mirrorFile()
-            let (other, folder) = (try #require(Mirror(url: file)), family.workspaceId.lowercased())
+            let folder = family.workspaceId.lowercased()
             let asked = Asked()
             server.lock.withLock {
                 server.holds = {
                     let before = asked.all.count
                     asked.note($0, of: folder)
-                    if asked.all.count > before { _ = other.letGo(of: [folder]) }
+                    if asked.all.count > before { _ = Mirror(url: file)?.letGo(of: [folder]) }
                     return false
                 }
             }
             let phone = try await indexed(family, server, file: file)
             defer { phone.done() }
             #expect(!asked.all.isEmpty)
-            #expect(!other.workspaces().contains(folder))
+            let kept = try #require(Mirror(url: file))
+            #expect(!kept.workspaces().contains(folder))
             #expect(await phone.vault.familyIndexed().isEmpty)
         }
     }
