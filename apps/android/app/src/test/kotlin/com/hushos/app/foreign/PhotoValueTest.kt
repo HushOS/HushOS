@@ -331,9 +331,15 @@ class PhotoValueTest {
             assertEquals(code, 1, vault.owedPhotos.all().size)
         }
         server.refusesRenames = null
+        val owed = vault.owedPhotos.all().single()
         vault.payOwedPhotos()
         assertEquals(hash(clean), said(g)?.fingerprint)
         assertEquals(emptyList<Any>(), vault.owedPhotos.all())
+        // The app ended after the record landed and before its note was dropped: the same one isn't sealed a second time.
+        val version = server.node(g).metadataVersion
+        vault.owedPhotos.add(owed)
+        vault.payOwedPhotos()
+        assertEquals(version to emptyList<Any>(), server.node(g).metadataVersion to vault.owedPhotos.all())
     }
 
     /* A sync between the note and its version's landing finds the version before: the note is still there when it has landed. */

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import HushOSCore
+import SQLite3
 import Testing
 @testable import HushOSKit
 
@@ -342,8 +343,15 @@ extension OnFakeDrive {
             #expect(await vault.owedPhotos().count == 1, "\(code)")
         }
         server.intercept = nil
+        let owed = try #require(await vault.owedPhotos().first)
         await vault.payOwedPhotos()
         #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(clean))
+        #expect(await vault.owedPhotos().isEmpty)
+        // The app ended after the record landed and before its note was dropped: the same one isn't sealed a second time.
+        let version = server.nodes[server.g]?.metadataVersion
+        await vault.owe(owed)
+        await vault.payOwedPhotos()
+        #expect(server.nodes[server.g]?.metadataVersion == version)
         #expect(await vault.owedPhotos().isEmpty)
     }
 
@@ -390,22 +398,23 @@ extension OnFakeDrive {
         }
     }
 
-    /* The app and its extensions each have a vault, and none loses what another noted. */
-    @Test func notesOfTwoMirrorsAtOnceAreAllKept() async throws {
+    /*
+     * An extension is another process, which only the database keeps out. Fails if it can write while the app is changing the
+     * list: what it noted in between would be lost.
+     */
+    @Test func noOtherProcessWritesWhileTheNotesChange() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
-        let server = try FakeDrive()
-        var vaults: [Vault] = []
-        for _ in 0 ..< 2 {
-            let vault = Vault(api: DriveAPI(session: server.session, configuration: .ephemeral), session: server.session, account: CopyEpoch())
-            await vault.useMirror(try #require(Mirror(url: file)), page: 100)
-            vaults.append(vault)
+        let mirror = try #require(Mirror(url: file))
+        var other: OpaquePointer?
+        #expect(sqlite3_open_v2(file.path, &other, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        let write = "INSERT INTO documents (key, json) VALUES ('extension', 'x')"
+        try mirror.changeDocument("photo-owed:me", gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())) { _ in
+            #expect(sqlite3_exec(other, write, nil, nil, nil) == SQLITE_BUSY)
+            return Data("[]".utf8)
         }
-        await withTaskGroup(of: Void.self) { group in
-            for vault in vaults {
-                group.addTask { for _ in 0 ..< 40 { await vault.owe(OwedPhoto(workspaceId: "w", nodeId: UUID().uuidString, versionId: "v", value: "sealed", at: Date())) } }
-            }
-        }
-        #expect(await vaults[0].owedPhotos().count == 80)
+        #expect(sqlite3_exec(other, write, nil, nil, nil) == SQLITE_OK)
+        #expect(mirror.document("photo-owed:me") == Data("[]".utf8))
     }
 
     @Test func aRecordTheServerLeavesAloneIsNotTakenForTheOneSent() async throws {
