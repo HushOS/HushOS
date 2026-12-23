@@ -109,23 +109,28 @@ class SaveTargets(private val vault: Vault, private val families: FamilySync, pr
         return children
     }
 
+    /* The names queued into each folder. */
+    private val given = HashMap<String, MutableSet<String>>()
+
     /* One thing to queue: the sheet's copy, the name it goes under (made free in `save`), its type. */
     data class Outgoing(val copy: File, val name: String, val mime: String?)
 
     /*
      * The shared copies queued into `target`, each under a name the folder doesn't have yet, a family folder's as the
      * family's upload (its group and the folder's own workspace). The folder is opened (and a family checked) first, and
-     * the session checked again right before the queue takes them. Returns the names queued.
+     * the session checked again right before the queue takes them. Returns the names queued. Those an earlier try queued, before
+     * the disk refused one, count as the folder's too (`given`): they may be on their way still.
      */
     fun save(target: Places.Folder, items: List<Outgoing>, queue: (File, String, String?, String, TransferQueue.Family?) -> Unit): List<String> {
         // Your own drive's folder: offline, its names aren't known and the queue waits for a connection, as before. A family
         // folder is never queued unchecked.
         val listed = if (target.family != null) open(target) else runCatching { open(target) }.getOrElse { if (it is SessionEnded) throw it; emptyList() }
-        val taken = listed.filter { !it.isFolder }.map { it.name.lowercase() }.toMutableSet()
+        val taken = listed.filter { !it.isFolder }.map { it.name.lowercase() }.toMutableSet().apply { addAll(given[target.id].orEmpty()) }
         requireStands()
         return items.map { item ->
             val name = UploadNames.freeName(item.name, taken).also { taken.add(it.lowercase()) }
             queue(item.copy, name, item.mime, target.id, target.family)
+            given.getOrPut(target.id, ::HashSet).add(name.lowercase())
             name
         }
     }
