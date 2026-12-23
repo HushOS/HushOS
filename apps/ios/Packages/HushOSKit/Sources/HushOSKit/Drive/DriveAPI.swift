@@ -252,6 +252,8 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            // Only this server says `ended`.
+            if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
             if certain, [403, 404, 410, 501].contains(status), !DriveAPI.isOwnRefusal(status, body) { throw DriveAPIError.transport(DriveAPIError.noReply) }
             // A delete held to a version that the server has no route for, which deleted nothing: its 501 `unsupported`
@@ -261,7 +263,6 @@ public final class DriveAPI: Sendable {
                 throw HeldDeleteUnsupported()
             }
             if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
-            if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
@@ -296,10 +297,10 @@ public final class DriveAPI: Sendable {
         return data
     }
 
-    /* DELETE of a share or link: done too when it has ended already (GrantEnded). */
+    /* DELETE of a share or link: done too when it has ended already (GrantEnded). A 404 that isn't the server's own is no answer. */
     func endGrant(_ path: String, workspaceId: String) async throws {
         struct Revoked: Decodable { let revoked: Bool }
-        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self) } catch is GrantEnded {}
+        do { _ = try await perform(try mutation(path, method: "DELETE", body: ["workspaceId": workspaceId]), as: Revoked.self, certain: true) } catch is GrantEnded {}
     }
 
     private func query(_ workspaceId: String, _ more: [URLQueryItem] = []) -> [URLQueryItem] {

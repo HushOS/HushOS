@@ -342,6 +342,57 @@ extension OnFakeDrive {
         #expect(owed.entries(in: server.workspace).isEmpty)
     }
 
+    /* What may come back instead of what was asked for. Only "gone" is the server's word that there is no such thing. */
+    private static let noes = ["gone", "refused", "served again", "no words", "other words", "busy", "no answer"]
+
+    private static func no(_ answer: String, _ gone: String, _ feed: FeedServer) throws -> (Int, Any) {
+        switch answer {
+        case "gone", "served again": return (404, ["code": "not-found", "message": gone])
+        case "refused":
+            // It refuses the drive: its feed as well, and it says of everything in the drive that there is no such thing.
+            feed.refusing = true
+            return (404, ["code": "not-found", "message": "This workspace does not exist."])
+        case "no words": return (404, [String: Any]())
+        // As an address the server doesn't know is answered.
+        case "other words": return (404, ["message": "Not found."])
+        case "busy": return (503, ["message": "Try again in a moment."])
+        default: throw URLError(.networkConnectionLost)
+        }
+    }
+
+    /*
+     * A key change is owed for folder A, and its first request comes back with a no. Only the server's own word that there is
+     * no such item, from a drive it serves, lets go of the change. Any other leaves it owed, and once the server answers it is
+     * made; a drive refused for that one request alone makes it at once. Fails if another 404, a refused drive, an error or no
+     * answer forgets it: whoever was stopped would keep a key that opens the folder.
+     */
+    @Test(arguments: noes) func anOwedKeyChangeIsLetGoOnlyWithItsItem(answer: String) async throws {
+        let feed = try FeedServer()
+        let server = feed.drive
+        let vault = try await vault(feed)
+        #expect(await vault.buildCatalogue())
+        let owed = await vault.rotationsOwed
+        _ = owed.add(server.a, in: server.workspace)
+        let root = try #require(await vault.keyChangesOwed().first)
+        let asked = HookLog<String>()
+        server.intercept = { method, parts, _ in
+            guard method == "POST", parts.suffix(2) == [server.a, "rotation"], answer != "served again" || asked.all.isEmpty else { return nil }
+            asked.add(answer)
+            return try Self.no(answer, "This item no longer exists.", feed)
+        }
+        let first = await vault.changeKeys(of: root)
+        #expect(asked.all.count == (answer == "gone" ? 2 : 1))
+        #expect(first.rotated == ["gone": 0, "served again": 2][answer])
+        #expect(owed.entries(in: server.workspace).map(\.nodeId) == (["gone", "served again"].contains(answer) ? [] : [server.a]))
+        guard answer != "gone" else { return }
+
+        server.intercept = nil
+        feed.refusing = false
+        if answer != "served again" { #expect(await vault.changeKeys(of: root).rotated == 2) }
+        #expect(server.nodes[server.a]?.keyEpoch == 2 && server.nodes[server.f]?.keyEpoch == 2)
+        #expect(owed.entries(in: server.workspace).isEmpty)
+    }
+
     /*
      * Two syncs end at once at a launch, and each asks for what is owed; someone stops another link of the folder while the
      * first walks. The folder's keys change once for the stops there were. Fails if an overlapping run walks the same item
@@ -945,9 +996,53 @@ extension OnFakeDrive {
         case "lost": await #expect(throws: StopUnanswered.self) { try await vault.revokeShare(share, for: item) }
         default: try await vault.revokeShare(share, for: item)
         }
-        #expect(atSend.all == [[server.a]])
+        // Told that there is none, it asks once more (`unlessGone`).
+        #expect(atSend.all == Array(repeating: [server.a], count: answer == "gone" ? 2 : 1))
         #expect(owed.entries(in: server.workspace).map(\.nodeId) == (answer == "refused" ? [] : [server.a]))
         #expect(try account.shared() == (answer == "refused" ? [account.maya] : []))
+    }
+
+    /*
+     * Folder A's share, or its link, is stopped, and a no comes back. Only the server's own word that there is none, from a
+     * drive it serves, counts as stopped by another device. A drive refused stopped nothing: the share is back as it was. Any
+     * other answer may have come after the stop landed: that is said, and the change of keys stays owed. Fails if someone is
+     * said to be out who can still open the folder.
+     */
+    @Test(arguments: ["share", "link"], noes) func aStopIsOverOnlyWhenTheServerSaysSo(of what: String, answer: String) async throws {
+        defer { done() }
+        let account = try await account()
+        let server = account.feed.drive
+        let vault = account.vault
+        let link = UUID().uuidString.lowercased()
+        var document = try account.contacts.document(root: account.root)
+        document["sharing"] = ["shares": [server.a: [account.maya]], "links": [link: server.a]]
+        try account.contacts.replace(document, root: account.root)
+        let asked = HookLog<String>()
+        server.intercept = { [feed = account.feed] method, parts, _ in
+            guard method == "DELETE", ["shares", "links"].contains(parts.dropLast().last) else { return nil }
+            asked.add(answer)
+            if answer == "served again", asked.all.count == 2 { return (200, ["revoked": true]) }
+            return try Self.no(answer, "This \(what) no longer exists.", feed)
+        }
+        let item = try #require(await vault.item(server.a))
+        func stop() async throws {
+            if what == "share" {
+                try await vault.revokeShare(ShareView(id: "share-1", role: "viewer", keyEpoch: 1, createdAt: "2026-12-01T00:00:00Z", suite: 4,
+                                                      grantee: .init(id: account.maya, name: "Maya Lind", email: "maya@example.com")), for: item)
+            } else {
+                try await vault.revokeLink(LinkView(id: link, keyEpoch: 1, secretEnvelope: nil, hasPassword: false, expiresAt: nil, useCount: 0,
+                                                    lastUsedAt: nil, createdAt: ""), for: item)
+            }
+        }
+        switch answer {
+        case "gone", "served again": try await stop()
+        case "refused": await #expect(throws: DriveAPIError.self) { try await stop() }
+        default: await #expect(throws: StopUnanswered.self) { try await stop() }
+        }
+        let sharing = try #require(try account.contacts.document(root: account.root)["sharing"] as? [String: Any])
+        let listed = what == "share" ? (sharing["shares"] as? [String: [String]])?[server.a] == [account.maya] : (sharing["links"] as? [String: String])?[link] == server.a
+        #expect(listed == (answer == "refused"))
+        #expect(await vault.rotationsOwed.entries(in: server.workspace).map(\.nodeId) == (answer == "refused" ? [] : [server.a]))
     }
 
     /*

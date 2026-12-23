@@ -194,6 +194,56 @@ class StoppedAccessTest {
     }
 
     /*
+     * A key change is owed for a file that its folder's listing no longer has, and the server is asked for the file itself. Only
+     * its own word that there is none, from a drive it serves, lets go of the change; any other answer leaves it owed. Fails if
+     * another 404, a refused drive, an error or no answer forgets it: a stopped share's key would still open the file.
+     */
+    @Test fun anOwedKeyChangeGoesWithItsFile() = owedAfter("gone", stays = false)
+    @Test fun anOwedKeyChangeStaysWhileTheDriveIsRefused() = owedAfter("refused", stays = true)
+    @Test fun anOwedKeyChangeStaysWhenTheDriveWasRefusedAtFirst() = owedAfter("served again", stays = true)
+    @Test fun anOwedKeyChangeStaysAfterANoWithoutWords() = owedAfter("no words", stays = true)
+    @Test fun anOwedKeyChangeStaysAfterAnUnknownAddress() = owedAfter("other words", stays = true)
+    @Test fun anOwedKeyChangeStaysWhileTheServerIsBusy() = owedAfter("busy", stays = true)
+    @Test fun anOwedKeyChangeStaysWithoutAnAnswer() = owedAfter("no answer", stays = true)
+    @Test fun anOwedKeyChangeOfAFolderElsewhereStays() = owedAfter("there", stays = true, folder = true)
+    @Test fun anOwedKeyChangeOfAFileElsewhereStays() = owedAfter("there", stays = true)
+
+    private fun owedAfter(answer: String, stays: Boolean, folder: Boolean = false) {
+        val item = if (folder) server.folder(server.root, "Trip") else file
+        val next = vault()
+        // Held as last listed here: its folder is known, its own row isn't.
+        next.listChildren(server.root)
+        next.nodes.forget(server.workspace, item)
+        PendingRotations.of(app).add(server.workspace, item)
+        var asked = 0
+        fun no(message: String?, code: String? = null) = 404 to JSONObject().apply { message?.let { put("message", it) }; code?.let { put("code", it) } }
+        val gone = no("This item no longer exists.", "not-found")
+        server.extraRoutes = { method, segments, query, _ ->
+            when {
+                method != "GET" -> null
+                segments == listOf("drive", "nodes", server.root, "children") -> 200 to JSONObject()
+                    .put("folder", server.node(server.root).json()).put("ancestors", org.json.JSONArray()).put("children", org.json.JSONArray()).put("nextCursor", JSONObject.NULL)
+                segments.last() == "changes" && answer == "refused" -> no("This workspace does not exist.", "not-found")
+                segments.getOrNull(2) != item || answer == "there" -> null
+                else -> when (answer) {
+                    "gone", "refused" -> gone
+                    "served again" -> if (++asked <= 2) gone else null
+                    "no words" -> no(null)
+                    "other words" -> no("Not found.")
+                    "busy" -> 503 to JSONObject().put("message", "Try again in a moment.")
+                    else -> null
+                }
+            }
+        }
+        if (answer == "no answer") server.dropReply = { _, path -> path.contains(item) }
+        try { runCatching { next.finishRotations() } } finally { server.extraRoutes = null; server.dropReply = null }
+        assertEquals(if (stays) listOf(server.workspace to item) else emptyList(), owed())
+        if (!stays) return
+        assertEquals(1, vault().also { it.buildCatalogue() }.finishRotations())
+        assertEquals(emptyList<Pair<String, String>>(), owed())
+    }
+
+    /*
      * The folder's keys change for Grace's stop: its own new key goes out, sealed to Henry too, and the app loses the server
      * before the batch with what is in it. Henry is stopped then. Asked for a key change, the server hands back the one still
      * running, which already gave him the folder's key: it is finished, and a new one follows, whether in the same run of the
