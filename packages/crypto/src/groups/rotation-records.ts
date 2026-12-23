@@ -956,9 +956,10 @@ export async function rekeyNode(input: {
     // A key from before the running change goes with what the file had then: whatever a batch made since was undone.
     const had = node.fromBefore || input.goesBack ? node.history?.before : undefined;
     const hadEpoch = had?.keyEpoch ?? node.keyEpoch;
-    // But for what a manager's device puts right, which it found in the entries as they are.
-    const compared = !!input.replaced?.past;
-    const undone = compared ? undefined : had;
+    // But for what a manager's device puts right, which it found in the entries as they are. Not with a key from a
+    // look: a comparison that left the key to it wasn't through, and is asked for again.
+    const back = node.fromBefore ? null : (input.replaced?.past ?? null);
+    const undone = back ? undefined : had;
     const ring =
         node.history === undefined
             ? null
@@ -974,10 +975,10 @@ export async function rekeyNode(input: {
                   keyEpoch: hadEpoch,
                   fresh,
                   targetEpoch,
-                  back: input.replaced?.past,
+                  back,
                   signer: by(),
                   closer: input.closer,
-                  goesBack: input.goesBack || (compared && node.fromBefore),
+                  goesBack: input.goesBack,
               });
     if (ring && undone) ring.fromBefore = true;
     const shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[] = [];
