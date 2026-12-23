@@ -1637,10 +1637,10 @@ On the web (`packages/drive/src/walk-pages.ts`):
 - **Tried again:** anything else, such as a parent not re-keyed yet, an item changed meanwhile, a folder in the Trash, attributes this client refuses or a newer format. Only those pages are read again, four rounds in a row with nothing re-keyed at most.
 - **A failed request** ends the walk and says nothing of any item.
 
-**What the server doesn't take.** `nodes/:id/rotation/nodes` answers for each item of a batch. One whose record is signed in a form the server doesn't take, by an older app, is `unsupported`: it keeps the key it has, the others get theirs, and the walk goes on. The key change stays open until that item has a new key too. The whole request is refused only
+**What the server doesn't take.** `nodes/:id/rotation/nodes` answers for each item of a batch. One whose record is signed in a form the server doesn't take, by an older app, is `unsupported`: it keeps the key it has, the others get theirs, and the walk goes on. The key change stays open until that item has a new key too. The whole request is refused only, looked at in this order,
 
-- with 409 `rotating` while a manager's device is putting something back in this change;
 - with 400 `bad-signature` when a signature isn't by the account's present keys, which a device then looks up again;
+- with 409 `rotating` while a manager's device is putting something back in this change;
 - with 409 `unsupported` when the refused item already has its new key and was sent another (`againAt`).
 
 What the server took of the batch stands then too, and the error lists each item's outcome.

@@ -4047,22 +4047,22 @@ export async function rotateNodes(
     });
     // Each node is its own transaction: the ones before a refused one stand, and say so.
     const some = (status: string) => results.some((result) => result.status === status);
-    // A manager's device is putting something back in this change: anybody's again when it is done, or
-    // left it. Looked at first: nobody else goes on until then.
-    if (some('repair')) throw rotatingElsewhere({ results });
     // Never answered for the one node: on this error the web and Android open the account's keys again,
     // which may have been replaced on another device, and the next try is signed by those. A 200 with it
-    // on the node would leave them signing with the old ones, and every node of theirs refused.
+    // on the node would leave them signing with the old ones, and every node of theirs refused. Looked
+    // at first: a device told to wait would sign with the same keys when it comes back.
     if (some('bad-signature')) throw badSignature({ results });
+    // A manager's device is putting something back in this change: anybody's again when it is done, or
+    // left it.
+    if (some('repair')) throw rotatingElsewhere({ results });
     // A record signed in a form this server does not take there (a legacy re-seal of a re-keyed
     // record, or a family folder's record re-signed as the walker's): an older client. The node keeps
     // the key it had and says so for itself, the change stays open for it, and the client goes on with
     // the others. One that has its new key and was sent another (`againAt`) is an error: released
     // clients count on it there.
-    const again = new Set(
-        nodes.flatMap(({ id, rotated }) => (rotated?.againAt == null ? [] : [id])),
-    );
-    if (results.some(({ id, status }) => status === 'unsupported' && again.has(id)))
+    // By place, as a batch may hold a node twice: the results are in the order of `nodes`.
+    const again = (at: number) => nodes[at]?.rotated?.againAt != null;
+    if (results.some(({ status }, at) => status === 'unsupported' && again(at)))
         throw new DriveError('unsupported', 'Update HushOS to replace these keys.', 409, {
             results,
         });

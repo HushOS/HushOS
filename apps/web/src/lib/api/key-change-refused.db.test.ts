@@ -285,7 +285,14 @@ test('one refused in the first batch doesn’t hold up the next', async () => {
     expect(await stillOpen(manager)).toBe(true);
 });
 
-test('a manager putting something back is told of first, beside a refused one', async () => {
+/*
+ * Beside an item that waits for a manager putting something back: a refused one leaves it at that, but
+ * a wrong signature comes first, or the device would wait and sign with the same keys again.
+ */
+test.each([
+    { signs: 'own', says: 'unsupported', answers: [409, 'rotating'] },
+    { signs: 'nobody', says: 'bad-signature', answers: [400, 'bad-signature'] },
+] as const)('“repair” beside “$says” is $answers', async ({ signs, says, answers }) => {
     const [next, bad] = [await file(shared.id), await file(shared.id)];
     // What the member's device sends of a key change is kept, and a manager's puts it back in the next.
     const first = await start(manager);
@@ -300,10 +307,7 @@ test('a manager putting something back is told of first, beside a refused one', 
     expect(outcomes(await batch(manager, [await sent(manager, shared, target)]))).toEqual(['ok']);
 
     // The manager's time is over between the two items of this one.
-    const nodes = [
-        await sent(member, next, target),
-        await sent(member, bad, target, { signs: 'own' }),
-    ];
+    const nodes = [await sent(member, next, target), await sent(member, bad, target, { signs })];
     const waiting = (count: number) =>
         vi.waitFor(async () => {
             const { rows } = await query(
@@ -314,18 +318,24 @@ test('a manager putting something back is told of first, beside a refused one', 
         });
     const lock = `select from workspaces where id = '${ws}' for update`;
     const held = await edge.db.$client.connect();
-    await held.query(`begin; ${lock}`);
-    const answer = batch(member, nodes);
-    await waiting(1);
-    const over = query(`begin; ${lock}; update drive_rotations set repair_until = now(); commit`);
-    await waiting(2);
-    await held.query('commit');
-    held.release();
-    await over;
-    const { status, body } = await answer;
-    expect(outcomes(await answer)).toEqual(['repair', 'unsupported']);
-    expect(status).toBe(409);
-    expect(body.code).toBe('rotating');
+    let answer;
+    try {
+        await held.query(`begin; ${lock}`);
+        const asked = batch(member, nodes);
+        await waiting(1);
+        const over = query(
+            `begin; ${lock}; update drive_rotations set repair_until = now(); commit`,
+        );
+        await waiting(2);
+        await held.query('commit');
+        await over;
+        answer = await asked;
+    } finally {
+        await held.query('rollback');
+        held.release();
+    }
+    expect(outcomes(answer)).toEqual(['repair', says]);
+    expect([answer.status, answer.body.code]).toEqual(answers);
 });
 
 test('one that has its new key and is refused another is an error, as every released app needs it', async () => {
@@ -345,6 +355,19 @@ test('one that has its new key and is refused another is an error, as every rele
     expect(answer.body.code).toBe('unsupported');
     expect(outcomes(answer)).toEqual(['unsupported', 'ok']);
     expect(await rowOf(again.id)).toEqual(has);
+});
+
+test('a node twice in a batch: each is judged by what was sent in its place', async () => {
+    const bad = await file(shared.id);
+    const target = await start(manager);
+    await batch(manager, [await sent(manager, shared, target)]);
+    const late = await sent(manager, bad, target, { againAt: await epoch() });
+    const answer = await batch(manager, [
+        await sent(manager, bad, target, { signs: 'own' }),
+        { ...late, changeSeq: late.changeSeq - 1 },
+    ]);
+    expect(outcomes(answer)).toEqual(['unsupported', 'stale']);
+    expect(answer.status).toBe(200);
 });
 
 test('a signature that isn’t by the account’s keys is an error: its device opens them again', async () => {
