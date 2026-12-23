@@ -1,0 +1,277 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/FamilyWalkWork.kt
+  s_4677cab5ae2f49::t_4fb432e8d122a1 151-152
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyShares.kt
+  s_4677cab5ae2f49::t_d0e90956d80b33 1117,1137-1138
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_26c5260fb9ebb1 118,223-224
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_ec4d5cb7ce5bbc 10,26,53-56,72,117-123,197,199,202-204,212,219,227-229,310,351,355-356,461,531,533,535-539,568,575-576
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_d07d0991464257 290,306
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_f861b7ec6ebf5b 42-43,54-63,291-292,311-314
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_109f71dde38eb3 77-79,202-203,207-234,477,678,754-755,766
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_671c538e7fdf3f 1762-1763
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6799f7cbf2aabb 2904,2918-2922,2927,2931-2932,4046
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/StopWords.kt
+  s_4677cab5ae2f49::t_4241f7c61ba025 6,23-24
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/Families.kt
+  s_4677cab5ae2f49::t_118c1bf7aecec4 388-389
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_f93c418703a9c2 36,307-309,1719-1720,1794-1801,2040-2043,2076,2285
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_0c4286bea6a7f7 763-764,1349-1350
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/KeptFamilyTest.kt
+  s_4677cab5ae2f49::t_a7852204e6762f 419-443
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  s_4677cab5ae2f49::t_1ed2e24339a750 27,608-696
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/LooksTest.kt
+  s_4677cab5ae2f49::t_5f446bbe1d03fa 96-115,450-457
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/UpdateFinishesTest.kt
+  s_4677cab5ae2f49::t_4894d72e4a2c82 1-23
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/StopWordsTest.kt
+  s_4677cab5ae2f49::t_67dbd8b1c9b0cb 5,30-39
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_0f668aac4bc9d0 62,132-133
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_8f81fdc9902756 449-451,2681-2682,2797
+apps/ios/App/Drive/Following.swift
+  s_4677cab5ae2f49::t_dcab95473882a8 100,116-126,130,140,145,154-155,189
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_4ea1bf548da03e 129-130,334-335,633-634,636-637,656-660,937,942,948,975-976,1464
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyPolicies.swift
+  s_4677cab5ae2f49::t_d070858c92431d 221,238-241
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_1d88f10ac7907c 41-42,63,68,148,338-339,1193
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalkWork.swift
+  s_4677cab5ae2f49::t_d9ecb2e3262e18 139,152-153
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_f2ba6802272b01 31-32,54-58,133-134,136,138,153,159,167-169,174-178,276,293,297-302,377,496-502,622-623,673-674,677,705,714
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/RotationsOwed.swift
+  s_4677cab5ae2f49::t_c7a155dcbf9fbf 120-121,143-144,202,207,213-214,257-258,270,295,299-302,319-322
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_95193fe35bd1b1 21-22,42-52,106-107,175-188,362-364,375
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_c1ecd2bcf19e5d 164-184,300-301,307,753,990,1035
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/DamagedItemTests.swift
+  s_4677cab5ae2f49::t_9824c8c411ed45 216-235
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyRotationStub.swift
+  s_4677cab5ae2f49::t_8540d945a0f2a7 27-28,52-53,448-451
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_44ab8c18d080ad 2029-2058
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyWalkTests.swift
+  s_4677cab5ae2f49::t_ee371762bde56c 148-210
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/KeptFamilyTests.swift
+  s_4677cab5ae2f49::t_a040dd31c8b528 67,461-481
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/LooksTests.swift
+  s_4677cab5ae2f49::t_3bd5d0433905d7 59-100,464-471
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/OwedWritesTests.swift
+  s_4677cab5ae2f49::t_c011dbb6909c9f 583-596,607,707,712-716
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_229ab0dc5f884b 438-439,1212-1216
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_766611c0f0b45b 1,456,460
+apps/web/src/components/drive/dialogs/compress-dialog.tsx
+  s_4677cab5ae2f49::t_3e40395b5bfb24 38,47-48,61,75,82,107,135
+apps/web/src/components/drive/dialogs/move-dialog.tsx
+  s_4677cab5ae2f49::t_78b58ec9de3c8e 91,98-99,108-114,133,140,304
+apps/web/src/components/drive/drive-shell.tsx
+  s_4677cab5ae2f49::t_3395561ce3bade 30,146
+apps/web/src/components/drive/family-access.test.tsx
+  s_4677cab5ae2f49::t_6b005b0b00db62 42,60-64,66
+apps/web/src/components/drive/file-list.tsx
+  s_4677cab5ae2f49::t_f6524367d215d3 611,637
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_b8c71cab105120 128,457
+apps/web/src/components/drive/frozen-line.test.tsx
+  s_4677cab5ae2f49::t_ee76af036c208a 48-53,157-160
+apps/web/src/components/drive/frozen-line.tsx
+  s_4677cab5ae2f49::t_daa01b9ae7d638 21,73,77-84
+apps/web/src/components/drive/list-actions.test.tsx
+  s_4677cab5ae2f49::t_c9b5b5cf2b2f67 18-19,52-60,63-71,73,110,115-119,139,144-146,170-174
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_372c7b8ee42bd1 80-82,92-93,121,129-130,135-140,160,212,245,304-306,310,388-389,439,544-546,551-553
+apps/web/src/components/drive/range-drag.test.tsx
+  s_4677cab5ae2f49::t_3ddd8c971a8dbc 1-103
+apps/web/src/components/drive/range-drag.ts
+  s_4677cab5ae2f49::t_55eb1ffa4d87d5 1-130
+apps/web/src/components/drive/search-view.tsx
+  s_4677cab5ae2f49::t_e49b8f9239b3ca 5,296
+apps/web/src/components/drive/sharing/add-link-off.tsx
+  s_4677cab5ae2f49::t_7dbfe36895811a 63
+apps/web/src/components/drive/sharing/share-dialog.test.tsx
+  s_4677cab5ae2f49::t_bd4768d798b158 76-99,238-239,249,391,1667
+apps/web/src/components/drive/sharing/share-dialog.tsx
+  s_4677cab5ae2f49::t_4c214409a19c43 759-761,851-853
+apps/web/src/components/drive/sharing/shared-by-me.test.tsx
+  s_4677cab5ae2f49::t_12802c2227bc04 38-39,51-60
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_4677cab5ae2f49::t_5ae4b5a39de1b7 3,387
+apps/web/src/components/drive/trash-view.test.tsx
+  s_4677cab5ae2f49::t_dcc9f0fd8814d2 2,30,73-75,83-84,95-103,210-232
+apps/web/src/components/drive/trash-view.tsx
+  s_4677cab5ae2f49::t_75639d501fc0f0 411-412
+apps/web/src/components/drive/viewers/preview.test.tsx
+  s_4677cab5ae2f49::t_719e8962620ce2 115,122,139-140,147
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_abedf1fbaf9cde 1,177,196-197,241,464
+apps/web/src/components/families/family-sharing.test.tsx
+  s_4677cab5ae2f49::t_c4b5d982027d3f 21-26,28-31,51-55
+apps/web/src/components/families/family-sharing.tsx
+  s_4677cab5ae2f49::t_a633f9d0bf0e13 259-261
+apps/web/src/components/families/key-changes.tsx
+  s_4677cab5ae2f49::t_f8218979be6816 13,41-48,95-97
+apps/web/src/components/photos/date-handle.tsx
+  s_4677cab5ae2f49::t_6233eb05dfef53 137
+apps/web/src/components/photos/photo-grid.test.tsx
+  s_4677cab5ae2f49::t_0d9615c87a72cb 4,17,60-68
+apps/web/src/components/photos/photo-grid.tsx
+  s_4677cab5ae2f49::t_dbf2568ee75ba6 13-14,16,18-19,28,36,46,84-86,90,95-97,100,271-273,276,278-289,291-297,300-302,304,312,315-347,350,352,355-383,386-456,460-470,497-498,506-509,513,515-516,518,520-555,557-570,572-586,590-612
+apps/web/src/components/photos/photos-view.test.tsx
+  s_4677cab5ae2f49::t_619012f3969b26 12,44,74-75,89,92,170-171,284-297
+apps/web/src/components/photos/photos-view.tsx
+  s_4677cab5ae2f49::t_a332bb697610d3 2,5-15,19,21,45,47,90-92,105-109,111-113,161-163,190-204,212,234-288,321
+apps/web/src/components/photos/selecting.test.tsx
+  s_4677cab5ae2f49::t_9e4866e94e7ab5 1-329
+apps/web/src/lib/compress/selection.ts
+  s_4677cab5ae2f49::t_ded20957a96383 3,57
+apps/web/src/lib/drive/as-shown.ts
+  s_4677cab5ae2f49::t_8fa785b7e81120 1-72
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_7da440f5c62434 2,32,45,345,347-353,358-398,412,434-435,438,525,530-538,582-585,588,593,620,722
+apps/web/src/lib/drive/feed.test.tsx
+  s_4677cab5ae2f49::t_f406a950e5a6ab 1-183
+apps/web/src/lib/drive/feed.ts
+  s_4677cab5ae2f49::t_c5ba7a5fdaac98 14-17,53,57-61,69,75-79,96,99-105,107-108,111,178
+apps/web/src/lib/drive/folder-walk-lock.ts
+  s_4677cab5ae2f49::t_1b22f686dae77c 2-6
+apps/web/src/lib/drive/free-name.test.ts
+  s_4677cab5ae2f49::t_2a871322eec5ec 3,14-42
+apps/web/src/lib/drive/free-name.ts
+  s_4677cab5ae2f49::t_90e791587bd709 3-4,8-66,68,71-72
+apps/web/src/lib/drive/kept-items.test.ts
+  s_4677cab5ae2f49::t_35e0eaec4ef189 22-27,46-49,63-67,117-123,304-409
+apps/web/src/lib/drive/kept-items.ts
+  s_4677cab5ae2f49::t_1d69c061b4e7e5 2,187,191-196,209-210,235-245,249-262
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_10174418cef649 1,136
+apps/web/src/lib/drive/range-selection.test.ts
+  s_4677cab5ae2f49::t_5d263e9330a7bf 1-59
+apps/web/src/lib/drive/range-selection.ts
+  s_4677cab5ae2f49::t_3690fb6fee2703 1-61
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_b178ad346868c1 1-6,8,36,38,40-44,50-57,115,122-123,159-160,162,214-301,449,486-511,541,551,554,584-1150
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_6585176a3fd7e0 2,13,30-31,34,57-58,62-104,112-113,120,124,126-130,135-144,150-154,156-162,165,172,178-179,189-193,196,199,202-203,206,210-225,233,235,238,242,249-251,257-259,284-286,288-308,313-317,319-325,327
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_414b48855e95ce 1,115
+apps/web/src/lib/drive/shared-by-me.test.ts
+  s_4677cab5ae2f49::t_60d65fda70d06c 12-21,30-35,73-145
+apps/web/src/lib/drive/sort.test.ts
+  s_4677cab5ae2f49::t_1b7367fd764692 54-63
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_bef6188cccde32 291-292
+apps/web/src/lib/drive/trash-nodes.test.ts
+  s_4677cab5ae2f49::t_8ece7d510a46d4 1-125
+apps/web/src/lib/drive/trash-place.test.ts
+  s_4677cab5ae2f49::t_d11828039cd7ed 3-4,87-91,101-108,185-265
+apps/web/src/lib/drive/trash-place.ts
+  s_4677cab5ae2f49::t_416a75ed6402dd 4,67-75,92-98,182-196,199,219-220,230,307,316-317,322
+apps/web/src/lib/drive/trash-selection.test.ts
+  s_4677cab5ae2f49::t_13e28209d9987d 21-22,53-60,71,138-164
+apps/web/src/lib/drive/trash-selection.ts
+  s_4677cab5ae2f49::t_6d45b844706582 29-30,33-37,40,43-47,59,70-72,80,100,106-111,126,144,154
+apps/web/src/lib/families/area-feed.test.tsx
+  s_4677cab5ae2f49::t_912f96109cc1ce 1-167
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_aa9b7e78ebe418 211
+apps/web/src/lib/families/families.unanswered.test.tsx
+  s_4677cab5ae2f49::t_a90a1a67ea1adc 83
+apps/web/src/lib/families/family-work.test.ts
+  s_4677cab5ae2f49::t_0dec039d0ea1b8 19,22-23,27,36-38,63-79
+apps/web/src/lib/families/family-work.ts
+  s_4677cab5ae2f49::t_cecd61a5ad433c 6-12,106-107
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_8767fd421c5163 75,488-489,491,597-598,639,909-913,935-936,941-948,950
+apps/web/src/lib/groups/walks.test.ts
+  s_4677cab5ae2f49::t_a69b295e16811c 2,411,450-492,670
+apps/web/src/lib/groups/walks.ts
+  s_4677cab5ae2f49::t_2e824fd08d79d6 148-150,152,233,243,357-360,418-419,465-472,492-493,523-530,562,568
+apps/web/src/lib/photos/layout.test.ts
+  s_4677cab5ae2f49::t_52f95a234bae0b 11,159-184
+apps/web/src/lib/photos/layout.ts
+  s_4677cab5ae2f49::t_84fa96c8c3aa88 90-103
+apps/web/src/lib/photos/selecting.ts
+  s_4677cab5ae2f49::t_378ffe7a240123 1-70
+apps/web/src/lib/photos/timeline.test.ts
+  s_4677cab5ae2f49::t_5177ebb2478b6c 23-24,26,36-38,303-418
+apps/web/src/lib/photos/timeline.ts
+  s_4677cab5ae2f49::t_719d48a045b186 4-5,10-11,15,186-187,192-194,226-238,258-288
+apps/web/src/routes/_authenticated/app/_drive/shared.tsx
+  s_4677cab5ae2f49::t_4774393a4740ee 548-550,573
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_25fb4b2d6adc45 39,534
+crates/hushos-core/fixtures/update-finishes-cases.json
+  s_4677cab5ae2f49::t_5378a28be506b9 1-57
+docs/drive-design.md
+  s_4677cab5ae2f49::t_ee162a4c4e3c12 263-264,1644
+docs/fast-open-design.md
+  s_4677cab5ae2f49::t_455216ca5f542f 116-117
+docs/photos-design.md
+  s_4677cab5ae2f49::t_8bf20df4acbd83 408-409,455-460
+e2e/photos.spec.ts
+  s_4677cab5ae2f49::t_8afca27e3ee129 6-11,107-138
+packages/crypto/src/drive/photo-index.test.ts
+  s_4677cab5ae2f49::t_208b8f13abd823 15-16,228-266
+packages/crypto/src/drive/photo-index.ts
+  s_4677cab5ae2f49::t_bfc20717458e1d 291-321
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_8046e406caface 28-30,208-238,242-243,248,262,264,290,292,294,296,394-396,509-511,514
+packages/drive/src/client.catalogue.test.ts
+  s_4677cab5ae2f49::t_c932eb89b63d27 12,20,2740,3601-3831
+packages/drive/src/client.family-rotation.test.ts
+  s_4677cab5ae2f49::t_8a6cd3f075c2b7 199-204
+packages/drive/src/client.open.test.ts
+  s_4677cab5ae2f49::t_eacf86ab1492b2 1452-1621
+packages/drive/src/client.rotation-unopened.test.ts
+  s_4677cab5ae2f49::t_34608cbbea5f0c 5-10,29,35,504-630,1111-1172,1311-1399,1868-2042
+packages/drive/src/client.rotation.test.ts
+  s_4677cab5ae2f49::t_9784a60d535f6e 21,952,955,991-993,1616
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_f8128e8043e1e7 97,106,375-396,956-960,965-979,1003-1007,1141-1147,1618-1620,1658-1659,1715,1735,2596-2597,2665-2669,2671-2672,2745-2787,3776-3778,3795-3800,3869-3871,3875-3879,3882,4099-4101,4105-4106,4108,4111,4119-4124,4126,4143,4145,4147,4149,4155,4256-4258,4260,4263,4265-4268,4392-4397,5834-5835,6271-6282,6661-6675,6765-6771,6782,6790,6944-6945,6948-6989,7724-7725,7737-7739
+packages/drive/src/downloads.ts
+  s_4677cab5ae2f49::t_651a4efc741dbc 5,884
+packages/drive/src/kept.ts
+  s_4677cab5ae2f49::t_d14193229ba580 70,72-74,392
+packages/drive/src/last-changed.test.ts
+  s_4677cab5ae2f49::t_27534b0ed303fa 1-44
+packages/drive/src/transfers.photo.test.ts
+  s_4677cab5ae2f49::t_f1454e4fc495f2 315,321-323,444-452,570-571
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_c00d68e20624fa 332-336,1855-1859,1862,2026,2518,2556,2566-2567
+packages/drive/src/walk-pages.test.ts
+  s_4677cab5ae2f49::t_87345a5cc2609d 1-21
+packages/drive/src/walk-pages.ts
+  s_4677cab5ae2f49::t_3641f47b5efb81 33-49
+packages/drive/src/write-gate.ts
+  s_4677cab5ae2f49::t_d3283aee00d6e5 13,16-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "94760994455bfd7ca48831e827dca940c6fa0191",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
