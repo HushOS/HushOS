@@ -1,0 +1,16 @@
+packages/crypto/fuzz/arbitraries.ts
+  h_f7ba60a6997566 300
+packages/crypto/src/groups/area-ledger-testkit.ts
+  h_f7ba60a6997566 628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc0e2ac10397289d4096ddaab32f762e0fc86c06",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
