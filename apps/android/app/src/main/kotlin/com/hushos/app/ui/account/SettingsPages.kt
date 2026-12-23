@@ -137,7 +137,7 @@ internal fun SettingsNote(text: String, danger: Boolean = false) {
 /* A page that couldn't be read, or read again: what is said of it, and the way to try. `trying`: it is being read now. */
 @Composable
 internal fun NotRead(words: String, trying: Boolean, colour: Color = Alpine.colors.ink, onTry: () -> Unit) =
-    Column(Modifier.padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
+    Column(Modifier.fillMaxWidth().padding(AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         Text(words, style = MaterialTheme.typography.bodyLarge, color = colour, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         OutlinedButton(enabled = !trying, onClick = onTry) { Text("Try again") }
     }
