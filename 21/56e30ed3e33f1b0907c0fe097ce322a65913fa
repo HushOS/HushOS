@@ -1,0 +1,43 @@
+packages/drive/src/client.rotation-unopened.test.ts
+  s_f11ab15940f9cb::t_767d0f3bda4435 1311-1321,1323-1352,1354-1356,1359-1371,1391
+  s_4677cab5ae2f49::t_47426d58101eaf 1322,1353,1357-1358
+apps/web/src/lib/drive/rotation.test.ts
+  s_4677cab5ae2f49::t_0d999c00eb38ec 802-818,889-890,894-895,903
+packages/drive/src/kept.ts
+  s_4677cab5ae2f49::t_5b9860dbf5be09 70,74,392
+apps/web/src/lib/drive/kept-items.test.ts
+  s_4677cab5ae2f49::t_ac7b3bcaa8503a 24-25,117-123,338-365
+  s_4677cab5ae2f49::t_f444ed4e4aac70 47-49
+apps/web/src/lib/drive/rotation.ts
+  s_4677cab5ae2f49::t_0f7acb9d37c89c 152-154,157,172,206,284-302,305-306,313,319,321,323-324
+packages/drive/src/client.family-rotation.test.ts
+  s_4677cab5ae2f49::t_38c22e1ebf27f9 199-204
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_4601f01b499cc0 1141-1147,4100-4101,4106,4108,4111,4121-4126,4143,4145,4147,4149,4260,4263,4267
+apps/web/src/lib/drive/kept-items.ts
+  s_4677cab5ae2f49::t_795574be61d81c 187,191-196,209-210,235-245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2156e30ed3e33f1b0907c0fe097ce322a65913fa",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_f11ab15940f9cb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a354-7558-7e11-aae9-eb69419b983a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
