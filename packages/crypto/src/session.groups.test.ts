@@ -704,7 +704,7 @@ describe('creating, accepting and opening a family', () => {
         const listed = async () =>
             (await alice.call('driveOpenNodes', { workspaceId: ws, nodes: [rootListing] }))
                 .nodes[0];
-        await expect(versions()).resolves.toEqual({ versions: [] });
+        await expect(versions()).resolves.toEqual({ versions: [], keyEpoch: 1 });
         expect(await listed()).toMatchObject({ metadata: { name: 'Family' } });
         // Junk where the head roster's group signature goes.
         const junk = () => {
@@ -727,7 +727,7 @@ describe('creating, accepting and opening a family', () => {
             });
         // An attempt the ladder retries: refused, and the family stays committed and readable.
         await expect(accept(true)).rejects.toThrow(/not signed by the group key/);
-        await expect(versions()).resolves.toEqual({ versions: [] });
+        await expect(versions()).resolves.toEqual({ versions: [], keyEpoch: 1 });
         expect(await listed()).toMatchObject({ metadata: { name: 'Family' } });
         // The last attempt refused: the cached key and the listed one are both held back. It is said
         // to be what was served that was refused, as nothing else that fails here is.
@@ -755,7 +755,7 @@ describe('creating, accepting and opening a family', () => {
         });
         // The next accepted sync: both read again, with no grant opened again.
         await f.sync(alice, f.marks.alice);
-        await expect(versions()).resolves.toEqual({ versions: [] });
+        await expect(versions()).resolves.toEqual({ versions: [], keyEpoch: 1 });
         expect(await listed()).toMatchObject({ metadata: { name: 'Family' } });
     });
 

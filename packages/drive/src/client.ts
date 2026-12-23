@@ -1638,6 +1638,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const mount = (await mountShares()).find(({ node }) => node.workspaceId === workspaceId);
         return mount?.granter.id;
     }
+    /* Neither this account's own drive nor a family folder: what is open there, somebody shared. */
+    const inOthersDrive = (workspaceId: string) => {
+        const own = ownWorkspaceId();
+        return !options.view && own !== undefined && workspaceId !== own;
+    };
     /* Whether somebody shared this very item, not a folder it is in. */
     const sharedAlone = async (nodeId: string) =>
         (await mountShares()).some(({ node }) => node.id === nodeId);
@@ -4124,8 +4129,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         listings?: Map<string, Promise<FolderListing>>,
     ): Promise<DriveNode | undefined> {
         // A file shared on its own has no folder here to list: its share says what it is now.
-        const own = ownWorkspaceId();
-        if (!options.view && own !== undefined && node.workspaceId !== own) {
+        if (inOthersDrive(node.workspaceId)) {
             const mount = (await mountShares(true)).find((each) => each.node.id === node.id);
             if (mount) return mount.node;
         }
@@ -4852,6 +4856,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const present = now?.currentVersion?.id;
         if (!present || present !== node.currentVersion?.id)
             throw new DriveApiError(FILE_CHANGED, 'stale', 409);
+        // One shared by itself opens by its share: no folder's key here opens the row's.
+        const alone = inOthersDrive(ws) && (await sharedAlone(now.id));
         const from = await lastBeforeSeal(ws, startedIn, async () =>
             (await versions(now, true)).find((version) => version.id === versionId),
         );
@@ -4867,8 +4873,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         // Who closed its key can't be told now: signed so, it would keep the mark for good.
         if (from.listed === 'unchecked') throw new Error(RECORD_UNSURE);
-        // One shared by itself opens by its share: no folder's key here opens the row's.
-        const alone = ws !== ownWorkspaceId() && !options.view && (await sharedAlone(now.id));
         const sealed = await rpc('driveRestoreVersion', {
             workspaceId: ws,
             nodeId: now.id,
