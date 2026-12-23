@@ -1,0 +1,57 @@
+apps/web/src/components/drive/details-panel.tsx
+  s_4677cab5ae2f49::t_29e2d48cb73c62 1,456,460
+apps/web/src/components/drive/folder-view.tsx
+  s_4677cab5ae2f49::t_f264c9ed082623 127,456
+apps/web/src/components/drive/search-view.tsx
+  s_4677cab5ae2f49::t_efe310bd3d83db 5,296
+apps/web/src/components/drive/tags/tag-view.tsx
+  s_4677cab5ae2f49::t_5da7893a5af24a 3,381
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_360fee13263287 1,457
+apps/web/src/lib/compress/selection.ts
+  s_4677cab5ae2f49::t_c133a2836b945c 3,57
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_610ab9d149d41c 2,666
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_b2c332065f861b 1,136
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_bfd936349cc51f 1,115
+apps/web/src/lib/drive/sort.test.ts
+  s_4677cab5ae2f49::t_fdd8086b7453e1 54-63
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_68a08b4dd4643c 291-292
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_2f90292ea79256 211
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_a3d00a3b6f76b7 39,534
+docs/drive-design.md
+  s_4677cab5ae2f49::t_93a93827eb4c76 263-264
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_13aa08a794ce95 28-30,208-238,242-243,248,262,264,290,292,294,296,394-396,509-511,514
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_cba11cd6a33a0a 374-395,3691-3693,3710-3715,3784-3786,3790-3794,3797,4288-4293
+packages/drive/src/downloads.ts
+  s_4677cab5ae2f49::t_16b9292791722f 5,884
+packages/drive/src/last-changed.test.ts
+  s_4677cab5ae2f49::t_ce5e035999d880 1-44
+packages/drive/src/transfers.photo.test.ts
+  s_4677cab5ae2f49::t_15e5586eb60f02 315,321-323,444-452,570-571
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_d56e8c75684599 332-336,1855-1859,1862,2026,2518,2556,2566-2567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a377448da465438b07874cad7b583f738d66a89e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
