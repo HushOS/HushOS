@@ -9,6 +9,7 @@ import com.hushos.core.KeyRegistration
 import com.hushos.core.StepChallenge
 import com.hushos.core.StepKeyRequest
 import com.hushos.core.StepMethod
+import com.hushos.core.StepProof
 import com.hushos.core.stepMethodsNamed
 import com.hushos.core.stepMethodsRefused
 
@@ -211,10 +212,28 @@ data class SignInStep(
      * came or the address was asked to wait): the same answer goes again, the approval with it.
      */
     val lost: StepAnswer? = null,
+    /* How many answers the field's own way was refused: its cells shake and take the cursor back. */
+    val refusals: Int = 0,
+    /* The ways the list was opened over, one for each pick in it, the last one last. */
+    val through: List<StepMethod> = emptyList(),
 ) {
     val shown: StepMethod? get() = draft.shown(methods)
+    /* Behind Use another way, in the server's order. */
+    val others: List<StepMethod> get() = methods.filter { it != shown }
 
-    fun typed(next: StepDraft) = copy(draft = next, fieldError = "", lost = null)
+    /* Those that can still be gone back to: a way that is no longer offered is passed over. */
+    private val behind: List<StepMethod> get() = through.filter { it in methods }.dropLastWhile { it == shown }
+    /* The way on screen was picked in the list, whichever way it is: Back goes to that list. */
+    val picked: Boolean get() = behind.isNotEmpty()
+
+    /* Back to the list, as it was: opened over the way before this one. Nothing is asked again by it. */
+    fun unpicked(): SignInStep = behind.let { if (it.isEmpty()) this else typed(draft.copy(method = it.last())).copy(through = it.dropLast(1)) }
+
+    /* What was typed, or another way, picked in the list opened over the one on screen. */
+    fun typed(next: StepDraft) = copy(draft = next, fieldError = "", lost = null, through = shown?.takeIf { it != next.shown(methods) }?.let { through + it } ?: through)
+
+    /* Back on another device's page, with the request it approved still standing (`DeviceAskModel.approved`): that is what goes again, and nobody is asked twice. Only this sign-in's own: never one approved for another. */
+    fun holding(approved: StepAnswer?) = if (approved != null && approved.token == challenge.token && shown == StepMethod.DEVICE) copy(lost = approved) else this
 
     /* The press that asks another device: what the last answer came to is no longer said, as after any other press. */
     fun asking() = copy(fieldError = "", notice = "", lost = null)
@@ -226,7 +245,9 @@ data class SignInStep(
     fun button(busy: Boolean, ask: AskPhase = AskPhase.Idle): String = when {
         busy -> "Checking"
         lost != null -> "Try again"
-        shown == StepMethod.WEBAUTHN -> "Use your passkey"
+        shown == StepMethod.WEBAUTHN -> StepMethod.WEBAUTHN.title
+        // The sixth digit sent it (`pressable`): the button is there only for one that got no verdict.
+        shown == StepMethod.TOTP -> "Try again"
         shown == StepMethod.DEVICE -> when {
             ask is AskPhase.Ended -> StepWords.ASK_AGAIN
             ask is AskPhase.Idle -> "Use another device"
@@ -237,9 +258,14 @@ data class SignInStep(
 
     /*
      * Whether the one button can be pressed: not while an answer is out, and not while another device is being waited
-     * for. An approval kept after an answer nothing judged (`lost`) is sent again by it, and asks nothing new.
+     * for. The app's code is sent by its sixth digit, and has a button only while all six are still there. An approval kept after an answer nothing judged (`lost`) is sent again by it, and asks nothing new.
      */
-    fun pressable(busy: Boolean, ask: AskPhase = AskPhase.Idle): Boolean = !busy && !(shown == StepMethod.DEVICE && lost == null && (ask.out || ask is AskPhase.Approved))
+    fun pressable(busy: Boolean, ask: AskPhase = AskPhase.Idle): Boolean = when {
+        busy -> false
+        shown == StepMethod.DEVICE -> lost != null || !(ask.out || ask is AskPhase.Approved)
+        shown == StepMethod.TOTP -> draft.totp.length == StepDraft.CODE_DIGITS
+        else -> true
+    }
 
     /* What a press came to: an answer to send, or the step as it stays (with why, if there is a why). */
     sealed class Pressed {
@@ -274,7 +300,11 @@ data class SignInStep(
      * `answer` is null when nothing was sent: another device could not be asked at all.
      */
     fun after(outcome: StepOutcome?, answer: StepAnswer?): SignInStep = when (outcome) {
-        is StepOutcome.Again -> copy(lost = null, methods = outcome.methods, fieldError = if (outcome.field) outcome.message else fieldError, notice = if (outcome.field) notice else outcome.message)
+        is StepOutcome.Again -> if (!outcome.field) copy(lost = null, methods = outcome.methods, notice = outcome.message) else copy(
+            lost = null, methods = outcome.methods, fieldError = outcome.message, refusals = refusals + 1,
+            // A wrong code is of no more use, and the next one is typed from the first cell.
+            draft = if (answer?.proof is StepProof.Totp) draft.copy(totp = "") else draft,
+        )
         is StepOutcome.Retry -> copy(notice = outcome.message, lost = answer)
         is StepOutcome.Over, null -> copy(lost = null)
     }

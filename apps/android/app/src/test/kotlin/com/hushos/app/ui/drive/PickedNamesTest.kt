@@ -183,7 +183,7 @@ class PickedNamesTest {
     @Test
     fun aPickIsQueuedWhenItsFolderCantCatchUp() {
         val held = CountDownLatch(1)
-        server.beforeAnswer = { _, _ -> held.await(60, TimeUnit.SECONDS) }
+        server.beforeAnswer = { _, path -> if (path.endsWith("/changes")) held.await(60, TimeUnit.SECONDS) }
         try {
             val slow = model.upload(listOf(Outgoing(picked("Later.txt"), "Later.txt")), trips)
             assertEquals(listOf("Later.txt" to true), model.state.value.transfers.map { it.name to it.waiting })
@@ -192,9 +192,12 @@ class PickedNamesTest {
             eventually("queued with the feed still held") { slow.isCompleted }
             assertEquals(1L, held.count)
             assertTrue("its wait is over", model.state.value.transfers.isEmpty())
+            server.file(trips, "Late.txt", "theirs".toByteArray())
         } finally {
             held.countDown()
         }
+        // The late answer is taken in before the network goes: landing after it, it would say that the server is reachable again.
+        eventually("the late answer is in") { model.state.value.folders.getValue(trips).any { it.name == "Late.txt" } }
         server.beforeAnswer = { _, _ -> throw IOException("no network") }
         val offline = model.upload(listOf(Outgoing(picked("Notes.txt"), "Notes.txt")), trips)
         eventually("queued offline") { offline.isCompleted && model.state.value.unreachable }
