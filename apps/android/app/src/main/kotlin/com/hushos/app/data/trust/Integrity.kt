@@ -494,8 +494,11 @@ fun copyVersionSignature(seed: ByteArray, statement: VersionStatement, envelope:
     return versionCopySign(seed, prior.version, prior.fromLink, statement, envelope)
 }
 
-/* Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). */
-class TrustUnavailable(cause: Throwable? = null) :
-    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. It tries again later.") {
+/*
+ * Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). `again`: it goes on by
+ * itself later, as a key change does; a rename is the person's to try again.
+ */
+class TrustUnavailable(cause: Throwable? = null, again: Boolean = false) :
+    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. ${if (again) "It tries" else "Try"} again later.") {
     init { cause?.let { initCause(it) } }
 }

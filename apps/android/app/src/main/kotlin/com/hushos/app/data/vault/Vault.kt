@@ -526,7 +526,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).mapNotNull { runCatching { identityOpen(api.session.userId, unlockAccount(), it) }.getOrNull() }.reversed() },
+        history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
     )
     /* The settings key, opened under the account key once the server served it (or this device made it). */
     private var settingsKey: ByteArray? = null
@@ -951,14 +951,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The trust set for a write that re-signs what it copies or rotates: without it nothing is locked again. */
-    internal fun trustForWrite(): Trust = try {
+    internal fun trustForWrite(again: Boolean = false): Trust = try {
         trust()
     } catch (error: NotAuthenticated) {
         throw error
     } catch (error: Unreachable) {
         throw error
     } catch (error: Exception) {
-        throw TrustUnavailable(error)
+        throw TrustUnavailable(error, again)
     }
 
     /*

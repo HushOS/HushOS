@@ -354,7 +354,7 @@ internal class RotatedKey(val root: String, val epoch: ULong, val previousEpoch:
 internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change: KeyChange, started: (target: ULong) -> Unit = {}): RotationResult {
     val ws = item.workspaceId
     val rootId = item.id
-    val trust = trustForWrite()
+    val trust = trustForWrite(again = true)
     val target = api.startRotation(ws, rootId, item.frozen).also(started)
     val (spares, skipped) = change.spares to change.skipped
     val look = change.look(ws, rootId, target)
