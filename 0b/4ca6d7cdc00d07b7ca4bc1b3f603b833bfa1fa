@@ -1,0 +1,19 @@
+crates/hushos-core/src/account/consent.rs
+  s_04a5fcccec4ec4::t_563f8f9eb8211a 64,66,76,91,126,288,416-433
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0b4ca6d7cdc00d07b7ca4bc1b3f603b833bfa1fa",
+  "prompts": {},
+  "sessions": {
+    "s_04a5fcccec4ec4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a10f-6216-70a2-b917-077a2f8babdd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
