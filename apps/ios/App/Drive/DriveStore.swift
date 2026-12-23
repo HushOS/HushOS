@@ -3136,7 +3136,7 @@ final class DriveStore {
     private static let copyNotSaved = "Couldn’t save a copy. Try again."
 
     /*
-     * Save a copy to my files: something shared with this account, read through the share's key and
+     * Save a copy to My files: something shared with this account, read through the share's key and
      * uploaded again into the top folder under this account's own keys, under a name free there.
      */
     func saveCopy(_ item: Opened) async {

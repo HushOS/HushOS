@@ -65,6 +65,7 @@ import com.hushos.app.ui.drive.ItemActions
 import com.hushos.app.ui.drive.ItemSheet
 import com.hushos.app.ui.drive.Notice
 import com.hushos.app.ui.drive.mayChangeNow
+import com.hushos.app.ui.drive.whyUnchangeable
 import com.hushos.app.ui.drive.TransferItem
 import com.hushos.app.ui.drive.formatSpace
 import com.hushos.app.ui.families.InvitationSheet
@@ -234,12 +235,14 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     // The editors after the viewers: a rebuilt activity shows its dialogs in this order, and an editor is opened over a viewer.
     state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit ->
         val may = mayChangeNow(model, state, edit.target)
-        LaunchedEffect(may, edit.target) { edit.mayChange(may) }
+        val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
+        LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
         TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) })
     } }
     state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
         val may = mayChangeNow(model, state, edit.target)
-        LaunchedEffect(may, edit.target) { edit.mayChange(may) }
+        val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
+        LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
         com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
     } }
     // What happened and what to do, in plain words. The exception's own text went to the log (DriveViewModel.io).

@@ -215,7 +215,7 @@ struct SharedView: View {
                         KeepItems(item: root, store: store)
                     }
                     if can.item.saveCopy {
-                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
+                        Button("Save a copy to My files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(root) } }
                     }
                     if can.item.change {
                         Section {
@@ -556,7 +556,7 @@ struct LinkBrowserView: View {
                         let count = children.count + unreadable.count
                         AccessText.line("Opened from a link\(current.isFolder && loaded ? " · \(count == 1 ? "1 item" : "\(count) items")" : "")", link: true)
                             .font(Theme.Text.footnote)
-                        Button { save() } label: { Label("Save a copy to my files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
+                        Button { save() } label: { Label("Save a copy to My files", systemImage: "plus.square.on.square").frame(maxWidth: .infinity) }
                             .buttonStyle(PrimaryCapsuleStyle())
                     }
                     .padding(.horizontal, Alpine.Space.s1)
@@ -593,7 +593,7 @@ struct LinkBrowserView: View {
             if current != nil {
                 Menu {
                     Group {
-                        Button("Save a copy to my files", systemImage: "plus.square.on.square") { save() }
+                        Button("Save a copy to My files", systemImage: "plus.square.on.square") { save() }
                         Divider()
                         Button("Report", systemImage: "flag") { reporting = true }
                     }.menuItems()
@@ -700,7 +700,7 @@ struct LinkBrowserView: View {
                             TextPrompt.topController()?.present(UIActivityViewController(activityItems: [file], applicationActivities: nil), animated: true)
                         }
                     }
-                    Button("Save a copy to my files", systemImage: "plus.square.on.square") {
+                    Button("Save a copy to My files", systemImage: "plus.square.on.square") {
                         if let linkVault { Task { await store.saveCopy(item, from: linkVault) } }
                     }
                 }.menuItems()

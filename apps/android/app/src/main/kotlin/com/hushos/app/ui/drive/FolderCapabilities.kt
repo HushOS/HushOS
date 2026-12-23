@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import com.hushos.app.data.editor.EditRights
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.ui.viewers.EditorWords
 
 /*
  * Where an item is, as far as what may be done with it goes (docs/folder-capabilities.md). My files, a family folder and
@@ -186,6 +187,10 @@ fun mayChangeNow(model: DriveViewModel, state: DriveState, item: Opened): Boolea
     val may = EditRights.mayEdit(item, own, mounts) { it.node.parentId?.let { id -> model.itemIn(it.node.workspaceId, id) } }
     return may.takeIf { it || mounts.size == here.size }
 }
+
+/* Why it may not (`mayChangeNow` said no), as the editor says it over the text: it is still shared, to look at only, or no longer. */
+fun whyUnchangeable(model: DriveViewModel, state: DriveState, item: Opened): String =
+    if (model.families.isFamilyItem(item) || receivedVia(model, state, item) != null) EditorWords.viewOnly(item.name) else EditorWords.noLongerShared(item.name)
 
 /*
  * Whether Move may put items into the folder `place` is: where files may be added, and, for folders from another drive (made

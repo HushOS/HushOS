@@ -252,10 +252,11 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var marked by mutableStateOf(item); private set
     private var destination = TextEditing.Destination.of(item)
     /* Save makes a new file at the top of the person's own files, as the text editor's does then (TextEdit.toMine). */
-    val toMine: Boolean get() = folderGone || viewOnly
+    val toMine: Boolean get() = folderGone || unchangeable != null
     private var folderGone by mutableStateOf(false)
-    private var viewOnly by mutableStateOf(false)
-    fun mayChange(may: Boolean?) { if (may != null) viewOnly = !may }
+    /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
+    var unchangeable by mutableStateOf<String?>(null); private set
+    fun mayChange(may: Boolean?, why: String?) { if (may != null) unchangeable = why.takeIf { !may } }
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
@@ -769,7 +770,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 into?.let {
                     destination = TextEditing.Destination.into(it)
                     folderGone = false
-                    viewOnly = false
+                    unchangeable = null
                 }
                 when (val saved = done.saved.saved) {
                     is TextSaved.Stale -> {
@@ -1062,7 +1063,7 @@ private fun Tools(edit: ImageEdit, wide: Boolean) {
     Box(Modifier.fillMaxWidth().background(alpine.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).let { if (edit.cropping) it.union(WindowInsets.ime) else it }.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         val low = androidx.compose.ui.platform.LocalWindowInfo.current.containerDpSize.height < 480.dp
         Column {
-            val said = edit.failure ?: edit.status
+            val said = edit.failure ?: edit.status ?: edit.unchangeable
             if (!low || said != null) Note(said ?: "", failed = edit.failure != null)
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = AlpineSpace.S2), verticalAlignment = Alignment.CenterVertically) {
                 val marking = edit.marking

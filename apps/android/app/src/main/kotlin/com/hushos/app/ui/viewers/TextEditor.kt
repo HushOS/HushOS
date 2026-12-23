@@ -132,6 +132,8 @@ object EditorWords {
     const val ON_TOP = "Save on top"
     const val COPY = "Save as a copy"
     const val TO_MINE = "Save to My files"
+    fun viewOnly(name: String) = "You can only view “$name” now."
+    fun noLongerShared(name: String) = "“$name” is no longer shared with you."
     const val THEIRS = "Open theirs"
     const val CANCEL = "Cancel"
     const val DISCARD_TITLE = "Discard your changes?"
@@ -248,11 +250,11 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
      * shows it now, a family folder this device may only read), or the server said its folder is gone when a save asked for
      * it. The editor goes on in that file.
      */
-    val toMine: Boolean get() = folderGone || viewOnly
+    val toMine: Boolean get() = folderGone || unchangeable != null
     private var folderGone by mutableStateOf(false)
-    private var viewOnly by mutableStateOf(false)
-    /* Whether the file may be changed where it is, by what the server listed last; null leaves it as it was (it can't be told now). */
-    fun mayChange(may: Boolean?) { if (may != null) viewOnly = !may }
+    /* Why the file can't be changed where it is, by what the server listed last; null `may` leaves it as it was (it can't be told now). */
+    var unchangeable by mutableStateOf<String?>(null); private set
+    fun mayChange(may: Boolean?, why: String?) { if (may != null) unchangeable = why.takeIf { !may } }
     /* The text, edited in place by the EditText: never copied per keystroke, never put in a Bundle. */
     val buffer = SpannableStringBuilder()
     var edited by mutableStateOf(false); private set
@@ -787,7 +789,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 if (mine) {
                     destination = into?.let(TextEditing.Destination::into)
                     folderGone = false
-                    viewOnly = false
+                    unchangeable = null
                 }
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null
@@ -1118,6 +1120,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     TextEdit.Phase.Editing -> {
                         val line = if (edit.closing) EditorWords.FINISHING else edit.failure ?: edit.status.takeIf { !edit.edited }
                         line?.let { Note(it, failed = !edit.closing && edit.failure != null) }
+                        edit.unchangeable?.let { Note(it) }
                         if (edit.previewTooLong && !side) Note(EditorWords.PREVIEW_TOO_LONG)
                         if (edit.table != null && !edit.tableShowable) Note(TableEditing.TOO_LARGE)
                         // A table that keeps its breaks writes each one as it was: nothing is rewritten.

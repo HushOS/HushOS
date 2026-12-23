@@ -205,7 +205,7 @@ struct NodeMenu: View {
                 }
                 if can.keepOffline { KeepItems(item: item, store: store) }
             }
-            if can.saveCopy { Button("Save a copy to my files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
+            if can.saveCopy { Button("Save a copy to My files", systemImage: "plus.square.on.square") { Task { await store.saveCopy(item) } } }
             // A new file beside it: only where this person may add one.
             if can.editTools {
                 if ImagesPdf.takes(item) {

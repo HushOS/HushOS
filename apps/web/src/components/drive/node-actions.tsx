@@ -218,7 +218,7 @@ export function nodeEntries(
     });
     if (onSaveCopy)
         open.push({
-            label: 'Save a copy to my files',
+            label: 'Save a copy to My files',
             icon: FolderPlusIcon,
             onSelect: () => onSaveCopy(targets),
         });
@@ -680,7 +680,7 @@ export function NodeSelectionBar({
                     )}
                     {onSaveCopy && (
                         <DropdownMenuItem onClick={() => onSaveCopy(items)}>
-                            <FolderPlusIcon aria-hidden="true" /> Save a copy to my files
+                            <FolderPlusIcon aria-hidden="true" /> Save a copy to My files
                         </DropdownMenuItem>
                     )}
                     {convert && <SubmenuEntry entry={convert} />}

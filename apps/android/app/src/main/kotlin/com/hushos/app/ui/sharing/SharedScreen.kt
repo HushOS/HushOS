@@ -298,7 +298,7 @@ fun SharedScreen(model: DriveViewModel, state: DriveState) {
                             received = null; model.setKeptDownloaded(root, false); model.notify("Off this phone, still in HushOS.")
                         } else SheetRow("Keep on this phone", Icons.Outlined.DownloadForOffline) { received = null; model.setKeptDownloaded(root, true) }
                     }
-                    if (can.item.saveCopy) SheetRow("Save a copy to my files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
+                    if (can.item.saveCopy) SheetRow("Save a copy to My files", Icons.Outlined.LibraryAdd) { received = null; model.saveCopy(listOf(root)) }
                     if (can.item.change) {
                         SheetRow("Rename", Icons.Outlined.Edit) { received = null; acting = root to ItemSheet.RENAME }
                         if (root.isFolder) SheetRow("Colour", Icons.Outlined.Palette) { received = null; acting = root to ItemSheet.COLOUR }
