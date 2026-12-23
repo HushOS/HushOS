@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, historyListBy, openHistoryEntry } from '@hushos/crypto/history';
 import { rekeyRing } from '@hushos/crypto/ring';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { signerFor } from './helpers';
 import { garbage, rowOf, type driveOf, type Item } from './kept-device';
 import * as signed from './signed';
@@ -118,6 +118,13 @@ export async function sealedUnder(
         .where(eq(fileVersions.id, id));
 }
 
+/* The file's present version under a key nobody has, as earlier key changes found it. */
+export const unopenable = (fileId: string) =>
+    db
+        .update(fileVersions)
+        .set({ contentKeyEnvelope: garbage(84), unopened: true })
+        .where(and(eq(fileVersions.nodeId, fileId), isNull(fileVersions.supersededAt)));
+
 /* A device's part of a file's past, as the browser makes it, from the work and the keys the device holds. */
 export async function ringOf(
     drives: ReturnType<typeof driveOf>,
@@ -212,6 +219,13 @@ export async function change(
                   (node) => node.id === id,
               )!
             : (await rotations.rotationItems({ ...run, itemIds: [id], pastKeys: how }))[0]!;
+    /* The present version sealed again, or as it is where it opens with nothing. */
+    const present = async (item: Item, key: Uint8Array) => {
+        const again = await drives.resealed(item, key);
+        if (again.length) return again;
+        const { id } = (await versionsOf(item.id)).find((version) => !version.supersededAt)!;
+        return [{ id, contentKeyEnvelope: null }];
+    };
     return {
         ...run,
         work,
@@ -273,7 +287,7 @@ export async function change(
                                 row.metadataVersion,
                                 name!,
                             ),
-                            versions: await drives.resealed(records, next.key),
+                            versions: file ? await present(records, next.key) : [],
                             ring,
                             shares: [],
                             links: [],

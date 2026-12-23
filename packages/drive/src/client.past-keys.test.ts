@@ -19,6 +19,7 @@ import {
     older,
     readsPast,
     sealedUnder,
+    unopenable,
     versionsOf,
 } from '../../db/test/history-device';
 import { driveOf, partsOf, rowOf, type Item } from '../../db/test/kept-device';
@@ -411,7 +412,14 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         return { f, plans, id, drives, at, save, walks, opens };
     }
 
-    test('in the change that gave it one', async () => {
+    /*
+     * A file whose present version opens goes back by a look, since the stored file has to say which record is right.
+     * Of one whose present version nobody could open there is nothing to ask: what was compared puts it back at once.
+     */
+    test.each([
+        ['by a look', false],
+        ['by what was compared', true],
+    ])('in the change that gave it one, %s', async (_, noise) => {
         const { f, plans, id, drives, at, save, walks, opens } = await given();
         await f.file(plans, 'Other');
         const first = await save();
@@ -419,6 +427,7 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         await walks();
         const file = await at(id);
         const second = await older(drives, file, f.member.userId);
+        if (noise) await unopenable(id);
 
         const run = await change(drives, await at(plans.id), f.manager.userId);
         const by = f.member.userId;
@@ -428,7 +437,9 @@ describe('a file that a member’s app gave a dead key comes back with its past 
         expect([above.status, sent.status]).toEqual(['ok', 'ok']);
         // And one that nobody has named the key of yet.
         const third = await older(drives, file, f.member.userId, { unnamed: true });
-        await walks();
+        const { requests } = await walks();
+        const looked = requests.some(({ what, ids }) => what === 'look' && ids.includes(id));
+        expect(looked).toBe(!noise);
         await opens([first, second, third]);
         // Named with the epoch it had then, or its record couldn't be checked.
         const rows = await versionsOf(id);
