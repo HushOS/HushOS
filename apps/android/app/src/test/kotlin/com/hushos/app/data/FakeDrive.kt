@@ -233,9 +233,12 @@ class FakeDrive : AutoCloseable {
         /* A key change took it along as it was: nothing opened it. */
         var unopened: Boolean = false,
     ) {
+        /* How many bytes the store has of it; not served where nobody said. */
+        var stored: Int? = null
         fun json(): JSONObject = JSONObject().put("id", id).put("objectId", objectId).put("contentKeyEnvelope", contentKeyEnvelope).put("status", "ready")
             .put("contentSuite", suite.toInt()).put("chunkCount", chunkCount).put("contentNonce", contentNonce).put("plaintextSize", JSONObject.NULL)
             .put("signer", JSONObject().put("id", signer)).put("signature", signature.ifEmpty { null } ?: JSONObject.NULL).put("rekey", rekey ?: JSONObject.NULL)
+            .apply { stored?.let { put("ciphertextSize", "$it") } }
     }
 
     class Node(
@@ -469,7 +472,7 @@ class FakeDrive : AutoCloseable {
         objects[objectId] = out.toByteArray()
         val signature = versionSign(owners.getValue(ws).keys.signingSeed, VersionStatement(ws, id, versionId, objectId, suite), sealed.envelope)
         node.version = Version(versionId, objectId, base64urlEncode(sealed.envelope), suite, sealed.layout.chunkCount.toLong(), base64urlEncode(nonce),
-            owners.getValue(ws).id, base64urlEncode(signature))
+            owners.getValue(ws).id, base64urlEncode(signature)).also { it.stored = out.size() }
         if (bumped) bump(node)
     }
 

@@ -34,6 +34,8 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
      * is being read, and when the latest check hadn't ended accepted as it began. Only the kept copies' rule asks it.
      */
     @Volatile var check: Long? = null
+    /* Read from its feed's beginning for a page that was missed (`missedPage`): once, for what is still missing then the server has that way. */
+    @Volatile var afresh = false
     /*
      * When the last pass that read it to its head after an accepted check began asking (System.nanoTime): what the folder
      * held before then is in here. The next pass under way, or one without an answer, takes nothing of that back.
@@ -42,6 +44,10 @@ internal class AreaIndex(val workspaceId: String, val groupId: String, val epoch
 }
 
 private const val AREA_FEED_PAGE = 500
+
+/* Whether a row waits for a folder the feed never named: a page this device missed, not what was inside a folder deleted for good. */
+private fun AreaIndex.missedPage(): Boolean =
+    pending.values.any { row -> row.parentId?.let { !ids.containsKey(it) && !pending.containsKey(it) && it !in tombstones } == true }
 
 /* Whether an index still speaks for its folder: the session open, the folder a family's, and no forget since it was built. */
 internal fun Vault.stands(index: AreaIndex): Boolean =
@@ -90,6 +96,13 @@ internal fun Vault.areaNow(workspaceId: String, groupId: String): AreaIndex = sy
     if (held != null && stands(held) && held.groupId.equals(groupId, ignoreCase = true)) pullArea(held)
     else areaIndexes[key] = buildArea(workspaceId, groupId)
     areaIndexes[key] ?: throw FamilyIndexStale()
+}
+
+/* The same, read afresh once where a page of it was missed. */
+internal fun Vault.wholeArea(workspaceId: String, groupId: String): AreaIndex = synchronized(areaIndexLock) {
+    val held = areaNow(workspaceId, groupId)
+    if (held.afresh || !held.missedPage()) held
+    else buildArea(workspaceId, groupId, previous = held).also { it.afresh = true; areaIndexes[workspaceId.lowercase()] = it }
 }
 
 /*

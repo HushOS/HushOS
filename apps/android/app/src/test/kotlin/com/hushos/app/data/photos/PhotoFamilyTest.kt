@@ -2,11 +2,13 @@ package com.hushos.app.data.photos
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.areaNow
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyOf
 import com.hushos.core.PhotoLoss
 import java.io.ByteArrayInputStream
 import org.json.JSONArray
@@ -42,7 +44,8 @@ class PhotoFamilyTest {
         override val exact = true
         override fun whole() = true
         override fun mark(photo: PhotoRef) = "7"
-        override fun open(photo: PhotoRef) = ByteArrayInputStream("a photo".toByteArray())
+        var text = "a photo"
+        override fun open(photo: PhotoRef) = ByteArrayInputStream(text.toByteArray())
     }
 
     @Before
@@ -51,6 +54,7 @@ class PhotoFamilyTest {
         family = FamilyFixture(server)
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         Resumable.pause = {}
+        Phone.text = "a photo"
         val route = server.extraRoutes
         server.extraRoutes = { method, path, query, body ->
             if (path.takeLast(2) != listOf("copies", "check")) route?.invoke(method, path, query, body)
@@ -90,6 +94,53 @@ class PhotoFamilyTest {
     }
 
     /*
+     * The app has checked the family, and backup runs beside it with keys of its own. Fails if it takes the folder it has no key
+     * of for an empty one, and sends everything once more.
+     */
+    @Test
+    fun aVaultWithoutTheFamilysKeysOpensItFirst() {
+        server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
+        vault = family.phone().vault
+        assertEquals(PhotoFound.Settled(one), look())
+        // Nor where it can't: the list it would open it by isn't answered.
+        vault = family.phone().vault
+        family.groupsFail = true
+        assertEquals(PhotoFound.Waits(one), look())
+    }
+
+    /*
+     * A file of hers in the folder that doesn't open here, or lies in a folder this phone never heard of, may be the photo. Fails
+     * if it goes up a second time, or if everything else waits with it.
+     */
+    @Test
+    fun aFileThatDoesNotOpenMayBeThePhoto() {
+        val sams = server.fileAs(server.grace, family.rootId, "Sams.jpg", "a photo".toByteArray())
+        server.damage(sams)
+        assertTrue("somebody else's is theirs", look() is PhotoFound.Goes)
+        val hers = server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
+        val name = server.node(hers).metadataEnvelope
+        server.damage(hers)
+        assertEquals(PhotoFound.MayBeThere(one), look())
+        Phone.text = "a photo".repeat(1000)
+        assertTrue("another length", look() is PhotoFound.Goes)
+        Phone.text = "a photo"
+        server.node(hers).metadataEnvelope = name
+        server.moveAs(hers, family.rootId)
+        assertEquals(PhotoFound.Settled(one), look())
+        val folder = server.folder(family.rootId, "2026")
+        server.missedByFeed += folder
+        server.moveAs(hers, folder)
+        vault.areaNow(family.workspaceId, family.groupId)
+        // Its feed doesn't name the folder again: only read from its beginning it does.
+        server.missedByFeed.clear()
+        assertEquals(PhotoFound.Settled(one), look())
+        val other = server.folder(family.rootId, "2027")
+        server.missedByFeed += other
+        server.moveAs(hers, other)
+        assertEquals(PhotoFound.MayBeThere(one), look())
+    }
+
+    /*
      * The folder was deleted in the family, or the person isn't in it any more: her photos there are lost, and that is said. Fails
      * if this phone goes by the folders it knew at its start, or takes a family that a list left out for one that is closed.
      */
@@ -119,6 +170,25 @@ class PhotoFamilyTest {
         refuses = true
         family.listed = false
         family.notMember = true
+        assertEquals(1, month())
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), finder().lost())
+    }
+
+    /*
+     * She left on another day, and this phone let go of the family then: it starts with no word of it. Fails if the photos that
+     * were there go on as backed up for good.
+     */
+    @Test
+    fun aFamilyThatWasLeftBeforeTheAppStartedClosesItsFolderToo() {
+        server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
+        assertEquals(PhotoFound.Settled(one), look())
+        refuses = true
+        family.listed = false
+        family.notMember = true
+        vault.families.sync(family.summary)
+        vault.close()
+        vault = family.phone().vault
+        assertEquals("nothing here knows the folder", null, vault.familyOf(family.workspaceId))
         assertEquals(1, month())
         assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), finder().lost())
     }

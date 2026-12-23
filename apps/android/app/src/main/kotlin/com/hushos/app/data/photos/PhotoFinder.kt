@@ -3,18 +3,19 @@ package com.hushos.app.data.photos
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Unreachable
-import com.hushos.app.data.drive.areaNow
 import com.hushos.app.data.drive.pullForWrite
+import com.hushos.app.data.drive.shutRows
 import com.hushos.app.data.drive.stands
+import com.hushos.app.data.drive.wholeArea
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
-import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.ownPhoto
 import com.hushos.core.CopySaid
 import com.hushos.core.CoreException
@@ -22,7 +23,6 @@ import com.hushos.core.PhotoAnswer
 import com.hushos.core.PhotoCompared
 import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoRead
-import com.hushos.core.PhotoSent
 import com.hushos.core.PhotoStands
 import com.hushos.core.PhotoStep
 import com.hushos.core.base64urlEncode
@@ -32,6 +32,7 @@ import com.hushos.core.photoChecked
 import com.hushos.core.photoCompare
 import com.hushos.core.photoLanded
 import com.hushos.core.photoLook
+import com.hushos.core.photoMayBe
 import com.hushos.core.photoQuestions
 import java.io.IOException
 import java.io.InputStream
@@ -51,6 +52,11 @@ sealed interface PhotoFound {
     data class Hidden(override val photo: PhotoRef) : PhotoFound
     /* Nothing could be decided: it changed while it was read, or HushOS didn't answer. The next look asks again. */
     data class Waits(override val photo: PhotoRef) : PhotoFound
+    /*
+     * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
+     * that lasts, which may be for good: a screen has to say so.
+     */
+    data class MayBeThere(override val photo: PhotoRef) : PhotoFound
     /* No longer on the phone, or not the app's to see. */
     data class Gone(override val photo: PhotoRef) : PhotoFound
     /*
@@ -58,7 +64,7 @@ sealed interface PhotoFound {
      * HushOS. `era`: the library's when it was read.
      */
     data class Goes(
-        override val photo: PhotoRef, val step: PhotoStep, val fingerprint: String, internal val list: PhotoSent, internal val era: String,
+        override val photo: PhotoRef, val step: PhotoStep, val fingerprint: String, internal val compared: PhotoCompared, internal val era: String,
     ) : PhotoFound
 }
 
@@ -84,6 +90,9 @@ class PhotoFinder internal constructor(
 
     private class Reading(val read: PhotoRead, val fingerprint: String, val size: Long)
     private class Look(val photo: PhotoRef, val listed: ListedPhoto?, val reading: Reading, val copies: List<Copy>)
+
+    /* What the place has. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its length. */
+    private class There(val files: List<Opened>, val shut: List<NodeView>)
 
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: once a month for a picked folder, and when the
@@ -119,8 +128,8 @@ class PhotoFinder internal constructor(
         if (library.era != era) return photos.map { PhotoFound.Waits(it) }
         if (read.isNotEmpty()) {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
-            val files = filesNow()
-            if (files == null) read.forEach { found[it.first] = PhotoFound.Waits(it.first) } else decide(read, files, found, era, check)
+            val there = thereNow()
+            if (there == null) read.forEach { found[it.first] = PhotoFound.Waits(it.first) } else decide(read, there, found, era, check)
         }
         // The library has one photo twice: the second is found there once the first has landed.
         val going = HashSet<String>()
@@ -130,15 +139,16 @@ class PhotoFinder internal constructor(
         }
     }
 
-    private fun decide(read: List<Triple<PhotoRef, ListedPhoto?, Reading>>, files: List<Opened>, found: MutableMap<PhotoRef, PhotoFound>, era: String, check: () -> Unit) {
+    private fun decide(read: List<Triple<PhotoRef, ListedPhoto?, Reading>>, there: There, found: MutableMap<PhotoRef, PhotoFound>, era: String, check: () -> Unit) {
         val known = HashMap<String, MutableList<Copy>>()
         val silent = HashMap<Long, MutableList<Opened>>()
-        for (file in files) {
+        val shut = ArrayList(there.shut)
+        for (file in there.files) {
             check()
             val print = printOf(file)
             if (print != null) known.getOrPut(print) { ArrayList() } += file.here()
             // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
-            else file.size?.let { silent.getOrPut(it) { ArrayList() } += file }
+            else file.size?.let { silent.getOrPut(it) { ArrayList() } += file } ?: shut.add(file.node)
         }
         // All of them asked about at once, and each answer used to the end: one at a time they would use up what the server answers
         // in a minute, and the photo would never get to the last.
@@ -159,8 +169,16 @@ class PhotoFinder internal constructor(
             // What this photo's answers will be needed of, so that many are asked about at once.
             if (compare(look, copies.isNotEmpty()).step == PhotoStep.ASK) asks += copies
         }
-        said += answers(asks - said.keys, check)
-        for (look in looks) { check(); found[look.photo] = resolve(look, said, era) }
+        // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
+        val owed = list.owed(place).associateWith { known[it].orEmpty() }
+        said += answers(asks + owed.values.flatten() - said.keys, check)
+        val back = owed.filterValues { copies -> copies.any { said[it]?.run { placed && state == "there" } == true } }
+        if (back.isNotEmpty()) list.back(place, back.keys)
+        for (look in looks) {
+            check()
+            val its = resolve(look, said, era)
+            found[look.photo] = if (its is PhotoFound.Goes && shut.any { mayBe(it, look.reading.size) }) PhotoFound.MayBeThere(look.photo) else its
+        }
     }
 
     private fun compare(look: Look, matched: Boolean) = photoCompare(look.listed?.sent, look.reading.read, matched)
@@ -170,8 +188,8 @@ class PhotoFinder internal constructor(
         val compared = compare(look, look.copies.isNotEmpty())
         if (compared.step != PhotoStep.ASK) return settle(look.photo, look.listed, look.reading, compared, era)
         return when (val answer = photoAnswered(look.copies.size.toUInt(), look.copies.mapNotNull { said[it] })) {
-            is PhotoAnswer.Kept -> keep(look, look.copies[answer.copy.toInt()], compared, era)
-            is PhotoAnswer.Deleted -> keep(look, look.copies[answer.copy.toInt()], compared, era)
+            is PhotoAnswer.Kept -> keep(look, look.copies[answer.copy.toInt()], compared, era, deleted = false)
+            is PhotoAnswer.Deleted -> keep(look, look.copies[answer.copy.toInt()], compared, era, deleted = true)
             PhotoAnswer.Wait -> PhotoFound.Waits(look.photo)
             // None of them counts.
             PhotoAnswer.Send -> settle(look.photo, look.listed, look.reading, compare(look, false), era)
@@ -179,9 +197,15 @@ class PhotoFinder internal constructor(
     }
 
     /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
-    private fun keep(look: Look, copy: Copy, compared: PhotoCompared, era: String): PhotoFound {
-        list.change(place, look.photo, era) { row -> ListedPhoto(photoLanded(compared.list!!, true, row?.sent), copy, now(), place.open) }
+    private fun keep(look: Look, copy: Copy, compared: PhotoCompared, era: String, deleted: Boolean): PhotoFound {
+        list.change(place, look.photo, era) { row -> inHushOS(compared, true, row, copy, deleted) }
         return PhotoFound.Settled(look.photo)
+    }
+
+    private fun inHushOS(compared: PhotoCompared, asRead: Boolean, row: ListedPhoto?, copy: Copy, deleted: Boolean = false): ListedPhoto {
+        val sent = photoLanded(compared.list!!, compared.placeOnly, asRead, row?.sent)
+        // Only in the Trash: where others can change things nobody knows who put it there, so it is said at once as the month's question would.
+        return ListedPhoto(if (deleted) photoChecked(sent, "trashed", null, place.open)!! else sent, copy, now(), place.open)
     }
 
     private fun settle(photo: PhotoRef, listed: ListedPhoto?, reading: Reading, compared: PhotoCompared, era: String): PhotoFound {
@@ -195,7 +219,7 @@ class PhotoFinder internal constructor(
             PhotoStep.SAME, PhotoStep.LEAVE -> { kept(); PhotoFound.Settled(photo) }
             PhotoStep.HIDDEN -> { kept(); PhotoFound.Hidden(photo) }
             PhotoStep.READ, PhotoStep.ASK -> { kept(); PhotoFound.Waits(photo) }
-            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, compared.list!!, era)
+            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, compared, era)
         }
     }
 
@@ -204,7 +228,7 @@ class PhotoFinder internal constructor(
      * nobody knows them, and the next look reads it again.
      */
     fun landed(goes: PhotoFound.Goes, copy: Copy, asRead: Boolean) {
-        list.change(place, goes.photo, goes.era) { row -> ListedPhoto(photoLanded(goes.list, asRead, row?.sent), copy, now(), place.open) }
+        list.change(place, goes.photo, goes.era) { row -> inHushOS(goes.compared, asRead, row, copy) }
     }
 
     /*
@@ -227,11 +251,12 @@ class PhotoFinder internal constructor(
             photoChecked(row.sent, word.state, file, open(word) || row.shared)
         // Where a lost file is, and whose a new version, only the tree says, and only as it is now. The rest need none.
         val asksTree = due.any { (_, row) -> said[row.copy]?.let { checked(row, it, null) == null } == true }
-        val current = !asksTree || filesNow() != null
+        val current = !asksTree || thereNow() != null
         var answered = 0
         for ((photo, row) in due) {
             val word = said[row.copy] ?: continue
-            val sent = checked(row, word, if (current) stands(row.copy) else null) ?: continue
+            val sent = checked(row, word, if (current) stands(row.copy) else null)
+            if (sent == null) { list.undecided(place, photo, now()); continue }
             list.checked(place, photo, row.copy, sent.lost, now(), shared = open(word) || word.state == "gone" && row.shared)
             answered++
         }
@@ -255,28 +280,58 @@ class PhotoFinder internal constructor(
     // HushOS.
 
     /*
-     * Every file of the place's drive, those in the Trash too, or a photo the person deleted would come back; null while the
-     * tree isn't whole. In a family folder only what this account sealed: a copy somebody else put there is theirs.
+     * Every file of the place's drive, those in the Trash too, or a photo the person deleted would come back, and what this phone
+     * can't look into; null unless the tree was brought up to date now and is whole, by keys that are open in this very vault.
+     * What the screens don't hear of is owed to them (pullForWrite).
      */
-    private fun files(): List<Opened>? {
-        val rows = if (vault.isFamilyWorkspace(place.space)) {
-            val index = vault.areaIndexes[place.space.lowercase()]?.takeIf { vault.stands(it) && it.check != null } ?: return null
-            index.ids.keys.mapNotNull { vault.nodes.row(place.space, it) }.filter { mine(it) }
-        } else {
-            if (vault.catalogueState != CatalogueState.READY || !place.space.equals(vault.ownWorkspaceId, ignoreCase = true)) return null
-            // `READY` alone doesn't say that it is whole: it opens what the phone has, half a first fill too.
-            val at = vault.mirror.state(vault.workspaceId)
-            if (at.refilling || at.generation != vault.catalogueGeneration || at.cursor != vault.catalogueCursor) return null
-            vault.nodes.rowsIn(place.space)
-        }
-        return rows.filter { !it.isFolder && it.node.currentVersion != null }
+    private fun thereNow(): There? = try {
+        val group = family()
+        val there = if (group != null) inFamily(group) else inOwnDrive()
+        // Where others can add photos only what this account put there: a copy somebody else has is theirs to delete.
+        val mineOnly = group != null || place.open
+        fun counts(file: NodeView) = !file.isFolder && file.currentVersion != null && (!mineOnly || mine(file))
+        there?.run { There(files.filter { counts(it.node) }, shut.filter(::counts)) }
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        if (endsAll(error)) throw error
+        null
+    }
+
+    /* Whose folder it is; none for the own drive. Kept with the list once the family's own check said so. */
+    private fun family(): String? = vault.familyOf(place.space)?.also { list.keepFamily(place.space, it) } ?: list.family(place.space)
+
+    private fun inOwnDrive(): There? {
+        if (!place.space.equals(vault.workspaceId, ignoreCase = true) || vault.pullForWrite() == null || vault.catalogueState != CatalogueState.READY) return null
+        // `READY` alone doesn't say that it is whole: it opens what the phone has, half a first fill too.
+        val at = vault.mirror.state(vault.workspaceId)
+        if (at.refilling || at.generation != vault.catalogueGeneration || at.cursor != vault.catalogueCursor) return null
+        return There(vault.nodes.rowsIn(place.space), vault.shutRows())
+    }
+
+    /* A family's folder has a feed of its own, read only once its family was checked. */
+    private fun inFamily(group: String): There? {
+        // Another vault of this session may have checked it, but the keys are in each vault's own ledger: without them no row
+        // opens, and the folder would look empty.
+        fun opens() = vault.areaLedger.isArea(place.space.lowercase())
+        if ((vault.familyState.acceptedCheck(group) == null || !opens()) &&
+            (vault.families.list().none { it.id.equals(group, ignoreCase = true) && vault.families.sync(it) is FamilyState.Accepted } || !opens())) return null
+        val index = vault.wholeArea(place.space, group)
+        if (!vault.stands(index) || index.check == null) return null
+        val files = index.ids.keys.filter { !vault.removed(place.space, it) }.map { vault.nodes.row(place.space, it) ?: return null }
+        return There(files, index.pending.values.toList())
     }
 
     /* Whether this account made the version there now: after a key change that is who first wrote it, not who sealed it again. */
-    private fun mine(file: Opened): Boolean {
-        val rekey = JSONObject(file.node.rawJson).optJSONObject("currentVersion")?.optJSONObject("rekey")
-        val writer = if (rekey == null) file.node.currentVersion?.signer?.id else rekey.optJSONObject("origin")?.optJSONObject("signer")?.optString("id")
+    private fun mine(file: NodeView): Boolean {
+        val rekey = JSONObject(file.rawJson).optJSONObject("currentVersion")?.optJSONObject("rekey")
+        val writer = if (rekey == null) file.currentVersion?.signer?.id else rekey.optJSONObject("origin")?.optJSONObject("signer")?.optString("id")
         return writer.equals(vault.api.session.userId, ignoreCase = true)
+    }
+
+    /* Whether a file that doesn't open here can be a photo of this length. */
+    private fun mayBe(file: NodeView, bytes: Long): Boolean {
+        val version = JSONObject(file.rawJson).optJSONObject("currentVersion") ?: return false
+        return photoMayBe(bytes.toULong(), version.getInt("contentSuite").toUInt(), version.optString("ciphertextSize").toULongOrNull())
     }
 
     /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
@@ -356,7 +411,7 @@ class PhotoFinder internal constructor(
      * Not by the folders this phone knows: it goes on knowing one that was deleted (`familyAreas`).
      */
     private fun closed(): Boolean? {
-        val group = vault.familyOf(place.space) ?: return null
+        val group = family() ?: return null
         return try {
             val listed = vault.families.list().firstOrNull { it.id.equals(group, ignoreCase = true) }
             // A list can leave a family out by mistake; only its own answer says that the person isn't in it.
@@ -373,30 +428,11 @@ class PhotoFinder internal constructor(
         }
     }
 
-    /*
-     * The place's files (`files`) once its tree was brought up to date; null when it couldn't be. What the screens don't hear of
-     * is owed to them (pullForWrite). A family's folder has a feed of its own, read only once its family was checked.
-     */
-    private fun filesNow(): List<Opened>? = try {
-        val group = vault.familyOf(place.space)
-        fun accepted() = vault.familyState.acceptedCheck(group!!) != null ||
-            vault.families.list().any { it.id.equals(group, ignoreCase = true) && vault.families.sync(it) is FamilyState.Accepted }
-        val current = when {
-            group != null -> accepted() && vault.areaNow(place.space, group).check != null
-            else -> place.space.equals(vault.workspaceId, ignoreCase = true) && vault.pullForWrite() != null
-        }
-        if (current) files() else null
-    } catch (error: Exception) {
-        error.rethrowIfCancelled()
-        if (endsAll(error)) throw error
-        null
-    }
-
     /* Where the tree has the file; null when it hasn't, or has a newer row of it that doesn't open. */
     private fun stands(copy: Copy): PhotoStands? {
         if (vault.areaIndexes[place.space.lowercase()]?.pending?.containsKey(copy.id) == true || vault.nodes.unread(place.space, copy.id) != null) return null
         val file = vault.nodes.row(place.space, copy.id) ?: return null
-        return PhotoStands(inFolder(file), file.node.currentVersion?.id.equals(copy.versionId, ignoreCase = true), mine(file))
+        return PhotoStands(inFolder(file), file.node.currentVersion?.id.equals(copy.versionId, ignoreCase = true), mine(file.node))
     }
 
     private fun inFolder(file: Opened): Boolean {

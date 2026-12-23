@@ -70,13 +70,13 @@ final class Mirror {
 
     // MARK: Photos backup (PhotoList)
 
-    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
+    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `tried_at`: when the month's question last got a word on it that didn't decide. `photos_read`: what a file of HushOS was found to be where its record doesn't say. */
     private static let photoTables = [
         "photos_sent": """
             (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
             blanked INTEGER NOT NULL, hidden INTEGER NOT NULL, node_id TEXT NOT NULL,
-            version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL, lost TEXT, owed TEXT,
-            PRIMARY KEY (space, folder, photo, role))
+            version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
+            lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))
             """,
         "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -149,11 +149,10 @@ final class Mirror {
             guard let stands = checkedQuery("SELECT value FROM photos_state WHERE name = 'era'", row: { text($0, 0) }),
                   let now = checkedQuery("SELECT \(Self.photoColumns) FROM photos_sent WHERE \(Self.onePhoto)", bind: Self.one(photo, place), row: { listed($0).1 }) else { return false }
             guard let row = change(now.first) else { return true }
-            let owed = row.sent.owed.map { "\(Self.losses[$0.loss]!):\($0.fingerprint)" }.joined(separator: " ")
             return run("INSERT OR REPLACE INTO photos_sent (space, folder, \(Self.photoColumns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: Self.one(photo, place) + [
                 (stands.first == era ? row.sent.mark : nil) ?? NSNull(), row.sent.fingerprint ?? NSNull(),
                 row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.copy.id, row.copy.versionId,
-                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), owed.isEmpty ? NSNull() : owed,
+                Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), Self.owed(row.sent.owed),
             ])
         }
     }
@@ -166,9 +165,14 @@ final class Mirror {
         }
     }
 
-    /* The photos of this place the server said nothing of since `before`, longest ago first. */
+    /* Asked about, and not decided: it stays due, and the others go first. */
+    func photoUndecided(_ photo: PhotoRef, at place: PhotoTarget, _ at: Date, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { run("UPDATE photos_sent SET tried_at = ? WHERE \(Self.onePhoto)", bind: [Int(at.timeIntervalSince1970)] + Self.one(photo, place)) }
+    }
+
+    /* The photos of this place the server said nothing of since `before`, those nobody asked about for longest first. */
     func photosToAsk(at place: PhotoTarget, before: Date, most: Int) throws -> [(PhotoRef, ListedPhoto)] {
-        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY asked_at LIMIT ?",
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT ?",
                    bind: [place.space, place.folder, Int(before.timeIntervalSince1970), most]) { listed($0) }
     }
 
@@ -176,6 +180,35 @@ final class Mirror {
     func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] {
         let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)", bind: [place.space, place.folder]) { listed($0).1.sent }
         return Dictionary(rows.compactMap { ($0.lost ?? $0.owed.first?.loss).map { ($0 == .missing ? .notBackedUp : $0, 1) } }, uniquingKeysWith: +)
+    }
+
+    private static func owed(_ owed: [PhotoOwed]) -> Any {
+        owed.isEmpty ? NSNull() : owed.map { "\(losses[$0.loss]!):\($0.fingerprint)" }.joined(separator: " ")
+    }
+    private static let owing = "SELECT \(photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND owed IS NOT NULL"
+
+    /* The fingerprints of what is lost of this place's photos that were edited since. */
+    func photosOwed(at place: PhotoTarget) throws -> Set<String> {
+        Set(try photos(Self.owing, bind: [place.space, place.folder]) { listed($0).1.sent.owed }.joined().map(\.fingerprint))
+    }
+
+    /* These are in HushOS again. */
+    func photosBack(_ prints: Set<String>, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            guard let rows = checkedQuery(Self.owing, bind: [place.space, place.folder], row: { listed($0) }) else { return false }
+            return rows.allSatisfy { photo, row in
+                run("UPDATE photos_sent SET owed = ? WHERE \(Self.onePhoto)", bind: [Self.owed(row.sent.owed.filter { !prints.contains($0.fingerprint) })] + Self.one(photo, place))
+            }
+        }
+    }
+
+    /*
+     * The family this folder was once checked to be of. Kept, since a process starts without it, and a person who left the family,
+     * or whose folder there is closed, gets no list it is on any more: only the family can say that.
+     */
+    func photoFamily(of space: String) throws -> String? { try photoState("family \(space)") }
+    func keepPhotoFamily(_ group: String, of space: String, gate: FamilyCopyGate) throws {
+        if try photoFamily(of: space) != group { try keepingPhotos(gate) { says("family \(space)", group) } }
     }
 
     func photoRead(_ versionId: String) throws -> String? {

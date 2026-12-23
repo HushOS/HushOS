@@ -962,7 +962,7 @@ final class FakeDrive: @unchecked Sendable {
             completed.append(rest[1])
             var version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: begun["contentKeyEnvelope"] as? String ?? "", status: "ready",
                                       contentSuite: (begun["contentSuite"] as? NSNumber)?.uint32Value ?? 0, chunkCount: (begun["chunkCount"] as? Int) ?? 1,
-                                      contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: nil, readyAt: nil)
+                                      contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: begun["ciphertextSize"] as? String, readyAt: nil)
             version.signer = writer
             version.signature = begun["versionSignature"] as? String
             if wire["existing"] as? Bool == true, let old = nodes[nodeId] {

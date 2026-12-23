@@ -2958,10 +2958,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 if (sealed.size.toULong() != range.end - range.start + 1uL) throw Unreachable()
                 chunkDecrypt(v.content, index, sealed)
             }
-            if (closed) throw SessionEnded()
-            // As `download`: not under a key its family let go of, nor under a share's once the folder is proven a family's.
-            if (family) requireFamilyEpoch(ws, epoch) else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
-            take(piece)
+            // Under the locks `download` writes under, and for its reasons: a forget, a session's end or an account's wipe comes
+            // after this piece, or nothing more is handed over.
+            synchronized(familyCopiesLock) {
+                if (closed) throw SessionEnded()
+                // Not under a key its family let go of, nor under a share's once the folder is proven a family's.
+                if (family) requireFamilyEpoch(ws, epoch) else if (isFamilyWorkspace(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
+                Reservations.whileAccount(ledgerGeneration) { take(piece) } ?: throw SessionEnded()
+            }
         }
     }
 

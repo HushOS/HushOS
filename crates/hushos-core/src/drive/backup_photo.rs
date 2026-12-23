@@ -10,6 +10,8 @@
 
 use std::collections::HashSet;
 
+use super::drive::{result_estimate, CONTENT_SUITE};
+
 /// What this phone's list says of a photo it sent, or found in HushOS already.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -29,7 +31,7 @@ pub struct PhotoSent {
     /// What was sent isn't backed up any more, as the last question found.
     pub lost: Option<PhotoLoss>,
     /// What was lost of this photo before it was edited again: the row speaks of the edit now, and the loss isn't
-    /// forgotten until HushOS has the same bytes again.
+    /// forgotten until HushOS has the same bytes again, sent for this photo or found there by the phone.
     pub owed: Vec<PhotoOwed>,
 }
 
@@ -121,6 +123,8 @@ pub struct PhotoCompared {
     /// What the phone's list says of the photo from now on, also after `Read`. For `Edited`, `Ask` and `Send`
     /// only once it is in HushOS (or was deleted there), and as `photo_landed` gives it then.
     pub list: Option<PhotoSent>,
+    /// It is the photo that was sent, and only its place became visible since: for `photo_landed`, which can't tell.
+    pub place_only: bool,
 }
 
 /// Its bytes read. `matched`: a file of this account's has them, by a fingerprint it sealed itself or by reading that
@@ -154,7 +158,7 @@ pub struct PhotoCompared {
 /// // They are: the list takes them, and nothing is read at the next look.
 /// let there = CopySaid { state: "there".into(), placed: true };
 /// assert_eq!(photo_answered(1, vec![there]), PhotoAnswer::Kept { copy: 0 });
-/// let list = photo_landed(compared.list.unwrap(), true, Some(sent.clone()));
+/// let list = photo_landed(compared.list.unwrap(), compared.place_only, true, Some(sent.clone()));
 /// assert_eq!(photo_look(Some(list), mark, true, false), PhotoStep::Leave);
 /// // They aren't: it goes up as the edit it is, beside what was sent.
 /// let gone = CopySaid { state: "gone".into(), placed: false };
@@ -164,7 +168,7 @@ pub struct PhotoCompared {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_compare(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) -> PhotoCompared {
     let PhotoRead { before, after, exact, fingerprint, whole } = read;
-    let answer = |step, list| PhotoCompared { step, list };
+    let answer = |step, list| PhotoCompared { step, list, place_only: false };
     // Perhaps half of the old bytes and half of the new ones. Without its mark it is read again, also when
     // the library comes back to the mark it had.
     if before != after {
@@ -196,13 +200,15 @@ pub fn photo_compare(listed: Option<PhotoSent>, read: PhotoRead, matched: bool) 
         };
     }
     now.owed = sent.owed.clone();
-    if same || unedited && whole && sent.blanked {
+    let place_only = unedited && whole && sent.blanked;
+    if same || place_only {
         // Its place alone sends nothing: what is in HushOS stays as it was sent.
-        return if missing {
+        let compared = if missing {
             goes(PhotoStep::Send, now)
         } else {
             answer(PhotoStep::Same, Some(PhotoSent { lost: sent.lost, ..now }))
         };
+        return PhotoCompared { place_only, ..compared };
     }
     // The row will speak of these bytes from now on. Another phone of the same library may have sent them, or the edit was
     // undone and this is the original again: then HushOS has them. One whose place is shown only now and whose mark moved
@@ -221,17 +227,21 @@ fn owe(owed: &mut Vec<PhotoOwed>, sent: &PhotoSent) {
 
 /// The list once the photo is in HushOS, sent or found there. `as_read`: with the bytes it was compared by. If
 /// it changed on its way nobody knows what is there: the next look reads it again.
+/// `place_only`: as it was compared; that the marks are equal says nothing here, for a picked folder's stays through an edit.
 /// `listed`: the row as it is now, and it alone says what is owed: since the photo was compared, what was sent
 /// before may have been found lost, or be back.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn photo_landed(list: PhotoSent, as_read: bool, listed: Option<PhotoSent>) -> PhotoSent {
+pub fn photo_landed(
+    list: PhotoSent,
+    place_only: bool,
+    as_read: bool,
+    listed: Option<PhotoSent>,
+) -> PhotoSent {
     let mut owed = list.owed;
     if let Some(was) = listed {
         owed = was.owed.clone();
-        // The photo itself, where only its blanked copy was: a library that hides places has marks an edit moves. An
-        // equal mark says nothing else: a picked folder's stays through an edit.
-        let whole_now = was.blanked && !list.blanked && was.mark.is_some() && was.mark == list.mark;
-        if !(as_read && whole_now) {
+        // The photo itself is there now, where only its copy without the place was.
+        if !(as_read && place_only) {
             owe(&mut owed, &was);
         }
     }
@@ -240,6 +250,31 @@ pub fn photo_landed(list: PhotoSent, as_read: bool, listed: Option<PhotoSent>) -
     }
     owed.retain(|owed| Some(&owed.fingerprint) != list.fingerprint.as_ref());
     PhotoSent { owed, ..list }
+}
+
+/// Whether a file that doesn't open on this phone could be this photo, by how long it is sealed: then nobody can say
+/// that HushOS doesn't have the photo yet. `bytes`: the photo's; `sealed`: the file's stored length as the server
+/// says it, with a thumbnail or without, and none where it doesn't.
+///
+/// ```
+/// use hushos_core::{content_layout, photo_may_be};
+///
+/// let photo = 3_000_000;
+/// let sealed = |bytes, thumbnail| Some(content_layout(3, bytes, thumbnail).unwrap().ciphertext_size);
+/// assert!(photo_may_be(photo, 3, sealed(photo, 0)));
+/// assert!(photo_may_be(photo, 3, sealed(photo, 65_536)));
+/// assert!(!photo_may_be(photo, 3, sealed(photo * 2, 0)));
+/// assert!(!photo_may_be(photo, 3, sealed(photo / 2, 65_536)));
+/// // Nobody said how long it is, or it is sealed in a way only a later version knows.
+/// assert!(photo_may_be(photo, 3, None));
+/// assert!(photo_may_be(photo, 99, sealed(photo * 2, 0)));
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn photo_may_be(bytes: u64, suite: u32, sealed: Option<u64>) -> bool {
+    match (sealed, result_estimate(bytes, true)) {
+        (Some(sealed), Ok(longest)) if suite <= CONTENT_SUITE => (bytes..=longest).contains(&sealed),
+        _ => true,
+    }
 }
 
 /// How to ask about these files (`copies/check`), by their places in the list: the server takes 200 at once, and
@@ -365,8 +400,13 @@ pub fn photo_checked(
     shared: bool,
 ) -> Option<PhotoSent> {
     let lost = match state.as_str() {
-        // Moved out by somebody: not put back.
-        "missing" => Some(if file?.in_folder { PhotoLoss::Missing } else { PhotoLoss::NotBackedUp }),
+        "missing" => match file? {
+            // The word is of what was sent, and something else is there since: the next answer is of that.
+            PhotoStands { same_version: false, .. } => return None,
+            PhotoStands { in_folder: true, .. } => Some(PhotoLoss::Missing),
+            // Moved out by somebody: not put back.
+            _ => Some(PhotoLoss::NotBackedUp),
+        },
         "set-aside" => Some(PhotoLoss::NotBackedUp),
         // Gone: the Trash was emptied since, it was moved out of a folder shared with this person, or that was closed to them.
         "trashed" | "gone" if shared => Some(PhotoLoss::LostThere),

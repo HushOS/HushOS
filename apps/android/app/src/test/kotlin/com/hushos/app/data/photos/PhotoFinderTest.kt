@@ -311,6 +311,10 @@ class PhotoFinderTest {
         server.storeStatus = { _, _ -> leaving.close(); null }
         val file = leaving.item(old)!!
         assertThrows(SessionEnded::class.java) { leaving.readThrough(file, file.node.currentVersion!!.id) { throw AssertionError("handed over after the sign-out") } }
+        // The account gone from the phone before its vault hears of it, as when it is deleted.
+        val deleted = launched()
+        server.storeStatus = { _, _ -> com.hushos.app.data.transfers.Reservations.wipe(context.filesDir); null }
+        assertThrows(SessionEnded::class.java) { deleted.readThrough(file, file.node.currentVersion!!.id) { throw AssertionError("handed over after the account") } }
         assertEquals("nothing of a file that was looked at stays on the phone", disk, kept())
     }
 
@@ -514,6 +518,10 @@ class PhotoFinderTest {
         phone.take("2", "b|home", "7")
         server.file(folder, "IMG_2.HEIC", "b|home".toByteArray())
         assertEquals("in a folder nobody told of", PhotoFound.Waits(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
+        // The feed read from its beginning doesn't name it either: that is how HushOS has it, and the photo may be in there.
+        assertEquals(PhotoFound.MayBeThere(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
+        phone.take("5", "another length".repeat(1000), "7")
+        goes(PhotoStep.SEND, finder().find(listOf(PhotoRef("5"))).single())
         server.missedByFeed.clear()
         assertEquals(PhotoFound.Settled(PhotoRef("2")), finder().find(listOf(PhotoRef("2"))).single())
         freshMirror()
@@ -524,6 +532,71 @@ class PhotoFinderTest {
         server.changesPage = null
         server.changePagesLeft = null
         assertEquals(PhotoFound.Settled(one), finder().find(listOf(one)).single())
+    }
+
+    /* A file that doesn't open here may be the photo, and one whose name opens and whose version doesn't. Fails if it goes up beside it. */
+    @Test
+    fun aFileThatDoesNotOpenMayBeThePhoto() {
+        phone.take("1", "a|home", "7")
+        val id = send(goes(PhotoStep.SEND, look())).id
+        val version = server.node(id).version!!
+        val envelope = version.contentKeyEnvelope
+        version.contentKeyEnvelope = envelope.reversed()
+        server.renameAs(id, "IMG_1.HEIC")
+        assertEquals(PhotoFound.MayBeThere(one), look())
+        version.contentKeyEnvelope = envelope
+        server.damage(id)
+        assertEquals(PhotoFound.MayBeThere(one), look())
+        assertNull("nothing is known of it", row())
+        server.bury(id)
+        goes(PhotoStep.SEND, look())
+    }
+
+    /* In a folder of her own that others can open, the same picture from one of them is theirs to delete. Fails if hers counts as backed up by it. */
+    @Test
+    fun inASharedFolderOnlyHerOwnCopyCounts() {
+        val shared = PhotoTarget(server.workspace, camera, open = true)
+        phone.take("1", "a|home", "7")
+        server.fileAs(server.grace, camera, "Graces.HEIC", "a|home".toByteArray())
+        goes(PhotoStep.SEND, look(at = shared))
+        val hers = server.fileAs(server.me, camera, "IMG_1.HEIC", "a|home".toByteArray())
+        assertEquals(PhotoFound.Settled(one), look(at = shared))
+        assertEquals(hers, list().of(shared, one)!!.copy.id)
+    }
+
+    /*
+     * Sent, the phone stopped before its list had it, and somebody threw it away in a folder others can open. Not argued with, and
+     * said now. Fails if it counts as backed up for a month.
+     */
+    @Test
+    fun aMatchInASharedTrashIsLostAtOnce() {
+        val shared = PhotoTarget(server.workspace, camera, open = true)
+        phone.take("1", "a|home", "7")
+        server.trash(send(goes(PhotoStep.SEND, look(at = shared))).id)
+        assertEquals(PhotoFound.Settled(one), look(at = shared))
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), finder(shared).lost())
+        assertEquals("not sent again", PhotoFound.Settled(one), look(at = shared))
+    }
+
+    /* One photo nobody can say anything of now. Fails if those behind it are never asked about. */
+    @Test
+    fun aPhotoThatCantBeDecidedHoldsUpNoOther() {
+        phone.take("1", "a|home", "7")
+        phone.take("2", "b|home", "7")
+        val first = back(PhotoStep.SEND)
+        clock++
+        val second = back(PhotoStep.SEND, PhotoRef("2"))
+        // The phone still knows the version it asked about, so whose the new one is can't be told.
+        said[first.id] = "replaced" to true
+        said[second.id] = "missing" to true
+        clock += 31L * 24 * 60 * 60_000
+        assertEquals(0, finder().recheck(most = 1))
+        clock++
+        assertEquals(1, finder().recheck(most = 1))
+        assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
+        asked.clear()
+        finder().recheck()
+        assertEquals("still due", listOf(first.id), items(asked.single()).map { it.first })
     }
 
     /* A lost file goes back where it was, not where somebody has moved it out of since. */
@@ -599,6 +672,29 @@ class PhotoFinderTest {
         val undone = goes(PhotoStep.EDITED, look())
         finder().landed(undone, send(undone), asRead = true)
         assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
+    }
+
+    /*
+     * What was lost is an earlier picture of the photo, and it is back without this phone: another one sent it. Fails if it is
+     * said to be lost for good, or is taken off by the very file that was lost.
+     */
+    @Test
+    fun aLossIsOverWhenAnotherPhoneSendsThePhoto() {
+        phone.take("1", "a|home", "7")
+        val goes = goes(PhotoStep.SEND, look())
+        val original = send(goes)
+        finder().landed(goes, original, asRead = true)
+        said[original.id] = "missing" to true
+        month()
+        phone.take("1", "b|home", "8")
+        back(PhotoStep.EDITED)
+        fun later(id: String): Map<PhotoLoss, Int> { phone.take(id, "$id|home", "7"); look(PhotoRef(id)); return finder().lost() }
+        assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), later("2"))
+        val another = send(goes)
+        said[another.id] = "gone" to false
+        assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), later("3"))
+        said -= another.id
+        assertEquals(emptyMap<PhotoLoss, Int>(), later("4"))
     }
 
     /* The server says the file has a new version. Whose it is can't be told from the one the phone still knows, which is its own. */

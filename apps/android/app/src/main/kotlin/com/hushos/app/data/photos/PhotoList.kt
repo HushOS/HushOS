@@ -85,7 +85,7 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             put("blanked", row.sent.blanked); put("hidden", row.sent.hidden)
             put("node_id", row.copy.id); put("version_id", row.copy.versionId)
             put("asked_at", row.askedAt); put("shared", row.shared); put("lost", row.sent.lost?.name)
-            put("owed", row.sent.owed.joinToString(" ") { "${it.loss.name}:${it.fingerprint}" }.ifEmpty { null })
+            put("owed", owed(row.sent.owed))
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -96,9 +96,15 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         Unit
     }
 
-    /* The photos of this place the server said nothing of since `before`, longest ago first. */
+    /* Asked about, and not decided: it stays due, and the others go first. */
+    fun undecided(place: PhotoTarget, photo: PhotoRef, at: Long) = mirror.photoRows { db ->
+        db.update("photos_sent", ContentValues().apply { put("tried_at", at) }, ONE, one(place, photo))
+        Unit
+    }
+
+    /* The photos of this place the server said nothing of since `before`, those nobody asked about for longest first. */
     fun toAsk(place: PhotoTarget, before: Long, most: Int): List<Pair<PhotoRef, ListedPhoto>> = mirror.photosRead { db ->
-        db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY asked_at LIMIT $most",
+        db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT $most",
             arrayOf(place.space.lowercase(), place.folder.lowercase(), before.toString())).use { rows ->
             generateSequence { if (rows.moveToNext()) photo(rows) to listed(rows) else null }.toList()
         }
@@ -111,6 +117,29 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             generateSequence { if (rows.moveToNext()) listed(rows).sent.let { it.lost ?: it.owed.first().loss } else null }.toList()
         }.groupingBy { if (it == PhotoLoss.MISSING) PhotoLoss.NOT_BACKED_UP else it }.eachCount()
     }
+
+    /* The fingerprints of what is lost of this place's photos that were edited since. */
+    fun owed(place: PhotoTarget): Set<String> = mirror.photosRead { db -> owing(db, place).flatMapTo(HashSet()) { (_, row) -> row.sent.owed.map { it.fingerprint } } }
+
+    /* These are in HushOS again. */
+    fun back(place: PhotoTarget, prints: Set<String>) = mirror.photoRows { db ->
+        for ((photo, row) in owing(db, place)) {
+            val owed = row.sent.owed.filter { it.fingerprint !in prints }
+            db.update("photos_sent", ContentValues().apply { put("owed", owed(owed)) }, ONE, one(place, photo))
+        }
+    }
+    private fun owing(db: SQLiteDatabase, place: PhotoTarget): List<Pair<PhotoRef, ListedPhoto>> =
+        db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND owed IS NOT NULL", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
+            generateSequence { if (rows.moveToNext()) photo(rows) to listed(rows) else null }.toList()
+        }
+    private fun owed(owed: List<PhotoOwed>): String? = owed.joinToString(" ") { "${it.loss.name}:${it.fingerprint}" }.ifEmpty { null }
+
+    /*
+     * The family this folder was once checked to be of. Kept, since a person who left it, or whose folder there is closed, gets
+     * no list it is on any more, and only the family can say that.
+     */
+    fun family(space: String): String? = mirror.photosRead { said(it, "family ${space.lowercase()}") }
+    fun keepFamily(space: String, group: String) { if (family(space) != group) mirror.photoRows { say(it, "family ${space.lowercase()}", group) } }
 
     /* What reading a file from HushOS found its contents to be, where its record doesn't say: read once, not at every look. */
     fun read(versionId: String): String? = mirror.photosRead { db ->
@@ -143,11 +172,14 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     companion object {
         private const val ONE = "space = ? AND folder = ? AND photo = ? AND role = ?"
 
-        /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. */
+        /*
+         * A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces
+         * between. `tried_at`: when the month's question last got a word on it that didn't decide.
+         */
         val TABLES = listOf(
             """CREATE TABLE IF NOT EXISTS photos_sent (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL,
                 mark TEXT, print TEXT, blanked INTEGER NOT NULL, hidden INTEGER NOT NULL,
-                node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, shared INTEGER NOT NULL,
+                node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
                 lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))""",
             "CREATE TABLE IF NOT EXISTS photos_read (version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_state (name TEXT PRIMARY KEY, value TEXT NOT NULL)",

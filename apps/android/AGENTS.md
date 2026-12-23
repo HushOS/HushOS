@@ -573,6 +573,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - a row that doesn't open yet (its folder not held) waits in `pending` and is tried again, parents first, with every pull; one that opens counts as a change on a feed that brought nothing, and a row already shown whose newer copy waits is left out until it opens;
     - a `resync` rebuilds it, and a row the old index held that the whole feed no longer names (changed at or before its cursor) is marked gone;
     - search leaves an indexed folder's cached listings out (`searchableRows`' `indexed`), and `FamiliesModel.rejudge` judges Recent's rows and Search's hits (`showing`) again too;
+    - photo backup (`PhotoFinder.thereNow`) asks for more: this vault's own ledger has the folder open (`acceptedCheck` is shared by every vault of the session, the keys aren't), and a page that was missed is looked for from the feed's beginning once (`wholeArea`). What still doesn't open is never left out in silence: a photo of about its length isn't sent (`PhotoFound.MayBeThere`);
     - only the openable folders of families accepted now, or still shown after no answer (`FamiliesModel.indexable`);
     - an index stands only while its folder's invalidation count is the one it was built under (a removal, fork or refusal moves it) and the session is open;
     - Recent collapses own and family rows together (`catalogueRecents(families = true)`); the Files app's Recent stays personal;

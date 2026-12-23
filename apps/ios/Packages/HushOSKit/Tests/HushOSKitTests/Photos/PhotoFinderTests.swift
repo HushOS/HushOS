@@ -92,6 +92,8 @@ extension OnFakeDrive {
 
         var server: FakeDrive { feed.drive }
         var place: PhotoTarget { PhotoTarget(space: server.workspace, folder: server.a, open: false) }
+        /* The same folder, once others can open it. */
+        var shared: PhotoTarget { PhotoTarget(space: server.workspace, folder: server.a, open: true) }
 
         init() async throws {
             feed = try FeedServer()
@@ -168,6 +170,7 @@ extension OnFakeDrive {
         }
         func changed(_ id: String) { seq += 1; feed.show(id, at: seq) }
         func trash(_ id: String) { seq += 1; feed.trash(id, at: seq) }
+        func bury(_ id: String) { seq += 1; feed.bury(id, at: seq) }
 
         /* `id`'s record as this account's other device leaves it. */
         func says(_ id: String, _ attributes: [String: String]) throws {
@@ -603,9 +606,85 @@ extension OnFakeDrive {
         here.feed.hide([here.server.b])
         try await here.launch(whole: false)
         _ = await here.vault.buildCatalogue()
-        #expect(try await here.finder().find([PhotoRef(id: "2")]) == [.waits(PhotoRef(id: "2"))])
+        // The feed was read afresh for it and doesn't name it either: that is how HushOS has it.
+        #expect(try await here.finder().find([PhotoRef(id: "2")]) == [.mayBeThere(PhotoRef(id: "2"))])
         here.changed(here.server.b)
         _ = try here.goes(.send, try #require(try await here.finder().find([PhotoRef(id: "2")]).first))
+    }
+
+    /* A file that doesn't open here may be the photo, and one whose name opens and whose version doesn't. Fails if it goes up beside it. */
+    @Test func aFileThatDoesNotOpenMayBeThePhoto() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        let id = try await here.send(try here.goes(.send, try await here.look())).id
+        let sent = try #require(here.server.nodes[id])
+        var version = try #require(sent.currentVersion)
+        let (signer, signature) = (version.signer, version.signature)
+        version = VersionView(id: version.id, objectId: version.objectId, contentKeyEnvelope: String(version.contentKeyEnvelope.reversed()), status: version.status,
+                              contentSuite: version.contentSuite, chunkCount: version.chunkCount, contentNonce: version.contentNonce, plaintextSize: nil,
+                              ciphertextSize: version.ciphertextSize, readyAt: version.readyAt)
+        (version.signer, version.signature) = (signer, signature)
+        here.server.nodes[id] = sent.with(version: version)
+        try here.says(id, [:])
+        #expect(try await here.look() == .mayBeThere(Self.one))
+        here.phone.take("2", String(repeating: "another length", count: 1000), "7")
+        _ = try here.goes(.send, try await here.look(PhotoRef(id: "2")))
+        here.server.nodes[id] = sent
+        here.server.damage(id)
+        here.changed(id)
+        #expect(try await here.look() == .mayBeThere(Self.one))
+        #expect(try await here.row() == nil, "nothing is known of it")
+        here.bury(id)
+        _ = try here.goes(.send, try await here.look())
+    }
+
+    /* In a folder of her own that others can open, the same picture from one of them is theirs to delete. Fails if hers counts as backed up by it. */
+    @Test func inASharedFolderOnlyHerOwnCopyCounts() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        let copy = try await here.send(try here.goes(.send, try await here.look(at: here.shared)))
+        let hers = try #require(here.server.nodes[copy.id])
+        var theirs = try #require(hers.currentVersion)
+        theirs.signer = Signer(id: UUID().uuidString.lowercased())
+        here.server.nodes[copy.id] = hers.with(version: theirs)
+        here.changed(copy.id)
+        _ = try here.goes(.send, try await here.look(at: here.shared))
+        here.server.nodes[copy.id] = hers
+        here.changed(copy.id)
+        #expect(try await here.look(at: here.shared) == .settled(Self.one))
+    }
+
+    /*
+     * Sent, the phone stopped before its list had it, and somebody threw it away in a folder others can open. Not argued with, and
+     * said now. Fails if it counts as backed up for a month.
+     */
+    @Test func aMatchInASharedTrashIsLostAtOnce() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        here.trash(try await here.send(try here.goes(.send, try await here.look(at: here.shared))).id)
+        #expect(try await here.look(at: here.shared) == .settled(Self.one))
+        #expect(try await here.finder(here.shared).lost() == [.lostThere: 1])
+        #expect(try await here.look(at: here.shared) == .settled(Self.one), "not sent again")
+    }
+
+    /* One photo nobody can say anything of now. Fails if those behind it are never asked about. */
+    @Test func aPhotoThatCantBeDecidedHoldsUpNoOther() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        here.phone.take("2", "b|home", "7")
+        let first = try await here.back(.send)
+        here.clock += 1
+        let second = try await here.back(.send, PhotoRef(id: "2"))
+        // The phone still knows the version it asked about, so whose the new one is can't be told.
+        here.said = [first.id: ("replaced", true), second.id: ("missing", true)]
+        here.clock += 31 * 24 * 60 * 60
+        #expect(try await here.finder().recheck(most: 1) == 0)
+        here.clock += 1
+        #expect(try await here.finder().recheck(most: 1) == 1)
+        #expect(try await here.finder().lost() == [.notBackedUp: 1])
+        here.asked = []
+        _ = try await here.finder().recheck()
+        #expect(here.asked.flatMap { $0["items"] as? [[String: String]] ?? [] }.map { $0["id"] } == [first.id], "still due")
     }
 
     /* A lost file goes back where it was, not where somebody has moved it out of since. */
@@ -699,6 +778,31 @@ extension OnFakeDrive {
         let undone = try here.goes(.edited, try await here.look())
         try await here.finder().landed(undone, as: try await here.send(undone), asRead: true)
         #expect(try await here.finder().lost() == [:])
+    }
+
+    /*
+     * What was lost is an earlier picture of the photo, and it is back without this phone: another one sent it. Fails if it is
+     * said to be lost for good, or is taken off by the very file that was lost.
+     */
+    @Test func aLossIsOverWhenAnotherPhoneSendsThePhoto() async throws {
+        let here = try await Here()
+        here.phone.take("1", "a|home", "7")
+        let original = try await here.back(.send)
+        here.said[original.id] = ("missing", true)
+        _ = try await here.month()
+        here.phone.take("1", "b|home", "8")
+        _ = try await here.back(.edited)
+        func later(_ id: String) async throws -> [PhotoLoss: Int] {
+            here.phone.take(id, id + "|home", "7")
+            _ = try await here.look(PhotoRef(id: id))
+            return try await here.finder().lost()
+        }
+        #expect(try await later("2") == [.notBackedUp: 1])
+        let another = try await here.send(Data("a|home".utf8))
+        here.said[another.id] = ("gone", false)
+        #expect(try await later("3") == [.notBackedUp: 1])
+        here.said[another.id] = nil
+        #expect(try await later("4") == [:])
     }
 
     /* The server says the file has a new version. Whose it is can't be told from the one the phone still knows, which is its own. */

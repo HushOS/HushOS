@@ -910,10 +910,13 @@ extension Vault {
         }
     }
 
-    /* Every item of this drive, those in the Trash and inside it too; nil while the tree isn't whole, as for the Trash above. */
+    /*
+     * Every item of this drive, those in the Trash and inside it too, and those whose folder isn't here though the feed was read
+     * afresh for it; nil while the tree isn't whole, as for the Trash above.
+     */
     func catalogueHeldIds() -> [String]? {
         guard catalogueStands(), catalogueWhole, catalogueCaughtUp, !catalogueOpening, let feed = catalogueFeed else { return nil }
-        return [HushOSClient.Standing.live, .trashed, .inTrash].flatMap { feed.all(standing: $0) }
+        return [HushOSClient.Standing.live, .trashed, .inTrash, .waiting].flatMap { feed.all(standing: $0) }
     }
 
     /* What is in this account's Trash and doesn't open here: said to be missing, never left out in silence. */

@@ -10,6 +10,11 @@ public enum PhotoFound: Sendable, Equatable {
     case hidden(PhotoRef)
     /* Nothing could be decided: it changed while it was read, or HushOS didn't answer. The next look asks again. */
     case waits(PhotoRef)
+    /*
+     * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
+     * that lasts, which may be for good: a screen has to say so.
+     */
+    case mayBeThere(PhotoRef)
     /* No longer on the phone, or not the app's to see. */
     case gone(PhotoRef)
     case goes(PhotoGoing)
@@ -23,8 +28,17 @@ public struct PhotoGoing: Sendable, Equatable {
     public let photo: PhotoRef
     public let step: PhotoStep
     public let fingerprint: String
-    let list: PhotoSent
+    let compared: PhotoCompared
     let era: String
+}
+
+/*
+ * What a place has in HushOS. `shut`: what is there and says nothing of its contents here, so that it may be any photo of its
+ * length; nil for one that doesn't even say what it is.
+ */
+struct PhotoTree {
+    let files: [Opened]
+    let shut: [NodeView?]
 }
 
 /* HushOS says that this folder is closed to the person, though the phone's own list of families still has it: another one is needed. */
@@ -122,7 +136,7 @@ public actor PhotoFinder {
         guard await library.era == era else { return photos.map { .waits($0) } }
         if !read.isEmpty {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
-            if let files = try await vault.photoFilesNow(in: place, families) { try await decide(read, among: files, into: &found, era) } else {
+            if let tree = try await vault.photoTree(in: place, families, of: family()) { try await decide(read, among: tree, into: &found, era) } else {
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
         }
@@ -134,15 +148,16 @@ public actor PhotoFinder {
         }
     }
 
-    private func decide(_ read: [(PhotoRef, ListedPhoto?, Reading)], among files: [Opened], into found: inout [PhotoRef: PhotoFound], _ era: String) async throws {
+    private func decide(_ read: [(PhotoRef, ListedPhoto?, Reading)], among tree: PhotoTree, into found: inout [PhotoRef: PhotoFound], _ era: String) async throws {
         var known: [String: [PhotoCopy]] = [:]
         var silent: [UInt64: [Opened]] = [:]
-        for file in files {
+        var shut = tree.shut
+        for file in tree.files {
             try Task.checkCancellation()
             guard let copy = file.photoCopy else { continue }
             if let print = try await print(of: file) { known[print, default: []].append(copy) }
             // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
-            else if let size = file.size { silent[size, default: []].append(file) }
+            else if let size = file.size { silent[size, default: []].append(file) } else { shut.append(file.node) }
         }
         // All of them asked about at once, and each answer used to the end: one at a time they would use up what the server answers
         // in a minute, and the photo would never get to the last.
@@ -163,8 +178,30 @@ public actor PhotoFinder {
             // What this photo's answers will be needed of, so that many are asked about at once.
             if look.compare(!copies.isEmpty).step == .ask { asks.formUnion(copies) }
         }
-        said.merge(try await answers(asks.subtracting(said.keys))) { $1 }
-        for look in looks { found[look.photo] = try resolve(look, said, era) }
+        // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
+        let owed = Dictionary(uniqueKeysWithValues: try mirror.photosOwed(at: place).map { ($0, known[$0] ?? []) })
+        said.merge(try await answers(asks.union(owed.values.joined()).subtracting(said.keys))) { $1 }
+        let back = owed.filter { $1.contains { said[$0]?.placed == true && said[$0]?.state == "there" } }
+        if !back.isEmpty { try mirror.photosBack(Set(back.keys), at: place, gate: list.gate) }
+        for look in looks {
+            var its = try resolve(look, said, era)
+            if case .goes = its, shut.contains(where: { Self.mayBe($0, look.reading.size) }) { its = .mayBeThere(look.photo) }
+            found[look.photo] = its
+        }
+    }
+
+    /* Whether a file that doesn't open here can be a photo of this length. */
+    private static func mayBe(_ file: NodeView?, _ bytes: UInt64) -> Bool {
+        guard let file else { return true }
+        guard let version = file.currentVersion else { return false }
+        return photoMayBe(bytes: bytes, suite: version.contentSuite, sealed: version.ciphertextSize.flatMap { UInt64($0) })
+    }
+
+    /* Whose folder it is; none for the own drive. Kept with the list once the family's own check said so. */
+    private func family() async throws -> String? {
+        guard let group = await families?.familyAreas()[place.space] else { return try mirror.photoFamily(of: place.space) }
+        try mirror.keepPhotoFamily(group, of: place.space, gate: list.gate)
+        return group
     }
 
     /* One photo. `said`: the server's word on each copy, as far as it gave one. */
@@ -173,7 +210,8 @@ public actor PhotoFinder {
         let compared = look.compare(!look.copies.isEmpty)
         guard compared.step == .ask else { return try settle(look, compared, era) }
         switch photoAnswered(asked: UInt32(look.copies.count), said: look.copies.compactMap { said[$0] }) {
-        case .kept(let copy), .deleted(let copy): return try keep(look, look.copies[Int(copy)], compared, era)
+        case .kept(let copy): return try keep(look, look.copies[Int(copy)], compared, era, deleted: false)
+        case .deleted(let copy): return try keep(look, look.copies[Int(copy)], compared, era, deleted: true)
         case .wait: return .waits(look.photo)
         // None of them counts.
         case .send: return try settle(look, look.compare(false), era)
@@ -181,12 +219,17 @@ public actor PhotoFinder {
     }
 
     /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
-    private func keep(_ look: Look, _ copy: PhotoCopy, _ compared: PhotoCompared, _ era: String) throws -> PhotoFound {
-        guard let list = compared.list else { return .waits(look.photo) }
-        try mirror.changePhoto(look.photo, at: place, era: era, gate: self.list.gate) { row in
-            ListedPhoto(sent: photoLanded(list: list, asRead: true, listed: row?.sent), copy: copy, askedAt: now(), shared: place.open)
-        }
+    private func keep(_ look: Look, _ copy: PhotoCopy, _ compared: PhotoCompared, _ era: String, deleted: Bool) throws -> PhotoFound {
+        try mirror.changePhoto(look.photo, at: place, era: era, gate: list.gate) { row in inHushOS(compared, asRead: true, row, copy, deleted: deleted) }
         return .settled(look.photo)
+    }
+
+    private func inHushOS(_ compared: PhotoCompared, asRead: Bool, _ row: ListedPhoto?, _ copy: PhotoCopy, deleted: Bool = false) -> ListedPhoto? {
+        guard let list = compared.list else { return nil }
+        var sent = photoLanded(list: list, placeOnly: compared.placeOnly, asRead: asRead, listed: row?.sent)
+        // Only in the Trash: where others can change things nobody knows who put it there, so it is said at once as the month's question would.
+        if deleted, let checked = photoChecked(sent: sent, state: "trashed", file: nil, shared: place.open) { sent = checked }
+        return ListedPhoto(sent: sent, copy: copy, askedAt: now(), shared: place.open)
     }
 
     private func settle(_ look: Look, _ compared: PhotoCompared, _ era: String) throws -> PhotoFound {
@@ -214,8 +257,7 @@ public actor PhotoFinder {
             try kept()
             return .waits(photo)
         case .send, .edited:
-            guard let sent = compared.list else { return .waits(photo) }
-            return .goes(PhotoGoing(photo: photo, step: compared.step, fingerprint: look.reading.fingerprint, list: sent, era: era))
+            return .goes(PhotoGoing(photo: photo, step: compared.step, fingerprint: look.reading.fingerprint, compared: compared, era: era))
         }
     }
 
@@ -224,9 +266,7 @@ public actor PhotoFinder {
      * nobody knows them, and the next look reads it again.
      */
     public func landed(_ going: PhotoGoing, as copy: PhotoCopy, asRead: Bool) throws {
-        try mirror.changePhoto(going.photo, at: place, era: going.era, gate: list.gate) { row in
-            ListedPhoto(sent: photoLanded(list: going.list, asRead: asRead, listed: row?.sent), copy: copy, askedAt: now(), shared: place.open)
-        }
+        try mirror.changePhoto(going.photo, at: place, era: going.era, gate: list.gate) { row in inHushOS(going.compared, asRead: asRead, row, copy) }
     }
 
     /*
@@ -242,7 +282,7 @@ public actor PhotoFinder {
         do { said = try await ask(copies) } catch DriveAPIError.notFound {
             // The question itself is refused where the whole folder is closed, and also where the person may only look there now.
             // The family says which, as the server has it now.
-            guard let closed = try await vault.photoSpaceClosed(place.space, families) else { return 0 }
+            guard let closed = try await vault.photoSpaceClosed(place.space, families, of: family()) else { return 0 }
             guard closed else { throw PhotoPlaceClosed() }
             said = Dictionary(uniqueKeysWithValues: copies.map { ($0, CopySaid(state: "gone", placed: false)) })
         }
@@ -253,12 +293,15 @@ public actor PhotoFinder {
         }
         // Where a lost file is, and whose a new version, only the tree says, and only as it is now. The rest need none.
         let asksTree = due.contains { _, row in said[row.copy].map { checked(row, $0, nil) == nil } ?? false }
-        let current = try await asksTree ? vault.photoFilesNow(in: place, families) != nil : true
+        let current = try await asksTree ? vault.photoTree(in: place, families, of: family()) != nil : true
         var answered = 0
         for (photo, row) in due {
             guard let word = said[row.copy] else { continue }
             let file = await current ? vault.photoStands(row.copy, in: place) : nil
-            guard let sent = checked(row, word, file) else { continue }
+            guard let sent = checked(row, word, file) else {
+                try mirror.photoUndecided(photo, at: place, now(), gate: list.gate)
+                continue
+            }
             try mirror.photoChecked(photo, at: place, row.copy, lost: sent.lost, askedAt: now(), shared: open(word) || word.state == "gone" && row.shared, gate: list.gate)
             answered += 1
         }
@@ -401,24 +444,53 @@ extension Vault {
     func photoStore() -> (url: URL, stands: @Sendable () -> Bool)? { mirror.map { ($0.url, $0.stands) } }
 
     /*
-     * Every file of the place's drive, those in the Trash too, or a photo the person deleted would come back; nil while the
-     * tree isn't whole. In a family folder only what this account sealed: a copy somebody else put there is theirs.
+     * What the place has now, those in the Trash too, or a photo the person deleted would come back; nil unless the tree was brought
+     * up to date and is whole, by keys that are open in this very vault. What the screens don't hear of is owed to their next sync.
+     * `family`: whose folder it is; none for the own drive.
      */
-    func photoFiles(in place: PhotoTarget) -> [Opened]? {
-        let rows: [Opened]
-        if isFamilyWorkspace(place.space) {
-            guard let index = areaIndexes[place.space], index.pulled else { return nil }
-            rows = index.ids.compactMap { trustedRow(NodeRef(workspaceId: place.space, nodeId: $0)) }.filter(isOwnVersion)
-        } else {
-            guard place.space == shownWorkspace?.workspaceId.lowercased(), let ids = catalogueHeldIds() else { return nil }
-            rows = ids.compactMap { trustedRow(NodeRef(workspaceId: place.space, nodeId: $0)) }
+    func photoTree(in place: PhotoTarget, _ families: FamilySync?, of family: String?) async throws -> PhotoTree? {
+        let tree: PhotoTree?
+        do { tree = if let family { try await photoTree(in: place.space, families, of: family) } else { try await ownPhotoTree(in: place.space) } } catch {
+            try Task.checkCancellation()
+            if Self.endsPhotoLook(error) { throw error }
+            return nil
         }
-        return rows.filter { $0.photoCopy != nil }
+        // Where others can add photos only what this account put there: a copy somebody else has is theirs to delete.
+        let mineOnly = family != nil || place.open
+        func counts(_ file: NodeView) -> Bool { !file.isFolder && file.currentVersion != nil && (!mineOnly || isOwnVersion(file)) }
+        return tree.map { PhotoTree(files: $0.files.filter { counts($0.node) }, shut: $0.shut.filter { $0.map(counts) ?? true }) }
+    }
+
+    private func ownPhotoTree(in space: String) async throws -> PhotoTree? {
+        guard let touched = try await sync() else { return nil }
+        catalogueOwed.formUnion(touched)
+        guard space == shownWorkspace?.workspaceId.lowercased(), let ids = catalogueHeldIds() else { return nil }
+        let files = ids.compactMap { trustedRow(NodeRef(workspaceId: space, nodeId: $0)) }
+        let opened = Set(files.map { $0.id.lowercased() })
+        let left = ids.filter { !opened.contains($0.lowercased()) }
+        guard !left.isEmpty else { return PhotoTree(files: files, shut: []) }
+        guard let bodies = mirror?.bodies(space, left) else { return nil }
+        return PhotoTree(files: files, shut: left.map { id in bodies[id]?.body.flatMap { try? JSONDecoder().decode(NodeView.self, from: $0) } })
+    }
+
+    /* A family's folder has a feed of its own, read only once its family was checked. */
+    private func photoTree(in space: String, _ families: FamilySync?, of family: String) async throws -> PhotoTree? {
+        guard let families else { return nil }
+        try await families.ensureOpen(family)
+        // Without its keys no row opens, and the folder would look empty.
+        guard isFamilyWorkspace(space), areaLedger.isArea(workspaceId: space) else { return nil }
+        guard let index = try await wholeArea(space) else { return nil }
+        var files: [Opened] = []
+        for id in index.ids where !removedRows.contains(NodeRef(workspaceId: space, nodeId: id)) {
+            guard let row = trustedRow(NodeRef(workspaceId: space, nodeId: id)) else { return nil }
+            files.append(row)
+        }
+        return PhotoTree(files: files, shut: Array(index.waiting.values))
     }
 
     /* Whether this account made the version there now: after a key change that is who first wrote it, not who sealed it again. */
-    private func isOwnVersion(_ file: Opened) -> Bool {
-        guard let version = file.node.currentVersion else { return false }
+    private func isOwnVersion(_ file: NodeView) -> Bool {
+        guard let version = file.currentVersion else { return false }
         return (version.rekey == nil ? version.signer : version.rekey?.origin.signer)?.id.lowercased() == session.userId.lowercased()
     }
 
@@ -433,29 +505,7 @@ extension Vault {
             inFolder = at == place.folder
             above = trustedRow(NodeRef(workspaceId: place.space, nodeId: at))?.node.parentId?.lowercased()
         }
-        return PhotoStands(inFolder: inFolder, sameVersion: file.photoCopy?.versionId == copy.versionId, ownVersion: isOwnVersion(file))
-    }
-
-    /*
-     * The place's files (`photoFiles`) once its tree was brought up to date; nil when it couldn't be. What the screens don't hear of
-     * is owed to their next sync. A family's folder has a feed of its own, read only once its family was checked.
-     */
-    func photoFilesNow(in place: PhotoTarget, _ families: FamilySync?) async throws -> [Opened]? {
-        do {
-            if isFamilyWorkspace(place.space) {
-                guard let families, let group = await families.familyAreas()[place.space] else { return nil }
-                try await families.ensureOpen(group)
-                _ = try await pullArea(place.space)
-            } else {
-                guard let touched = try await sync() else { return nil }
-                catalogueOwed.formUnion(touched)
-            }
-        } catch {
-            try Task.checkCancellation()
-            if Self.endsPhotoLook(error) { throw error }
-            return nil
-        }
-        return photoFiles(in: place)
+        return PhotoStands(inFolder: inFolder, sameVersion: file.photoCopy?.versionId == copy.versionId, ownVersion: isOwnVersion(file.node))
     }
 
     /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
@@ -470,8 +520,8 @@ extension Vault {
      * Whether the family folder is closed to this person, by the family as the server has it now; nil when that can't be told.
      * Not by the folders this phone knows: it goes on knowing one that was deleted (`familyAreas`).
      */
-    func photoSpaceClosed(_ space: String, _ families: FamilySync?) async throws -> Bool? {
-        guard let families, let group = await families.familyAreas()[space] else { return nil }
+    func photoSpaceClosed(_ space: String, _ families: FamilySync?, of group: String?) async throws -> Bool? {
+        guard let families, let group else { return nil }
         do {
             guard let listed = try await families.list().first(where: { $0.id.lowercased() == group.lowercased() }) else {
                 // A list can leave a family out by mistake; only its own answer says that the person isn't in it.

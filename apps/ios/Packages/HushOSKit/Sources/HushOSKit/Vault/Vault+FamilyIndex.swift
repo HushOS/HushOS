@@ -23,6 +23,8 @@ struct AreaIndex: Sendable {
     var untold: Set<String> = []
     /* When the last `indexFamilyAreas` that read it to its head began asking: what the folder held before then is in here. */
     var asked: ContinuousClock.Instant?
+    /* Read from its feed's beginning for a page that was missed (`missedPage`): once, for what is still missing then the server has that way. */
+    var afresh = false
     /* Pulls filed so far: one that began before another was filed is out of date, and reads again from where that one left it. */
     var filed = 0
 }
@@ -58,6 +60,29 @@ extension Vault {
             guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], let asked = index.asked else { return false }
             return asked >= since && index.waiting[id.lowercased()] == nil
         }
+    }
+
+    /* Whether a row of the folder waits for one its feed never named: a page this device missed, not what was inside a folder deleted for good. */
+    private func missedPage(_ workspaceId: String) -> Bool {
+        guard let index = areaIndexes[workspaceId] else { return false }
+        return index.waiting.values.compactMap { $0.parentId?.lowercased() }.contains {
+            !index.ids.contains($0) && index.waiting[$0] == nil && !removedRows.contains(NodeRef(workspaceId: workspaceId, nodeId: $0))
+        }
+    }
+
+    /* The folder's feed from its beginning. What the index has is answered from meanwhile. */
+    private func pullAreaAfresh(_ workspaceId: String) async throws {
+        areaIndexes[workspaceId]?.cursor = 0
+        _ = try await pullArea(workspaceId)
+        areaIndexes[workspaceId]?.afresh = true
+    }
+
+    /* The folder's index at its feed's head, read afresh once where a page was missed; nil when it was let go of meanwhile. */
+    func wholeArea(_ workspaceId: String) async throws -> AreaIndex? {
+        _ = try await pullArea(workspaceId)
+        if missedPage(workspaceId), areaIndexes[workspaceId]?.afresh == false { try await pullAreaAfresh(workspaceId) }
+        guard isFamilyWorkspace(workspaceId), let index = areaIndexes[workspaceId], index.pulled else { return nil }
+        return index
     }
 
     /* One family folder's feed from its cursor to the head, filed into its index. */
