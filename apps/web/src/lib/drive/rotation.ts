@@ -149,8 +149,12 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
     const stands = (change.stands = sessionNow());
     for (const left of [unsent, waiting])
         for (const older of left) if (covers(change, older)) left.delete(older);
+    // Nor is one of a session that is over tried again: a stop that is still owed is among `unsent`.
+    for (const older of waiting) if (!older.stands()) waiting.delete(older);
+    let putOff = false;
     try {
         const result = await walk(change, attempt);
+        putOff = result === 'later';
         if (result === 'later') {
             // The same try, once the tab is shown and online again.
             if (unstarted(change)) unsent.add(change);
@@ -165,7 +169,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         }
         if (!stands()) {
             // Drive may have opened again while this held the queue, and resumed nothing then.
-            void rotationSettled().then(() => resumePendingRotation(queryClient));
+            resumePendingRotation(queryClient);
             return;
         }
         // What doesn't open won't by itself: it is said once, with the way out, and nothing is tried
@@ -199,7 +203,7 @@ async function quietly(queryClient: QueryClient, change: KeyChange, attempt = 0)
         if (!outdated) queueTry(queryClient, change, attempt + 1, pause);
     } finally {
         // Every envelope under the root changed: listings and shares are stale.
-        await queryClient.invalidateQueries({ queryKey: driveKeys.all });
+        if (!putOff) await queryClient.invalidateQueries({ queryKey: driveKeys.all });
     }
 }
 
@@ -277,50 +281,48 @@ export async function currentNode(queryClient: QueryClient, node: DriveNode): Pr
 }
 
 /*
- * On opening Drive: a rotation left unfinished, by this tab or another device, then the stops of this
- * account's that this tab knows no change was started for. Each of those finishes whatever runs
+ * The change that runs in this drive, to take up; null when there is none, or when it isn't this
+ * page's to try now: only an update finishes it, or a change that waits for its next try in this
+ * session takes it up then, being of the same item, or a stop that first finishes whatever runs.
+ */
+function found(): KeyChange | null {
+    const pending = driveClient.pendingRotation();
+    if (!here() || !driveClient.workspace || !pending || leftForUpdate(pending)) return null;
+    for (const change of waiting)
+        if (change.stands() && (unstarted(change) || change.nodeId === pending.nodeId)) return null;
+    const { workspaceId } = driveClient.workspace;
+    const work = () => driveClient.resumeRotationOf(workspaceId, pending.nodeId);
+    return keyChange({ id: pending.nodeId, workspaceId }, work, null);
+}
+const leftForUpdate = (pending: { nodeId: string; targetEpoch: number }) =>
+    pending.nodeId === forUpdate?.nodeId && pending.targetEpoch === forUpdate.targetEpoch;
+
+/*
+ * On opening Drive: a rotation left unfinished, by this tab or another device, or else the stops of
+ * this account's that this tab knows no change was started for. Each of those finishes whatever runs
  * itself, before its own.
  *
- * What runs here as Drive opens may end without taking it up: it may belong to a session that is over.
- * So it is looked at once more when that is through.
+ * What runs here by then may end without taking it up, being of a session that is over. So whether
+ * it is still to be done is asked in its turn (`found`), which a share made meanwhile waits for too.
  */
 let looking = false;
 export function resumePendingRotation(queryClient: QueryClient) {
     const account = here();
     if (!account || !driveClient.workspace) return;
     const pending = driveClient.pendingRotation();
-    if (
-        pending &&
-        pending.nodeId === forUpdate?.nodeId &&
-        pending.targetEpoch === forUpdate.targetEpoch
-    )
-        return;
+    if (pending && leftForUpdate(pending)) return;
     // Not those that wait for their next try in this session: they go by themselves.
     const left = [...unsent].filter(
         (change) => change.account === account && !(change.stands() && waiting.has(change)),
     );
     for (const change of left) unsent.delete(change);
-    if (pending && running && !looking) {
+    if (pending && !left.length && !looking) {
         looking = true;
-        void rotationSettled().then(() => {
+        void enqueue(async () => {
             looking = false;
-            resumePendingRotation(queryClient);
+            const change = found();
+            if (change) await quietly(queryClient, change);
         });
-    }
-    // One that waits for its next try in this session takes it up then: of the same item, or a stop
-    // that first finishes whatever runs.
-    const waits = [...waiting].some(
-        (change) => change.stands() && (unstarted(change) || change.nodeId === pending?.nodeId),
-    );
-    const resumed = pending && !running && !waits ? pending.nodeId : null;
-    if (resumed && !left.length) {
-        const { workspaceId } = driveClient.workspace;
-        const change = keyChange(
-            { id: resumed, workspaceId },
-            () => driveClient.resumeRotationOf(workspaceId, resumed),
-            null,
-        );
-        void enqueue(() => quietly(queryClient, change));
     }
     for (const change of left) void enqueue(() => quietly(queryClient, change));
 }

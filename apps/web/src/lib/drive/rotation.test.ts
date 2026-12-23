@@ -799,6 +799,23 @@ describe('a key change that goes on failing on a page left open', () => {
         expect(server).toMatchObject({ asked: lockedAgain ? 0 : 1, rekeyed: lockedAgain ? 0 : 1 });
     });
 
+    /* Else a share made meanwhile is sealed under a key that is about to go, and ends with it. */
+    test('found as Drive opens behind something else, it is through before a share made meanwhile goes', async () => {
+        const server = refusing();
+        server.running = server.served = true;
+        const client = queryClient();
+        let through!: () => void;
+        void changeKeysInTurn(() => new Promise<void>((done) => (through = done)));
+        resumePendingRotation(client);
+        let shared = -1;
+        void currentNode(client, stale).then(() => (shared = server.rekeyed));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect([shared, server.asked]).toEqual([-1, 0]);
+        through();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(shared).toBe(1);
+    });
+
     /* Else every opening of Drive asks once more, and says once more what was said already. */
     test('is left to the try that waits for it, when Drive opens again in the same session', async () => {
         const server = refusing();
@@ -869,10 +886,13 @@ describe('a key change that goes on failing on a page left open', () => {
         'asks nothing if the page is %s when another tab lets it go, and goes on as it isn’t',
         async (_is, on, tell) => {
             const server = refusing();
-            await pausesUsedUp(queryClient());
+            const client = queryClient();
+            await pausesUsedUp(client);
             const tab = otherTab();
             await vi.advanceTimersByTimeAsync(11 * MINUTE);
             expect(tab.asked).toBe(1);
+            // Nothing is stale yet: a refetch would ask for every folder shown.
+            const refetched = vi.spyOn(client, 'invalidateQueries');
             const asked = server.asked;
             said.length = 0;
             server.served = true;
@@ -880,6 +900,7 @@ describe('a key change that goes on failing on a page left open', () => {
             tab.free();
             await vi.advanceTimersByTimeAsync(60 * MINUTE);
             expect(server.asked).toBe(asked);
+            expect(refetched).not.toHaveBeenCalled();
             page[on] = true;
             tell();
             await vi.advanceTimersByTimeAsync(1_000);

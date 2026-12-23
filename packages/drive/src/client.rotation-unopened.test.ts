@@ -1308,6 +1308,67 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         expect(inner.id).toBe(inside[0]!.id);
     });
 
+    /*
+     * Locked while the server is still answering. Fails if a change is started for a session that is
+     * over: nobody here walks it, and it holds up every other of the drive.
+     */
+    test.each([
+        ['whether it is still kept', 'kept', false],
+        ['what the item looks like now', 'lookAt', false],
+        ['to start one', 'startRotation', true],
+        ['which other change runs', 'workspace', true],
+        ['whether that one did it', 'kept', true],
+    ] as const)(
+        'sends nothing more once locked while it is asked %s, though unlocked again by then',
+        async (_what, asked, behind) => {
+            const item = await folder(shared, 'Item');
+            await server.moveNode(editor.userId, owner.workspaceId, item.id, {
+                parentId: shared.id,
+                parentKeyEpoch: shared.keyEpoch,
+                keyEnvelope: b64(randomBytes(72)),
+            });
+            await frozenInPassing(item);
+            const { client, api } = await browser(await unlocked(), { look: true });
+            const { children } = await client.listFolder(shared.id);
+            const row = children.find((node) => node.id === item.id)!;
+            if (behind) {
+                const other = await folder(top, 'Other');
+                await server.startRotation(owner.userId, owner.workspaceId, other.id);
+            }
+            const before = await lastTarget();
+            const sent: string[] = [];
+            let locked = false;
+            for (const name of [
+                'kept',
+                'lookAt',
+                'workspace',
+                'startRotation',
+                'rotateNodes',
+                'rotationWork',
+            ] as const) {
+                const call = (api[name] as (...input: never[]) => Promise<unknown>).bind(api);
+                Object.assign(api, {
+                    [name]: async (...input: never[]) => {
+                        if (locked) sent.push(name);
+                        return call(...input).finally(async () => {
+                            if (name !== asked || locked) return;
+                            locked = true;
+                            client.close();
+                            await client.open(owner.userId);
+                            sent.length = 0;
+                        });
+                    },
+                });
+            }
+            const tried =
+                asked === 'lookAt' ? client.tryAgain(row) : client.changeKeptKeys(row, !behind);
+            await expect(tried).rejects.toThrow('Unlock your account first.');
+            expect(locked).toBe(true);
+            expect(sent).toEqual([]);
+            expect(await lastTarget()).toBe(before);
+        },
+    );
+
     /* Else what another tab has just finished is walked, and everybody's keys below it replaced, once more. */
     test('one given its new keys while this device waited isn’t given them again', async () => {
         const item = await folder(shared, 'Item');
@@ -1327,7 +1388,7 @@ describe('what a key change carried, and what it froze, afterwards', () => {
         const given = await lastTarget();
         expect(given).toBeGreaterThan(before);
 
-        expect(await waiting.changeKeptKeys(row, true)).toBe('rekeyed');
+        expect(await waiting.changeKeptKeys(row, true)).toBe('already');
         expect(await waiting.tryAgain(row)).toBe('opened');
         expect(await lastTarget()).toBe(given);
         expect(await running()).toBeNull();

@@ -1138,6 +1138,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let ownDrive = false;
     /* Bumped by close(): an answer that lands after a lock is nobody's. */
     let session = 0;
+    /* Throws once the client was closed since: nothing more is sent for whoever asked then. */
+    const whileOpen = () => {
+        const startedIn = session;
+        return () => {
+            if (session !== startedIn) throw new Error('Unlock your account first.');
+        };
+    };
     /*
      * Drives drawn this session that the server refused or replaced: nothing asked of one goes
      * through, whatever is confirmed later.
@@ -4090,15 +4097,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * this drive already had running, which the very item may have held up. `busy` when that one
      * can't finish, and `unopened` when this one can't: either holds up every other. In a family
      * folder a running change is the family's to walk (lib/families/family-work.ts). `waited`: another
-     * walk of one's own drive came first, and may have been of something the item is in.
+     * walk of the drive came first, and may have been of something the item is in. `already`: it was, or
+     * another tab or device came first, and nothing was walked here.
      */
     async function changeKeptKeys(
         node: NodeView,
         waited = false,
-    ): Promise<'rekeyed' | 'busy' | 'unopened' | 'outdated' | 'refused'> {
+    ): Promise<'rekeyed' | 'already' | 'busy' | 'unopened' | 'outdated' | 'refused'> {
         const ws = node.workspaceId;
+        const stillOpen = whileOpen();
         /* What a walk that stopped says of it: that it can't finish, unless something passing stopped it. */
         const stopped = (error: unknown) => {
+            stillOpen();
             if (
                 error instanceof DriveApiError ||
                 error instanceof TypeError ||
@@ -4108,6 +4118,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 throw error;
             return error instanceof RotationOutdatedError ? 'outdated' : 'unopened';
         };
+        const settled = async () => {
+            const { items } = await api.kept(ws, { item: node.id });
+            stillOpen();
+            return !items.length;
+        };
+        if (waited && (await settled())) return 'already';
         if (options.view) {
             const result = await rekeyItem(ws, node.id, {
                 ...(node.frozen ? { frozen: true } : {}),
@@ -4115,8 +4131,6 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             }).catch(stopped);
             return result === 'top' ? 'refused' : result;
         }
-        const done = async () => !(await api.kept(ws, { item: node.id })).items.length;
-        if (waited && (await done())) return 'rekeyed';
         try {
             await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
@@ -4126,10 +4140,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 return stopped(error);
         }
         try {
+            stillOpen();
             const { rotation } = await api.workspace();
+            stillOpen();
             if (rotation) await walkRotation(rotation);
+            stillOpen();
             // It may have been in that one.
-            if (await done()) return 'rekeyed';
+            if (await settled()) return rotation ? 'rekeyed' : 'already';
             await rotate(node, undefined, undefined, node.frozen);
             return 'rekeyed';
         } catch (error) {
@@ -4240,12 +4257,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         node: NodeView,
     ): Promise<'opened' | 'shut' | 'unsure' | 'busy' | 'outdated'> {
         const ws = node.workspaceId;
+        const stillOpen = whileOpen();
         await ready(ws);
         const now = await lookAtOne(node);
+        stillOpen();
         if (!now?.opens) return now?.shut ? 'shut' : 'unsure';
         // Not frozen any more: another tab or device came first, and may have given it its new keys.
         const outcome = await changeKeptKeys(now.row, !now.row.frozen);
-        if (outcome === 'rekeyed') return 'opened';
+        if (outcome === 'rekeyed' || outcome === 'already') return 'opened';
         return outcome === 'busy' || outcome === 'outdated' ? outcome : 'unsure';
     }
     /*

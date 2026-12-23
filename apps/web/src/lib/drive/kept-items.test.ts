@@ -21,6 +21,8 @@ const world = vi.hoisted(() => ({
     walk: (async () => 'rekeyed') as () => Promise<string>,
     /* Whether each was said to have waited, so what another tab gave new keys isn't given them again. */
     waited: [] as unknown[],
+    /* What was said to have been walked here (lib/drive/rotation.ts), which a test waits on. */
+    counted: 0,
     /* What this tab walks of its own drive: the queue of lib/drive/rotation.ts. */
     turn: Promise.resolve() as Promise<unknown>,
     answer: (async () => ({})) as (options: KeptOptions) => Promise<Partial<KeptPass>>,
@@ -42,7 +44,9 @@ vi.mock('@/lib/drive/restored', () => ({
 }));
 vi.mock('@/lib/drive/rotation', () => ({
     changeKeysInTurn: (work: () => Promise<unknown>) => (world.turn = world.turn.then(work, work)),
-    countFinishedRotation: () => {},
+    countFinishedRotation: () => {
+        world.counted++;
+    },
 }));
 vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'] },
@@ -110,7 +114,13 @@ beforeEach(async () => {
     held = new Set();
     queues = new Map();
     Object.assign(world, { open: true, phase: 'ready', passes: [], marksOf: [], family: null });
-    Object.assign(world, { comparisons: [], reach: '1.1', waited: [], turn: Promise.resolve() });
+    Object.assign(world, {
+        comparisons: [],
+        reach: '1.1',
+        waited: [],
+        turn: Promise.resolve(),
+        counted: 0,
+    });
     world.answer = async () => ({});
     world.compares = async () => ({});
     invalidated.mockClear();
@@ -324,6 +334,34 @@ test.each([
         expect(world.waited).toEqual([true]);
     },
 );
+
+test('an item that has its new keys from elsewhere is over, and is no walk of this page', async () => {
+    for (const [head, outcome] of [
+        [1, 'already'],
+        [2, 'rekeyed'],
+    ] as const) {
+        world.walk = async () => outcome;
+        world.answer = async ({ changeKeys }) => {
+            expect(await changeKeys({ id: 'a', workspaceId: ws } as never)).toBe(outcome);
+            return {};
+        };
+        say(head);
+        await settle(5 * 60_000);
+        expect(world.counted).toBe(head - 1);
+    }
+});
+
+/* None of it is kept once the change that replaced it is over: asked for, all of it would look done. */
+test('what a key change replaced is put back without asking whether anything is kept of it', async () => {
+    world.family = 'holm';
+    world.compares = async ({ changeKeys }) => {
+        await changeKeys({ id: 'a', workspaceId: ws } as never);
+        return {};
+    };
+    say(1, true, true);
+    await settle(5_000);
+    expect(world.waited).toEqual([false]);
+});
 
 /* Two walks at once each stop at what the other has begun. */
 test.each([
