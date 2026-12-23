@@ -11,6 +11,7 @@ import {
 import { linkKeyFrom, passwordKey } from '@hushos/crypto/links';
 import { metadataSavedStatement, versionSavedStatement } from '@hushos/crypto/signatures';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
+import { endedRows } from '@/components/drive/sharing/add-link-words';
 import * as addFiles from '../../../../../packages/crypto/src/drive/add-files';
 import type { driveRepository, openAddTicket } from '@hushos/db';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
@@ -34,6 +35,13 @@ vi.mock('../../../../../packages/drive/src/storage', async (original) => ({
         presignPart: async (key: string) => `https://store.test/${key}`,
         presignGet: async (key: string) => `https://store.test/${key}`,
     }),
+}));
+
+// The rows' words, without the client behind them.
+vi.mock('@/lib/drive/drive', () => ({
+    formatDay: (iso: string) => iso.slice(0, 10),
+    formatWhen: (iso: string) => iso.slice(0, 10),
+    formatTime: (iso: string) => iso.slice(11, 16),
 }));
 
 let edge: Edge;
@@ -590,14 +598,52 @@ test('one that is refused, or gone, says so and holds up none beside it', async 
     // The one that waits deleted, the one taken in to the Trash, and the link over.
     const { id: linkId } = made.link;
     expect(undo).toEqual([
-        { linkId, madeById: who.userId, endedAt: null, files: 1, changed: 0, waiting: 1 },
+        {
+            linkId,
+            madeById: who.userId,
+            endedAt: null,
+            files: 1,
+            changed: 0,
+            waiting: 1,
+            waitingUntil: expect.any(String),
+        },
     ]);
     const undone = await who.call('POST', `/add-links/${linkId}/undo`, {
         workspaceId: who.workspaceId,
+        waitingUntil: undo[0].waitingUntil,
     });
     expect(undone).toMatchObject({ status: 200, body: { trashed: 1, deleted: 1 } });
     expect((await who.call('GET', list)).body).toEqual({ links: [], undo: [] });
     expect((await visitor(made.token).open()).status).toBe(404);
+});
+
+test('two links that end at one moment are told apart by what the server says of them', async () => {
+    const who = await someone();
+    const made = [await madeBy(who), await madeBy(who), await madeBy(who)];
+    for (const [at, times] of [1, 1, 2].entries())
+        for (let i = 0; i < times; i++) await sentThrough(who, made[at]!);
+    // All three run out at one moment, and are ended in one go, as a family's setting ends them.
+    await edge.db.execute(`update drive_add_links set expires_at = now() - interval '1 minute'`);
+    const { endExpiredAddLinks } = await import('@hushos/db');
+    expect(await endExpiredAddLinks()).toBe(3);
+
+    const list = `/nodes/${who.folder}/add-links?workspaceId=${who.workspaceId}`;
+    const read = async () => {
+        const { links, undo } = (await who.call('GET', list)).body;
+        expect(links).toEqual([]);
+        return endedRows(undo, () => 'Sam');
+    };
+    const rows = await read();
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map(({ undo }) => undo.endedAt)).size).toBe(1);
+    const said = rows.map(({ name, line }) => `${name}: ${line}`);
+    expect(new Set(said).size).toBe(3);
+    expect(rows.find(({ undo }) => undo.waiting === 2)!.name).toBe('Link ended');
+    expect(said.filter((words) => /^Link [12] ended: /.test(words))).toHaveLength(2);
+    // Each keeps its number when they are read again, as the question does.
+    expect((await read()).map(({ undo, name }) => [undo.linkId, name])).toEqual(
+        rows.map(({ undo, name }) => [undo.linkId, name]),
+    );
 });
 
 test('two links’ senders who chose the same id for a file don’t hold each other up', async () => {
@@ -704,7 +750,7 @@ test('someone else signed in can do nothing with it by its id', async () => {
         for (const [method, path, body] of [
             ['PATCH', `/add-links/${link.id}`, { workspaceId, generation: 1, spaceLimit: null }],
             ['DELETE', `/add-links/${link.id}`, { workspaceId }],
-            ['POST', `/add-links/${link.id}/undo`, { workspaceId }],
+            ['POST', `/add-links/${link.id}/undo`, { workspaceId, waitingUntil: null }],
         ] as const)
             expect((await other.call(method, path, body)).status, `${method} ${path}`).toBe(404);
     }

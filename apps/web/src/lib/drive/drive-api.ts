@@ -280,6 +280,7 @@ const serverApi: DriveApi = {
         ),
     addLinks: (workspaceId, nodeId) =>
         unwrapDrive(api().nodes({ id: nodeId })['add-links'].get({ query: { workspaceId } })),
+    myAddLinks: () => unwrapDrive(api()['add-links'].mine.get()),
     updateAddLink: (workspaceId, linkId, input) =>
         unwrapDrive(
             api()
@@ -288,8 +289,8 @@ const serverApi: DriveApi = {
         ),
     stopAddLink: (workspaceId, linkId) =>
         unwrapDrive(api()['add-links']({ id: linkId }).delete({ workspaceId })),
-    undoAddLink: (workspaceId, linkId) =>
-        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId })),
+    undoAddLink: (workspaceId, linkId, waitingUntil) =>
+        unwrapDrive(api()['add-links']({ id: linkId }).undo.post({ workspaceId, waitingUntil })),
     waitingFiles: (after) =>
         unwrapDrive(api()['add-links'].waiting.get({ query: after ? { after } : {} })),
     takeIn: async (workspaceId, files) => {

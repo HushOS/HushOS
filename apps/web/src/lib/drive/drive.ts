@@ -362,6 +362,31 @@ export const mySharingQueryOptions = queryOptions({
     staleTime: 5 * 60_000,
 });
 
+/*
+ * The links this person made that let people add files, each with its folder and title ('' for none,
+ * null where it doesn't open): kept apart, since nobody can open anything with one. Under `mine`, so
+ * that whatever refreshes that refreshes these.
+ */
+export const myAddLinksQueryOptions = queryOptions({
+    queryKey: [...driveKeys.mine, 'add'],
+    queryFn: async () => {
+        const links = await driveClient.myAddLinks();
+        const nodes = new Map<string, DriveNode>();
+        for (const { node } of links)
+            if (!nodes.has(node.id))
+                nodes.set(node.id, node.openError ? await openOutgoing(node) : node);
+        const titles = await driveClient
+            .addLinkTitles(links.map((link) => ({ workspaceId: link.node.workspaceId, link })))
+            .catch(() => links.map(() => null));
+        return links.map((link, at) => ({
+            ...link,
+            node: nodes.get(link.node.id)!,
+            title: titles[at] ?? null,
+        }));
+    },
+    staleTime: 5 * 60_000,
+});
+
 /* My files' Trash, as the one Trash view reads a place's (lib/drive/trash-place.ts). */
 export const trashQueryOptions: TrashPlace['query'] = {
     queryKey: driveKeys.trash,
