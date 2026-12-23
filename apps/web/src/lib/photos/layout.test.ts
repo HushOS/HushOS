@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, test } from 'vitest';
 import {
+    hasHandle,
     layoutOf,
     lengthName,
     monthAt,
@@ -92,6 +93,15 @@ describe('where every photo stands', () => {
         const large = shapeOf(390, { phone: true, rem: 32 });
         expect(large.heading).toBe(2 * usual.heading);
         expect([large.columns, large.tile]).toEqual([usual.columns, usual.tile]);
+    });
+
+    test('the date’s handle comes at two screens, and room it takes itself doesn’t send it away', () => {
+        const screen = layout.height / 2;
+        expect(hasHandle(layout, screen, false)).toBe(true);
+        expect(hasHandle(layout, screen + 1, false)).toBe(false);
+        expect(hasHandle(layout, screen + 1, true)).toBe(true);
+        expect(hasHandle(layout, layout.height, true)).toBe(false);
+        expect(hasHandle(layout, 0, false)).toBe(false);
     });
 
     test('nothing at all: no height and nothing drawn', () => {

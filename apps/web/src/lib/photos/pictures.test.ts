@@ -57,7 +57,7 @@ function set({ kept = [] as string[], broken = [] as string[] } = {}) {
     const store = {
         read: async (ids) =>
             new Map(ids.filter((id) => kept.includes(id)).map((id) => [id, new Uint8Array(2)])),
-        writing: () => async (rows: readonly KeptThumbnail[]) =>
+        writing: async () => async (rows: readonly KeptThumbnail[]) =>
             void calls.wrote.push(...rows.map(({ versionId }) => versionId)),
         forget: async (space: string) => void forgot.push(space),
     } satisfies ThumbnailStore as ThumbnailStore;
@@ -134,6 +134,44 @@ describe('the pictures of what is on screen', () => {
         pictures.want(nodes(0, 3));
         await expect.poll(() => pictures.get('v2')).not.toBeNull();
         expect(calls.urls).toHaveLength(2);
+    });
+
+    test('one that failed comes by itself on a page that stands still, asked for less and less often', async () => {
+        vi.useFakeTimers();
+        try {
+            const { pictures, calls, down, later } = set();
+            const pass = async (ms: number) => {
+                later(ms);
+                await vi.advanceTimersByTimeAsync(ms);
+            };
+            down.on = true;
+            pictures.want(nodes(0, 3));
+            await pass(0);
+            expect(calls.urls).toHaveLength(1);
+            await pass(10_000);
+            expect(calls.urls).toHaveLength(2);
+            await pass(19_999);
+            expect(calls.urls).toHaveLength(2);
+            down.on = false;
+            await pass(1);
+            expect(pictures.get('v2')).not.toBeNull();
+            expect(calls.urls).toHaveLength(3);
+            // Nothing is left to ask for: not of what is off the screen, nor after a lock.
+            await pass(600_000);
+            expect(calls.urls).toHaveLength(3);
+            down.on = true;
+            pictures.want(nodes(3, 6));
+            await pass(0);
+            pictures.want(nodes(0, 3));
+            await pass(600_000);
+            pictures.want(nodes(6, 9));
+            await pass(0);
+            pictures.forget();
+            await pass(600_000);
+            expect(calls.urls).toHaveLength(5);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     test('a lock closes every picture, and shows none that was on its way', async () => {

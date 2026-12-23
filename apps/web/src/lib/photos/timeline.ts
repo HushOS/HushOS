@@ -22,8 +22,12 @@ type Space = {
     groupId: string | null;
     client: DriveClient;
     index: PhotoIndex;
-    /* Every photo of it was in the index once since the page opened; a change later doesn't take that back. */
-    whole: boolean;
+    /*
+     * 'whole': every photo of it was in the index once since the page opened; a change later doesn't take
+     * that back. 'failed': its tree couldn't be opened, so what it holds isn't known.
+     */
+    read: 'pending' | 'whole' | 'failed';
+    leave: () => void;
 };
 type SpaceEntry = {
     workspaceId: string;
@@ -57,9 +61,26 @@ export function createPhotoSpaces({
     };
     function add(workspaceId: string, groupId: string | null, client: DriveClient): Space {
         const index = openIndex(client, workspaceId, () => backupFolders);
-        const space: Space = { workspaceId, groupId, client, index, whole: false };
+        const failed = () => client.catalogueState.phase === 'failed';
+        const space: Space = {
+            workspaceId,
+            groupId,
+            client,
+            index,
+            read: failed() ? 'failed' : 'pending',
+            leave() {
+                unwatch();
+                index.stop();
+            },
+        };
         index.subscribe(() => {
-            space.whole ||= index.state.settled && !index.state.reading;
+            if (index.state.settled && !index.state.reading) space.read = 'whole';
+            tell();
+        });
+        const unwatch = client.subscribeCatalogue(() => {
+            const now = space.read === 'whole' ? 'whole' : failed() ? 'failed' : 'pending';
+            if (now === space.read) return;
+            space.read = now;
             tell();
         });
         void index.start();
@@ -82,19 +103,21 @@ export function createPhotoSpaces({
         const left = spaces.filter((space) => !kept.includes(space));
         if (!added.length && !left.length) return;
         spaces = [...kept, ...added];
-        for (const { index } of left) index.stop();
+        for (const space of left) space.leave();
         tell();
     }
     return {
         start() {
             spaces = [add(own.workspaceId, null, own.client)];
+            // Whoever drew before had no spaces at all: that isn't a library without photos.
+            tell();
             follow();
             const unfollow = onFamilies(follow);
             return () => {
                 unfollow();
                 const those = spaces;
                 spaces = [];
-                for (const { index } of those) index.stop();
+                for (const space of those) space.leave();
             };
         },
         /* The folders this person's phones back up to, once they are known: what is a photo goes by them. */
@@ -102,6 +125,12 @@ export function createPhotoSpaces({
             if (folders === backupFolders) return;
             backupFolders = folders;
             for (const { index } of spaces) index.refresh();
+        },
+        /* Asks again for what couldn't be opened. */
+        retry() {
+            for (const { workspaceId, client, read } of spaces)
+                // How it went is the catalogue's to say.
+                if (read === 'failed') void client.buildCatalogue(workspaceId).catch(() => {});
         },
         spaces: () => spaces,
         version: () => version,
@@ -171,9 +200,16 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
             return node && client.rowSettled(node.id) ? node : null;
         },
         clients: those.map(({ client }) => client),
-        /* Every photo there was as the page opened is in it: with none, there are none. */
-        whole: those.every(({ whole }) => whole),
+        /* Whether a space's photos are among these: no more, once it closed. */
+        holds: (workspaceId: string) => those.some((space) => space.workspaceId === workspaceId),
+        /* Every photo there was as the page opened is in it ('whole'): with none, there are none. */
+        read: readOf(spaces, those),
     };
+}
+/* The own drive is always one of `spaces`: with none at all, nothing was begun. */
+function readOf(spaces: readonly Space[], those: readonly Space[]): Space['read'] {
+    if (!spaces.length || those.some(({ read }) => read === 'pending')) return 'pending';
+    return those.some(({ read }) => read === 'failed') ? 'failed' : 'whole';
 }
 export type Photos = ReturnType<typeof photosOf>;
 export type Photo = ReturnType<Photos['at']>;

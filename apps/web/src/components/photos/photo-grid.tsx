@@ -22,6 +22,7 @@ import { DateHandle, type DateHandleRef } from '@/components/photos/date-handle'
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { useIsMobile } from '@/hooks/use-mobile';
 import {
+    hasHandle,
     layoutOf,
     lengthName,
     monthName,
@@ -153,16 +154,9 @@ export function PhotoGrid({
             cancelAnimationFrame(frame);
             frame = requestAnimationFrame(() => look(scroller));
         };
-        // The date's handle stands in for the scroll bar (date-handle.tsx).
-        const bar = (width: 'none' | '') => {
-            const scrolled = scroller instanceof Window ? document.documentElement : scroller;
-            scrolled.style.scrollbarWidth = width;
-        };
         const follow = () => {
             scroller.removeEventListener('scroll', moved);
-            bar('');
             scroller = scrollerOf(element);
-            bar('none');
             scroller.addEventListener('scroll', moved, { passive: true });
             look(scroller);
         };
@@ -170,11 +164,34 @@ export function PhotoGrid({
         window.addEventListener('resize', follow, { passive: true });
         return () => {
             cancelAnimationFrame(frame);
-            bar('');
             scroller.removeEventListener('scroll', moved);
             window.removeEventListener('resize', follow);
         };
     }, [look]);
+
+    // The date's handle stands in for the scroll bar (date-handle.tsx), while there is one.
+    const [handled, setHandled] = useState(false);
+    const handles = layout !== null && hasHandle(layout, view.height, handled);
+    if (handles !== handled) setHandled(handles);
+    useLayoutEffect(() => {
+        if (!handles) return;
+        let hidden: HTMLElement | null = null;
+        const show = () => hidden?.style.removeProperty('scrollbar-width');
+        const hide = () => {
+            show();
+            const scroller = scrollerOf(list.current!);
+            hidden = scroller instanceof Window ? document.documentElement : scroller;
+            hidden.style.scrollbarWidth = 'none';
+        };
+        hide();
+        // Just drawn: told where the page stands.
+        look(scrollerOf(list.current!));
+        window.addEventListener('resize', hide, { passive: true });
+        return () => {
+            show();
+            window.removeEventListener('resize', hide);
+        };
+    }, [handles, look]);
 
     // The photos on the screen, asked for ahead of everything else, and again as their rows open.
     useEffect(() => {
@@ -305,7 +322,7 @@ export function PhotoGrid({
                             />
                         );
                     })}
-                    <DateHandle ref={handle} layout={layout} onReach={reach} />
+                    {handles && <DateHandle ref={handle} layout={layout} onReach={reach} />}
                 </>
             )}
         </section>
@@ -352,7 +369,11 @@ const Tile = memo(function Tile({
             data-photo={id}
             aria-label={[name, length, family && `in ${family.name}`].filter(Boolean).join(', ')}
             tabIndex={tabStop ? 0 : -1}
-            onClick={() => onPress(id)}
+            onClick={(event) => {
+                // WebKit focuses no button that is clicked, and the viewer closes onto what had the focus.
+                event.currentTarget.focus({ preventScroll: true });
+                onPress(id);
+            }}
             onKeyDown={onKey}
             style={{ top, left, width: side, height: side }}
             className="absolute overflow-hidden bg-muted outline-none focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring max-md:focus-visible:-outline-offset-2 md:rounded-[3px]"

@@ -1,8 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getRouteApi, Navigate, useRouter } from '@tanstack/react-router';
-import { ChevronDownIcon, FileUpIcon, ImageIcon } from 'lucide-react';
-import { useMemo, useRef } from 'react';
+import { ChevronDownIcon, FileUpIcon, ImageIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState } from '@/components/drive/file-list';
 import { useListActions } from '@/components/drive/list-actions';
@@ -24,12 +24,14 @@ import {
     driveClient,
     folderQueryOptions,
     groupOfSpace,
+    mySharingQueryOptions,
     useCataloguesVersion,
-    useCatalogueState,
 } from '@/lib/drive/drive';
+import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/families-shell';
+import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
-import { useYourFamily } from '@/lib/families/your-family';
-import { usePhotosOffered } from '@/lib/photos/offered';
+import { useFamilyStanding } from '@/lib/families/your-family';
+import { groupOf, libraryOf, whoseOf, type Whose } from '@/lib/photos/library';
 import { usePhotos } from '@/lib/photos/photos';
 import type { Photos } from '@/lib/photos/timeline';
 
@@ -43,10 +45,12 @@ const page = getRouteApi('/_authenticated/app/_drive/photos');
 const NEIGHBOURS = 50;
 
 export function PhotosView() {
-    const offered = usePhotosOffered();
+    const capabilities = useQuery(capabilitiesQueryOptions);
     // A bookmark, on a server where Photos is off.
-    if (offered === false) return <Navigate to="/app" replace />;
-    return offered ? <Timeline /> : <PhotoSkeleton />;
+    if (capabilities.data && !capabilities.data.photos) return <Navigate to="/app" replace />;
+    if (capabilities.data) return <Timeline />;
+    if (capabilities.isError) return <NotLoaded onRetry={() => void capabilities.refetch()} />;
+    return <PhotoSkeleton />;
 }
 
 function Timeline() {
@@ -54,17 +58,21 @@ function Timeline() {
     const { of, preview } = page.useSearch();
     const navigate = page.useNavigate();
     const router = useRouter();
-    const family = useYourFamily(userId) ?? null;
-    const shown = of === 'family' ? family : null;
-    const photos = usePhotos(userId, workspaceId, shown?.id ?? null);
-    const { phase } = useCatalogueState();
+    const queryClient = useQueryClient();
+    const known = useFamilyStanding(userId);
+    const family = known.family ?? null;
+    const whose = whoseOf(of, known);
+    const { photos, backupFolders, retry } = usePhotos(userId, workspaceId, groupOf(whose));
     const familyIndex = useFamilyIndex(userId);
+    const library = libraryOf({ whose, photos, familyIndex, backupFolders });
     const top = useQuery(folderQueryOptions(rootId)).data;
     const picker = useRef<UploadPicker>(null);
     const pushed = useRef(false);
 
-    const { viewable, current, place } = useViewed(photos, preview);
+    const { viewable, current, place, ended } = useViewed(photos, preview);
     const access = useAccessIndex(true);
+    // Until it's known who has what, nothing says that nobody does.
+    const accessKnown = useQuery(mySharingQueryOptions).data !== undefined;
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((above) => access.has(above.id));
     function show(node: DriveNode | null, replace = false) {
@@ -77,8 +85,23 @@ function Timeline() {
         } else void navigate({ search: { of }, replace: true });
     }
     const list = useListActions({ onOpen: show, inherited });
+    const showWhose = (theirs: boolean) =>
+        void navigate({ search: theirs ? { of: 'family' } : {} });
+    const leaveEnded = useCallback(() => {
+        pushed.current = false;
+        void navigate({ search: { of }, replace: true });
+    }, [navigate, of]);
+    function tryAgain() {
+        retry();
+        if (whose === 'failed') {
+            void queryClient.refetchQueries({ queryKey: capabilitiesQueryOptions.queryKey });
+            void queryClient.refetchQueries({ queryKey: familiesQueryOptions(userId).queryKey });
+        }
+        if (familyIndex === 'partial')
+            void queryClient.refetchQueries({ queryKey: familiesSyncAllKey(userId) });
+    }
 
-    const upload = top && !shown && (
+    const upload = top && whose === 'yours' && (
         <Button onClick={() => picker.current?.pickFiles()}>
             <FileUpIcon />
             Upload
@@ -91,39 +114,35 @@ function Timeline() {
                 // The first month's heading brings its own room.
                 className="pb-0 md:pb-1"
                 titleAction={
-                    family && (
-                        <WhoseMenu
-                            family={family}
-                            shown={shown !== null}
-                            onShow={(theirs) =>
-                                void navigate({ search: theirs ? { of: 'family' } : {} })
-                            }
-                        />
+                    (family || whose === 'waiting' || whose === 'failed') && (
+                        <WhoseMenu family={family} whose={whose} onShow={showWhose} />
                     )
                 }
             >
-                {photos.count > 0 && upload}
+                {library === 'photos' && upload}
             </PageHeader>
-            {photos.count > 0 ? (
+            {library === 'photos' ? (
                 <div className="flex flex-col pb-8 md:px-8">
                     <PhotoGrid
                         // Another's photos begin at their own top.
-                        key={shown?.id ?? 'yours'}
+                        key={groupOf(whose) ?? 'yours'}
                         photos={photos}
-                        family={shown ? null : family}
+                        family={whose === 'yours' ? family : null}
                         onOpen={(photo) => {
                             const node = photos.settled(photo);
                             if (node) show(node);
                         }}
                     />
                 </div>
-            ) : phase === 'failed' && !shown ? (
-                <EmptyState
-                    icon={ImageIcon}
-                    title="Your photos couldn’t be opened"
-                    body="Reload the page to try again."
-                />
-            ) : photos.whole && familyIndex !== 'pending' ? (
+            ) : library === 'failed' ? (
+                <NotLoaded onRetry={tryAgain} />
+            ) : library === 'no-family' ? (
+                <EmptyState icon={UsersIcon} title="You’re not in a family">
+                    <Button variant="outline" onClick={() => showWhose(false)}>
+                        Your photos
+                    </Button>
+                </EmptyState>
+            ) : library === 'empty' ? (
                 <EmptyState icon={ImageIcon} title="No photos yet">
                     {upload}
                 </EmptyState>
@@ -132,7 +151,7 @@ function Timeline() {
                     <PhotoSkeleton />
                 </div>
             )}
-            {top && !shown && (
+            {top && whose === 'yours' && (
                 <UploadInputs folder={top.folder} known={top.children} handle={picker} />
             )}
             {list.dialogs}
@@ -140,16 +159,17 @@ function Timeline() {
                 files={viewable}
                 current={current}
                 place={place}
-                onChange={(node) => show(node, node !== null)}
+                onChange={(node) => (ended && !node ? leaveEnded() : show(node, node !== null))}
+                onEnded={ended ? leaveEnded : undefined}
                 onDownload={(node) => list.download([node])}
-                onShare={list.share}
+                onShare={current && list.capsOf([current]).share ? list.share : undefined}
                 onInfo={list.openInfo}
                 access={(node) =>
                     groupOfSpace(node.workspaceId) === null ? (
                         <AccessCell
                             access={access.get(node.id)}
                             inherited={inherited(node)}
-                            alone="Only you"
+                            alone={accessKnown ? 'Only you' : null}
                         />
                     ) : (
                         <FamilyAccess node={node} />
@@ -161,13 +181,26 @@ function Timeline() {
     );
 }
 
+function NotLoaded({ onRetry }: { onRetry: () => void }) {
+    return (
+        <EmptyState icon={ImageIcon} title="Photos couldn’t be loaded">
+            <Button variant="outline" onClick={onRetry}>
+                <RotateCcwIcon />
+                Try again
+            </Button>
+        </EmptyState>
+    );
+}
+
 /*
  * The photo open in the viewer and those either side of it, each as the server last had it: one
- * deleted, moved to the Trash or in a family folder that closed is in neither.
+ * deleted, moved to the Trash or in a family folder that closed is in neither. `ended`: the one that was
+ * open is in a folder no longer here, so an editor over it closes too (Preview's `onEnded`).
  */
 function useViewed(photos: Photos, preview: string | undefined) {
     const catalogues = useCataloguesVersion();
-    return useMemo(() => {
+    const [opened, setOpened] = useState<{ id: string; workspaceId: string } | null>(null);
+    const viewed = useMemo(() => {
         const at = preview === undefined ? -1 : photos.indexOf(preview);
         if (at < 0) return { viewable: [], current: null, place: null };
         const viewable: DriveNode[] = [];
@@ -184,18 +217,27 @@ function useViewed(photos: Photos, preview: string | undefined) {
         // The version stands in for the catalogues' contents.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [photos, preview, catalogues]);
+    const { current } = viewed;
+    if (current && current.id !== opened?.id)
+        setOpened({ id: current.id, workspaceId: current.workspaceId });
+    const ended =
+        !current && opened !== null && opened.id === preview && !photos.holds(opened.workspaceId);
+    return { ...viewed, ended };
 }
 
 /* Whose photos: this person's, or their family's. Not there at all for somebody without one. */
 function WhoseMenu({
     family,
-    shown,
+    whose,
     onShow,
 }: {
-    family: FamilyMark;
-    shown: boolean;
+    /* Null while it isn't known, and was asked for. */
+    family: FamilyMark | null;
+    whose: Whose;
     onShow: (family: boolean) => void;
 }) {
+    const shown = whose !== 'yours';
+    const name = family?.name ?? 'Your family';
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
@@ -204,12 +246,12 @@ function WhoseMenu({
                         variant="ghost"
                         // A long name gives way to the title, on a phone's top bar too.
                         className="min-w-0 shrink-[99999] text-primary max-md:gap-1 max-md:px-2"
-                        aria-label={`Whose photos: ${shown ? family.name : 'Yours'}`}
+                        aria-label={`Whose photos: ${shown ? name : 'Yours'}`}
                     />
                 }
             >
-                {shown && <PersonAvatar name={family.name} seed={family.id} size={20} />}
-                <span className="truncate">{shown ? family.name : 'Yours'}</span>
+                {shown && family && <PersonAvatar name={name} seed={family.id} size={20} />}
+                <span className="truncate">{shown ? name : 'Yours'}</span>
                 <ChevronDownIcon aria-hidden="true" />
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -225,7 +267,7 @@ function WhoseMenu({
                         Yours
                     </DropdownMenuRadioItem>
                     <DropdownMenuRadioItem closeOnClick value="family" onClick={() => onShow(true)}>
-                        <span className="min-w-0 wrap-anywhere">{family.name}</span>
+                        <span className="min-w-0 wrap-anywhere">{name}</span>
                     </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
             </DropdownMenuContent>

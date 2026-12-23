@@ -41,6 +41,12 @@ function drive() {
     const rows = new Map<string, DriveNode>();
     const settled = new Set<string>();
     const above = { trashedAt: null as string | null };
+    const listeners = new Set<() => void>();
+    /* What the client says of its whole tree. */
+    const says = (phase: string) => {
+        Object.assign(client, { catalogueState: { phase } });
+        for (const listener of listeners) listener();
+    };
     const file = (n: number, version = n + 500) => {
         rows.set(id(n), {
             id: id(n),
@@ -54,8 +60,14 @@ function drive() {
         catalogued: (at: string) => rows.get(at) ?? null,
         rowSettled: (at: string) => settled.has(at),
         ancestorsOf: () => [above],
+        catalogueState: { phase: 'opening' },
+        subscribeCatalogue: (listener: () => void) => {
+            listeners.add(listener);
+            return () => void listeners.delete(listener);
+        },
+        buildCatalogue: vi.fn(async () => {}),
     } as unknown as DriveClient;
-    return { client, rows, settled, above, file };
+    return { client, rows, settled, above, file, says, listeners };
 }
 function indexOver(photos: PhotoTable) {
     const listeners = new Set<() => void>();
@@ -122,23 +134,29 @@ describe('whose photos', () => {
         expect(told).toHaveBeenCalled();
         expect(at.shown(null)).toEqual([id(1)]);
         expect(at.shown('lee')).toEqual([]);
+        // What is open from it is told so, and nothing of one's own is.
+        const holds = (group: string | null, space: string) =>
+            photosOf(at.spaces.spaces(), group).holds(space);
+        expect([holds('lee', 'house'), holds(null, 'own')]).toEqual([false, true]);
         expect(at.indexes.house.spies.stop).toHaveBeenCalled();
         // Accepted again: back.
         at.families.now = at.families.now.map((entry) => ({ ...entry, searchable: true }));
         at.changed();
         expect(at.shown('lee')).toEqual([id(2)]);
+        expect(holds('lee', 'house')).toBe(true);
     });
 
     test('the page left, every index stops', () => {
         const at = page(table([1, PHOTO_SHOWN]), table([2, PHOTO_SHOWN]));
         at.stop();
         for (const { spies } of Object.values(at.indexes)) expect(spies.stop).toHaveBeenCalled();
+        expect([at.mine.listeners.size, at.theirs.listeners.size]).toEqual([0, 0]);
         expect(at.spaces.spaces()).toEqual([]);
     });
 
     test('nobody is told there are no photos before all of them were looked at; a change then takes nothing back', () => {
         const at = page(table(), table());
-        const whole = () => photosOf(at.spaces.spaces(), null).whole;
+        const whole = () => photosOf(at.spaces.spaces(), null).read === 'whole';
         const { own, house } = at.indexes;
         own.spies.say({ settled: true, reading: 0 });
         expect(whole()).toBe(false);
@@ -148,6 +166,43 @@ describe('whose photos', () => {
         expect(whole()).toBe(true);
         house.spies.say({ settled: false, reading: 0 });
         expect(whole()).toBe(true);
+    });
+
+    test('before it began, and as it begins, nothing says that there are none', () => {
+        const { client } = drive();
+        const spaces = createPhotoSpaces({
+            own: { workspaceId: 'own', client },
+            families: () => [],
+            onFamilies: () => () => {},
+            openIndex: () => indexOver(table()).index,
+        });
+        for (const group of [null, 'lee'])
+            expect(photosOf(spaces.spaces(), group).read).toBe('pending');
+        const told = vi.fn();
+        spaces.subscribe(told);
+        spaces.start();
+        expect(told).toHaveBeenCalled();
+        expect(photosOf(spaces.spaces(), null).read).toBe('pending');
+    });
+
+    test('a drive that couldn’t be opened is told from an empty one, asked again, and forgotten once it opens', () => {
+        const at = page(table(), table());
+        const read = (group: string | null) => photosOf(at.spaces.spaces(), group).read;
+        at.indexes.own.spies.say({ settled: true, reading: 0 });
+        const told = vi.fn();
+        at.spaces.subscribe(told);
+        at.theirs.says('failed');
+        expect(told).toHaveBeenCalledTimes(1);
+        expect([read(null), read('lee')]).toEqual(['failed', 'failed']);
+        at.spaces.retry();
+        expect(at.theirs.client.buildCatalogue).toHaveBeenCalledWith('house');
+        expect(at.mine.client.buildCatalogue).not.toHaveBeenCalled();
+        at.theirs.says('opening');
+        expect(read('lee')).toBe('pending');
+        at.indexes.house.spies.say({ settled: true, reading: 0 });
+        // Read once: a later pull that fails doesn't make it unknown.
+        at.theirs.says('failed');
+        expect(read('lee')).toBe('whole');
     });
 
     test('where the phones back up, once known, is asked of every index', () => {

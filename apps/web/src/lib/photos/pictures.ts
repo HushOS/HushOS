@@ -14,8 +14,9 @@ const BATCH = 24;
 const BATCHES_OUT = 2;
 /* Pictures held open: about ten screens of a large window, some 30 MB. */
 const MOST_HELD = 1_000;
-/* One that failed is asked for again after this, if it's still on screen. */
+/* One that failed is asked for again after this, if it's still on screen, and twice as long after each time. */
 const RETRY_MS = 10_000;
+const RETRY_MOST_MS = 2 * 60_000;
 
 export type Fetched = { plaintext: Uint8Array; sealed?: Uint8Array };
 export type PictureSource = {
@@ -45,7 +46,9 @@ export function createPictures({
 }) {
     /* By version; a Map keeps its order, so the first is the longest unseen. */
     const held = new Map<string, { url: string; workspaceId: string }>();
-    const failed = new Map<string, number>();
+    /* By version: when to ask again, and how long that waited. */
+    const failed = new Map<string, { again: number; after: number }>();
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const listeners = new Map<string, Set<() => void>>();
     let wanted: Asked[] = [];
     const asked = new Set<string>();
@@ -104,7 +107,8 @@ export function createPictures({
             }),
         );
         if (!byVersion.size || !here()) return;
-        const write = store.writing(workspaceId);
+        const write = await store.writing();
+        if (!here()) return;
         const { urls } = await source.urls(workspaceId, [...byVersion.keys()]);
         const fresh: KeptThumbnail[] = [];
         await Promise.all(
@@ -119,16 +123,19 @@ export function createPictures({
     }
 
     function pump() {
+        clearTimeout(retry);
         while (out < BATCHES_OUT) {
-            const batch = wanted
-                .filter(
-                    ({ currentVersion: { id } }) =>
-                        !held.has(id) &&
-                        !asked.has(id) &&
-                        now() - (failed.get(id) ?? -Infinity) >= RETRY_MS,
-                )
-                .slice(0, BATCH);
-            if (!batch.length) return;
+            const missing = wanted.filter(
+                ({ currentVersion: { id } }) => !held.has(id) && !asked.has(id),
+            );
+            const wait = ({ currentVersion: { id } }: Asked) =>
+                Math.max(0, (failed.get(id)?.again ?? 0) - now());
+            const batch = missing.filter((node) => wait(node) === 0).slice(0, BATCH);
+            if (!batch.length) {
+                // The page may stand still from here on: nothing else would ask for those that failed.
+                if (missing.length) retry = setTimeout(pump, Math.min(...missing.map(wait)));
+                return;
+            }
             const spaces = grouped(batch);
             const began = session;
             for (const { currentVersion } of batch) asked.add(currentVersion.id);
@@ -140,7 +147,13 @@ export function createPictures({
                 out--;
                 for (const { currentVersion } of batch) {
                     asked.delete(currentVersion.id);
-                    if (!held.has(currentVersion.id)) failed.set(currentVersion.id, now());
+                    if (held.has(currentVersion.id)) {
+                        failed.delete(currentVersion.id);
+                        continue;
+                    }
+                    const { after = RETRY_MS / 2 } = failed.get(currentVersion.id) ?? {};
+                    const next = Math.min(RETRY_MOST_MS, after * 2);
+                    failed.set(currentVersion.id, { again: now() + next, after: next });
                 }
                 pump();
             });
@@ -181,6 +194,7 @@ export function createPictures({
                 asked.clear();
                 failed.clear();
                 wanted = [];
+                clearTimeout(retry);
             } else {
                 gone.set(only, (gone.get(only) ?? 0) + 1);
                 wanted = wanted.filter(({ workspaceId }) => workspaceId !== only);

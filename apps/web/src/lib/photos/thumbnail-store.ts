@@ -9,7 +9,8 @@ import { deviceSession } from '@/lib/account/device-session';
  * else shared. A sign-out deletes the database (lib/account/device-data.ts); a family's go as the family does.
  *
  * What a locked browser shows: how many, their versions' random ids and their sizes, all of which the tree's
- * mirror has too, and in what order they were last seen, a counter and never a time.
+ * mirror has too, in what order they were last seen, a counter and never a time, and how often a family's
+ * were let go of, not whose.
  */
 
 const MOST_BYTES = 200_000_000;
@@ -22,6 +23,11 @@ type Seen = { versionId: string; workspaceId: string; size: number; turn: number
 interface Schema extends DBSchema {
     thumbnails: { key: string; value: Row };
     seen: { key: string; value: Seen; indexes: { turn: number; workspaceId: string } };
+    /*
+     * `bytes`: what all of them take, kept with every change rather than counted. `forgets`: how often any
+     * family's were let go of, by whichever tab: what was fetched before the last time is kept for nobody.
+     */
+    counts: { key: 'bytes' | 'forgets'; value: number };
 }
 export type KeptThumbnail = { versionId: string; workspaceId: string; bytes: Uint8Array };
 
@@ -37,11 +43,10 @@ export function createThumbnailStore(
             const seen = db.createObjectStore('seen', { keyPath: 'versionId' });
             seen.createIndex('turn', 'turn');
             seen.createIndex('workspaceId', 'workspaceId');
+            db.createObjectStore('counts');
         },
         session,
     );
-    /* How often each space was forgotten: what was fetched before the last time is kept for nobody. */
-    const forgets = new Map<string, number>();
     const nextTurn = async (seen: {
         index(name: 'turn'): {
             openKeyCursor(range: null, direction: 'prev'): Promise<{ key: number } | null>;
@@ -73,39 +78,39 @@ export function createThumbnailStore(
             }
             return found;
         },
-        /* `began`: from `writing`, before they were fetched. */
-        writing(workspaceId: string) {
-            const began = forgets.get(workspaceId);
+        /* Asked for before they are fetched: what it returns keeps them, unless a family was let go of meanwhile. */
+        async writing() {
             const write = open.writing();
+            const began = await open()
+                .then((db) => db.get('counts', 'forgets'))
+                .catch(() => null);
             return async (kept: readonly KeptThumbnail[]) => {
+                if (began === null) return;
                 try {
                     await write(async (db) => {
-                        if (forgets.get(workspaceId) !== began) return;
-                        const tx = db.transaction(['thumbnails', 'seen'], 'readwrite');
-                        const [thumbnails, seen] = [
-                            tx.objectStore('thumbnails'),
-                            tx.objectStore('seen'),
-                        ];
+                        const tx = db.transaction(['thumbnails', 'seen', 'counts'], 'readwrite');
+                        const thumbnails = tx.objectStore('thumbnails');
+                        const seen = tx.objectStore('seen');
+                        const counts = tx.objectStore('counts');
+                        if ((await counts.get('forgets')) !== began) return tx.done;
                         const turn = await nextTurn(seen);
-                        for (const { versionId, workspaceId: space, bytes } of kept) {
+                        let total = (await counts.get('bytes')) ?? 0;
+                        for (const { versionId, workspaceId, bytes } of kept) {
+                            const size = bytes.byteLength;
+                            total += size - ((await seen.get(versionId))?.size ?? 0);
                             void thumbnails.put({ versionId, bytes });
-                            void seen.put({
-                                versionId,
-                                workspaceId: space,
-                                size: bytes.byteLength,
-                                turn,
-                            });
+                            void seen.put({ versionId, workspaceId, size, turn });
                         }
-                        let total = 0;
-                        const rows = await seen.index('turn').getAll();
-                        for (const { size } of rows) total += size;
-                        if (total > most)
-                            for (const { versionId, size } of rows) {
-                                if (total <= most * CLEARED_TO) break;
-                                total -= size;
-                                void thumbnails.delete(versionId);
-                                void seen.delete(versionId);
+                        if (total > most) {
+                            let oldest = await seen.index('turn').openCursor();
+                            while (oldest && total > most * CLEARED_TO) {
+                                total -= oldest.value.size;
+                                void thumbnails.delete(oldest.value.versionId);
+                                void oldest.delete();
+                                oldest = await oldest.continue();
                             }
+                        }
+                        void counts.put(total, 'bytes');
                         await tx.done;
                     });
                 } catch {
@@ -113,15 +118,19 @@ export function createThumbnailStore(
                 }
             };
         },
-        /* A family's, once it is let go of here. */
+        /* A family's, once it is let go of here: gone for every tab, and none of them brings one back. */
         async forget(workspaceId: string) {
-            forgets.set(workspaceId, (forgets.get(workspaceId) ?? 0) + 1);
-            const tx = (await open()).transaction(['thumbnails', 'seen'], 'readwrite');
+            const tx = (await open()).transaction(['thumbnails', 'seen', 'counts'], 'readwrite');
             const seen = tx.objectStore('seen');
-            for (const versionId of await seen.index('workspaceId').getAllKeys(workspaceId)) {
+            const counts = tx.objectStore('counts');
+            let total = (await counts.get('bytes')) ?? 0;
+            for (const { versionId, size } of await seen.index('workspaceId').getAll(workspaceId)) {
+                total -= size;
                 void tx.objectStore('thumbnails').delete(versionId);
                 void seen.delete(versionId);
             }
+            void counts.put(total, 'bytes');
+            void counts.put(((await counts.get('forgets')) ?? 0) + 1, 'forgets');
             await tx.done;
         },
     };

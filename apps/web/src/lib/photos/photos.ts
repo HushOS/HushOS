@@ -1,8 +1,8 @@
 import { createPhotoIndex } from '@hushos/drive/photos';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
-import { backupRecord } from '@/lib/drive/backup-here';
+import { backupFolderIds } from '@/lib/drive/backup-here';
 import { driveClient, onSpacesChanged, spaceEntries } from '@/lib/drive/drive';
 import { driveApi } from '@/lib/drive/drive-api';
 import { kindOf } from '@/lib/images/photo-value';
@@ -19,17 +19,20 @@ const pictureKind = (name: string, mime: string | null) => {
 };
 
 /* The folders this person's phones back up to: pictures there without a date of their own count as photos. */
-const backupFoldersQueryOptions = (userId: string) => ({
-    queryKey: ['drive', 'backup-folders', userId] as const,
+const backupFoldersQueryOptions = (userId: string, workspaceId: string) => ({
+    queryKey: ['drive', 'backup-folders', userId, workspaceId] as const,
     queryFn: async () => {
-        const folders = await backupRecord(userId).inside(() => true);
-        return new Set(folders.map(({ place }) => place.folder));
+        // The record is the drive's own, and a page drawn from this device comes before the drive is.
+        await driveClient.ready(workspaceId);
+        return backupFolderIds(userId);
     },
     staleTime: 60_000,
-    retry: false,
+    retry: 1,
 });
-export function usePhotos(userId: string, workspaceId: string, groupId: string | null): Photos {
-    const { data: folders } = useQuery(backupFoldersQueryOptions(userId));
+/* `groupId`: a family's, or null for one's own (`photosOf`). */
+export function usePhotos(userId: string, workspaceId: string, groupId: string | null) {
+    const backup = useQuery(backupFoldersQueryOptions(userId, workspaceId));
+    const folders = backup.data;
     const spaces = useMemo(
         () =>
             createPhotoSpaces({
@@ -53,12 +56,22 @@ export function usePhotos(userId: string, workspaceId: string, groupId: string |
         if (folders) spaces.backsUpTo(folders);
     }, [spaces, folders]);
     const version = useSyncExternalStore(spaces.subscribe, spaces.version, spaces.version);
-    return useMemo(
+    const photos: Photos = useMemo(
         () => photosOf(spaces.spaces(), groupId),
         // The version stands in for the tables, which change in place.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [spaces, version, groupId],
     );
+    const { refetch } = backup;
+    const retry = useCallback(() => {
+        spaces.retry();
+        if (!folders) void refetch();
+    }, [spaces, folders, refetch]);
+    return {
+        photos,
+        backupFolders: folders ? 'read' : backup.isError ? 'failed' : 'pending',
+        retry,
+    } as const;
 }
 
 /* The app's pictures of photos, let go of with a lock, a sign-out and a family (lib/viewers/thumbnails.ts). */

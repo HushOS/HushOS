@@ -32,6 +32,13 @@ export function shapeOf(
     return { columns, gap, tile, heading: 3 * rem, rem };
 }
 
+/*
+ * Whether the date's handle stands in for the scroll bar: from two screens of photos. It stays until they are
+ * down to one and a half, since the scroll bar takes room itself, and the photos stand anew without it.
+ */
+export const hasHandle = (layout: GridLayout, screen: number, had: boolean) =>
+    screen > 0 && layout.height >= (had ? 1.5 : 2) * screen;
+
 export function layoutOf(months: readonly PhotoMonth[], shape: GridShape): GridLayout {
     let top = 0;
     const laid = months.map((month) => {

@@ -86,7 +86,7 @@ export function DateHandle({
     useLayoutEffect(stand);
 
     const now = Math.min(month, layout.months.length - 1);
-    if (now < 0 || layout.height < 2 * height) return null;
+    if (now < 0) return null;
     const { months } = layout;
     const go = (to: number) => {
         aimed.current = { top: null };
