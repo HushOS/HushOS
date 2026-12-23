@@ -382,14 +382,27 @@ class FamilyRemovalTest {
     @Test fun earlierKeysAreNeverNoneForAnotherPage() = earlierKeysAsked { 200 to JSONObject() }
 
     /*
-     * An earlier key of Maya's comes back damaged: the family waits for it, and opens as before once it does. Fails if the
-     * phone checks the member list without it, and says from then on that the list has her account wrong.
+     * An earlier key of Maya's comes back damaged once, and opens the next time: the family opens as before, and its page
+     * says nothing is wrong, then and after the app is started again. Fails if a look at the member list without that key
+     * leaves this phone saying that the list has her account wrong.
      */
     @Test
-    fun anEarlierKeyThatDoesntOpenIsWaitedFor() = earlierKeysAsked {
-        // Sealed under another account key: well formed, and not hers to open.
-        200 to JSONObject().put("identities", org.json.JSONArray().put(com.hushos.app.data.account.Auth.json(
-            com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+    fun anEarlierKeyDamagedOnceLeavesNothingBehind() {
+        phone()
+        family.mayaReplacedHerKeys()
+        val phone = family.phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            // Sealed under another account key: well formed, and not hers to open.
+            if (method == "GET" && segments == listOf("auth", "identity", "history")) 200 to JSONObject().put("identities", org.json.JSONArray().put(
+                com.hushos.app.data.account.Auth.json(com.hushos.core.identityCreate(server.userId, com.hushos.core.randomBytes(32u), 1uL))))
+            else served?.invoke(method, segments, query, body)
+        }
+        phone.sync.sync(summary)
+        server.extraRoutes = served
+        assertTrue(view(phone).areas.single().opened)
+        val wrong = listOf(view(phone).ownEntryWrong, view(family.phone(phone.folder)).ownEntryWrong)
+        assertEquals("the list is said to have her account wrong, now and after a restart", listOf(false, false), wrong)
     }
 
     /*
